@@ -16,6 +16,8 @@ const (
 	answersOMPMessage = "answers: Oh My Pi"
 	// answersOffMessage is the stable log message for a configured loop that cannot start.
 	answersOffMessage = "answers: off"
+	// answersToolsMessage is the stable log message for the configured tools.
+	answersToolsMessage = "answers: tools"
 )
 
 // AnswerStatus holds the observations that boot and config check report about a configured loop.
@@ -37,18 +39,27 @@ type AnswerStatus struct {
 	memoryWhy string
 }
 
+// newAnswerStatus records the configured loop and whether boot checks the worker image's release.
+func newAnswerStatus(cfg config.Config) AnswerStatus {
+	return AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+}
+
 // CheckAnswerStatus reads what config check can know. It leaves runner readiness and the worker
 // image's release to boot, and starts no answer processes in a pod without a runner.
 func CheckAnswerStatus(ctx context.Context, cfg config.Config, lookup func(string) (string, bool)) AnswerStatus {
-	s := AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+	s := newAnswerStatus(cfg)
 	if s.answers == nil {
 		return s
 	}
 	s.tools = loopToolsOf(answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall), *s.answers)
-	if s.releaseErr = answerPodRefusal(*s.answers, lookup); s.releaseErr != nil || s.answers.RunnerSocket != "" {
+	if s.answers.RunnerSocket != "" {
 		return s
 	}
-	start, why := probeAnswerMemory(ctx)
+	start, why, err := (answerLaunchOptions{}).starter(ctx, *s.answers, lookup)
+	if err != nil {
+		s.releaseErr = err
+		return s
+	}
 	s.memoryProbed, s.memoryWhy = true, why
 	s.host, s.releaseErr = answer.ReadHostOMP(ctx, cfg.OmpInvocation, func(name string) string {
 		value, _ := lookup(name)
@@ -111,7 +122,7 @@ func compareAnswerRelease(host answer.HostOMP, agents string) error {
 // logTools keeps the fields that consumers read and adds the identical config-check line.
 func (s AnswerStatus) logTools(log *slog.Logger) {
 	if line, ok := s.AnswersToolsLine(); ok {
-		log.Info(answersToolsLine, append(s.tools.attrs(), "line", line)...)
+		log.Info(answersToolsMessage, append(s.tools.attrs(), "line", line)...)
 	}
 }
 

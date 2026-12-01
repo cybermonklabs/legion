@@ -131,7 +131,9 @@ func answersEnvironment(t *testing.T) []string {
 	t.Helper()
 	gh := binary(t, t.TempDir(), "gh")
 	check := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LEGION_GH_PATH=" + gh, leakguard.CheckVar + "=" + check, "LEGION_OMP_PATH=" + answerOMPFixture(t)}
+	probe, _ := fakeAnswerSystemdRun(t, "echo max; exit")
+	path := filepath.Dir(probe) + string(os.PathListSeparator) + os.Getenv("PATH")
+	return []string{"PATH=" + path, "HOME=" + t.TempDir(), "LEGION_GH_PATH=" + gh, leakguard.CheckVar + "=" + check, "LEGION_OMP_PATH=" + answerOMPFixture(t)}
 }
 
 // A daemon with `answers` writes each registration to its own Envoy listener's agent registry with
@@ -327,5 +329,8 @@ func TestADaemonWhoseAnswerLoopRunsSaysItAnswers(t *testing.T) {
 
 	if !bootHeartbeat(t, writes, cfg) {
 		t.Errorf("a daemon whose answer loop runs says it does not answer")
+	}
+	if err := lookupAnswerConsumer(t, cfg); err != nil {
+		t.Fatalf("the enabled answer loop has no hand-off consumer: %v", err)
 	}
 }

@@ -185,7 +185,7 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	if cfg.Answers != nil {
 		// A pod without a runner needs none of the answer loop's boot dependencies.
 		if answerPodRefusal(*cfg.Answers, lookup) == nil {
-			r.answers, err = readAnswersBoot(*cfg.Answers, cfg.Runtime.Name, cfg.LeakCheck, r.tmux, lookup)
+			r.answers, err = readAnswersBoot(cfg, r.tmux, lookup)
 			if err != nil {
 				return bootReads{}, err
 			}
@@ -202,17 +202,17 @@ type answersReads struct {
 	dispatch                dispatchFound
 }
 
-func readAnswersBoot(answers config.Answers, runtimeName string, setting leakguard.Setting, tmux tmuxReads, lookup func(string) (string, bool)) (answersReads, error) {
+func readAnswersBoot(cfg config.Config, tmux tmuxReads, lookup func(string) (string, bool)) (answersReads, error) {
 	var r answersReads
 	var err error
 	if r.gh, err = answersGH(lookup, tmux.tools); err != nil {
 		return answersReads{}, err
 	}
-	if r.leakCheck, r.leakCheckTag, err = answersLeakCheck(runtimeName, setting, lookup); err != nil {
+	if r.leakCheck, r.leakCheckTag, err = answersLeakCheck(cfg.Runtime.Name, cfg.LeakCheck, lookup); err != nil {
 		return answersReads{}, err
 	}
 	r.backfillDSN = tmux.sessionDSN
-	if file := answers.ConversationStore.DSNFile; r.backfillDSN == "" && file != "" {
+	if file := cfg.Answers.ConversationStore.DSNFile; r.backfillDSN == "" && file != "" {
 		r.backfillDSN, err = readPostgresURL("answers.conversation_store.dsn_file", file)
 		if err != nil {
 			return answersReads{}, err

@@ -61,7 +61,7 @@ func runAnswerLoop(t *testing.T, ctx context.Context, loop *answerloop.Loop) fun
 }
 
 // The gate ends the in-flight answer before a launch. The loop must send the question to the
-// running tester, not post a reply in its name (A7).
+// running tester, not post a reply in its name.
 func TestAClaimStartedDuringAnAnswerGetsTheQuestionWithoutAnOfflineReply(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -222,12 +222,53 @@ func TestOutboxAgentQuestionIsQueuedAndDeliveredOncePerQuestion(t *testing.T) {
 	}
 }
 
+// decisionBoot builds fresh routing and outbox workers over the same stored decisions.
+func decisionBoot(pool *store.Pool, records record.Store, sup *supervisor, publisher *holderPublisher, at time.Time) func() routedDecisions {
+	now := func() time.Time { return at }
+	return func() routedDecisions {
+		log := quietLogger()
+		runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+			supervisor: sup, project: "legion", now: now}
+		return routedDecisions{outbox: runner, now: now, log: log}
+	}
+}
+
+// replayRoutedDecision checks that a repeated hand-off queues one notice across a restart.
+// When retryAfterDelivery is set, the hand-off must not queue a new notice after delivery either.
+func replayRoutedDecision(t *testing.T, ctx context.Context, boot func() routedDecisions, decision answerloop.Decision, beforeRestart int, retryAfterDelivery bool) {
+	t.Helper()
+	decide := func(d routedDecisions) {
+		t.Helper()
+		if err := d.Decide(ctx, decision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := boot()
+	for range beforeRestart {
+		decide(first)
+	}
+	restarted := boot()
+	decide(restarted)
+	if rows := outboxRows(t, restarted.outbox.pool); rows != 1 {
+		t.Fatalf("outbox rows for the decision after restart = %d; want one", rows)
+	}
+	if err := restarted.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if retryAfterDelivery {
+		decide(restarted)
+		if err := restarted.outbox.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A person's decision on an ask a stopped tester of a child opened goes on as one agent-decision
 // notice, to the architect that owns the child's issue as the outbox routes any notice
 // (noticeArchitect): the child's own architect while it holds its role, else the tree's while it
 // holds its own, and otherwise the controller — the tree's claim suspended, none the daemon
 // supervises, or its root lingering on a status someone moved back into the workflow, which is
-// nobody's parked tree, so #2163's relay sends nothing for it (record.RelayNotParked). Handed off
+// nobody's parked tree, so the parked-decision relay sends nothing for it (record.RelayNotParked). Handed off
 // again, again after a restart, and again after the notice went, it queues nothing more, and the
 // notice names the decision's id, the agent's issue, role and session, the person, where and what
 // they decided.
@@ -251,6 +292,7 @@ func TestADecisionGoesOnceToTheRunningArchitectElseToTheController(t *testing.T)
 		{name: "the root lingers on a status someone moved back into the workflow", architect: supervise.StateWorking, lingers: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
@@ -275,36 +317,10 @@ func TestADecisionGoesOnceToTheRunningArchitectElseToTheController(t *testing.T)
 			publisher := &holderPublisher{}
 			holdAnswerController(t, pool, &publisher.fakeRoleListener)
 			now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-			// A restart builds the outbox and the decisions anew over the same database.
-			boot := func() routedDecisions {
-				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-					project: "legion", now: func() time.Time { return now }}
-				return routedDecisions{outbox: runner, now: func() time.Time { return now }, log: quietLogger()}
-			}
 			decision := answerloop.Decision{AgentMessageDecision: record.AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com",
 				Ref: "dispatch://LEGION-4/ask/a-1", Text: "Selected: B\n\nUse B.", AskIssue: "LEGION-4"},
 				Conversation: store.AgentConversation{Session: "ses_tester", Project: "legion", Issue: "LEGION-4", Role: claim.RoleTester}}
-			decide := func(d routedDecisions) {
-				t.Helper()
-				if err := d.Decide(ctx, decision); err != nil {
-					t.Fatal(err)
-				}
-			}
-			first := boot()
-			decide(first)
-			decide(first)
-			restarted := boot()
-			decide(restarted)
-			if rows := outboxRows(t, pool); rows != 1 {
-				t.Fatalf("outbox rows after the decision was handed off three times = %d, want one", rows)
-			}
-			if err := restarted.outbox.RunOnce(ctx); err != nil {
-				t.Fatal(err)
-			}
-			decide(restarted)
-			if err := restarted.outbox.RunOnce(ctx); err != nil {
-				t.Fatal(err)
-			}
+			replayRoutedDecision(t, ctx, decisionBoot(pool, records, sup, publisher, now), decision, 2, true)
 			_, delivered := publisher.snapshot()
 			if len(delivered) != 1 || outboxRows(t, pool) != 0 {
 				t.Fatalf("publishes = %+v with %d rows left; want one and none", delivered, outboxRows(t, pool))
@@ -352,7 +368,7 @@ func movedBackIntoTheWorkflow(t *testing.T, pool *store.Pool, records record.Sto
 }
 
 // A person's decision on an ask of a child of a tree whose root has left the workflow is the
-// parked-decision relay's alone (sjawhar/legion#2163): the relay tells the controller in its own
+// parked-decision relay's alone: the relay tells the controller in its own
 // parked-decision notice and keeps the decision for the root's next start, and the answer loop
 // queues no agent-decision beside it, however often the hand-off arrives and across a restart. The
 // loop still records the decision passed, so a redelivery after the relay's notice went queues
@@ -371,14 +387,8 @@ func TestADecisionOnAParkedTreeIsLeftToTheRelayThatOwnsIt(t *testing.T) {
 	publisher := &holderPublisher{}
 	holdAnswerController(t, pool, &publisher.fakeRoleListener)
 	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	// A restart builds the outbox and the decisions anew over the same database.
-	boot := func() routedDecisions {
-		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-			project: "legion", now: func() time.Time { return now }}
-		return routedDecisions{outbox: runner, now: func() time.Time { return now }, log: quietLogger()}
-	}
-	// #2163's relay: the person's reply hands the stopped tester's ask back to it, and nobody in
-	// the parked tree hears it. The same Dispatch event again writes nothing more (ApplyFact).
+	// The parked-decision relay receives the person's reply to the stopped tester's ask.
+	// Nobody in the parked tree hears it. A repeat Dispatch event writes nothing more (ApplyFact).
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Clock: func() time.Time { return now }}, quietLogger())
 	for range 2 {
@@ -391,27 +401,7 @@ func TestADecisionOnAParkedTreeIsLeftToTheRelayThatOwnsIt(t *testing.T) {
 	decision := answerloop.Decision{AgentMessageDecision: record.AgentMessageDecision{ID: "dispatch:c-1", Asker: "user:person@example.com",
 		Ref: "dispatch://LEGION-4/comment/c-1", Text: "Use B.", AskIssue: child},
 		Conversation: store.AgentConversation{Session: "ses_tester", Project: "legion", Issue: child, Role: claim.RoleTester}}
-	decide := func(d routedDecisions) {
-		t.Helper()
-		if err := d.Decide(ctx, decision); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first := boot()
-	decide(first)
-	decide(first)
-	restarted := boot()
-	decide(restarted)
-	if rows := outboxRows(t, pool); rows != 1 {
-		t.Fatalf("outbox rows after the decision was handed off three times = %d, want the relay's one", rows)
-	}
-	if err := restarted.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	decide(restarted)
-	if err := restarted.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
+	replayRoutedDecision(t, ctx, decisionBoot(pool, records, sup, publisher, now), decision, 2, true)
 	_, delivered := publisher.snapshot()
 	if len(delivered) != 1 || outboxRows(t, pool) != 0 {
 		t.Fatalf("publishes = %+v with %d rows left; want the relay's one and none", delivered, outboxRows(t, pool))
@@ -453,11 +443,6 @@ func TestADecisionTheRelayLeavesAloneOnAParkedTreeGoesOnceToTheController(t *tes
 	publisher := &holderPublisher{}
 	holdAnswerController(t, pool, &publisher.fakeRoleListener)
 	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	boot := func() routedDecisions {
-		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-			project: "legion", now: func() time.Time { return now }}
-		return routedDecisions{outbox: runner, now: func() time.Time { return now }, log: quietLogger()}
-	}
 	// The relay reads the person's answer and sends nothing: the mirror keeps no kind for an ask
 	// whose own is one this daemon does not know (intake's askKind), and the relay answers for a
 	// question alone.
@@ -474,27 +459,7 @@ func TestADecisionTheRelayLeavesAloneOnAParkedTreeGoesOnceToTheController(t *tes
 	decision := answerloop.Decision{AgentMessageDecision: record.AgentMessageDecision{ID: "dispatch:42", Asker: "user:person@example.com",
 		Ref: "dispatch://LEGION-4/ask/a-2", Text: "Use B.", Answered: true, AskKind: "action", AskIssue: child},
 		Conversation: store.AgentConversation{Session: "ses_tester", Project: "legion", Issue: child, Role: claim.RoleTester}}
-	decide := func(d routedDecisions) {
-		t.Helper()
-		if err := d.Decide(ctx, decision); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first := boot()
-	decide(first)
-	decide(first)
-	restarted := boot()
-	decide(restarted)
-	if rows := outboxRows(t, pool); rows != 1 {
-		t.Fatalf("outbox rows after the decision was handed off three times = %d, want the loop's one", rows)
-	}
-	if err := restarted.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	decide(restarted)
-	if err := restarted.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
+	replayRoutedDecision(t, ctx, decisionBoot(pool, records, sup, publisher, now), decision, 2, true)
 	_, delivered := publisher.snapshot()
 	if len(delivered) != 1 || outboxRows(t, pool) != 0 {
 		t.Fatalf("publishes = %+v with %d rows left; want the loop's one and none", delivered, outboxRows(t, pool))
@@ -657,7 +622,7 @@ func TestQuestionsForControllerListsAPassedQuestionForSevenDays(t *testing.T) {
 	}
 	older, newer := now.Add(-7*24*time.Hour+time.Minute), now.Add(-time.Hour)
 	pass(question("q-older", "evt-older"), answerloop.ReasonNeedsWork, older)
-	pass(question("q-newer", "evt-newer"), answerloop.Reason("answer_seconds"), newer)
+	pass(question("q-newer", "evt-newer"), answerloop.Reason(answer.AnswerSeconds), newer)
 	question("q-answered", "evt-answered")
 
 	listed := func(at time.Time) []api.QuestionForController {
@@ -672,11 +637,12 @@ func TestQuestionsForControllerListsAPassedQuestionForSevenDays(t *testing.T) {
 		}
 		return questions
 	}
-	entry := func(id, event, reason string, at time.Time) api.QuestionForController {
+	entry := func(id, event string, reason answerloop.Reason, at time.Time) api.QuestionForController {
 		return api.QuestionForController{ID: id, Issue: "LEGION-9", Role: claim.RoleTester, Session: "ses_tester",
-			Asker: "session:ses_asker (LEGION-9 implementer)", Ref: "envoy:" + event, Reason: reason, PassedAt: at}
+			Asker: "session:ses_asker (LEGION-9 implementer)", Ref: "envoy:" + event, Reason: string(reason), PassedAt: at}
 	}
-	newerEntry, olderEntry := entry("q-newer", "evt-newer", "answer_seconds", newer), entry("q-older", "evt-older", "needs_work", older)
+	newerEntry := entry("q-newer", "evt-newer", answerloop.Reason(answer.AnswerSeconds), newer)
+	olderEntry := entry("q-older", "evt-older", answerloop.ReasonNeedsWork, older)
 	if got := listed(now); !reflect.DeepEqual(got, []api.QuestionForController{newerEntry, olderEntry}) {
 		t.Fatalf("questions for the controller = %+v, want the newer and then the older", got)
 	}
@@ -850,7 +816,7 @@ func TestAGhWriteBeforeAFaultIsInTheReplyAndTheControllersRecords(t *testing.T) 
 		t.Fatal(err)
 	}
 	zero := 0
-	if len(questions) != 1 || questions[0].Reason != "model_calls" ||
+	if len(questions) != 1 || questions[0].Reason != string(answer.ModelCalls) ||
 		!reflect.DeepEqual(questions[0].Writes, []record.AgentQuestionWrite{{Seq: 1, Command: "pr merge", Repository: "acme/widgets", Exit: &zero}}) {
 		t.Errorf("questions for the controller = %+v; want the model_calls question naming the merge alone", questions)
 	}

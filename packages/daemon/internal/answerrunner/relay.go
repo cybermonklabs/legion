@@ -69,16 +69,16 @@ func Relay(ctx context.Context, socket string, argv []string, stdin io.Reader, s
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	var body bytes.Buffer
-	if err := gob.NewEncoder(&body).Encode(invocation{Argv: argv, Env: os.Environ(), Dir: dir}); err != nil {
+	var request bytes.Buffer
+	if err := gob.NewEncoder(&request).Encode(invocation{Argv: argv, Env: os.Environ(), Dir: dir}); err != nil {
 		return 1, err
 	}
-	if body.Len() > maxInvocation {
+	if request.Len() > maxInvocation {
 		return 1, fmt.Errorf("command frame exceeds %d bytes", maxInvocation)
 	}
 	frames := &frameWriter{out: conn}
 	_ = conn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	if err := frames.send(frameRun, body.Bytes()); err != nil {
+	if err := frames.send(frameRun, request.Bytes()); err != nil {
 		return 1, err
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
@@ -107,13 +107,12 @@ func Relay(ctx context.Context, socket string, argv []string, stdin io.Reader, s
 			}
 			return 1, fmt.Errorf("invalid exit status frame")
 		case frameStdinAck:
-			if len(body) != 0 {
-				return 1, fmt.Errorf("invalid stdin acknowledgement frame")
-			}
-			select {
-			case acks <- struct{}{}:
-				continue
-			default:
+			if len(body) == 0 {
+				select {
+				case acks <- struct{}{}:
+					continue
+				default:
+				}
 			}
 			return 1, fmt.Errorf("invalid stdin acknowledgement frame")
 		default:

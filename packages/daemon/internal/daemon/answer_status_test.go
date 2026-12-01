@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -27,8 +26,8 @@ import (
 // TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner boots a daemon with a valid
 // answer configuration. The runner is absent, and the Oh My Pi executable records every start.
 func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T) {
-	// Not parallel: it puts a stand-in systemd-run on PATH.
-	_, probeCalls := fakeAnswerSystemdRun(t, "echo 2147483648; exit")
+	t.Parallel()
+	probe, probeCalls := fakeAnswerSystemdRun(t, "echo 2147483648; exit")
 	cfg := workflowConfig(t, workflowNATS(t))
 	kube := kubernetesConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime, cfg.AdvertiseHost, cfg.LeakCheck = kube.Runtime, kube.AdvertiseHost, leakCheckSetting
@@ -41,7 +40,7 @@ func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T)
 	omp := writeAnswerExecutable(t, t.TempDir(), "omp", "echo started > "+shellprefix.Literal(marker)+"\nexit 23\n")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.environ = append(answersEnvironment(t), "LEGION_OMP_PATH="+omp, kubernetesServiceHost+"=fixture", leakguard.TagVariable+"="+leakCheckTag)
+	o.environ = append(answersEnvironment(t), "PATH="+filepath.Dir(probe), "LEGION_OMP_PATH="+omp, kubernetesServiceHost+"=fixture", leakguard.TagVariable+"="+leakCheckTag)
 	o.probe = func(context.Context, runtime.Runtime) (bootprobe.ImageReport, error) {
 		return bootprobe.ImageReport{OmpVersion: fixtureOMPVersion}, nil
 	}
@@ -57,9 +56,7 @@ func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T)
 	if bootHeartbeat(t, writes, cfg) {
 		t.Fatal("pod without a runner says it offers the answer loop")
 	}
-	project, _ := claim.ProjectToken(cfg.Project)
-	js := workflowJetStream(t, cfg.NatsURLs[0])
-	if _, err := js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+project+"-answers"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if err := lookupAnswerConsumer(t, cfg); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("pod without a runner opened a hand-off consumer: %v", err)
 	}
 	line, ok := check.AnswersOMPLine()
@@ -73,7 +70,7 @@ func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T)
 // TestTheBootLogsEveryAnswerLineConfigCheckPrints compares boot's structured records with each
 // line config check prints. The cases keep worker runtime independent of the daemon's location.
 func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
-	// Not parallel: it puts a stand-in systemd-run on PATH.
+	t.Parallel()
 	for _, row := range []struct {
 		name, runtime, probe                                    string
 		pod, runner, listening, missing, mismatch, unconfigured bool
@@ -88,9 +85,7 @@ func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
 		{name: "unconfigured", runtime: "tmux", unconfigured: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.probe != "" {
-				fakeAnswerSystemdRun(t, row.probe)
-			}
+			t.Parallel()
 			state := t.TempDir()
 			cfg := config.Config{StateDir: state, Runtime: config.Runtime{Name: row.runtime}, Answers: answersConfig("unused", "")}
 			cfg.Answers.RoutesFile = answerRoutesFile(t)
@@ -112,6 +107,10 @@ func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
 				omp = answerOMPFixture(t)
 			}
 			env := []string{"LEGION_OMP_PATH=" + omp}
+			if row.probe != "" {
+				probe, _ := fakeAnswerSystemdRun(t, row.probe)
+				env = append(env, "PATH="+filepath.Dir(probe))
+			}
 			if row.pod {
 				env = append(env, kubernetesServiceHost+"=fixture")
 			}

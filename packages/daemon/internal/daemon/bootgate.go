@@ -283,7 +283,7 @@ func (g pluginGate) verifySessionTable(ctx context.Context) error {
 		return fmt.Errorf("%s: the session database runtime.tmux.session_dsn_file names does not answer: %w", g.label(), err)
 	}
 	defer conn.Close(context.Background())
-	if _, err := ompsessions.Titles(ctx, conn); err != nil {
+	if err := ompsessions.Probe(ctx, conn); err != nil {
 		return fmt.Errorf("%s: the session database runtime.tmux.session_dsn_file names: %w", g.label(), err)
 	}
 	return nil

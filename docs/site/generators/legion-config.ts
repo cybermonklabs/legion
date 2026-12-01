@@ -101,7 +101,7 @@ function renderKeys(keys: ConfigKey[]): string {
   const lines = [
     "## Keys",
     "",
-    `The daemon reads one file, \`legion.yaml\`. The table lists its ${keys.length} top-level keys and their ${nested} nested keys. For example, \`runtime.kubernetes.image\` is \`image\` under \`kubernetes\` under \`runtime\`. A \`<KEY>\`, \`<APP>\`, \`<POD>\` or \`<NAME>\` segment stands for a name you choose, and \`[]\` stands for a sequence entry. For the answer loop, the daemon matches each \`<PROVIDER>\` to an Oh My Pi route in \`answers.routes_file\`. It reads each price under \`<MODEL>\`, the full \`<provider>/<model>\` ID. **Default** is what the daemon does when the key is absent. An em dash means the key has no default.`,
+    `The daemon reads one file, \`legion.yaml\`. The table lists its ${keys.length} top-level keys and their ${nested} nested keys. For example, \`runtime.kubernetes.image\` is \`image\` under \`kubernetes\` under \`runtime\`. A \`<KEY>\`, \`<APP>\`, \`<POD>\` or \`<NAME>\` segment stands for a name you choose, and \`[]\` stands for a sequence entry. For the answer loop, the daemon matches each \`<PROVIDER>\` to an Oh My Pi route in \`answers.routes_file\`. It reads each price under \`<MODEL>\`, the full \`<provider>/<model>\` ID. **Default** is what the daemon does when the key is absent. An em dash means the table has no value in that cell.`,
     "",
     "| Key | Default | Required | What it does |",
     "| --- | --- | --- | --- |",

@@ -708,6 +708,7 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 // everything. The claims are the state snapshot's own, so there is no readable state whose
 // caller's contract is unknown: a snapshot without them is no state, and the route refuses it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
+	// Not parallel: this package's serial GitHub fixtures write stand-in executables without the fork lock.
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
 	fullWakes, fullCarried := wakesServed(t, full)
 	fullCalls, _ := stepsServed(t, full)
@@ -957,6 +958,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(supervise.PodUpdateContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: DaemonAPIVersion(), assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, basis: true, credential: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the parent keeps the package's test fixtures serial.
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 
 			wakes, carried := wakesServed(t, body)
@@ -1141,7 +1143,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			}
 			// Every row that reaches here is below intakeGiveUpsContract too.
 			delete(want, "intakeGiveUps")
-			delete(want, "questionsForController")
 			delete(want, "contract")
 			delete(want, "dispatchCredential")
 			delete(want["daemon"].(map[string]any), "stateSeq")

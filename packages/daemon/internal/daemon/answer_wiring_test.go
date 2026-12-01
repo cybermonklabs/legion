@@ -63,11 +63,7 @@ const fixtureOMPVersion = "17.2.3-fixture"
 
 func answerOMPFixture(t *testing.T) string {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "omp")
-	if err := os.WriteFile(file, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 9\nprintf '%s\\n' '"+fixtureOMPVersion+"'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return file
+	return writeAnswerExecutable(t, t.TempDir(), "omp", "[ \"$1\" = --version ] || exit 9\nprintf '%s\\n' '"+fixtureOMPVersion+"'\n")
 }
 
 func fixtureAnswering() *answering {
@@ -183,13 +179,25 @@ func TestEveryStartOfAnAgentEndsTheAnswerOnItsConversationFirst(t *testing.T) {
 		name  string
 		state supervise.ClaimState
 		by    supervise.SuspendSource
+		start func(context.Context, *store.Store, *supervise.Machine, supervise.ClaimView) error
 	}{
-		{"phase", supervise.StateSuspended, supervise.SuspendedByDaemon},
-		{"resume", supervise.StateSuspended, supervise.SuspendedByOperator},
-		{"retry", supervise.StateFailed, ""},
-		{"wake", supervise.StateSuspended, supervise.SuspendedByReleased},
+		{"phase", supervise.StateSuspended, supervise.SuspendedByDaemon, func(ctx context.Context, _ *store.Store, m *supervise.Machine, c supervise.ClaimView) error {
+			return m.Handle(ctx, supervise.RequestDeliver{Claim: c.Token, ID: "phase-row", Task: "Run the test phase.", Phase: phase.Testing, Generation: 1, Entry: 1})
+		}},
+		{"resume", supervise.StateSuspended, supervise.SuspendedByOperator, func(ctx context.Context, _ *store.Store, m *supervise.Machine, c supervise.ClaimView) error {
+			return m.Handle(ctx, supervise.RequestResume{Claim: c.Token, By: supervise.SuspendedByOperator})
+		}},
+		{"retry", supervise.StateFailed, "", func(ctx context.Context, _ *store.Store, m *supervise.Machine, c supervise.ClaimView) error {
+			return m.Handle(ctx, supervise.RequestAskedRetry{Claim: c.Token, By: supervise.SuspendedByOperator})
+		}},
+		{"wake", supervise.StateSuspended, supervise.SuspendedByReleased, func(ctx context.Context, st *store.Store, m *supervise.Machine, c supervise.ClaimView) error {
+			r := outbox{trees: st, project: c.Project, now: time.Now, log: quietLogger()}
+			_, _, err := r.deliveryWake(ctx, c.Token, claimWake{machine: m, view: c, resume: true, issue: record.Issue{Key: c.Issue, Generation: 1}}, "test delivery", 0)
+			return err
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			engine := &gatedAnswerEngine{attempts: make(chan string, 1), registered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
 			rt := orderedAnswerRuntime{Runtime: fake.NewRuntime(), engine: engine, order: make(chan bool, 1)}
 			st, s, m := answerMachine(t, rt, row.state, row.by)
@@ -198,15 +206,22 @@ func TestEveryStartOfAnAgentEndsTheAnswerOnItsConversationFirst(t *testing.T) {
 			t.Cleanup(engine.unblock)
 			write := make(chan error, 1)
 			go func() {
-				ran, err := s.answerGate.Write(c.Token, c.Session, func() error {
+				registered := false
+				_, err := s.answerGate.Write(c.Token, c.Session, func() error {
+					registered = true
 					close(engine.registered)
 					<-engine.release
 					close(engine.returned)
 					return nil
 				})
-				if !ran && err == nil {
-					err = fmt.Errorf("gate refused the offline conversation: %s", c.State)
+				if !registered {
+					if err == nil {
+						err = fmt.Errorf("gate refused the offline conversation: %s", c.State)
+					}
+					// Publish the result before waking the test's registration wait.
+					write <- err
 					close(engine.registered)
+					return
 				}
 				write <- err
 			}()
@@ -219,18 +234,7 @@ func TestEveryStartOfAnAgentEndsTheAnswerOnItsConversationFirst(t *testing.T) {
 			// The negative control must fail at the ordering assertion, not at the test binary's deadline.
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			var err error
-			switch row.name {
-			case "phase":
-				err = m.Handle(ctx, supervise.RequestDeliver{Claim: c.Token, ID: "phase-row", Task: "Run the test phase.", Phase: phase.Testing, Generation: 1, Entry: 1})
-			case "resume":
-				err = m.Handle(ctx, supervise.RequestResume{Claim: c.Token, By: supervise.SuspendedByOperator})
-			case "retry":
-				err = m.Handle(ctx, supervise.RequestAskedRetry{Claim: c.Token, By: supervise.SuspendedByOperator})
-			case "wake":
-				r := outbox{trees: st, project: c.Project, now: time.Now, log: quietLogger()}
-				_, _, err = r.deliveryWake(ctx, c.Token, claimWake{machine: m, view: c, resume: true, issue: record.Issue{Key: c.Issue, Generation: 1}}, "test delivery", 0)
-			}
+			err := row.start(ctx, st, m, c)
 			if !engine.ended.Load() {
 				t.Fatalf("End(%s) did not return before runtime start or resume (request error: %v)", c.Session, err)
 			}
@@ -273,9 +277,7 @@ func TestADaemonWhoseOhMyPiIsNotTheAgentsReleaseOffersNoAnswerLoop(t *testing.T)
 	if bootHeartbeat(t, writes, cfg) {
 		t.Fatal("a daemon with mismatched releases says it answers")
 	}
-	project, _ := claim.ProjectToken(cfg.Project)
-	js := workflowJetStream(t, cfg.NatsURLs[0])
-	if _, err := js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+project+"-answers"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if err := lookupAnswerConsumer(t, cfg); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("mismatched Oh My Pi opened a hand-off consumer: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.StateDir, "answers")); !os.IsNotExist(err) {
@@ -283,10 +285,23 @@ func TestADaemonWhoseOhMyPiIsNotTheAgentsReleaseOffersNoAnswerLoop(t *testing.T)
 	}
 }
 
+// lookupAnswerConsumer reads the public durable name so a rename fails the enabled-loop test.
+func lookupAnswerConsumer(t *testing.T, cfg config.Config) error {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := workflowJetStream(t, cfg.NatsURLs[0])
+	_, err = js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+project+"-answers")
+	return err
+}
+
 func TestConfigCheckSaysTheLoopIsOffWithNoOhMyPiOnTheHost(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"tmux", "kubernetes"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			cfg := config.Config{Answers: &config.Answers{}, Runtime: config.Runtime{Name: name}}
 			env := func(path string) func(string) (string, bool) {
 				return environLookup([]string{"LEGION_OMP_PATH=" + path})

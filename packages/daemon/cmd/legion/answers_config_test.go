@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -15,6 +16,7 @@ import (
 func TestConfigCheckSaysTheLoopIsOffWithNoOhMyPiOnTheHost(t *testing.T) {
 	// Not parallel: the fixture sets the process's environment for config check.
 	path, omp := runnerCheckConfig(t)
+	t.Setenv("PATH", filepath.Dir(omp))
 	check := func(want string) {
 		t.Helper()
 		var out, errOut bytes.Buffer
@@ -24,7 +26,7 @@ func TestConfigCheckSaysTheLoopIsOffWithNoOhMyPiOnTheHost(t *testing.T) {
 		}
 	}
 	check("answers: off: ")
-	if err := os.WriteFile(omp, []byte("#!/bin/sh\n[ \"$1\" = --version ] && printf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(omp, []byte("#!/bin/sh\n[ \"$1\" = --version ] && printf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	check("answers: Oh My Pi 17.2.3-cli-fixture (")
@@ -57,7 +59,7 @@ answers:
 		if name == "gh" {
 			mode = 0o700
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), mode); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte(body), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +75,7 @@ answers:
 func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *testing.T) {
 	// Not parallel: the fixture puts its systemd-run command on the process's PATH.
 	path, omp := runnerCheckConfig(t)
-	if err := os.WriteFile(omp, []byte("#!/bin/sh\nprintf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(omp, []byte("#!/bin/sh\nprintf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -84,7 +86,8 @@ func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *tes
 		{"another_number", "echo 3145728", `memory.max is "3145728"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte("#!/bin/sh\n"+row.probe+"\n"), 0o700); err != nil {
+			// Not parallel: config check reads the process environment set by the parent test.
+			if err := testexec.WriteFile(filepath.Join(dir, "systemd-run"), []byte("#!/bin/sh\n"+row.probe+"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
@@ -107,7 +110,7 @@ func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, executable := range []string{omp, filepath.Join(dir, "systemd-run")} {
 		body := "#!/bin/sh\nprintf '%s\\n' started > \"$0.started\"\nexit 1\n"
-		if err := os.WriteFile(executable, []byte(body), 0o700); err != nil {
+		if err := testexec.WriteFile(executable, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

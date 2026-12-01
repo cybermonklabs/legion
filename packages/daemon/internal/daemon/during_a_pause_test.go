@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The A25 surface of dispatch://INFRA-204 (spec v26): while the project is paused the answer loop
-// answers for an agent the pause stopped, and the pause still starts no role. Each test drives a
-// real supervise machine to the pause's stop and the loop through the daemon's answer gate, its
-// outbox's rows and its controller's pass, the loop reading the pause flag the machines read
-// (releasedRig), so each fails with answerloop's pause gate of 043f9c67 restored, which answered
-// nothing until the resume.
-
 // launched is how many launches the runtime took since the rig's stop.
 func (r *releasedRig) launched() int {
 	return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) - r.launches
@@ -52,8 +45,7 @@ func (r *releasedRig) resume() {
 
 // While the project is paused a question to an agent the pause stopped is answered from its
 // conversation and posted where it was asked, and its cost counts in the day's spend; the machine
-// launches nothing, no wake row is written, and the controller is told nothing. The control is
-// answerloop's pause gate of 043f9c67: nothing is answered until the resume.
+// launches nothing, no wake row is written, and the controller is told nothing.
 func TestDuringAPauseAQuestionToAnAgentThePauseStoppedIsAnsweredPostedAndCounted(t *testing.T) {
 	t.Parallel()
 	r := newReleasedRig(t, stopByPause)
@@ -89,10 +81,7 @@ func TestDuringAPauseAQuestionToAnAgentThePauseStoppedIsAnsweredPostedAndCounted
 // carrying the person's answer is written.
 // The pause holds that row: the outbox publishes nothing of it and wakes nothing, the machine
 // launches nothing and the claim stays released, and the architect and the controller are told
-// nothing. Once the project resumes the row wakes the claim and the machine launches it. The
-// control is the same answer to an agent idle release stopped with no pause: the row wakes the
-// claim, and the machine launches it, at once. With answerloop's pause gate of 043f9c67 restored,
-// nothing is answered and no row is written while the project is paused.
+// nothing. Once the project resumes the row wakes the claim and the machine launches it.
 func TestDuringAPauseAPersonsAnswerToItsAskWakesTheAgentThePauseStoppedOnlyAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []stopBy{stopByPause, stopByIdleRelease} {

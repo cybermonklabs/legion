@@ -317,6 +317,7 @@ github_apps:
 # Set sizeLimit: 2Gi and omit medium: Memory so the volume uses the node's disk.
 # Mount the sessions DSN file and each provider's api_key_file at the same paths in both containers.
 # Set the sidecar's memory request and limit to 4Gi each.
+# Set leak_check.repository and leak_check.manifest_sha256 for the shared leak check.
 # answers:
 #   runner_socket: /run/legion-answers/runner.sock
 #   routes_file: /etc/legion/models.yml

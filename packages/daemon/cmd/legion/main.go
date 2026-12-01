@@ -363,14 +363,10 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, line)
 	}
 	answerStatus := daemon.CheckAnswerStatus(context.Background(), cfg, os.LookupEnv)
-	if line, ok := answerStatus.AnswersOMPLine(); ok {
-		fmt.Fprintln(stdout, line)
-	}
-	if line, ok := answerStatus.AnswersMemoryLine(); ok {
-		fmt.Fprintln(stdout, line)
-	}
-	if line, ok := answerStatus.AnswersToolsLine(); ok {
-		fmt.Fprintln(stdout, line)
+	for _, format := range []func() (string, bool){answerStatus.AnswersOMPLine, answerStatus.AnswersMemoryLine, answerStatus.AnswersToolsLine} {
+		if line, ok := format(); ok {
+			fmt.Fprintln(stdout, line)
+		}
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if line := deployment.BurstableLine(); line != "" {

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/answerrunner"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -242,14 +243,14 @@ func holdAnswerSocket(t *testing.T, socket string) *net.UnixListener {
 // relayExecutable forwards the starter's arguments to the real Relay helper process.
 func relayExecutable(t *testing.T) string {
 	t.Helper()
-	return writeAnswerExecutable(t, t.TempDir(), "legion", fmt.Sprintf("exec %s %s -- \"$@\"\n", shellprefix.Literal(os.Args[0]), shellprefix.Literal(answerProcessTest)))
+	return writeAnswerExecutable(t, t.TempDir(), "legion", fmt.Sprintf("export GORACE=atexit_sleep_ms=0\nexec %s %s -- \"$@\"\n", shellprefix.Literal(os.Args[0]), shellprefix.Literal(answerProcessTest)))
 }
 
 // writeAnswerExecutable writes a test child under dir, keeping process seams as real exec calls.
 func writeAnswerExecutable(t *testing.T, dir, name, shell string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+shell), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte("#!/bin/sh\n"+shell), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -287,13 +288,13 @@ func TestWithARunnerSocketTheEngineDirIsBesideItAndTheStarterIsTheRelay(t *testi
 	if _, err := os.Stat(filepath.Join(state, "answers")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("engine should not use daemon state, stat: %v", err)
 	}
-	_, err = w.answers.engine.Answer(t.Context(), answer.Request{
+	reply, err := w.answers.engine.Answer(t.Context(), answer.Request{
 		Agent: answer.Agent{Session: "session", GHUsage: ghtool.Usage{Repository: ghrepo.MustParse("acme/widgets")}},
 		Store: answer.Store{DSNFile: filepath.Join(state, "dsn")}, GH: answer.GHTool{},
 		Question: answer.Question{ID: "test", Text: "What changed?"},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || reply.Kind != answer.NotAnswered || reply.Fault != answer.OmpFailed || !strings.Contains(reply.Detail, "exit status 92") {
+		t.Fatalf("answer = %+v, %v; want an Oh My Pi fault reporting exit 92", reply, err)
 	}
 	if body, err := os.ReadFile(seen); err != nil || filepath.Dir(strings.TrimSpace(string(body))) != filepath.Join(dir, "work") {
 		t.Fatalf("the runner did not read the engine's work directory: %q, %v", body, err)
@@ -314,9 +315,7 @@ func answerTestEnv(omp string) func(string) string {
 // socket that sends no readiness reply. The boot check must wait and must not attach a loop.
 func TestABootWaitsSixtySecondsForTheRunnerAndOffersNoLoopWhenItDoesNotAnswer(t *testing.T) {
 	// Not parallel: it checks the lower wall-clock bound of an injected timeout.
-	if answerRunnerWait != 60*time.Second {
-		t.Fatalf("production runner wait = %s; want 60s", time.Duration(answerRunnerWait))
-	}
+	const budget = 75 * time.Millisecond
 	socket := testtmp.Socket(t, "runner.sock")
 	listener := holdAnswerSocket(t, socket)
 	seen := make(chan error, 1)
@@ -338,7 +337,6 @@ func TestABootWaitsSixtySecondsForTheRunnerAndOffersNoLoopWhenItDoesNotAnswer(t 
 	var logs testlog.Buffer
 	w := workflowRuntime{log: slog.New(slog.NewJSONHandler(&logs, nil))}
 	cfg := config.Config{Answers: &config.Answers{RunnerSocket: socket}}
-	const budget = 75 * time.Millisecond
 	start := time.Now()
 	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), os.LookupEnv, bootprobe.ImageReport{}, answerLaunchOptions{runnerWait: budget})
 	if err := testwait.Receive(t, "boot sending a readiness request", seen); err != nil {

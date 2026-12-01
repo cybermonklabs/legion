@@ -55,7 +55,7 @@ type Answers struct {
 	// Providers is keyed by. The answer engine reads it to build its own model routes.
 	RoutesFile string
 	// RunnerSocket is the absolute path of the sidecar socket the daemon relays Oh My Pi to.
-	// An empty path leaves Oh My Pi on the daemon's host.
+	// With no path, the daemon runs Oh My Pi on its host, or disables the loop in a Kubernetes pod.
 	RunnerSocket string
 	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
 	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
@@ -147,12 +147,11 @@ type AnswerPrice struct {
 
 // ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
 // database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL, kept as an absolute path that no
-// daemon code reads yet: an absolute one as written, and a relative one resolved against the
-// file's directory, and against the working directory too where the file was named by a relative
-// path (absoluteUnderConfig); under runtime.tmux.session_store postgres it is
-// runtime.tmux.session_dsn_file, kept the same way (resolveTmux), the file the daemon is to share
-// with its panes. Under cloudsql-iam, Database is the instance and database
+// DSNFile is the file holding that database's postgres:// URL. Daemon boot reads the URL, and
+// the answer engine gives the file to Oh My Pi. The loader keeps an absolute path as written
+// and resolves a relative path against the directory of the configuration file (absoluteUnderConfig).
+// Under runtime.tmux.session_store postgres, DSNFile is runtime.tmux.session_dsn_file, which
+// the panes and the answer engine share. Under cloudsql-iam, Database is the instance and database
 // runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
 // empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
 type ConversationStore struct {

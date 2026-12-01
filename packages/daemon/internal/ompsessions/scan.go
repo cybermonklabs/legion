@@ -279,3 +279,19 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 	}
 	return titled, nil
 }
+
+// Probe checks that the session tables are readable without loading session content.
+// A database without the session tables is valid because Oh My Pi can create them later.
+func Probe(ctx context.Context, conn *Conn) error {
+	err := inTransaction(ctx, conn, true, func(p pinned) error {
+		if _, err := p.exec(ctx, "SELECT path, title, title_source, content FROM public.omp_session_files LIMIT 0"); err != nil {
+			return err
+		}
+		_, err := p.exec(ctx, "SELECT path, start_offset, content FROM public.omp_session_files_parts LIMIT 0")
+		return err
+	})
+	if isUndefinedTable(err) {
+		return nil
+	}
+	return err
+}

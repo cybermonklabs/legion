@@ -57,7 +57,7 @@ func Serve(ctx context.Context, socket string, logf func(string, ...any)) error 
 // own user can connect to the socket, which must live in a directory both containers can read.
 func listen(socket string) (*net.UnixListener, error) {
 	if !filepath.IsAbs(socket) {
-		return nil, fmt.Errorf("--socket must name an absolute path")
+		return nil, fmt.Errorf("socket %q is not an absolute path", socket)
 	}
 	if info, err := os.Lstat(socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {

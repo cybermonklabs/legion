@@ -163,8 +163,11 @@ func TestARefusedStartAndAnOlderConversationLeaveTheLoopItsWrite(t *testing.T) {
 	t.Parallel()
 	gate, inner, views := newTestGate(t)
 	inner.refuse = errors.New("the tree's cleanup is reserved")
-	if err := gate.CheckLaunch(context.Background(), views.view.Claim); err == nil {
-		t.Fatal("the refused start passed its check")
+	if err := gate.CheckLaunch(context.Background(), views.view.Claim); !errors.Is(err, inner.refuse) {
+		t.Fatalf("launch check = %v; want the store refusal %v", err, inner.refuse)
+	}
+	if len(inner.checked) != 1 {
+		t.Fatalf("store checked %d launches; want one", len(inner.checked))
 	}
 	if gate.Running(gateToken, "ses_tester") {
 		t.Fatal("a refused start marked the claim started")

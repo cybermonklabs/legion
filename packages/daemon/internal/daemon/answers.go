@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -54,7 +55,7 @@ func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Confi
 	if cfg.Answers == nil {
 		return
 	}
-	status := AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+	status := newAnswerStatus(cfg)
 	start, why, err := options.starter(ctx, *cfg.Answers, lookup)
 	if err != nil {
 		status.releaseErr = err
@@ -115,7 +116,7 @@ func (a *answering) close() {
 // tools even when the loop cannot start, as config check does. stop joins the workers before
 // closing the engine and tools.
 func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, p plan, s *supervision, st *store.Store, environ []string) (stop func(), err error) {
-	status := AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+	status := newAnswerStatus(cfg)
 	if cfg.Answers != nil {
 		status.tools = loopToolsOf(p.answers.dispatch, *cfg.Answers)
 	}
@@ -145,7 +146,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	s.answerGate.engine = engine
 	attrs := []any{"release", a.host.Release, "invocation", a.host.Invocation, "dir", dir}
-	if cfg.Runtime.Name == "kubernetes" {
+	if status.kubernetes {
 		attrs = append(attrs, "agents", s.imageReport.OmpVersion)
 	}
 	status.host = a.host
@@ -299,7 +300,7 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 // moves the worker image's pin and with it the environment of a daemon run from that image, is
 // installed by the daemon's next boot, over the copy of the old tag, logging the one line that
 // says so.
-func installAnswersLeakCheck(ctx context.Context, stateDir, tag string, setting leakguard.Setting, reader sandbox.LeakCheckReader, backoff bootprobe.Retry, log *slog.Logger) (*ghtool.LeakCheck, func(), error) {
+func installAnswersLeakCheck(ctx context.Context, stateDir, tag string, setting leakguard.Setting, reader sandbox.LeakCheckReader, policy bootprobe.Retry, log *slog.Logger) (*ghtool.LeakCheck, func(), error) {
 	if reader == nil {
 		return nil, nil, errors.New(leakguard.Cause("the daemon runs with no GitHub App, so it cannot read "+setting.Repository.String(), nil))
 	}
@@ -316,15 +317,12 @@ func installAnswersLeakCheck(ctx context.Context, stateDir, tag string, setting 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for retry := backoff.Initial; ; retry = min(2*retry, backoff.Max) {
+		for n := 0; ; n++ {
+			retry := policy.Delay(n)
 			log.Warn("answers: the shared public leak check is not installed, so the gh tool refuses every call until it is; installing it again",
 				"tag", tag, "retryIn", retry.String(), "error", cause)
-			wait := time.NewTimer(retry)
-			select {
-			case <-installing.Done():
-				wait.Stop()
+			if backoff.Sleep(installing, retry) != nil {
 				return
-			case <-wait.C:
 			}
 			cause = check.Install(installing, source, stateDir, log)
 			switch {
@@ -573,7 +571,7 @@ func questionsForController(ctx context.Context, tx pgx.Tx, st *store.Store, pro
 // notice: the mark is what passes a decision once, across redeliveries and restarts.
 const decisionPassedSource = string(record.AgentDecisionNotice)
 
-// routedDecisions passes on a person's decision on an ask a stopped agent opened (plan 2.9): in one
+// routedDecisions passes on a person's decision on an ask a stopped agent opened: in one
 // transaction it marks the decision passed by its id and queues one agent-decision notice. The
 // notice is an architect notice row when the architect that owns the agent's issue holds its role
 // (decisionRoute), which the outbox routes to it as it routes every notice; otherwise a
@@ -581,7 +579,7 @@ const decisionPassedSource = string(record.AgentDecisionNotice)
 // and a restart's, finds the mark and queues nothing more. outbox's records wake the outbox once the
 // transaction commits (projectRecords).
 //
-// A decision #2163's relay carries itself is the one this queues nothing for (relayed): that
+// A decision the parked-decision relay carries itself is the one this queues nothing for (relayed): that
 // relay tells the controller in its own parked-decision notice and keeps the decision for the
 // root's next start, and this loop merges second, so it records the decision passed — a
 // redelivery and a restart queue nothing later either — and logs the one line that says whose it
@@ -627,7 +625,7 @@ func (d routedDecisions) Pass(ctx context.Context, decision answerloop.Decision)
 }
 
 // pass is Decide's and Pass's one body: relayedBy answers, inside the pass's transaction, whether
-// #2163's relay carries decision itself.
+// the parked-decision relay carries the decision itself.
 func (d routedDecisions) pass(ctx context.Context, decision answerloop.Decision, relayedBy func(context.Context, pgx.Tx) (bool, error)) error {
 	conv := decision.Conversation
 	notice := record.Notice{Kind: record.AgentDecisionNotice, Role: conv.Role, AgentDecision: &record.AgentDecision{
@@ -635,7 +633,7 @@ func (d routedDecisions) pass(ctx context.Context, decision answerloop.Decision,
 		Text: record.AgentDecisionText(decision.Text, decision.Ref),
 	}}
 	// to is whom the decision was queued for, empty when an earlier hand-off passed it on or when
-	// #2163's relay owns it (relayed).
+	// the parked-decision relay owns it (relayed).
 	to, relayed := "", false
 	// The pass is its own transaction (store.Transact), which runs the commit hook the row's write
 	// registers once it commits.

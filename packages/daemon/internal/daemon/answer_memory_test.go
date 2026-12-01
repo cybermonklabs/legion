@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -37,19 +36,18 @@ func fakeAnswerSystemdRun(t *testing.T, probe string) (path, calls string) {
 		printf '%s\n' scope >> `+shellprefix.Literal(calls)+`
 		exec "$@"
 	`)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return path, calls
 }
 
 // TestAProbeThatReadsTwoGiBTurnsTheMemoryScopeOn requires the exact command line. It also checks
 // the boot version read and an answer both run with the same scope properties.
 func TestAProbeThatReadsTwoGiBTurnsTheMemoryScopeOn(t *testing.T) {
-	// Not parallel: it puts the fake systemd-run on the process's PATH.
-	fixtureenv.Unset(t, kubernetesServiceHost)
+	t.Parallel()
 	path, calls := fakeAnswerSystemdRun(t, "echo 2147483648; exit")
 	cfg := config.Config{Answers: &config.Answers{}}
 	w := workflowRuntime{log: quietLogger()}
-	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), os.LookupEnv, bootprobe.ImageReport{}, answerLaunchOptions{})
+	lookup := environLookup([]string{"PATH=" + filepath.Dir(path)})
+	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), lookup, bootprobe.ImageReport{}, answerLaunchOptions{})
 	if w.answers == nil || w.answers.host.Release != fixtureOMPVersion {
 		t.Fatalf("scoped release read failed: %+v", w.answers)
 	}
@@ -71,20 +69,21 @@ func TestAProbeThatReadsTwoGiBTurnsTheMemoryScopeOn(t *testing.T) {
 // TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo holds boot and config
 // check to the same fallback, for an execution error and for each wrong memory.max reading.
 func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *testing.T) {
-	// Not parallel: it puts the fake systemd-run on the process's PATH.
-	fixtureenv.Unset(t, kubernetesServiceHost)
+	t.Parallel()
 	for _, row := range []struct{ name, probe, why string }{
 		{"fails", "echo 'fixture: no user manager' >&2; exit 12", "fixture: no user manager"},
 		{"max", "echo max; exit", `memory.max is "max"`},
 		{"another_number", "echo 3145728; exit", `memory.max is "3145728"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, calls := fakeAnswerSystemdRun(t, row.probe)
+			t.Parallel()
+			probe, calls := fakeAnswerSystemdRun(t, row.probe)
 			cfg := config.Config{Answers: &config.Answers{}}
 			var logs testlog.Buffer
 			w := workflowRuntime{log: slog.New(slog.NewJSONHandler(&logs, nil))}
 			omp := answerOMPFixture(t)
-			w.checkAnswersHost(t.Context(), cfg, answerTestEnv(omp), os.LookupEnv, bootprobe.ImageReport{}, answerLaunchOptions{})
+			lookup := environLookup([]string{"PATH=" + filepath.Dir(probe), "LEGION_OMP_PATH=" + omp})
+			w.checkAnswersHost(t.Context(), cfg, answerTestEnv(omp), lookup, bootprobe.ImageReport{}, answerLaunchOptions{})
 			if w.answers == nil || w.answers.host.Release != fixtureOMPVersion {
 				t.Fatalf("plain Oh My Pi release read failed: %+v", w.answers)
 			}
@@ -98,8 +97,7 @@ func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *tes
 			if len(lines) != 1 || lines[0]["msg"] != message || !strings.Contains(lines[0]["why"].(string), row.why) {
 				t.Fatalf("boot log = %v; want one %q warning with %q", lines, message, row.why)
 			}
-			t.Setenv("LEGION_OMP_PATH", omp)
-			if line, ok := CheckAnswerStatus(t.Context(), cfg, os.LookupEnv).AnswersMemoryLine(); !ok || !strings.HasPrefix(line, message+": ") || !strings.Contains(line, row.why) {
+			if line, ok := CheckAnswerStatus(t.Context(), cfg, lookup).AnswersMemoryLine(); !ok || !strings.HasPrefix(line, message+": ") || !strings.Contains(line, row.why) {
 				t.Fatalf("config check line = %q, %t; want %q with %q", line, ok, message, row.why)
 			}
 			if body, err := os.ReadFile(calls); err != nil || string(body) != "probe\nprobe\n" {
@@ -112,18 +110,18 @@ func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *tes
 // TestWithARunnerSocketNeitherTheProbeNorTheScopeRuns leaves a scope-capable command on PATH.
 // Boot and config check must not use it, and boot still reads Oh My Pi through the relay.
 func TestWithARunnerSocketNeitherTheProbeNorTheScopeRuns(t *testing.T) {
-	// Not parallel: it puts the fake systemd-run on the process's PATH.
-	fixtureenv.Unset(t, kubernetesServiceHost)
-	_, calls := fakeAnswerSystemdRun(t, "echo 2147483648; exit")
+	t.Parallel()
+	probe, calls := fakeAnswerSystemdRun(t, "echo 2147483648; exit")
+	lookup := environLookup([]string{"PATH=" + filepath.Dir(probe)})
 	socket := testtmp.Socket(t, "runner.sock")
 	runnerFixture(t, socket)
 	cfg := config.Config{Answers: &config.Answers{RunnerSocket: socket}}
 	w := workflowRuntime{log: quietLogger()}
-	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), os.LookupEnv, bootprobe.ImageReport{}, answerLaunchOptions{legion: relayExecutable(t)})
+	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), lookup, bootprobe.ImageReport{}, answerLaunchOptions{legion: relayExecutable(t)})
 	if w.answers == nil || w.answers.host.Release != fixtureOMPVersion {
 		t.Fatalf("runner launch failed: %+v", w.answers)
 	}
-	if line, ok := CheckAnswerStatus(t.Context(), cfg, os.LookupEnv).AnswersMemoryLine(); ok || line != "" {
+	if line, ok := CheckAnswerStatus(t.Context(), cfg, lookup).AnswersMemoryLine(); ok || line != "" {
 		t.Fatalf("config check unexpectedly reported memory sharing: %q", line)
 	}
 	if body, err := os.ReadFile(calls); !os.IsNotExist(err) {

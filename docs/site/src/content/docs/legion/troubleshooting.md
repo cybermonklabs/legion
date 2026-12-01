@@ -2330,6 +2330,8 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
 as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
 With the answer loop on, `legion-go-<project>-answers` also receives messages for stopped agents (`intake.OpenHandoffs`).
+In this consumer and its hand-off subject, `<project>` is the project token: use lower case and remove characters other than letters and digits.
+For example, the project `WIDGETS` uses `legion-go-widgets-answers`.
 The daemon acknowledges a hand-off after the loop handles it, not after Oh My Pi answers the question.
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five

@@ -8,9 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // conversationsDSN is the conversation store's URL a test's answers.conversation_store.dsn_file
@@ -187,12 +191,41 @@ func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
 			reads.tmux.sessionDSN, reads.answers.backfillDSN)
 	}
 
-	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), file)
+	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
 	if reads, err = readBoot(cfg, lookup, os.Getenv, false, quietLogger()); err != nil {
 		t.Fatalf("readBoot under a tmux session database with answers: %v", err)
 	}
 	if reads.answers.backfillDSN != conversationsDSN || tmuxOptions(cfg, "test", nil, "", "", quietLogger()).SessionDSNFile != file {
 		t.Fatalf("tmux Postgres did not reach the backfill and the panes")
+	}
+}
+
+// TestTheTmuxBootGateChecksTheSessionDatabase distinguishes an absent schema from an unreadable one.
+func TestTheTmuxBootGateChecksTheSessionDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	gate := pluginGate{timeout: time.Minute}
+	const setting = "boot gate: the session database runtime.tmux.session_dsn_file names"
+	gate.sessionDSN = "postgres://legion@" + testport.Refused(t) + "/sessions?sslmode=disable"
+	if err := gate.verifySessionTable(ctx); err == nil || !strings.HasPrefix(err.Error(), setting+" does not answer: ") {
+		t.Fatalf("boot with an unreachable session database = %v; want a connection refusal naming the setting", err)
+	}
+
+	gate.sessionDSN = testdb.PlainDatabase(t, "legion_boot_sessions")
+	if err := gate.verifySessionTable(ctx); err != nil {
+		t.Fatalf("boot before Oh My Pi creates its tables: %v", err)
+	}
+	conn, err := pgx.Connect(ctx, gate.sessionDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `CREATE TABLE public.omp_session_files (path text, title text, title_source text, content text);
+		CREATE TABLE public.omp_session_files_parts (path text, content text)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.verifySessionTable(ctx); err == nil || !strings.HasPrefix(err.Error(), setting+": ") || !strings.Contains(err.Error(), "start_offset") {
+		t.Fatalf("boot with a malformed parts table = %v; want a refusal naming start_offset and the setting", err)
 	}
 }
 

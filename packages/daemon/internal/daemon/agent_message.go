@@ -105,16 +105,19 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload
 			Session: payload.Session, Project: r.project, Issue: row.Issue, Role: payload.Role, Token: token}}
 		attributes = append(attributes, "decision", d.ID)
 	}
+	finishedUndelivered := func(why string, fields ...any) error {
+		if err := r.passUndelivered(ctx, decision); err != nil {
+			return err
+		}
+		r.log.Info("outbox message for a released agent finished undelivered: "+why, append(attributes, fields...)...)
+		return nil
+	}
 	recorded, err := r.recordedIssue(ctx, row.Issue)
 	if err != nil {
 		return err
 	}
 	if recorded == nil {
-		if err := r.passUndelivered(ctx, decision); err != nil {
-			return err
-		}
-		r.log.Info("outbox message for a released agent finished undelivered: the issue is not recorded", attributes...)
-		return nil
+		return finishedUndelivered("the issue is not recorded")
 	}
 	issue := *recorded
 	wakeable, err := r.wakeable(ctx, issue, token)
@@ -122,12 +125,8 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload
 		return err
 	}
 	if !wakeable {
-		if err := r.passUndelivered(ctx, decision); err != nil {
-			return err
-		}
-		r.log.Info("outbox message for a released agent finished undelivered: the issue has left the workflow or its tree lingers",
-			append(attributes, "status", issue.Status, "phase", issue.Phase)...)
-		return nil
+		return finishedUndelivered("the issue has left the workflow or its tree lingers",
+			"status", issue.Status, "phase", issue.Phase)
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: payload.Role,
 		what: fmt.Sprintf("the message for the released %s of %s", payload.Role, row.Issue), message: payload.Text,

@@ -489,9 +489,11 @@ func TestAnswersThatNameNoProviderStillRefuseAMalformedBlock(t *testing.T) {
 // Every shape the block may not take is refused naming the key, an unknown key by its full dotted
 // name.
 func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, block, want string }{
 		{"not a mapping", "answers: on\n", "answers must be a mapping"},
 		{"an unknown key", answersBlock(anthropicByFile, opusPrice, "  model: anthropic/claude-opus-5-5\n"), "unknown key answers.model"},
+		{"a relative runner_socket", answersBlock(anthropicByFile, opusPrice, "  runner_socket: run/runner.sock\n"), "answers.runner_socket must be an absolute path"},
 		{"no providers, a model priced", "answers:\n  prices:\n" + opusPrice, "answers.prices.anthropic/claude-opus-5-5 prices a model of anthropic, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a provider written with no value", answersBlock("    anthropic: null\n", opusPrice, ""), noEndpoint},
 		{"providers not a mapping", "answers:\n  providers: [anthropic]\n  prices:\n" + opusPrice, providersNoMapping},
@@ -523,6 +525,7 @@ func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
 		{"an unknown conversation_store key", answersBlock(anthropicByFile, opusPrice, "  conversation_store: {password: hunter2}\n"), "unknown key answers.conversation_store.password"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := LoadForValidation(writeAnswersFile(t, minimalFile+tc.block), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)

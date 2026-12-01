@@ -54,9 +54,9 @@ type Tmux struct {
 	// SessionDSNFile is `runtime.tmux.session_dsn_file` kept as an absolute path: an absolute one
 	// as written, and a relative one resolved against the file's directory, and against the
 	// working directory too where the file was named by a relative path (resolveTmux). Under
-	// `session_store: postgres` it is the file holding the postgres:// URL of the database every
-	// pane's Oh My Pi is to keep its sessions in, which no daemon code reads yet; "" under
-	// `session_store: files`.
+	// `session_store: postgres` it holds the database's postgres:// URL. Boot reads the URL.
+	// The tmux runtime passes the file to each pane's Oh My Pi, and the answer engine passes it
+	// to Oh My Pi when it resumes a conversation. The path is empty under `session_store: files`.
 	SessionDSNFile string
 }
 

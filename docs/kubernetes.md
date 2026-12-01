@@ -1883,9 +1883,11 @@ It supplies its own `reply` tool and the available tools described below (`hostT
 This example selects one route named `anthropic` in the agents' `models.yml`.
 Replace the endpoint, model ID and prices with the values for your deployment.
 The `conversation_store` in this example is for Kubernetes with `session_store: postgres`.
+The `runner_socket` names the runner's Unix socket.
 
 ```yaml
 answers:
+  runner_socket: /run/legion-answers/runner.sock
   routes_file: ./models.yml
   providers:
     anthropic:
@@ -1935,7 +1937,7 @@ answers:
   Omit this block under tmux.
   See [The conversation stores](#the-conversation-stores) for the connection for each runtime.
 
-- `runner_socket` is optional and takes an absolute path.
+- `runner_socket` takes an absolute path and is required for answers in a Kubernetes daemon pod.
   See [The answer runner](#the-answer-runner) for the Kubernetes sidecar contract.
 
 - `bounds` defaults to the values in the example (`defaultAnswerBounds`).
@@ -1954,6 +1956,7 @@ answers:
 The loop stays off if `answers` is absent, if the block has no providers, or if the Kubernetes store has no connection setting.
 It also stays off with `dispatch_token_broker: true`.
 That credential cannot post as a stopped agent.
+In a Kubernetes pod, the loop also stays off if `runner_socket` is absent.
 For a block that leaves the loop off, the loader reports why.
 `legion config check` prints the same warning.
 The loader still refuses malformed settings.
@@ -2032,8 +2035,9 @@ Otherwise it starts Oh My Pi directly and reports `answers: each answer's Oh My 
 
 ### Check the release and tools
 
-At Kubernetes boot the daemon checks the answering Oh My Pi release against the release read from the worker image (`answer.CheckHost`).
+At boot the daemon reads the answering Oh My Pi release (`answer.ReadHostOMP`).
 With a runner, it checks Oh My Pi in that container.
+For the Kubernetes runtime it compares that release with the worker image's release (`compareAnswerRelease`).
 Under tmux it checks the host invocation that the panes use (`answer.ReadHostOMP`).
 If the release check fails or the releases differ under Kubernetes, boot logs `answers: off` with the reason.
 On success `answers: Oh My Pi` reports `release`, `invocation` and `dir`, plus `agents` under Kubernetes.
@@ -2058,7 +2062,8 @@ For a role with no live holder, the listener uses the role's newest registered s
 An edge listener does not hand off messages.
 
 The daemon reads these messages with `legion-go-<project>-answers`, a durable consumer that filters `notifications.legion.<project>.agents.>` (`intake.OpenHandoffs`).
-`<project>` is the Legion project token, not the Dispatch project key.
+In these names, `<project>` is the project token: use lower case and remove characters other than letters and digits.
+For example, the project `WIDGETS` uses `legion-go-widgets-answers`.
 The loop drops a hand-off for a conversation it does not know.
 It identifies questions by their delivery identity and role, so repeated hand-offs do not create new questions (`QuestionID`).
 

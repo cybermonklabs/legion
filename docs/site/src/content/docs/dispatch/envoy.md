@@ -660,7 +660,8 @@ the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
 With the answer loop on, the daemon opens a fourth durable consumer, `legion-go-<project>-answers` (`intake.OpenHandoffs`).
 It filters `notifications.legion.<project>.agents.>` and reads the messages the listener hands off for stopped agents.
-Here `<project>` is the Legion project token.
+In the answers consumer and its hand-off subject, `<project>` is the project token: use lower case and remove characters other than letters and digits.
+For example, the project `WIDGETS` uses `legion-go-widgets-answers`.
 It sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 

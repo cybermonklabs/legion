@@ -35,13 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The A24 surface of dispatch://INFRA-204 (spec v26 to v28): the answer loop answers for an agent
-// whose claim the supervise machine suspended by idle release, and gives it everything else
-// through one agent_message row that wakes it. Each test drives a real machine to the suspension
-// and the loop through the daemon's own answer gate, so each fails with answerGate's rule of
-// 043f9c67 restored, which counted a released claim as running (`view.Released() ||` in
-// runningLocked): the loop then forwards the question and wakes nobody.
-
 const (
 	releasedIssue   = "LEGION-208"
 	releasedSession = "ses-implementer"
@@ -224,7 +217,7 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 			r.answered = append(r.answered, req)
 			return r.answer(req), nil
 		})
-	r.cfg.Tools = noTool{} // These rows exercise reply routing, not calls to gh.
+	r.cfg.Tools = noTool{}
 	r.loop = answerloop.New(r.cfg)
 	return r
 }
@@ -239,6 +232,9 @@ func (r *releasedRig) refreshPause() {
 // handOff hands h to the loop as the hand-off consumer does.
 func (r *releasedRig) handOff(h intake.Handoff) {
 	r.t.Helper()
+	if h.RoleToken == "" {
+		h.RoleToken = string(r.token)
+	}
 	raw, err := json.Marshal(h)
 	if err != nil {
 		r.t.Fatal(err)
@@ -355,7 +351,7 @@ func sessionHandoff(session string, event map[string]any) intake.Handoff {
 	payload, _ := json.Marshal(event)
 	topic := "notifications.agent." + session
 	return intake.Handoff{
-		OriginalTopic: topic, TargetSession: session, RoleToken: "legion-legion-legion-208-implementer", Project: "legion",
+		OriginalTopic: topic, TargetSession: session, Project: "legion",
 		Envelope: intake.HandoffEnvelope{EventID: "dispatch-1", Source: "dispatch", SourceEventID: "1", Topic: topic,
 			DedupeKey: "dispatch-1", PayloadSummary: releasedIssue, Payload: string(payload), TraceID: "t"},
 	}
@@ -402,9 +398,7 @@ func releasedAnswer(text string) intake.Handoff {
 
 // A question for an agent the supervise machine suspended by idle release, and for one a pause
 // suspended the same way, is answered from its conversation and posted where it was asked; the
-// machine launches nothing, and no wake row is written. The control is the gate's rule of
-// 043f9c67, `view.Released() ||` in runningLocked: the question is forwarded to the role topic and
-// nothing is answered.
+// machine launches nothing, and no wake row is written.
 func TestIdleReleasedAgentsQuestionIsAnsweredFromItsConversationAndWakesNothing(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []stopBy{stopByIdleRelease, stopByPause} {
@@ -703,14 +697,7 @@ func TestIdleReleasedAgentsDecisionReachesTheArchitectOnceItsClaimIsHeldForCyber
 	if states := r.states(); len(r.answered) != 0 || len(states) != 1 || states[0] != string(store.QuestionPassedOn) {
 		t.Fatalf("questions = %v after %d Answer calls; want the one passed on with no call", states, len(r.answered))
 	}
-	decisions := r.noticesOfKind(record.AgentDecisionNotice)
-	if len(decisions) != 1 || decisions[0].row != record.OutboxKindNotice {
-		t.Fatalf("agent-decision notices = %+v; want one, an architect's notice: the architect holds its role", decisions)
-	}
-	decided, _ := decisions[0].payload["agent_decision"].(map[string]any)
-	if text, _ := decided["text"].(string); decided["id"] != "dispatch:34" || decided["session"] != releasedSession || !strings.Contains(text, "Selected: B") {
-		t.Fatalf("the agent-decision notice = %+v; want the person's answer to the implementer's ask", decisions[0].payload)
-	}
+	r.wantDecisionToTheArchitect()
 	questions := r.noticesOfKind(record.AgentQuestionNotice)
 	if len(questions) != 1 || questions[0].row != record.OutboxKindControllerNotice ||
 		questions[0].payload["reason"] != string(answerloop.ReasonHeldForCyberPolicy) {
@@ -802,7 +789,7 @@ func TestIdleReleasedAgentsDecisionReachesTheArchitectWhenItsClaimEndsBeforeItsW
 }
 
 // parkRoot moves LEGION-208, the tree's root, to the backlog with its linger armed, as a person
-// parking the tree leaves it: a parked tree, whose decisions #2163's relay carries
+// parking the tree leaves it: a parked tree, whose decisions the parked-decision relay carries
 // (record.ParkedTree), and one whose claims no wake brings back (wakeable).
 func (r *releasedRig) parkRoot() {
 	r.t.Helper()
@@ -822,7 +809,7 @@ func (r *releasedRig) parkRoot() {
 	}
 }
 
-// A released agent's decision is given to its wake while its tree runs, so #2163's relay, which
+// A released agent's decision is given to its wake while its tree runs, so the parked-decision relay, which
 // acts when the person decides, sends nothing for it, and the loop reads that once, at the
 // hand-off, and keeps it with the decision (record.AgentMessageDecision.Relayed,
 // store.AnswerQuestion.DecisionRelayed). When the root then goes to the backlog before the

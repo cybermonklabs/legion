@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/answerrunner"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -21,10 +23,14 @@ const (
 	runnerProbeInterval = 250 * time.Millisecond
 	// memoryProbeTimeout bounds a user manager that does not answer the memory probe.
 	memoryProbeTimeout = 5 * time.Second
+	// answerMemoryGiB is the configured systemd limit in GiB.
+	answerMemoryGiB = "2"
+	// answerMemoryMaxBytes is the same limit as reported by memory.max.
+	answerMemoryMaxBytes = "2147483648"
 	// answerMemoryShared is the warning at boot and in config check when the probe fails.
 	answerMemoryShared = "answers: each answer's Oh My Pi shares the daemon's memory"
 	// answerMemoryScoped is the line for a host whose probe proved the scope works.
-	answerMemoryScoped = "answers: each answer's Oh My Pi runs in a 2 GiB systemd user scope"
+	answerMemoryScoped = "answers: each answer's Oh My Pi runs in a " + answerMemoryGiB + " GiB systemd user scope"
 	// kubernetesServiceHost is set by the kubelet in the daemon's container, independently of
 	// the runtime the daemon uses to start its agents.
 	kubernetesServiceHost = "KUBERNETES_SERVICE_HOST"
@@ -47,7 +53,7 @@ func (o answerLaunchOptions) starter(ctx context.Context, cfg config.Answers, lo
 		if err := answerPodRefusal(cfg, lookup); err != nil {
 			return nil, "", err
 		}
-		start, why = probeAnswerMemory(ctx)
+		start, why = probeAnswerMemory(ctx, lookup)
 		return start, why, nil
 	}
 	legion := o.legion
@@ -88,10 +94,7 @@ func waitForAnswerRunner(ctx context.Context, socket string, budget time.Duratio
 		if err == nil {
 			return nil
 		}
-		select {
-		case <-waiting.Done():
-		case <-time.After(runnerProbeInterval):
-		}
+		_ = backoff.Sleep(waiting, runnerProbeInterval)
 	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("waiting for the answer runner at %s: %w", socket, ctx.Err())
@@ -100,7 +103,7 @@ func waitForAnswerRunner(ctx context.Context, socket string, budget time.Duratio
 }
 
 // answerEngineDir keeps the engine's files on the shared socket volume when the runner is used.
-// Without a runner, it keeps them under the daemon's state directory as before.
+// Without a runner, it keeps them under the daemon's state directory.
 func answerEngineDir(cfg config.Config) (string, error) {
 	if cfg.Answers.RunnerSocket != "" {
 		return filepath.Join(filepath.Dir(cfg.Answers.RunnerSocket), "engine"), nil
@@ -117,7 +120,7 @@ func memoryScope(systemdRun string) procgroup.Starter {
 			return nil, cmd.Err
 		}
 		cmd.Args = append([]string{systemdRun, "--user", "--scope", "--quiet", "--collect",
-			"-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "--", cmd.Path}, cmd.Args[1:]...)
+			"-p", "MemoryMax=" + answerMemoryGiB + "G", "-p", "MemorySwapMax=0", "--", cmd.Path}, cmd.Args[1:]...)
 		cmd.Path = systemdRun
 		if cmd.Env != nil {
 			for _, name := range []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
@@ -143,11 +146,14 @@ printf '%s\n' 'no unified cgroup in /proc/self/cgroup' >&2
 exit 1`
 
 // probeAnswerMemory uses memoryScope for the probe itself, so the starter is enabled only if the
-// same properties used for an answer actually set memory.max to 2 GiB.
-func probeAnswerMemory(ctx context.Context) (procgroup.Starter, string) {
-	systemdRun, err := exec.LookPath("systemd-run")
-	if err != nil {
-		return procgroup.NoReaper, err.Error()
+// same properties used for an answer actually set memory.max to 2 GiB. It finds systemd-run on the
+// PATH that lookup gives (lookpath.On, which skips a relative entry as exec.LookPath refuses one);
+// both callers pass the daemon's own environment, so boot and config check probe the same binary.
+func probeAnswerMemory(ctx context.Context, lookup func(string) (string, bool)) (procgroup.Starter, string) {
+	path, _ := lookup("PATH")
+	systemdRun, ok := lookpath.On(path, "systemd-run")
+	if !ok {
+		return procgroup.NoReaper, (&exec.Error{Name: "systemd-run", Err: exec.ErrNotFound}).Error()
 	}
 	start := memoryScope(systemdRun)
 	ctx, cancel := context.WithTimeout(ctx, memoryProbeTimeout)
@@ -160,8 +166,8 @@ func probeAnswerMemory(ctx context.Context) (procgroup.Starter, string) {
 	if err := procgroup.Run(cmd, start); err != nil {
 		return procgroup.NoReaper, fmt.Sprintf("systemd-run probe failed: %v (stdout %q, stderr %q)", err, strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()))
 	}
-	if value := strings.TrimSuffix(stdout.String(), "\n"); value != "2147483648" {
-		return procgroup.NoReaper, fmt.Sprintf("memory.max is %q, want 2147483648", value)
+	if value := strings.TrimSuffix(stdout.String(), "\n"); value != answerMemoryMaxBytes {
+		return procgroup.NoReaper, fmt.Sprintf("memory.max is %q, want %s", value, answerMemoryMaxBytes)
 	}
 	return start, ""
 }

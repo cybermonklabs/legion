@@ -235,7 +235,12 @@ func answersDispatch(lookupEnv func(string) (string, bool), dispatchURL, tokenFi
 
 type loopTools struct {
 	offered []string
-	absent  [][2]string
+	absent  []absentTool
+}
+
+// absentTool names an omitted tool and the reason the loop does not offer it.
+type absentTool struct {
+	name, reason string
 }
 
 func loopToolsOf(dispatch dispatchFound, answers config.Answers) loopTools {
@@ -243,30 +248,28 @@ func loopToolsOf(dispatch dispatchFound, answers config.Answers) loopTools {
 	if dispatch.dispatch != "" {
 		tools.offered = append(tools.offered, store.ToolDispatch)
 	} else {
-		tools.absent = append(tools.absent, [2]string{store.ToolDispatch, dispatch.absent})
+		tools.absent = append(tools.absent, absentTool{store.ToolDispatch, dispatch.absent})
 	}
 	if off := answers.WebSearchOff(); off == "" {
 		tools.offered = append(tools.offered, store.ToolWebSearch)
 	} else {
-		tools.absent = append(tools.absent, [2]string{store.ToolWebSearch, off})
+		tools.absent = append(tools.absent, absentTool{store.ToolWebSearch, off})
 	}
 	return tools
 }
 
-const answersToolsLine = "answers: tools"
-
 func (t loopTools) attrs() []any {
 	attrs := []any{"tools", t.offered}
 	for _, absent := range t.absent {
-		attrs = append(attrs, absent[0], absent[1])
+		attrs = append(attrs, absent.name, absent.reason)
 	}
 	return attrs
 }
 
 func (t loopTools) String() string {
-	line := fmt.Sprintf("%s [%s]", answersToolsLine, strings.Join(t.offered, " "))
+	line := fmt.Sprintf("%s [%s]", answersToolsMessage, strings.Join(t.offered, " "))
 	for _, absent := range t.absent {
-		line += fmt.Sprintf("; %s: %s", absent[0], absent[1])
+		line += fmt.Sprintf("; %s: %s", absent.name, absent.reason)
 	}
 	return line
 }

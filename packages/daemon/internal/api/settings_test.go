@@ -260,8 +260,8 @@ var settingsExcluded = map[string]string{
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route that authenticates nobody (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
 
-	// The `answers` block and the tmux session database's file, which the loader reads and checks
-	// and no other daemon code reads yet.
+	// The answer loop reads the answers block, and the tmux runtime and answer loop use the
+	// tmux session database file. Neither setting is part of the state API.
 	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Answers.RoutesFile":             "not shown yet: answers.routes_file, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Answers.RunnerSocket":           "not shown yet: answers.runner_socket, part of the answers block, which the settings leave out whole (Config.Answers)",

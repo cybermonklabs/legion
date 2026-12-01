@@ -551,9 +551,8 @@ func TestAServedCheckOfAnotherManifestDigestRefusesTheBoot(t *testing.T) {
 }
 
 // A cause that is not GitHub's trouble (appTransient) refuses a Kubernetes daemon's boot at once,
-// the install left to no background: no leak check setting, which boot's read refuses before the
-// pin; the pin unset, or not of the published shape, which boot's read of it refuses and the
-// reader refuses too; a daemon with no GitHub App to read the check with; GitHub answering the
+// the install left to no background: an invalid pin, which the reader refuses; a daemon with
+// no GitHub App to read the check with; GitHub answering the
 // tarball read 404 (the tag is missing), 401 or 403; a tarball that holds no check; a mint that
 // failed some way other than GitHub's trouble, GitHub refusing the narrowing of the read's token
 // and an App with no installation on the check's owner among them; and a served check whose
@@ -561,29 +560,6 @@ func TestAServedCheckOfAnotherManifestDigestRefusesTheBoot(t *testing.T) {
 // digest is TestAServedCheckOfAnotherManifestDigestRefusesTheBoot's.
 func TestACauseNoWaitChangesRefusesTheBoot(t *testing.T) {
 	t.Parallel()
-	t.Run("no leak check setting", func(t *testing.T) {
-		_, _, err := answersLeakCheck("kubernetes", leakguard.Setting{}, environLookup([]string{leakguard.TagVariable + "=" + leakCheckTag}))
-		if err == nil || !strings.Contains(err.Error(), "set LEGION_LEAK_CHECK_REPOSITORY and LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's environment, "+
-			"or leak_check.repository and leak_check.manifest_sha256 in legion.yaml") {
-			t.Fatalf("boot's read with no leak check setting = %v, want the refusal naming its two settings", err)
-		}
-		if _, tag, err := answersLeakCheck("kubernetes", leakCheckSetting, environLookup([]string{leakguard.TagVariable + "=" + leakCheckTag})); err != nil || tag != leakCheckTag {
-			t.Fatalf("boot's read under the setting = %q, %v; want the pin %s", tag, err, leakCheckTag)
-		}
-	})
-	t.Run("no pin", func(t *testing.T) {
-		_, _, err := answersLeakCheck("kubernetes", leakCheckSetting, environLookup([]string{"PATH=/usr/bin"}))
-		if err == nil || !strings.Contains(err.Error(), "which the daemon's environment does not set") {
-			t.Fatalf("boot's read of no pin = %v, want the refusal naming %s", err, leakguard.TagVariable)
-		}
-	})
-	t.Run("a pin not of the published shape, read at boot", func(t *testing.T) {
-		_, _, err := answersLeakCheck("kubernetes", leakCheckSetting, environLookup([]string{leakguard.TagVariable + "=leak-check-v015"}))
-		if err == nil || !strings.Contains(err.Error(), `"leak-check-v015", not of the published shape leak-check-v<n>`) {
-			t.Fatalf("boot's read of the pin leak-check-v015 = %v, want the refusal naming its shape", err)
-		}
-	})
-
 	minted := func(context.Context) (string, error) { return "ghs_never_used", nil }
 	narrowing := provisioningStandIn(t, provisioningInstallation{id: "73", owner: "example-org", granted: leakCheckGrant,
 		answer: func(w http.ResponseWriter, permissions map[string]string) {
