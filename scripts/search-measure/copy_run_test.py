@@ -18,6 +18,8 @@ import copy_frames
 import copy_run
 import quality_set_test
 from quality_dispatch import read_seeded_items
+from quality_judge import DEFAULT_KEY_ENV
+from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
@@ -180,6 +182,7 @@ class Dispatch:
     def __init__(self, queries=None, rates=True):
         self.calls = []
         self.files = {"copy-run-times.json": ("copy-run-times-json", b'{"version":1,"restore_seconds":500}')}
+        self.documents = {"judge-prompt.md": PROMPT} if queries is not None else {}
         if queries is not None:
             self.files["set-v2.jsonl.gz"] = ("set-v2-jsonl-gz", queries)
         if rates:
@@ -189,10 +192,13 @@ class Dispatch:
         self.calls.append(path)
         if path == "/api/v1/search/coverage":
             return {"total": {"items": 40}}
+        if path.startswith("/api/v1/artifacts/") and path.endswith("/text"):
+            return {"markdown": self.documents[path.split("/")[-2]]}
         assert path in tuple(f"/api/v1/issues/{issue}/artifacts"
                              for issue in ("ACME-1", "ACME-2", REFERENCE_SET_ISSUE)), path
-        return [{"name": name, "slug": slug, "kind": "file", "versions": [{"number": 3}]}
-                for name, (slug, _) in self.files.items()]
+        return ([{"name": name, "id": name, "kind": "doc"} for name in self.documents]
+                + [{"name": name, "slug": slug, "kind": "file", "versions": [{"number": 3}]}
+                   for name, (slug, _) in self.files.items()])
 
     def get_bytes(self, path):
         self.calls.append(path)
@@ -217,7 +223,9 @@ def manifest_set(manifest):
 class CommandTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory)}))
+        self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
+                                                  "ANTHROPIC_BASE_URL": "https://example.invalid",
+                                                  DEFAULT_KEY_ENV: "stand-in-key"}))
         self.runner = Runner()
         self.profile = copy_run.load_profile(PROFILE)
         self.profile_path = self.directory / "profile.json"
@@ -640,6 +648,35 @@ class RefusalTest(CommandTest):
                     client.files["judge2-sample-v2.jsonl"] = ("judge2-sample-v2-jsonl", json.dumps(row).encode())
                 self.refused(spec(set={"issue": "ACME-2"}, models_under_test=[tested]), reason, client=client)
 
+    def test_missing_gateway_settings_are_refused_before_kubernetes(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
+        for setting, reason in (
+            (DEFAULT_KEY_ENV, f"set the gateway key environment variable {DEFAULT_KEY_ENV}"),
+            ("ANTHROPIC_BASE_URL", "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
+        ):
+            with self.subTest(setting=setting), patch.dict(os.environ):
+                del os.environ[setting]
+                self.refused(spec(set={"issue": "ACME-2"}), reason, client=client)
+
+    def test_a_missing_judge_prompt_is_refused_before_kubernetes(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
+        client.documents.clear()
+        self.refused(spec(set={"issue": "ACME-2"}), "ACME-2: no judge-prompt.md document", client=client)
+
+    def test_gate_and_dry_run_refuse_invalid_step_names_before_kubernetes(self):
+        client = reference_set()
+        builds = [build("main", "main"), build("change"), build("step-one")]
+        with patch("copy_run.start_check"):
+            for field in ("gate", "dry_run"):
+                for step, reason in (("main", "is reserved"), ("change", "is reserved"),
+                                     ("has space", "is not filename-safe")):
+                    with self.subTest(field=field, step=step):
+                        comparison = {"issue": "ACME-9", "aim": ["short"], "steps": {step: "step-one"}}
+                        request = spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE}, **{field: comparison})
+                        self.refused(request, f"step name {step!r} {reason}", client=client)
+
     def test_a_gate_run_the_start_check_refuses_creates_no_job(self):
         with patch("copy_run.start_check", side_effect=ScoreRefused("gate refused")) as check:
             self.refused(spec(builds=[build("main", "main"), build("change")],
@@ -815,27 +852,37 @@ class ScoringJoinTest(CommandTest):
         self.assertEqual(sum(cmd[0] == "create" and "--dry-run=server" not in cmd for cmd in self.runner.kube), 1)
         self.assertEqual(self.error, "")
 
-    def test_only_the_scorer_saves_answers_for_gate_or_dry_run(self):
-        for field in ("gate", "dry_run"):
+    def test_every_scored_run_uploads_the_answers_named_in_its_run_record(self):
+        comparison = {"issue": "ACME-9", "aim": ["short"]}
+        builds = [build("main", "main"), build("change"), build("other")]
+        for field in ("score", "gate", "dry_run"):
             with self.subTest(field=field), patch("copy_run.start_check"):
                 self.runner = Runner()
                 self.uploads.clear()
-                request = spec(builds=[build("main", "main"), build("change")], set={"issue": REFERENCE_SET_ISSUE},
-                               **{field: {"issue": "ACME-9", "aim": ["short"]}})
+                options = {} if field == "score" else {field: comparison}
+                request = spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE}, **options)
                 self.assertEqual(self.invoke(request, client=reference_set()), 0, self.error)
-                [argv] = self.runner.scores
-                self.assertEqual(argv[0], "gate")
-                self.assertEqual("--dry-run" in argv, field == "dry_run")
-                self.assert_models(argv, ["none"])
-                [(issue, name, data)] = self.uploads
+                if field == "score":
+                    self.assertEqual([argv[0] for argv in self.runner.scores], ["score"] * len(builds))
+                else:
+                    [argv] = self.runner.scores
+                    self.assertEqual(argv[0], "gate")
+                    self.assertEqual("--dry-run" in argv, field == "dry_run")
+                    self.assert_models(argv, ["none"])
                 plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
-                record = json.loads(data)
+                uploads = [(issue, name) for issue, name, _ in self.uploads]
+                name = f"copy-run-{plan['run_id']}.json"
+                [(issue, data)] = [(issue, data) for issue, filename, data in self.uploads if filename == name]
                 self.assertEqual(issue, "ACME-2")
-                self.assertEqual(name, f"copy-run-{plan['run_id']}.json")
-                for index, build_name in enumerate(("main", "change"), 1):
-                    self.assertEqual(record["builds"][build_name]["answers"], {
+                record = json.loads(data)
+                expected_uploads = [("ACME-2", name)]
+                for index, build_spec in enumerate(builds, 1):
+                    answers = {
                         mode: f"answers-{plan['run_id']}-build-{index}-{mode}.jsonl.gz" for mode in MODES
-                    })
+                    }
+                    self.assertEqual(record["builds"][build_spec["name"]]["answers"], answers)
+                    expected_uploads.extend((REFERENCE_SET_ISSUE, name) for name in answers.values())
+                self.assertCountEqual(uploads, expected_uploads)
 
     def test_a_scorer_error_does_not_start_the_dry_run(self):
         client = reference_set()

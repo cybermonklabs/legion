@@ -32,7 +32,7 @@ from copy_run_job import SET_PART, TABLES
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, write_artifact
-from quality_gate import aimed_classes, start_check
+from quality_gate import aimed_classes, check_step_name, start_check
 from quality_score import TOP, ScoreRefused
 from quality_set import REFERENCE_SET_ISSUE, item_key
 
@@ -244,8 +244,10 @@ def _comparison(options, field, record_issue):
     if not isinstance(options["steps"], dict):
         raise Refused(f"{field}.steps: expected a map of step names to build names")
     for step, build in options["steps"].items():
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", step):
-            raise Refused(f"{field}.steps: expected filename-safe step names")
+        try:
+            check_step_name(step)
+        except quality_run.RunRefused as exc:
+            raise Refused(str(exc)) from None
         _string(build, f"{field}.steps.{step}")
     return options
 
@@ -667,8 +669,8 @@ def select_set(spec, builds, main_commit, read_dispatch):
     if comparisons and version is not None and version != query_set.version:
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
     try:
-        sample_model, _ = quality_judge.sample_grades(artifacts.read_sample(query_set))
-        quality_judge.check_models_under_test(query_set.meta["judge_model"], spec["models_under_test"], sample_model)
+        quality_judge.check_judging(
+            query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]))
     except ScoreRefused as exc:
         raise Refused(str(exc)) from None
     return query_set
@@ -892,9 +894,8 @@ def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, qu
         _write_json(publish, spec["record_issue"], name, record, scratch)
         out(f"Run record: {spec['record_issue']} / {name}")
         record_restore_time(spec, record, scratch, publish)
-        if spec["gate"] is None and spec["dry_run"] is None:
-            for path in paths.values():
-                publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
+        for path in paths.values():
+            publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
         return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
 
 

@@ -268,7 +268,7 @@ The command never uses the `default` account or creates a Secret or ConfigMap.
 
 The spec is JSON.
 Values can use `${profile.<dotted key>}` and `${env.<NAME>}`.
-Use the environment to supply non-secret settings only.
+Use `${env.<NAME>}` to supply non-secret settings only.
 The command leaves these placeholders for the Job:
 `{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{out}`,
 `{gateway_token_file}`, `{cache_endpoint}`, and `{azure_token_file}`.
@@ -289,12 +289,18 @@ The command leaves these placeholders for the Job:
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
-Before contacting Kubernetes, the command checks the listed models against the set's judge and the second judge.
-It uses the sample's judge if the set has a second-judge sample, or the scorer's default second judge otherwise.
+For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
+It uses the sample's second judge if present, or the scorer's default second judge otherwise.
 The two judges must be from different model families, and neither family may match a model under test.
+The set's issue must contain the judge prompt document.
+Set `ANTHROPIC_BASE_URL` and the gateway key variable that `quality_judge.DEFAULT_KEY_ENV` names in the environment where you run the command.
 
-A gate or dry run saves the answers it compares on the set's issue under the names in the run record.
-For a plain scored run, the copy-run command uploads the answers to the same issue.
+The command uploads each build's answers to the set's issue under the run-unique names in the run record.
+A gate or dry run also saves the answers it compares as `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`.
+The gate uses the lowercase `issue` key.
+A dry run uses the lowercase `record_issue` key.
+Step names may contain only letters `A–Z` and `a–z`, digits `0–9`, underscores, dots, and hyphens.
+The names `main` and `change` are reserved.
 
 Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
 `main` means the current head of `origin`'s `main` branch.
