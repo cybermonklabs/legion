@@ -1,0 +1,536 @@
+package leakguard
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+)
+
+// commitFiles writes files into repo's working tree, each path to its content, a directory a path
+// names made where it is not there, commits the working tree with message, and answers the commit.
+// It is the commit of every fixture of this file that commits what it wrote on top of HEAD; a
+// fixture whose commit has a parent of its own choosing writes its tree and runs commit-tree
+// itself.
+func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.Run(repo, "git", "add", "-A")
+	fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
+	return fixture.Run(repo, "git", "rev-parse", "HEAD")
+}
+
+// pushOf is a repository whose base the destination holds on its main, the base writing the
+// files held, and head, the commit the push adds, on that base, which makes edit's change to the
+// working tree, where edit is not nil, and then writes the files added, each path to its content.
+// head has the one parent, base: a merge is read from its combined diff (diffTree) and is no
+// fixture of this file. It answers too the URL the push is made to, the destination's path
+// (destinationAt).
+func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T, repo string)) (repo, base, head, destination string) {
+	t.Helper()
+	home, root := t.TempDir(), t.TempDir()
+	repo = filepath.Join(root, "repo")
+	fixture := fixturegit.Isolated(t, home)
+	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	files := map[string]string{"README.md": "one\n"}
+	maps.Copy(files, held)
+	base = commitFiles(t, fixture, repo, files, "the commit the destination holds")
+	if edit != nil {
+		edit(t, repo)
+	}
+	head = commitFiles(t, fixture, repo, added, "the commit the push adds")
+	return repo, base, head, destinationAt(t, fixture, repo, base+":refs/heads/main")
+}
+
+// A file is binary by its own content alone, whatever an attribute says: a file .gitattributes
+// marks -diff or binary is read as text, the .gitattributes the pushed commit adds itself
+// included, where git's own diff would write "Binary files ... differ" for it and no line of it
+// would reach the rules. The files of a commit of one parent are read as blobs, which no
+// attribute touches. A file that holds a zero byte in its first 8000 bytes adds no line, and a
+// commit that adds a line to such a file adds none, although the zero byte is in no line it adds.
+func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
+	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
+	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
+	for _, tc := range []struct {
+		name        string
+		held, added map[string]string
+		// want is the report, and nil where the push passes.
+		want []string
+	}{
+		{
+			name:  "a file the commit's .gitattributes marks -diff",
+			added: map[string]string{".gitattributes": "notes.lock -diff\n", "notes.lock": named},
+			want:  refused,
+		},
+		{
+			name:  "a file the commit's .gitattributes marks binary",
+			added: map[string]string{".gitattributes": "notes.lock binary\n", "notes.lock": named},
+			want:  refused,
+		},
+		{
+			name:  "a file with a zero byte, in a commit of one parent",
+			added: map[string]string{"notes.lock": "\x00\n" + named},
+		},
+		{
+			name:  "a line added to a file whose zero byte the commit does not add",
+			held:  map[string]string{"notes.lock": "\x00\n"},
+			added: map[string]string{"notes.lock": "\x00\n" + named},
+		},
+		// A file the destination holds, which .gitattributes marks -diff or binary, is compared
+		// with the parent's when the commit changes it, where git's own diff of it would write
+		// "Binary files ... differ" and no line: the line the commit adds is read all the same.
+		{
+			name:  "a line added to a file the destination holds, which .gitattributes marks -diff",
+			held:  map[string]string{".gitattributes": "notes.lock -diff\n", "notes.lock": "a line of ordinary prose\n"},
+			added: map[string]string{"notes.lock": "a line of ordinary prose\n" + named},
+			want:  refused,
+		},
+		{
+			name:  "a line added to a file the destination holds, which .gitattributes marks binary",
+			held:  map[string]string{".gitattributes": "notes.lock binary\n", "notes.lock": "a line of ordinary prose\n"},
+			added: map[string]string{"notes.lock": "a line of ordinary prose\n" + named},
+			want:  refused,
+		},
+		// git reads a file as binary where a zero byte is in its first 8000 bytes, wherever in
+		// them it is (xdiff-interface.c's buffer_is_binary), and as text where the first is past
+		// them.
+		{
+			name:  "a file whose first zero byte is at 300, inside its first 8000 bytes",
+			added: map[string]string{"notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+		},
+		{
+			name:  "a file whose first zero byte is at 8000, past its first 8000 bytes",
+			added: map[string]string{"notes.lock": named + strings.Repeat("a", 8000-len(named)) + "\x00\n"},
+			want:  refused,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			wantReport(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)), tc.want...)
+		})
+	}
+}
+
+// blobRecord is the PATH entry of a stand-in git that runs the real git for every call, and keeps
+// in the file record the objects each cat-file --batch is asked for, one a line, each kept before
+// git reads it, so that the asks of every batch are kept in the order they were made: what of a
+// commit's files the guard reads. No commit object is among them, since git show reads a commit's
+// identities and message (Guard.commitRecords), and the cat-file --batch-check that says what
+// the destination holds (Guard.advertised) is no batch of objects and is not kept. No batch, no
+// file.
+func blobRecord(t *testing.T) (path, record string) {
+	t.Helper()
+	bin := t.TempDir()
+	record = filepath.Join(t.TempDir(), "blobs")
+	writeProgram(t, bin, "git", `git=`+shQuote(fixturegit.CompiledGit(t))+` record=`+shQuote(record)+`
+case " $* " in
+*" cat-file --batch "*)
+  while IFS= read -r id; do printf '%s\n' "$id" >>"$record"; printf '%s\n' "$id"; done | "$git" "$@"
+  exit ;;
+esac
+exec "$git" "$@"
+`)
+	return pathWith(bin), record
+}
+
+// asked are the objects record holds (blobRecord), in the order they were asked for, and none
+// where no batch was asked for any.
+func asked(t *testing.T, record string) []string {
+	t.Helper()
+	blobs, err := os.ReadFile(record)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(blobs))
+}
+
+// A commit of one parent reads its files bounded. A binary file adds no line, whatever its size,
+// whether the commit's file is binary or the parent's file it replaces is. A text file above the
+// bound refuses the push as a setup failure that names the file and its size, whether it is the
+// commit's own or the parent's file the commit's is compared with: a file passed over, or read in
+// part, would pass its lines unread. A rename or a mode change that leaves such a file as the
+// parent has it adds no line, and nothing of the file is read: no change of the commit has a blob
+// to read, so no batch starts and cat-file is asked for no object. A text file at the bound is
+// read, a text file that replaces a binary one adds every line it has, and of a commit that
+// changes a binary file and a text file, the text file alone adds a line. The bound here is 64
+// bytes, and the objects the guard asks for are kept (blobRecord).
+func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
+	big := strings.Repeat("a line of ordinary prose\n", 4)
+	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
+	const line = "at " + leakguardtest.RulesHost
+	atBound := line + strings.Repeat(" ", 63-len(line)) + "\n"
+	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
+	const over = "'s file big.md is 100 bytes, more than the 64 bytes a commit's file is read up to"
+	ofTheCommit := func(commit string) string { return failed + "commit " + short(commit) + over }
+	ofItsParent := func(commit string) string { return failed + "the parent of commit " + short(commit) + over }
+	for _, tc := range []struct {
+		name        string
+		held, added map[string]string
+		// edit is the change the commit makes to the working tree beyond added, nil for none.
+		edit func(t *testing.T, repo string)
+		// failure is the setup failure for the commit, nil where there is none.
+		failure func(commit string) string
+		// want is the report, and nil where the push passes or fails.
+		want []string
+		// readsNothing is whether the guard asks cat-file for no object at all.
+		readsNothing bool
+	}{
+		{
+			name:  "a binary file above the bound, which the commit changes beside a text file",
+			held:  map[string]string{"big.bin": "\x00" + big, "notes.md": "one\n"},
+			added: map[string]string{"big.bin": "\x00" + big + named, "notes.md": "one\ntwo\n"},
+		},
+		{
+			name: "a text file above the bound, renamed whole",
+			held: map[string]string{"big.md": big + named},
+			edit: func(t *testing.T, repo string) {
+				if err := os.Rename(filepath.Join(repo, "big.md"), filepath.Join(repo, "moved.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			readsNothing: true,
+		},
+		{
+			name: "a text file above the bound whose mode the commit changes",
+			held: map[string]string{"big.md": big + named},
+			edit: func(t *testing.T, repo string) {
+				if err := os.Chmod(filepath.Join(repo, "big.md"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			readsNothing: true,
+		},
+		{
+			name:    "a text file above the bound",
+			added:   map[string]string{"big.md": big},
+			failure: ofTheCommit,
+		},
+		{
+			name:    "the parent's text file above the bound, which the commit's is compared with",
+			held:    map[string]string{"big.md": big},
+			added:   map[string]string{"big.md": "a line of the commit\n"},
+			failure: ofItsParent,
+		},
+		{
+			name:    "the commit's text file above the bound, which the parent's file it is compared with is not",
+			held:    map[string]string{"big.md": "a line of the parent\n"},
+			added:   map[string]string{"big.md": big},
+			failure: ofTheCommit,
+		},
+		{
+			name:  "a text file at the bound",
+			added: map[string]string{"edge.md": atBound},
+			want:  []string{"edge.md: " + leakguardtest.RulesHostClass},
+		},
+		{
+			name:  "a binary file and a text file the commit changes",
+			held:  map[string]string{"image.bin": "\x00one\n", "notes.md": "one\n"},
+			added: map[string]string{"image.bin": "\x00two\n" + named, "notes.md": "one\n" + named},
+			want:  []string{"notes.md: " + leakguardtest.RulesHostClass},
+		},
+		{
+			name:  "a text file in place of a binary one",
+			held:  map[string]string{"notes.lock": "\x00one\n"},
+			added: map[string]string{"notes.lock": named},
+			want:  []string{"notes.lock: " + leakguardtest.RulesHostClass},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, head, destination := pushOf(t, tc.held, tc.added, tc.edit)
+			path, record := blobRecord(t)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+			guard.blobBound = 64
+			err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
+			if read := asked(t, record); tc.readsNothing && len(read) != 0 {
+				t.Errorf("the guard asked cat-file for %q, want no object asked for", read)
+			}
+			if tc.failure != nil {
+				if got, want := setupFailure(t, err).Error(), tc.failure(head); got != want {
+					t.Errorf("the setup failure is %q, want %q", got, want)
+				}
+				return
+			}
+			wantReport(t, err, tc.want...)
+		})
+	}
+}
+
+// A file no line can be taken from is never asked of cat-file, so git neither writes it nor, in a
+// partial clone, fetches it: the parent's file of a commit whose own file is binary. Such a file
+// the repository lacks refuses nothing, since no line of it would be read: the commit here is
+// pushed from a repository its parent's file has been removed from, and passes. The objects the
+// guard asks for are kept (blobRecord), and are the commit's own file alone.
+func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
+	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
+	repo, base, head, destination := pushOf(t,
+		map[string]string{"notes.lock": "a line of the parent\n"},
+		map[string]string{"notes.lock": "\x00a line of the parent\n" + named}, nil)
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	lacked := fixture.Run(repo, "git", "rev-parse", head+"^:notes.lock")
+	remove(t, filepath.Join(repo, ".git", "objects", lacked[:2], lacked[2:]))
+	if _, err := fixture.Try(repo, "git", "cat-file", "-e", lacked); err == nil {
+		t.Fatalf("the repository still has the parent's notes.lock, %s, so this test proves nothing", lacked)
+	}
+	want := []string{fixture.Run(repo, "git", "rev-parse", head+":notes.lock")}
+	path, record := blobRecord(t)
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+	if err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)); err != nil {
+		t.Fatalf("the push = %v, want it passed", err)
+	}
+	if read := asked(t, record); !slices.Equal(read, want) {
+		t.Errorf("the guard asked cat-file for %q, want the commit's own notes.lock alone, %q", read, want)
+	}
+}
+
+// A record of a file names the file: a path's record carries the path as its Path, and a line's
+// record the path and the line of the commit's file it stands at, counted from 1, as its
+// FirstLine. The identities and the message come first, then the records of paths, then the
+// records of lines, each in path order and a file's lines in the file's order, and a blank line is
+// no record. Of a commit that changes a binary file beside a rename, the rename alone adds lines,
+// and a submodule adds its path alone: it has no blob of this repository's to read a line from.
+func TestAFilesRecordsCarryItsPath(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	repo := filepath.Join(root, "repo")
+	fixture := fixturegit.Isolated(t, home)
+	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree := func() string {
+		t.Helper()
+		fixture.Run(repo, "git", "add", "-A")
+		return fixture.Run(repo, "git", "write-tree")
+	}
+	write("README.md", "one\ntwo\nthree\nfour\n")
+	base := fixture.Run(repo, "git", "commit-tree", tree(), "-m", "the base")
+	write("README.md", "one\nthe second\nthree\nfour\nfive\n")
+	write("new.md", "first\n\nthird\n")
+	edit := fixture.Run(repo, "git", "commit-tree", tree(), "-p", base, "-m", "an edit")
+	// mixed changes a binary file and renames README.md with a line added.
+	remove(t, filepath.Join(repo, "new.md"))
+	write("README.md", "one\ntwo\nthree\nfour\n")
+	write("image.bin", "\x00one\n")
+	binaries := fixture.Run(repo, "git", "commit-tree", tree(), "-p", base, "-m", "a binary file")
+	write("image.bin", "\x00two\nthree\n")
+	if err := os.Rename(filepath.Join(repo, "README.md"), filepath.Join(repo, "NOTES.md")); err != nil {
+		t.Fatal(err)
+	}
+	write("NOTES.md", "one\ntwo\nthree\nfour\nfive\n")
+	mixed := fixture.Run(repo, "git", "commit-tree", tree(), "-p", binaries, "-m", "a rename beside a binary file")
+	// submodule adds a submodule at vendor/lib, at the base's commit.
+	fixture.Run(repo, "git", "read-tree", base)
+	fixture.Run(repo, "git", "update-index", "--add", "--cacheinfo", "160000,"+base+",vendor/lib")
+	submodule := fixture.Run(repo, "git", "commit-tree", fixture.Run(repo, "git", "write-tree"), "-p", base, "-m", "a submodule")
+
+	// file is the record of a path the commit adds or renames a file to, and line the record of
+	// a line it adds to the file at path, which stands at line at of that file.
+	file := func(path string) Record { return Record{Label: path, Text: path, Path: path} }
+	line := func(path, text string, at int) Record {
+		return Record{Label: path, Text: text, Path: path, FirstLine: at}
+	}
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	for _, tc := range []struct {
+		name   string
+		commit string
+		want   []Record
+	}{
+		{
+			name:   "a commit of one parent",
+			commit: edit,
+			want: []Record{
+				file("new.md"),
+				line("README.md", "the second", 2),
+				line("README.md", "five", 5),
+				line("new.md", "first", 1),
+				line("new.md", "third", 3),
+			},
+		},
+		{
+			name:   "a commit of one parent that changes a binary file beside a rename",
+			commit: mixed,
+			want:   []Record{file("NOTES.md"), line("NOTES.md", "five", 5)},
+		},
+		{
+			name:   "a commit of one parent that adds a submodule",
+			commit: submodule,
+			want:   []Record{file("vendor/lib")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []Record
+			err := guard.commitRecords(bound(t), repo, tc.commit, func(record Record) error {
+				records = append(records, record)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("read the commit: %v", err)
+			}
+			commit := "commit " + short(tc.commit)
+			for i, label := range []string{commit + " author", commit + " committer", commit + " message"} {
+				if i >= len(records) || records[i].Label != label {
+					t.Fatalf("the records are %+v, want the identities and the message first", records)
+				}
+			}
+			if files := records[3:]; !slices.Equal(files, tc.want) {
+				t.Errorf("the records of files are %+v, want %+v", files, tc.want)
+			}
+		})
+	}
+}
+
+// A commit's added lines are the lines of each file it changes that the file it is compared with
+// does not hold: the parent's file at the same path for a file it modifies, and the file it is
+// renamed from for one it renames. A line the commit adds that the parent's file already holds
+// elsewhere is no line the destination lacks, and adds no record, whatever line of the file it
+// lands at; the same line added to a file whose parent's file does not hold it is read. A rename
+// that leaves its file as it is reads nothing, and leaves no other rename unread: a pure rename of
+// c to a, beside a rename of a/x to q, where a/x is a file in the directory c's new path names,
+// still reads the line q adds.
+func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
+	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
+	// prose is the file the changed rename moves: enough of it that git still finds the rename
+	// once the commit has added named to it, which takes half of the new file to be the old one's.
+	const prose = "one line of ordinary prose\ntwo lines of ordinary prose\nthree lines of ordinary prose\n" +
+		"four lines of ordinary prose\nfive lines of ordinary prose\n"
+	for _, tc := range []struct {
+		name        string
+		held, added map[string]string
+		// edit is the change the commit makes to the working tree beyond added, nil for none.
+		edit func(t *testing.T, repo string)
+		// renames are the renames git finds in the commit, each "<from> -> <to>", in the order
+		// diff-tree lists them, and nil for a case that rests on none.
+		renames []string
+		// want is the report, and nil where the push passes.
+		want []string
+	}{
+		{
+			name:  "a line the parent's file holds elsewhere",
+			held:  map[string]string{"notes.md": named + "a line of ordinary prose\n"},
+			added: map[string]string{"notes.md": named + "a line of ordinary prose\n" + named},
+		},
+		{
+			name:  "the same line added to a file whose parent's file does not hold it",
+			held:  map[string]string{"notes.md": named, "other.md": "a line of ordinary prose\n"},
+			added: map[string]string{"other.md": "a line of ordinary prose\n" + named},
+			want:  []string{"other.md: " + leakguardtest.RulesHostClass},
+		},
+		{
+			name: "a pure rename c -> a beside a changed rename a/x -> q",
+			held: map[string]string{"c": "a file renamed whole\n", "a/x": prose},
+			edit: func(t *testing.T, repo string) {
+				at := func(name string) string { return filepath.Join(repo, name) }
+				if err := os.Rename(at("a/x"), at("q")); err != nil {
+					t.Fatal(err)
+				}
+				remove(t, at("a"))
+				if err := os.Rename(at("c"), at("a")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(at("q"), []byte(prose+named), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			renames: []string{"c -> a", "a/x -> q"},
+			want:    []string{"q: " + leakguardtest.RulesHostClass},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, head, destination := pushOf(t, tc.held, tc.added, tc.edit)
+			if tc.renames != nil {
+				listed := fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "diff-tree", "-r", "-M", "--no-commit-id", "--name-status", head)
+				var found []string
+				for _, entry := range strings.Split(listed, "\n") {
+					if fields := strings.Split(entry, "\t"); len(fields) == 3 && strings.HasPrefix(fields[0], "R") {
+						found = append(found, fields[1]+" -> "+fields[2])
+					}
+				}
+				if !slices.Equal(found, tc.renames) {
+					t.Fatalf("git finds the renames %q in the commit, want %q, so this case proves nothing of them", found, tc.renames)
+				}
+			}
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			wantReport(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)), tc.want...)
+		})
+	}
+}
+
+// movedFiles is how many files the commit TestACommitThatMovesThousandsOfFilesIsReadForItsLine
+// moves: past the some 11,000 from which a read that wrote one pathspec for each moved path could
+// not start git, and above the 11,647 files of cybermonklabs/oh-my-pi, both numbers as
+// cybermonklabs/legion#3946 gives them, which this test is ported from.
+const movedFiles = 12500
+
+// A commit that moves thousands of files whole is read for the line it adds, and nothing of the
+// files it moves is read. A commit's lines are read from its blobs, so what the read costs grows
+// with the files it changes, and no git's command line grows with the files it moves. The commit
+// here moves movedFiles files from one directory to another and adds a line naming a host to a
+// text file beside them: it is refused for that line, and cat-file is asked for that file's two
+// blobs alone, the commit's and then its parent's. The trees are written with plumbing, one blob
+// for every moved file.
+func TestACommitThatMovesThousandsOfFilesIsReadForItsLine(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	repo := filepath.Join(root, "repo")
+	fixture := fixturegit.Isolated(t, home)
+	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	blob := func(name, content string) string {
+		t.Helper()
+		file := filepath.Join(root, name)
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return fixture.Run(repo, "git", "hash-object", "-w", file)
+	}
+	moved := blob("moved", "a line of ordinary prose\n")
+	notes := blob("notes", "one\n")
+	named := blob("named", "one\nthe runner answers at "+leakguardtest.RulesHost+"\n")
+	// tree is the tree of movedFiles files under dir, each the one moved blob, and of notes.md as
+	// the blob notesAt, written from an index of its own. update-index reads the entries on its
+	// standard input, which a shell gives it from a file: the fixture's runner feeds a command
+	// nothing.
+	tree := func(dir, notesAt string) string {
+		t.Helper()
+		var entries strings.Builder
+		for i := range movedFiles {
+			fmt.Fprintf(&entries, "100644 %s\t%s/an-invented-component-%05d.ts\n", moved, dir, i)
+		}
+		fmt.Fprintf(&entries, "100644 %s\tnotes.md\n", notesAt)
+		scratch := t.TempDir()
+		listed := filepath.Join(scratch, "entries")
+		if err := os.WriteFile(listed, []byte(entries.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		index := fixture.With("GIT_INDEX_FILE=" + filepath.Join(scratch, "index"))
+		index.Run(repo, "sh", "-c", `git update-index --index-info <"$1"`, "_", listed)
+		return index.Run(repo, "git", "write-tree")
+	}
+	base := fixture.Run(repo, "git", "commit-tree", tree("packages/an-invented-package/src", notes), "-m", "the commit the destination holds")
+	head := fixture.Run(repo, "git", "commit-tree", tree("packages/an-invented-package/lib", named), "-p", base, "-m", "a move of every file")
+	destination := destinationAt(t, fixture, repo, base+":refs/heads/main")
+	path, record := blobRecord(t)
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+	err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
+	wantReport(t, err, "notes.md: "+leakguardtest.RulesHostClass)
+	if read, want := asked(t, record), []string{named, notes}; !slices.Equal(read, want) {
+		t.Errorf("the guard asked cat-file for %d objects, %.80q, want notes.md's two blobs, the commit's and then its parent's, %q", len(read), read, want)
+	}
+}

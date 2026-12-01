@@ -152,13 +152,19 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
+	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines):
+	// 32 MiB, which New sets and a test of this package lowers. The read holds at most the
+	// commit's file whole, and a set of its distinct lines while the parent's file is read. A text
+	// file above the bound refuses the push as a setup failure: a file passed over, or read in
+	// part, would publish lines the rules never read.
+	blobBound int64
 }
 
 // New is a guard with opts' seams. It resolves no check: the shared check publishes often, and a
 // guard that resolved one at start would keep running a copy the current rules have moved past, so
 // every call resolves it again.
 func New(opts Options) *Guard {
-	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback}
+	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback, blobBound: 32 << 20}
 	if opts.Curl != "" {
 		g.curl = opts.Curl
 	}
