@@ -34,17 +34,20 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 
 // crashRig is one listener - its /v1 routes, its session relays, its role lane and the kept lane's
 // sweep - over a stream of its own (testnats.URL hands each row an account of its own). It has
-// three clocks, each set before the relays, the role forwarder and the role lane took their copies
+// four clocks, each set before the relays, the role forwarder and the role lane took their copies
 // of the configuration. The listener's (cfg.now) is a stateClock the row moves: a kept copy's age
 // and a takeover record's life are measured by it. The configuration's own bounds (cfg.clock) hold
 // on a clock nothing moves (holdDeliveryBounds; heldBounds' doc names the one kept-lane window
 // that stays on the machine's clock), so no pass, handover resolution or keep of the row ends on a
 // bound a loaded machine outlasted, while its pauses run on the real clock. The routes'
-// bounds (deps.clock) hold the same way, or run on the clock the row gave (crashRouteClock). Its
-// forwards (cfg.forwardRole) pass a hold a row can set (holdForward). The stream keeps its own
+// bounds (deps.clock) hold the same way, or run on the clock the row gave (crashRouteClock). The
+// session relays' bounds (sessionRelays.clock) hold on a clock whose Now stands still
+// (newRelayBounds), so no relay sends a frame again for a receipt wait a loaded machine outlasted.
+// Its forwards (cfg.forwardRole) pass a hold a row can set (holdForward). The stream keeps its own
 // clock, so the time it stored each of those forwards is read on the row's clock (storedAt). The
 // session registry keeps the real clock, so a session the row registered stays live whatever the
-// row does to the listener's clock.
+// row does to the listener's clock. The listener's bus client waits for each request it needs
+// answered until the test's give-up (answeredClient).
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -131,7 +134,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	for _, option := range options {
 		option(&settings)
 	}
-	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, answeredClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -207,6 +210,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(rig.ctx) })
+	relays.clock = newRelayBounds()
 	relays.setOwned(true)
 	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
 	if err != nil {
@@ -262,7 +266,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t)).config
+	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t, answeredClient(rig.t)...)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax

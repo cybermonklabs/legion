@@ -112,7 +112,7 @@ type copiesRig struct {
 func newCopiesRig(t *testing.T) *copiesRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -143,6 +143,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	// Set before the first relay starts, which gaining the binding is what does.
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
+	relays.clock = newRelayBounds()
 	relays.setOwned(true)
 	return &copiesRig{
 		relayRig:      &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},

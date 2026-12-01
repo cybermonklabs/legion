@@ -62,7 +62,7 @@ type delivererRig struct {
 func newDelivererRig(t *testing.T) *delivererRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -79,6 +79,9 @@ func newDelivererRig(t *testing.T) *delivererRig {
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	// The relays' own bounds hold the same way (newRelayBounds), set before the binding starts the
+	// first relay.
+	relays.clock = newRelayBounds()
 	relays.setOwned(true)
 	consumers.deps.confirmed = newConfirmedRecord(t)
 	rig := &delivererRig{relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url}, clock: clock}
@@ -733,7 +736,7 @@ type relayBench struct {
 func newRelayBench(b *testing.B) *relayBench {
 	b.Helper()
 	url := testnats.URL(b)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(b, bus.WithReplicas(1))...)
 	if err != nil {
 		b.Fatalf("connect the listener: %v", err)
 	}
@@ -804,6 +807,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		b.Fatalf("start the session relays: %v", err)
 	}
 	b.Cleanup(func() { relays.stop(testwait.Context(b)) })
+	relays.clock = newRelayBounds()
 	relays.setOwned(true)
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}, "test-machine", logger)

@@ -49,7 +49,7 @@ type roleClaimRenewalRig struct {
 func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	return roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
+	return roleClaimRenewalRigOver(t, setupPublishTestClient(t, answeredClient(t)...), registry, sessions)
 }
 
 // newRoleClaimRenewalRigOn is newRoleClaimRenewalRig with its registry on a clock of its own
@@ -64,7 +64,7 @@ func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	clock := &listenerClock{now: time.Now()}
-	stores := setupPublishTestClient(t)
+	stores := setupPublishTestClient(t, answeredClient(t)...)
 	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
@@ -81,7 +81,7 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
-	rig := roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
+	rig := roleClaimRenewalRigOver(t, setupPublishTestClient(t, answeredClient(t)...), registry, sessions)
 	rig.clock = clock
 	return rig
 }

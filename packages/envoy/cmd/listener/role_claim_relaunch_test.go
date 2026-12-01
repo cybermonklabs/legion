@@ -33,7 +33,7 @@ type roleClaimRelaunchRig struct {
 func newRoleClaimRelaunchRig(t *testing.T, sessionID, role string) *roleClaimRelaunchRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	client := setupPublishTestClient(t)
+	client := setupPublishTestClient(t, answeredClient(t)...)
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
 	holdDeliveryBounds(deps.delivery)
 	routes := http.NewServeMux()

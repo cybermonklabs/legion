@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -27,27 +28,32 @@ const (
 
 // newLostLaneRig is newRelayRig with the known-session store the publish route counts its
 // recipients from, as main wires the route with every store open, its routes' bounds held on a
-// clock nothing moves (holdRouteBounds) and the bounds of its delivery configuration held the same
-// way (holdRigDeliveryBounds), so a claim's takeover record, its pass and its handover, and a
-// relay's copy, are answered by the bus and never by a bound a loaded machine outlasted. It
-// returns once the registry's caches are ready (store.Registry.WaitForCacheReady), the gate the
-// listener's own start runs, with the test binary's deadline as that wait's only bound
-// (testwait.Context).
+// clock nothing moves (holdRouteBounds), the bounds of its delivery configuration held the same
+// way (holdRigDeliveryBounds) before the relays take their copy of it, and the relays' own bounds
+// on a clock whose Now stands still (newRelayBounds), so a claim's takeover record, its pass and
+// its handover, and a relay's copy and its receipts, are answered by the bus and never by a bound
+// a loaded machine outlasted. Its bus client waits for each request a row needs answered until the
+// test's give-up (answeredClient). It returns once the registry's caches are ready
+// (store.Registry.WaitForCacheReady), the gate the listener's own start runs, with the test
+// binary's deadline as that wait's only bound (testwait.Context).
 func newLostLaneRig(t *testing.T) *relayRig {
 	t.Helper()
-	rig := newRelayRig(t)
-	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
-	rig.deps.confirmed = newConfirmedRecord(t)
-	holdRouteBounds(rig.deps)
-	// newRelayRig started the relays over a copy of the configuration before this clock was set.
-	// A relay reads its copy only as it judges a frame of a session it relays
-	// (sessionRelays.takeOverFrame), and none is relayed before the rig's first registration, so
-	// that copy is given here the clock, the forward held on it and the forwarder wired with it,
-	// as the routes' copy is: a handover the relay starts forwards through its own copy.
-	held := holdRigDeliveryBounds(t, rig.sessionConsumerRig)
-	rig.relays.cfg.clock = held
-	rig.relays.cfg.forwardRole = rig.harness.config.forwardRole
-	rig.relays.cfg.roleForwards = rig.harness.config.roleForwards
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	consumers := newSessionConsumerRigOn(t, client, url)
+	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now)
+	consumers.deps.confirmed = newConfirmedRecord(t)
+	holdRouteBounds(consumers.deps)
+	holdRigDeliveryBounds(t, consumers)
+	rig := startUnownedRelayRig(t, consumers, url, nil)
+	// Set before the binding starts the first relay.
+	rig.relays.pauseFirst, rig.relays.pauseMax = relayPauseFirst, relayPauseMax
+	rig.relays.clock = newRelayBounds()
+	rig.relays.setOwned(true)
 	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}

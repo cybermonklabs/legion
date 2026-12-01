@@ -703,6 +703,35 @@ func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
 	return clock.Real().AfterFunc(d, f)
 }
 
+// newRelayBounds is the clock a rig gives its session relays (sessionRelays.clock): a heldBounds
+// over a clocktest.New fake that nothing moves, so its Now stands where the rig started it. A
+// relay judges a frame's receipt wait against its own Now (receiptDeadline), so on a clock whose
+// Now follows the machine's a loaded machine would pause the relay and send its frames again;
+// here no receipt wait, consumer-call budget or gap-mark write ends by itself. The relay's pause
+// and retry waits are heldBounds' timers, on the real clock: a wait delays a row and decides
+// nothing. It is set before the relays gain the binding, which starts the first relay.
+func newRelayBounds() *heldBounds {
+	return &heldBounds{Fake: clocktest.New(time.Now())}
+}
+
+// answeredClient is options with a request wait (bus.WithRequestWait) of the time left to the
+// test's give-up (testwait.GiveUpAt) put first, for a bus client whose requests a row needs
+// answered: the stream ensure at each connect and the requests of the client's own JetStream
+// context (bus.Client.JS). The bus's own ten seconds are a margin a loaded runner can pass, and a
+// request answered after them would end as one nobody answered and fail the row; the time left to
+// the give-up is past every guard of the row, so a request left unanswered ends at the shared
+// give-up, where the row's own wait fails naming what it waited for. Under -timeout 0, whose waits
+// have no end, it puts no wait first and the client keeps the bus's. An option in options wins
+// over it, as each option applies over the ones before it.
+func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return options
+	}
+	return append([]bus.ConnectOption{bus.WithRequestWait(time.Until(end))}, options...)
+}
+
 // holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
 // returns it. It builds cfg's role forward again over cfg's client on that clock
 // (startRoleForward), so each forward's window is held too; a configuration with no client keeps

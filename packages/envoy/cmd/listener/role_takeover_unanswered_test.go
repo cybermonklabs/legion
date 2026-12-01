@@ -32,7 +32,7 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := startSubjectStallRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, answeredClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener through the relay: %v", err)
 	}

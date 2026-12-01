@@ -37,9 +37,17 @@ type recipientRig struct {
 	*knownSessionRig
 }
 
+// newRecipientRig is the recipient rig over newKnownSessionRig's listener, whose bus client waits
+// for each request a row needs answered until the test's give-up (answeredClient).
 func newRecipientRig(t *testing.T) *recipientRig {
 	t.Helper()
-	return recipientRigOver(t, newKnownSessionRig(t))
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return recipientRigOver(t, newKnownSessionRigOn(t, client, url))
 }
 
 // recipientRigOver is the recipient rig over rig, its routes' bounds held (holdRouteBounds) and
