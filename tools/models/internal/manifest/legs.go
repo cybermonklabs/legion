@@ -34,10 +34,13 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 // legs checks each depth's legs: CI runs each leg as a job of its own, side by side, so the legs
 // must split the depth's checks without dropping one or running one twice. Every stage the depth
 // runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and the stages the depth runs that decide one property are in one leg. An
-// unstaged property is decided by simulate and exhaustive together (Property.DecidingStages): a
-// witness the samples miss waits for TLC, and a run selects the property into each leg that runs
-// either stage. A planted fault is checked against its property's results, so it goes with them.
+// the depth runs; and of the stages the depth runs, those that decide one property
+// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
+// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
+// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
+// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
+// so neither ties two legs. A planted fault is checked against its property's results, so it goes
+// with them.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
