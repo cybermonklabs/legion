@@ -434,12 +434,35 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
 export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
   /** The chip that narrows to nothing, which is the body as it opens. */
   all: "All",
+  /** On a check's line, before the numbers of the other statements it serves, each a link to
+   *  that statement (design part 5.3). */
+  also_serves: "Also serves",
   /** The heading over the checks that serve each statement. */
   checks: "Checks",
+  /** A statement group's last line, after the count of the checks the coverage read counts for
+   *  the statement beyond the issue's own, which serve it from child issues and which the view
+   *  draws none of: "83 checks of child issues, not drawn here" (design part 5.3). */
+  children_many: "checks of child issues, not drawn here",
+  children_one: "check of a child issue, not drawn here",
   /** Before the one commit the issue's results are read against. */
   commit: "Commit",
+  /** A group heading's counts, each after how many of the group's checks stand in the state:
+   *  "2 failed · 7 no result" (design part 5.3). Each is the state's word
+   *  (`NODE_STATE_WORDS.check`) as a count reads it, inside the line. */
+  counted: {
+    failed: "failed",
+    "no-result": "no result",
+    older: "out of date",
+    passed: "passed",
+    retracted: "retracted",
+    unmarked: "cannot tell",
+    unreadable: "could not read",
+  },
   /** The count of the statements that carry a check: "6 of 13 covered" (R17, R22). */
   covered: "covered",
+  /** On the one line a check stands as under a statement other than the one the view draws it
+   *  whole under, before that statement's number: "c-focus drawn under 1" (design part 5.3). */
+  drawn_under: "drawn under",
   /** After the count of a check's other results, which the line opens in place (ruling 6). */
   earlier_many: "earlier results",
   earlier_one: "earlier result",
@@ -449,6 +472,16 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
   elsewhere_one: "more check elsewhere",
   /** The heading over each check's latest result. */
   latest_result: "Latest result",
+  /** After how many checks of a group its page does not draw yet, on the control that draws
+   *  the next 50: "10 more" (design part 5, root R40). */
+  more: "more",
+  /** The header's first count, the checks the issue holds of its own, each once: "150 checks
+   *  of this issue" (design part 5.3). */
+  own_many: "checks of this issue",
+  own_one: "check of this issue",
+  /** In the header, before the one commit the issue's results are read against: "results at
+   *  8868205a18" (design part 5.3, root R17). */
+  results_at: "results at",
   /** The last group: the checks that serve no statement of the issue, and its line in the
    *  Checks index, each with its count (design parts 3.2, 5.3). */
   serve_no_statement: "Serve no statement",
@@ -573,8 +606,11 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   spec_no_decision_many: "No decision shaped these statements.",
   spec_no_decision_one: "No decision shaped this statement.",
   verification: "This issue has no checks yet.",
-  /** What the Verification filter's table says where the state its chip narrows to holds no
-   *  statement. */
+  /** What the Verification view says where the state of its Filter menu that is on leaves no
+   *  check (design part 5.3). */
+  verification_no_check: "No check stands in this state.",
+  /** What the Spec view says where the mark of its Filter menu that is on leaves no statement,
+   *  in the words the Verification view's chips said it in. */
   verification_none: "No statement stands in this state.",
 } as const);
 

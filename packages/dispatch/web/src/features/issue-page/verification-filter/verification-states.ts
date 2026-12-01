@@ -60,8 +60,8 @@ export function checkTone(state: CheckState): string {
 }
 
 /** The issue's checks, each once however many statements it serves: the statements' and those
- *  that serve none. */
-function eachCheckOnce(issue: VerificationReading): readonly CheckReading[] {
+ *  that serve none. The view's header counts them as the issue's own (design part 5.3). */
+export function eachCheckOnce(issue: VerificationReading): readonly CheckReading[] {
   const byId = new Map<string, CheckReading>();
   for (const check of [
     ...issue.statements.flatMap((statement) => statement.checks),
