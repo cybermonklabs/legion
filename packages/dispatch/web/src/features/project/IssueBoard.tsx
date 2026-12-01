@@ -71,6 +71,7 @@ import {
   groupIssuesByLane,
   groupIssuesByStatus,
   type IssueStatus,
+  isIssueStatus,
   laneColumnId,
   laneDropTarget,
   laneFromKey,
@@ -620,17 +621,16 @@ export function IssueBoard({
     if (pressed?.contains(from)) focusAfterMove.current = { from, key, laneId, status };
   }
   function planRollbackFocus(restored: IssueSummary): void {
+    const { status } = restored;
+    if (!isIssueStatus(status)) return;
     const from = document.activeElement;
     const card = cardAround(from);
     if (card?.dataset.boardCard !== restored.key || !boardRef.current?.contains(card)) return;
     const laneId = lanes ? laneKey(issuePriority(restored).level) : null;
     const column = columnAround(card);
-    if (
-      column?.dataset.boardColumn === restored.status &&
-      (column.dataset.boardLane ?? null) === laneId
-    )
+    if (column?.dataset.boardColumn === status && (column.dataset.boardLane ?? null) === laneId)
       return;
-    focusAfterMove.current = { from, key: restored.key, laneId, status: restored.status };
+    focusAfterMove.current = { from, key: restored.key, laneId, status };
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
   useLayoutEffect(() => {

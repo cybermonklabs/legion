@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { ArtifactApproval } from "../../api/types";
+import {
+  focusOnHeldControlLanding,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -84,6 +89,7 @@ export function requestVersions(
 export interface FormRefusalPress {
   readonly surface: number;
   readonly at: number;
+  readonly handOff?: WritePress;
   readonly versions: string | undefined;
 }
 
@@ -108,7 +114,7 @@ export function useRefusalSurface(): number {
 
 /** A press of Approve on `surface`, for the versions it judges (`requestVersions`). */
 export function pressOn(surface: number, versions: string | undefined): FormRefusalPress {
-  return { at: ++moments, surface, versions };
+  return { at: ++moments, handOff: pressOfWrite(), surface, versions };
 }
 
 /** Keeps `error` as the refusal of `key` that answers `press`, or lets the refusal of `key` go. */
@@ -142,19 +148,32 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
 
 /**
  * Whether `surface` takes the focus that the press of `key`'s refusal owes, and takes it once.
- * The surface where the person pressed takes it. When its host took that surface out of the page,
- * a surface drawn after the press stands in for it, while the focus is on no control or inside
- * `root`. Another surface that shows the refusal, such as a second ask body of the same request on
- * the page, takes no focus: the focus stays where the person pressed.
+ * The original surface claims it. A newly drawn surface can stand in only after the original
+ * leaves, while focus is on no control or inside `root`. A replacement answer form can also
+ * stand in while the shared hand-off from this press still holds focus in the same region.
  */
-export function takeFormRefusalFocus(key: string, surface: number, root: Element | null): boolean {
+export function takeFormRefusalFocus(
+  key: string,
+  surface: number,
+  root: Element | null,
+  restoreDisabled?: boolean
+): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
   const { press } = refusal;
-  const standsIn = !drawn.has(press.surface) && surface > press.at && focusIsFreeFor(root);
-  if (surface !== press.surface && !standsIn) return false;
+  const free = focusIsFreeFor(root);
+  if (surface !== press.surface) {
+    if (drawn.has(press.surface) || surface <= press.at) return false;
+    const stillAtHandOff =
+      restoreDisabled !== undefined &&
+      root !== null &&
+      focusOnHeldControlLanding(press.handOff ?? null, root);
+    if (!free && !stillAtHandOff) return false;
+  }
   refusal.focusOwed = false;
-  return true;
+  // The original answer form can also restore its own disabled control. The header checks its
+  // own focus eligibility.
+  return surface !== press.surface || restoreDisabled !== false || free;
 }
 
 /** Whether the reason of `key`'s refusal is still to go in the request's draft, and takes it once:

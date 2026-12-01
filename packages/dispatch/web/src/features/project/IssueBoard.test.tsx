@@ -2420,11 +2420,20 @@ test("Move them with it hands the focus on once its write lands", async () => {
     jest.useFakeTimers();
     try {
       act(() => card.focus());
-      act(() => fireEvent.mouseDown(card, { button: 0, clientX: 20, clientY: 20 }));
-      act(() => fireEvent.mouseMove(document, { clientX: 30, clientY: 20 }));
-      act(() => fireEvent.mouseMove(document, { clientX: 150, clientY: 20 }));
+      const pointer = userOnFakeClock();
+      await pointer.pointer({
+        keys: "[MouseLeft>]",
+        target: card,
+        coords: { clientX: 20, clientY: 20 },
+      });
+      await pointer.pointer({ target: card, coords: { clientX: 30, clientY: 20 } });
+      await pointer.pointer({ target, coords: { clientX: 150, clientY: 20 } });
       expect(card.className).toContain("opacity-50");
-      act(() => fireEvent.mouseUp(document, { clientX: 150, clientY: 20 }));
+      await pointer.pointer({
+        keys: "[/MouseLeft]",
+        target,
+        coords: { clientX: 150, clientY: 20 },
+      });
       await pastDndKitClickGuard();
     } finally {
       realClock();

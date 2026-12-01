@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: happy-dom has no native select menu for a keyboard pick.
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -357,6 +356,7 @@ test("Send hands the focus on once its write lands", async () => {
     spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "createComment").mockImplementation(async (_key, input) => {
       await save.promise;
+      if (input.body === undefined) throw new Error("Missing reply body");
       return { ...root, body: input.body, id: "my-reply", reply_to: root.id };
     }),
     spyOn(api, "listAgents").mockResolvedValue([])
@@ -406,8 +406,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
     const picker = await screen.findByRole("combobox", { name: ASK_HAND_ON_WORDS.hand_to });
     act(() => picker.focus());
     await screen.findByRole("option", { name: "bob" });
-    await user.keyboard("{ArrowDown}{Enter}");
-    fireEvent.change(picker, { target: { value: "bob" } });
+    await user.selectOptions(picker, "bob");
     await waitFor(() => expect(api.handAskTo).toHaveBeenCalledTimes(1));
     const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
     await afterFrameAndTasks();

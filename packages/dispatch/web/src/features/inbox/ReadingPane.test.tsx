@@ -419,7 +419,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(tree(true));
   try {
-    const button = screen.getByRole("button", { name: "Approve", exact: true });
+    const button = screen.getByRole("button", { name: "Approve" });
     act(() => button.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(review).toHaveBeenCalledTimes(1));

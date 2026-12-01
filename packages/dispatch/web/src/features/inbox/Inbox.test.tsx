@@ -1413,7 +1413,7 @@ test("Priority hands the focus on at its press", async () => {
     await afterFrameAndTasks();
     expect(select).not.toBeInTheDocument();
     const nextPane = within(screen.getByTestId("inbox-pane"));
-    expect([
+    expect<(Element | null)[]>([
       nextPane.getByRole("link", { name: "CORE-2 CORE-2 title" }),
       ...nextPane.getAllByRole("button", { name: "Copy reference dispatch://CORE-2/ask/ask-b" }),
     ]).toContain(document.activeElement);
@@ -2321,8 +2321,7 @@ test("Hand to hands the focus on once its write lands", async () => {
   try {
     const picker = await screen.findByLabelText("Hand this question to");
     act(() => picker.focus());
-    await user.keyboard("{ArrowDown}{Enter}");
-    fireEvent.change(picker, { target: { value: "bob" } });
+    await user.selectOptions(picker, "bob");
     expect(await screen.findByText("Handing on…")).toBeInTheDocument();
     expect(picker).toHaveFocus();
     await afterFrameAndTasks();
@@ -5703,8 +5702,7 @@ test("Snooze select hands the focus on at its press", async () => {
     await user.keyboard("{Enter}");
     const picker = within(rowOf("ask-a")).getByRole("combobox", { name: /^Snooze / });
     act(() => picker.focus());
-    await user.keyboard("{ArrowDown}{Enter}");
-    fireEvent.change(picker, { target: { value: "tomorrow" } });
+    await user.selectOptions(picker, "tomorrow");
     await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     expect(picker).not.toBeInTheDocument();

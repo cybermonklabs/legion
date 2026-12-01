@@ -375,9 +375,17 @@ test("a choice of the parent-status question hands the focus on once its write l
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const conflict = fixtureRefusal("conflict");
-  const shown = {
+  const shown: IssueDetails = {
     ...issue,
-    children: conflict.issues?.map((child) => ({ ...child, relation: undefined })) ?? [],
+    children:
+      conflict.issues?.map((child) => ({
+        ...child,
+        active_at: issue.updated_at,
+        external_links: [],
+        relation: undefined,
+        subtree_done: child.status === "done" ? 1 : 0,
+        subtree_total: 1,
+      })) ?? [],
   };
   const key = ["issue", issue.key];
   const saved = Promise.withResolvers<StatusChangeAnswer>();

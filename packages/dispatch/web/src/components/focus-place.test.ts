@@ -25,15 +25,18 @@ import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
   actionWriteBegins,
+  armHeldControl,
   armOnPress,
   causedByReader,
   focusedOutOfSight,
+  focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
   pressArmed,
   pressIsArmedOwn,
   pressOfWrite,
   repeatTookFocusFrom,
+  returnFromPlaceOf,
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
@@ -381,6 +384,59 @@ test("a component's hand-off with nothing in sight lands on its region's own sto
   }
   belongs["in a page with no main content"] = { landed: "the page", moves: [] };
   expect(landed).toEqual(belongs);
+});
+
+test("a dialog whose opener left in a landmark outside main hands the focus on there", () => {
+  const main = mainOf("Main control");
+  const aside = document.createElement("aside");
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(aside, dialog);
+  try {
+    const opener = buttonIn(aside, "Open dialog");
+    opener.focus();
+    const returnFromPlace = returnFromPlaceOf(opener);
+    const close = buttonIn(dialog, "Close dialog");
+    close.focus();
+    expect(document.activeElement).toBe(close);
+
+    opener.remove();
+    dialog.remove();
+    returnFromPlace();
+    // The opener was the only control in the aside: the aside's own stop takes focus.
+    expect(document.activeElement).toBe(aside);
+  } finally {
+    dialog.remove();
+    aside.remove();
+    main.remove();
+  }
+});
+
+test("a held-control landing cannot be reclaimed after the reader leaves it and comes back", async () => {
+  const main = mainOf();
+  const aside = document.createElement("aside");
+  document.body.append(aside);
+  try {
+    const outside = buttonIn(main, "Outside");
+    const back = buttonIn(aside, "Back");
+    const pressed = buttonIn(aside, "Answer");
+    pressed.focus();
+    armHeldControl(pressed);
+    const press = pressOfWrite();
+    pressed.remove();
+    await frameAndTasks();
+
+    expect(document.activeElement).toBe(back);
+    expect(focusOnHeldControlLanding(press, aside)).toBe(true);
+    expect(focusOnHeldControlLanding(press, main)).toBe(false);
+    outside.focus();
+    back.focus();
+    expect(focusOnHeldControlLanding(press, aside)).toBe(false);
+  } finally {
+    disarm();
+    aside.remove();
+    main.remove();
+  }
 });
 
 // (cf) A control any part of which is in the reader's sight is one a component's hand-off lands

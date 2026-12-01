@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusIsFreeFor } from "../doc/form-refusals";
 
 /** Moves focus from inside the form to the nearest focusable ancestor (in the Inbox, the row, so
  *  j/k/Escape still start from the same place) instead of letting it fall to the document body. */
@@ -42,7 +41,7 @@ interface AnswerFormFocusOptions {
   /** Whether the card's answer is out. */
   pending: boolean;
   /** Whether this card takes the focus that the kept refusal owes (`useAskAnswerForm`). */
-  takeFormRefusalFocus: (root: Element | null) => boolean;
+  takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
 /**
@@ -82,8 +81,7 @@ export function useAnswerFormFocus({
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
-    if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
-    if (pressed === null && !focusIsFreeFor(formRef.current)) return;
+    if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
     const control =
       pressed?.isConnected === true
         ? pressed

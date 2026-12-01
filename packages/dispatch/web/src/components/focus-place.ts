@@ -204,7 +204,7 @@ interface RegionPlace {
 
 /** Where `element` stands in `region` (`RegionPlace`), or null if it has no such region. */
 function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlace | null {
-  if (region === null || !region.contains(element)) return null;
+  if (region === null || region.matches("html, body") || !region.contains(element)) return null;
   return { index: placeIn(region, element).index, region, spots: spotsOf(element, region) };
 }
 
@@ -216,17 +216,20 @@ function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlac
  *  takes typed text (`walkBack`) and every control the reader cannot see now (`inSightNow`), and
  *  landed with `land`. Where none of them takes the focus, the region's own stop takes it with
  *  no scroll (`focusOwnStop`). A region no longer in the page and drawn (`present`) moves
- *  nothing. */
-function walkBackInRegion(element: Element, around: RegionPlace): void {
+ *  nothing. Returns the actual landing, if any. */
+function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
   const { region, spots } = around;
-  if (!present(region)) return;
+  if (!present(region)) return null;
   const drawn = drawnIn(region);
   const back = walkBack(
     drawn,
     placeLeft({ ...around, element }, region, drawn),
     atPlaceOf(rowsIn(spots), region)
   );
-  if (!landFirstInSight(back)) focusOwnStop(region);
+  const landed = landFirstInSight(back);
+  if (landed !== null) return landed;
+  focusOwnStop(region);
+  return document.activeElement === region ? region : null;
 }
 
 /** Records the place a dialog's opener stood before focus moved into the dialog. If the opener
@@ -238,7 +241,7 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
     element !== null;
     element = element.parentElement
   ) {
-    if (!element.matches(`${PRESS_REGION}, main, html`)) continue;
+    if (!element.matches(`${PRESS_REGION}, main, ${SIDE_LANDMARK}`)) continue;
     const place = regionPlaceOf(element, opener);
     if (place !== null) places.push(place);
   }
@@ -417,13 +420,27 @@ export function useFocusPlace(
  *  for the foot's pass (`SelectionBar`). */
 function handOffHeldControl(control: Element, place: RegionPlace): void {
   if (!control.isConnected && place.region.matches(SELECTION_BAR)) return;
+  const press = armed;
   if (
+    press !== null &&
     focusOnDocument() &&
     causedByReader(control) &&
     !outOfSight(control) &&
-    armed?.yieldsTo?.() !== true
+    press.yieldsTo?.() !== true
   ) {
-    walkBackInRegion(control, place);
+    const landing = walkBackInRegion(control, place);
+    const handle = handleOfPress.get(press);
+    if (landing !== null && handle !== undefined) {
+      const mark = { region: new WeakRef(place.region), target: new WeakRef(landing) };
+      handle.landing = mark;
+      landing.addEventListener(
+        "focusout",
+        () => {
+          if (handle.landing === mark) handle.landing = undefined;
+        },
+        { once: true }
+      );
+    }
   }
 }
 
@@ -496,6 +513,9 @@ export const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
  *  bar. A press that empties a selection could land in one and still be the reader's own, and a
  *  focus in one drawn inside a component's container is that region's (`inRegionWithin`). */
 const PRESS_REGION = `${DIALOG}, ${SELECTION_BAR}`;
+
+/** Landmarks that can hold a focus hand-off outside main. */
+const SIDE_LANDMARK = "aside, nav";
 
 /** Whether the page draws `element`: under no `hidden` ancestor, and given a box. */
 function rendered(element: Element): boolean {
@@ -617,13 +637,15 @@ function showWhole(element: HTMLElement, clips: Map<Element, boolean>, onlyCut: 
 
 /** Lands the first of `candidates`, in their order, that the reader can see now (`inSightNow`)
  *  and that takes the focus (`land`): a component's hand-off lands so (`useFocusPlace`,
- *  `walkBackInRegion`). Answers whether one took it. */
-function landFirstInSight(candidates: readonly HTMLElement[]): boolean {
+ *  `walkBackInRegion`). Returns the control that took it, if any. */
+function landFirstInSight(candidates: readonly HTMLElement[]): HTMLElement | null {
   // One read of each box's style for the whole hand-off (`clippingBoxes`).
   const clips = new Map<Element, boolean>();
-  return candidates.some(
-    (candidate) =>
-      inSightNow(candidate, clips) && land(candidate, () => showWhole(candidate, clips, true))
+  return (
+    candidates.find(
+      (candidate) =>
+        inSightNow(candidate, clips) && land(candidate, () => showWhole(candidate, clips, true))
+    ) ?? null
   );
 }
 
@@ -1254,6 +1276,7 @@ const pressOfHandle = Symbol("press of a write");
  *  not over is never collected: the listeners it puts on the document hold it until it ends. */
 interface PressHandle {
   readonly [pressOfHandle]: WeakRef<ArmedPress>;
+  landing?: { region: WeakRef<HTMLElement>; target: WeakRef<HTMLElement> };
 }
 
 /** The handle of each press a write has begun under (`pressOfWrite`), so the same press always
@@ -1269,6 +1292,19 @@ export type WritePress = PressHandle | null;
  *  been collected, which had ended. */
 function pressOf(handle: WritePress): ArmedPress | null {
   return handle?.[pressOfHandle].deref() ?? null;
+}
+
+/** A replacement surface can reclaim a press's automatic landing in its own region, but
+ *  only until that landing loses the focus. */
+export function focusOnHeldControlLanding(press: WritePress, surface: Element): boolean {
+  const landing = press?.landing;
+  const target = landing?.target.deref();
+  return (
+    target !== undefined &&
+    target === document.activeElement &&
+    target.isConnected &&
+    landing?.region.deref()?.contains(surface) === true
+  );
 }
 
 /** The press a write that begins now begins under: the armed press (`armHandOff`), else null.
@@ -1432,7 +1468,10 @@ function armPress(
     if (!watchControl) return false;
     if (document.activeElement === control && control.isConnected) {
       if (control.matches(":disabled")) return controlPlace !== null;
-      const region = control.closest<HTMLElement>(PRESS_REGION) ?? handOffRegionAround(control);
+      const region =
+        control.closest<HTMLElement>(PRESS_REGION) ??
+        control.closest("main") ??
+        control.closest<HTMLElement>(SIDE_LANDMARK);
       controlPlace = regionPlaceOf(region, control);
       return false;
     }

@@ -199,7 +199,7 @@ export interface AskAnswerForm {
   readonly submitHint: string | undefined;
   /** Whether the press that the kept refusal answers gives its focus to this form, whose root is
    *  the one given: true once, and only for this form or a form drawn in its place. */
-  readonly takeFormRefusalFocus: (root: Element | null) => boolean;
+  readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
   readonly unsentAnswer: string;
@@ -318,7 +318,8 @@ export function useAskAnswerForm({
   const formRefusalKey = requestRefusalKey(ask.id);
   const refusalSurface = useRefusalSurface();
   const takeRefusalFocus = useCallback(
-    (root: Element | null) => takeFormRefusalFocus(formRefusalKey, refusalSurface, root),
+    (root: Element | null, restoreDisabled: boolean) =>
+      takeFormRefusalFocus(formRefusalKey, refusalSurface, root, restoreDisabled),
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
@@ -477,7 +478,7 @@ export function useAskAnswerForm({
         void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       }
       if (!changed) onAnswered?.(press.ask.id);
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
     },
   });
   // A question back carries its ask as an answer does, for the same reason.
@@ -506,7 +507,7 @@ export function useAskAnswerForm({
       // A clarification hands the turn to the asker: every surface that renders this ask from
       // its owner's list (a decision block reads `["asks", key]`) must see the new `waiting_on`,
       // not just the Inbox.
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
     },
   });
 

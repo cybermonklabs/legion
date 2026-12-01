@@ -232,9 +232,8 @@ test("Retry hands the focus on at its press", async () => {
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: CONTROL_LABELS.reply })).toContain(
-      document.activeElement
-    );
+    const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
+    expect<(Element | null)[]>(replies).toContain(document.activeElement);
   } finally {
     await act(async () => answer.resolve(CREATED));
     stopFixup();

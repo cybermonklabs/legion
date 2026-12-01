@@ -17,6 +17,7 @@ import {
 
 type Loss = "removed at landing" | "disabled at landing" | "removed at press";
 type Control = "button" | "field" | "select" | "submit";
+type Landmark = "main" | "aside" | "nav";
 
 /** A preceding button and a text field stay as Save is removed or disabled. The host does not
  *  arm a hand-off. Enter in the field submits the form, which also has a submit button. */
@@ -24,10 +25,12 @@ function Save({
   answer,
   control,
   loss,
+  landmark: Region,
 }: {
   answer: Promise<void>;
   control: Control;
   loss: Loss;
+  landmark: Landmark;
 }): ReactNode {
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState(false);
@@ -46,7 +49,7 @@ function Save({
     }
   };
   return (
-    <main>
+    <Region>
       <button type="button">Back</button>
       <input aria-label="Notes" />
       {removed ? null : control === "select" ? (
@@ -73,7 +76,7 @@ function Save({
           </button>
         </form>
       )}
-    </main>
+    </Region>
   );
 }
 
@@ -84,48 +87,82 @@ test.each([
     "heldPress hands the focus on when the landing takes its control away",
     "button",
     "removed at landing",
+    "main",
   ],
   [
     "heldPress hands the focus on when the landing disables its control",
     "button",
     "disabled at landing",
+    "main",
   ],
   [
     "heldPress hands the focus on when its press takes its control away",
     "button",
     "removed at press",
+    "main",
+  ],
+  [
+    "heldPress hands the focus on in a landmark outside main when the landing takes its control away",
+    "button",
+    "removed at landing",
+    "aside",
+  ],
+  [
+    "heldPress hands the focus on in a landmark outside main at its press",
+    "button",
+    "removed at press",
+    "nav",
   ],
   [
     "heldField hands the focus on when the landing takes its field away",
     "field",
     "removed at landing",
+    "main",
   ],
   [
     "heldField hands the focus on when the landing disables its field",
     "field",
     "disabled at landing",
+    "main",
   ],
-  ["heldField hands the focus on when its press takes its field away", "field", "removed at press"],
+  [
+    "heldField hands the focus on when its press takes its field away",
+    "field",
+    "removed at press",
+    "main",
+  ],
   [
     "heldSelect hands the focus on when the landing takes its select away",
     "select",
     "removed at landing",
+    "main",
   ],
   [
     "heldSelect hands the focus on when its pick takes its select away",
     "select",
     "removed at press",
+    "main",
   ],
   [
     "heldOrDisabled hands the focus on when the landing disables its submit button",
     "submit",
     "disabled at landing",
+    "main",
   ],
-] as const)("%s", async (_name, control, loss) => {
+] as const)("%s", async (_name, control, loss, landmark) => {
   const answer = Promise.withResolvers<void>();
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(<Save answer={answer.promise} control={control} loss={loss} />);
+  const view = render(
+    <>
+      {landmark !== "main" && (
+        <main>
+          <button type="button">Main control</button>
+        </main>
+      )}
+      <Save answer={answer.promise} control={control} loss={loss} landmark={landmark} />
+    </>
+  );
   try {
     const back = screen.getByRole("button", { name: "Back" });
     const pressed = screen.getByRole(

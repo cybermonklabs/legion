@@ -395,13 +395,15 @@ test.each([
       await act(async () => {
         read.resolve(broadcast([first, attempt({ attempt: 2, envelope_id: "e2", state: "sent" })]));
       });
+      // The read can settle a frame before its observer tells React to draw the new attempt.
+      await afterFrameAndTasks();
       refresh.tell();
       await waitFor(() => expect(button).not.toBeInTheDocument());
     } finally {
       refresh.tell();
     }
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getAllByRole("link", { name: "Planner" }).at(-1));
+    expect(screen.getAllByRole("link", { name: "Planner" }).at(-1)).toHaveFocus();
   } finally {
     stopFixup();
     page.view.unmount();
