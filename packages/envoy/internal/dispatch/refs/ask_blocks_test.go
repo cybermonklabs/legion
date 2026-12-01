@@ -601,7 +601,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if got := tx.reads(askScope + "::text from asks k"); got != 1 {
 		t.Errorf("the write read the document its text belongs to %d times; want once", got)
 	}
-	if got := tx.reads(`k.block_id = any($2::text[])`); got != 1 {
+	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {
 		t.Errorf("the write read the document's question blocks %d times; want once", got)
 	}
 	// Both texts resolved `#q1` against the one map the write read: the ask's own edge from its

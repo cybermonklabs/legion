@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The slot rules of the recorded windows came from releases before cybermonklabs/legion#5630
@@ -49,10 +48,7 @@ func TestARecordedRuleOpensNoRetroAfterAClose(t *testing.T) {
 			close: func(t *testing.T, r *retroRig) { r.person(t, "LEGION-208", "done") }},
 	}
 	for _, name := range []string{"legion-v20.42.5", "legion-v19.57.3", "legion-v22.14.1", "main"} {
-		rule, ok := record.SlotRuleNamed(name)
-		if !ok {
-			t.Fatalf("no slot rule is named %q", name)
-		}
+		rule := namedRule(t, name)
 		for _, c := range closes {
 			t.Run(name+"/"+c.name, func(t *testing.T) {
 				t.Parallel()

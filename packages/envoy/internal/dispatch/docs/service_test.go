@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"regexp"
@@ -63,6 +64,27 @@ func testServiceDeps(database *store.Store) Deps {
 	}
 }
 
+// testLogger is a logger of a test's own for the services it builds (Deps.Logger), so the test
+// reads their lines while the tests beside it write theirs elsewhere: a text handler at level,
+// with no attributes of its own, writing into the returned log, which the services' goroutines
+// write while the test reads it.
+func testLogger(level slog.Level) (*storetest.LockedLog, *slog.Logger) {
+	logs := &storetest.LockedLog{}
+	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
+}
+
+// linesHolding is the lines of logged that hold substring, as storetest.LockedLog.Lines reads a
+// whole log, for a test that reads its log from a mark on.
+func linesHolding(logged, substring string) string {
+	var matched strings.Builder
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, substring) {
+			matched.WriteString(line)
+		}
+	}
+	return matched.String()
+}
+
 // newTestServiceOn builds a document service on database and shuts it down when the test ends.
 // Its form gate finds no break (formKept), so its carry decides by the carry's rules alone.
 // Where that shutdown runs among the test's other cleanups matters to a test that swaps the
@@ -71,7 +93,16 @@ func testServiceDeps(database *store.Store) Deps {
 // Cleanups run last in first out, so such a test registers its restore before it calls this.
 func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(testServiceDeps(database))
+	return newTestServiceOnTo(t, database, nil)
+}
+
+// newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
+// (Deps.Logger); nil writes them where the default logger points as each is written.
+func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Logger = logger
+	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
@@ -83,9 +114,16 @@ func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 
 func newTestService(t *testing.T) (*Service, string) {
 	t.Helper()
+	return newTestServiceTo(t, nil)
+}
+
+// newTestServiceTo is newTestService with the service writing its lines to logger
+// (newTestServiceOnTo).
+func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	return newTestServiceOn(t, database), artifactID
+	return newTestServiceOnTo(t, database, logger), artifactID
 }
 
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
@@ -567,9 +605,13 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
+// While another build serves (serveTwoBuilds), settlement repairs an ask block's server-owned
+// attributes into step with its answered row for that build's pages (rollWindowAskAttributes),
+// once per version: the settlement after the repair finds the block in step and repairs nothing.
 func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -2025,7 +2067,9 @@ func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *te
 		})
 		settleCurrentGeneration(t, service, artifactID)
 		before := liveTree(t, service, artifactID)
-		if state := blockByID(before, "ask-lists").Attrs["state"]; state != "answered" {
+		// The holder is decided on its ask, which holds its answer state;
+		// no attribute of its block in the document does.
+		if state := blockAskOn(t, service, artifactID, "ask-lists").State; state != "answered" {
 			t.Fatalf("the decision holding it is %v, want it answered", state)
 		}
 		err := editAskUrgency(service, artifactID, "ask-nested")
@@ -2421,7 +2465,7 @@ func followEmptyQuestionStep(
 // build, so the decision and its ask row are read for them afterwards.
 const askRepairQuestion = "Which way now?"
 
-// emptyQuestionStep is why an ask edit of the decision blockID is refused while no paragraph of
+// emptyQuestionStep is why an ask edit of the ask blockID is refused while no paragraph of
 // it holds text: the one step that repairs it, this same ask edit again carrying a question,
 // which the route writes into the block whatever its content rule says.
 func emptyQuestionStep(blockID string) string {
@@ -2429,7 +2473,7 @@ func emptyQuestionStep(blockID string) string {
 		"which writes it into the block", blockID)
 }
 
-// askEditRefusal is err, the refusal of an ask edit of the decision blockID, as the caller reads
+// askEditRefusal is err, the refusal of an ask edit of the ask blockID, as the caller reads
 // it, held to what no refusal may do: send the caller to edit something else before this decision
 // (sendsTheCallerOn), or name a decision of before that already reads as one, which would send a
 // caller nowhere. A decision it names that is not the one being edited must break the content
@@ -3533,11 +3577,14 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 }
 
 // A decided ask given a second list is marked invalid and keeps its decided row; once the second
-// list is gone, settlement clears invalid and the block carries its decided wording again.
+// list is gone, settlement clears invalid and the block carries its decided wording again. Its
+// decided state is its ask's, on its node and its row, and its block's opener keeps of it only
+// what a version keeps on a fleet of one build (keptAskState): the state, who answered and when.
 func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
-	answerIndexedAsk(t, service, artifactID, "ask-lists")
+	answerAskOnItsNode(t, service, blockAskOn(t, service, artifactID, "ask-lists").ID,
+		model.AskAnswer{User: "alice", Selected: []string{"Ship"}, At: time.Now().UTC()})
 	settleCurrentGeneration(t, service, artifactID)
 	assertAnsweredShipAsk := func(stage string) {
 		t.Helper()
@@ -3584,8 +3631,11 @@ func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 		t.Fatalf("parse repaired ask: %v", err)
 	}
 	want := []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "Wait for review"}}
-	if block.question != "Should we ship?" || !slices.Equal(block.options, want) || ask.Attrs["state"] != "answered" {
-		t.Fatalf("repaired decided ask = state=%v question=%q options=%#v, want the decided wording", ask.Attrs["state"], block.question, block.options)
+	if block.question != "Should we ship?" || !slices.Equal(block.options, want) {
+		t.Fatalf("repaired decided ask = question=%q options=%#v, want the decided wording", block.question, block.options)
+	}
+	if ask.Attrs["state"] != "answered" || ask.Attrs["answered_by"] != "alice" || ask.Attrs["answered_at"] == nil || ask.Attrs["selected"] != nil || ask.Attrs["answer"] != nil {
+		t.Fatalf("repaired decided ask holds %v in the document, want the state, the answerer and the time a version keeps, and no answer's words", ask.Attrs)
 	}
 }
 
@@ -5041,6 +5091,40 @@ func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *tes
 	}
 }
 
+// The ask.opened that settlement writes for a new question block names the document that holds the
+// block (block_artifact), as the ask's own reads name it, so an open page refreshes the question map
+// of that document alone rather than every map it shows (questionMapTargets in the web app's
+// api/event-refresh.ts).
+func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedReplaceText(service, artifactID, "before\n\n:::ask{#named-document urgency=\"med\" multiple=\"false\"}\nWhich transport?\n:::\n", alice); err != nil {
+		t.Fatalf("write the question block: %v", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+
+	var named, slug, wantSlug string
+	var primary, wantPrimary bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(e.payload->'block_artifact'->>'id', ''), coalesce(e.payload->'block_artifact'->>'slug', ''),
+		       coalesce((e.payload->'block_artifact'->>'primary')::boolean, false), d.slug, d.is_primary
+		from events e
+		join asks a on e.payload->>'id' = a.id::text
+		join artifacts d on d.id = a.block_artifact_id
+		where e.type = 'ask.opened' and a.block_artifact_id = $1 and a.block_id = 'named-document'
+	`, artifactID).Scan(&named, &slug, &primary, &wantSlug, &wantPrimary); err != nil {
+		t.Fatalf("read the block ask's ask.opened: %v", err)
+	}
+	if named != artifactID || slug != wantSlug || primary != wantPrimary {
+		t.Fatalf("ask.opened block_artifact = {id %q, slug %q, primary %v}, want {id %q, slug %q, primary %v}",
+			named, slug, primary, artifactID, wantSlug, wantPrimary)
+	}
+}
+
 // A settlement attributes the block ask it indexes to the room's latest editor, whose change its
 // version credits, not to an author still pending from an earlier change: an author whose edits
 // came to nothing - typed and undone - stays pending past the settlement that found nothing to
@@ -6138,12 +6222,6 @@ func joinedRejectSuggestion(service *Service, artifactID, id string, actor model
 	})
 }
 
-func joinedSetBlockAttributes(service *Service, artifactID, blockID string, attributes map[string]any, actor model.Actor) error {
-	return joinedWrite(service, func(ctx context.Context) error {
-		return service.SetBlockAttributes(ctx, artifactID, blockID, attributes, actor)
-	})
-}
-
 // namedVersion names a version the way every caller does: inside a transaction joined with
 // Service.Join, whose commit credits the version's authors and publishes its events. It
 // returns NamedVersion's own error, which several tests assert on, and commits only without
@@ -6375,6 +6453,26 @@ func waitForDocumentText(t *testing.T, service *Service, artifactID, want string
 		got, err := service.Text(context.Background(), artifactID)
 		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
 	})
+}
+
+// waitForAgentText waits for the document as an agent reads it (TextWithAsks) to be markdown, with
+// asks the lines of its asks member (askLines).
+func waitForAgentText(t *testing.T, service *Service, artifactID, markdown, asks string) {
+	t.Helper()
+	read := func() (string, error) {
+		text, err := service.TextWithAsks(context.Background(), artifactID, false)
+		return text.Markdown + "\nasks:\n" + askLines(text.Asks), err
+	}
+	want := markdown + "\nasks:\n" + asks
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got, err := read(); err == nil && got == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got, err := read()
+	t.Fatalf("document text with its asks = %q (%v), want %q", got, err, want)
 }
 
 // waitForDocumentVersion waits for version number of the document to settle and answers it. A

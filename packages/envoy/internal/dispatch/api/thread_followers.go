@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,12 +38,12 @@ func (s *server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, follow bool) {
-	if !requireUUIDPath(w, r, "comment") {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	sessionID := strings.TrimSpace(r.PathValue("session_id"))
 	if sessionID == "" {
-		writeError(w, "FOLLOWER_INPUT", http.StatusBadRequest, "follower session id is required")
+		writeError(w, r, apicode.FollowerInput, "follower session id is required")
 		return
 	}
 	actor, ok := s.followerActor(w, r, sessionID)
@@ -53,25 +54,25 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	comment, err := s.loadComment(ctx, tx, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	own := ownerOf(comment.IssueKey, comment.ArtifactID)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The thread's head, climbed under the owner's lock: its root comment, or the ask it hangs
 	// under.
 	root, askID, err := threadRootOf(ctx, tx, comment.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if askID != "" {
@@ -79,19 +80,19 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		if follow {
 			verb = "follow"
 		}
-		writeError(w, "ASK_THREAD", http.StatusConflict, fmt.Sprintf(
+		writeError(w, r, apicode.AskThread, fmt.Sprintf(
 			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s /api/v1/asks/%s/followers/%s)",
 			comment.ID, askID, verb, askID, r.Method, askID, sessionID))
 		return
 	}
 	if root == "" {
-		writeError(w, "INVALID_COMMENT", http.StatusConflict, fmt.Sprintf(
+		writeError(w, r, apicode.ThreadRootless, fmt.Sprintf(
 			"comment %s's thread has no root comment within %d replies above it", comment.ID, maxThreadFollowDepth))
 		return
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !changed {
@@ -106,11 +107,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(ctx, event)

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -256,7 +257,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool) string {
          false as own, v.r as r
     from text_matched v join issues i on i.key = v.id, q
    where v.kind = 'issue' and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)` +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at") + `
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
@@ -264,7 +265,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool) string {
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ($2 = '' or i.project_key = $2)` +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at") + `
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
   union all
 ` + searchAsOfDocumentLegs(cut) + `
   union all
@@ -305,15 +306,15 @@ const (
 // narrow (searchKeywordLegs).
 var searchAsOfPostArms = searchAsOfCommentArm + `, q
    where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2)` +
-	searchRowFilters("i.status", "c.author", "coalesce("+searchAsOfEditedAt("comments", "c")+", c.created_at)") + `
+	searchRowFilters("i.status", "c.author", "coalesce("+searchAsOfEditedAt("comments", "c")+", c.created_at)", searchSince) + `
   union all
 ` + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2)` +
-	searchRowFilters("i.status", "k.author", "coalesce("+searchAsOfEditedAt("asks", "k")+", k.created_at)") + `
+	searchRowFilters("i.status", "k.author", "coalesce("+searchAsOfEditedAt("asks", "k")+", k.created_at)", searchSince) + `
   union all
 ` + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ($2 = '' or i.project_key = $2)` +
-	searchRowFilters("i.status", "m.author", "coalesce("+searchAsOfEditedAt("messages", "m")+", m.created_at)")
+	searchRowFilters("i.status", "m.author", "coalesce("+searchAsOfEditedAt("messages", "m")+", m.created_at)", searchSince)
 
 // searchAsOfBoundedPostArms is the comment, ask and message arms at the cut for a search that
 // ranks first (searchAsOfBoundedPosts): the columns of searchAsOfPostArms for each post at or above
@@ -389,7 +390,7 @@ func searchAsOfDocumentLegs(cut string) string {
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
-		searchRowFilters("i.status", "a.created_by", "v.created_at") + `
+		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
     from document_search d
@@ -400,17 +401,25 @@ func searchAsOfDocumentLegs(cut string) string {
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
-		searchRowFilters("i.status", "a.created_by", "v.created_at")
+		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
 // searchAsOfTexts is the page's texts at a cut (searchPageAndTailReading): a document hit's
-// newest version at the cut (the artifact_versions shadow), and every other hit's version in the
-// keyword table at the cut, the text its arm matched.
-const searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut,
-  -- and every other kind's version in the keyword table, which its arm matched.
+// newest version at the cut (the artifact_versions shadow); an ask hit's text as the present
+// reads it (askSearchTextOf), over the ask as the asks shadow gives it at the cut, whose answer is
+// the one its newest state event at the cut carries, so an ask resolved at the cut shows no answer,
+// as the present shows none for an ask resolved now; and every other hit's version in the keyword
+// table at the cut, the text its arm matched. The keyword table's version of an ask holds the
+// answer of the event that wrote it, and a resolution writes no version, so that version shows the
+// answer of an ask resolved after it was answered. It is a var, not a const, because
+// askSearchTextOf builds it, as it builds searchPresentTexts.
+var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
+  -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
+  -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true
@@ -518,7 +527,7 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, exclud
 func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int) string {
 	project := meaningOneProjectJoined.candidateProject
 	return `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
+  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows("issue", cut, `e.id`, `
                 from issues i
                 join text_versions v on v.kind = 'issue' and v.id = i.key
@@ -528,12 +537,12 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
                  and v.body = present_issue.title and v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
                  and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at"), "limit $7") + `
+		project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), "limit $7") + `
     join issues i on i.key = w.item
 ),
 ` + searchMeaningIssueProjection + `meaning_document_candidates as (
   select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at, w.r
+         coalesce(i.updated_at, v.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("document_block", cut, windowOwnerUUID, `
                 from artifacts a
                 left join issues i on i.key = a.issue_key
@@ -542,7 +551,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
                where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
                  and v.number = (select max(n.number) from public.artifact_versions n where n.artifact_id = a.id)
                  and `+refs.VisibleKind("artifact", "a.ref_key", searchParam(seen))+
-		project("p.key")+searchRowFilters("i.status", "a.created_by", "v.created_at"), searchWindowLimit) + `
+		project("p.key")+searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince), searchWindowLimit) + `
     join artifacts a on a.id = w.item
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
@@ -550,7 +559,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ),
 ` + searchMeaningDocumentProjection + `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at, w.r
+         coalesce(i.updated_at, c.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, `
                 from comments c
                 join text_versions v on v.kind = 'comment' and v.id = c.id::text
@@ -561,7 +570,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
                where c.id = `+windowItemUUID+`
                  and v.deleted_at is null and v.body = present_comment.body
                  and `+refs.VisibleKind("comment", "c.id::text", searchParam(seen))+
-		project(searchMeaningCommentProject)+searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)"), searchWindowLimit) + `
+		project(searchMeaningCommentProject)+searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince), searchWindowLimit) + `
     join comments c on c.id = w.item
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
@@ -571,7 +580,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, w.window_id, w.covers,
          i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.r
+         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, `
                 from asks k
                 join text_versions v on v.kind = 'ask' and v.id = k.id::text
@@ -582,14 +591,14 @@ meaning_ask_candidates as (
                where k.id = `+windowItemUUID+`
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
                  and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
-		project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)"), searchWindowLimit) + `
+		project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
     join asks k on k.id = w.item
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
 ),
 ` + searchMeaningAskProjection + `meaning_message_candidates as (
-  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
+  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows("message_block", cut, windowItemUUID, `
                 from messages m
                 join text_versions v on v.kind = 'message' and v.id = m.id::text
@@ -598,7 +607,7 @@ meaning_ask_candidates as (
                where m.id = `+windowItemUUID+`
                  and v.deleted_at is null and v.body = present_message.body
                  and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-		project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)"), searchWindowLimit) + `
+		project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
     join messages m on m.id = w.item
     join issues i on i.key = m.issue_key
 ),
@@ -610,7 +619,7 @@ meaning_ask_candidates as (
 // embedding ($9) first, each kept only when check holds of it, until limit of them are kept. check
 // is the from list and the where clause of a select over the window e: the window's item, its
 // version at the cut, its present row and the arm's filters, which the arm joined and filtered
-// before. Each kept window carries its id, its covers, its similarity r and item, an expression
+// before. Each kept window carries its id, its covers, its distance and item, an expression
 // over e that gives the key the arm joins its item by.
 //
 // The walk is two levels. The inner one reads the kind's windows with their cheap filters alone,
@@ -641,7 +650,7 @@ meaning_ask_candidates as (
 // at the corpus's newest event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
 func searchAsOfWindows(kind, cut, item, check, limit string) string {
 	return `(
-      select e.id as window_id, e.covers, ` + item + ` as item, 1 - e.distance as r
+      select e.id as window_id, e.covers, ` + item + ` as item, e.distance
         from (
           select x.id, x.covers, x.embedding <=> $9::vector as distance
             from embeddings x
@@ -674,8 +683,8 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     one the graph gave at the cut.
 //   - the snippet, and its tree where the answer carries display trees (trees), where the ask's
 //     wording at the cut no record gives (reason E, asof.AsksWordingUnknownStatement). The snippet
-//     is cut from the keyword table's version of the ask at the cut (searchAsOfTexts), which holds
-//     the wording of the ask's newest event at the cut, and a restore changed that wording with
+//     is cut from the ask as the asks shadow gives it at the cut (searchAsOfTexts), whose wording
+//     is that of the ask's newest state event at the cut, and a restore changed that wording with
 //     no event at a time no record gives. The keyword arm finds such an ask by that wording. The
 //     meaning arm keeps an ask's window only where the ask's text at the cut is its present text
 //     (searchAsOfWindows("ask_part", ...), v.body = present_ask.question || ' ' ||
@@ -731,15 +740,15 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 // (decision 7): 409 AS_OF_SEARCH_NOT_FILLED, which names the time the fill reached in its message
 // and in Dispatch-As-Of-Filled-Through, and no result. A fill that has reached no time names
 // none.
-func writeSearchNotFilled(w http.ResponseWriter, cut asof.Cut, refusal *store.TextVersionsNotReachedError) {
+func writeSearchNotFilled(w http.ResponseWriter, r *http.Request, cut asof.Cut, refusal *store.TextVersionsNotReachedError) {
 	if !refusal.Reached {
-		writeError(w, contracts.DispatchAsOfSearchNotFilled, http.StatusConflict,
+		writeError(w, r, apicode.AsOfSearchNotFilled,
 			"as_of: a search at "+cut.String()+" reads the keyword index of past text, and its fill has reached no time yet; search again later")
 		return
 	}
 	reach := asof.CutAt(refusal.Reach).String()
 	w.Header().Set(contracts.DispatchAsOfFilledThroughHeader, reach)
-	writeError(w, contracts.DispatchAsOfSearchNotFilled, http.StatusConflict,
+	writeError(w, r, apicode.AsOfSearchNotFilled,
 		"as_of: a search at "+cut.String()+" reads the keyword index of past text, and its fill has reached "+reach+
 			" only; search at "+reach+" or before, or search again later")
 }

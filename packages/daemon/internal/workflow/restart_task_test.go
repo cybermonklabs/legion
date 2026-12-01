@@ -51,8 +51,9 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task", root.Key, held.Phase, held.Hold)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since the engine's %s",
+			root.Key, held.Phase, held.Hold, engine.now())
 	}
 	return held
 }

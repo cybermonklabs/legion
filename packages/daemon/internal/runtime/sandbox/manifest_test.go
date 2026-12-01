@@ -371,8 +371,12 @@ func checkGolden(t *testing.T, name string, manifest any) {
 // Karpenter's, so a pod on Autopilot without the second can be evicted mid-turn by consolidation or
 // a node upgrade. Each carries, beside them, the configuration it was built from, its own kind's
 // in its own sandbox (podShapeAnnotation): the one record an update round reads a pod's drift from
-// (podShapeDrift), written here and nowhere else; and, under a configured leak check setting, the
-// checker it was built under (leakCheckerAnnotation), which a launch keeping the pod tells its role.
+// (podShapeDrift), written here and nowhere else; the contract of the daemon that made it
+// (contractAnnotation), which a later daemon reads against its floor (floorDrift); under a
+// configured leak check setting, the checker it was built under (leakCheckerAnnotation), which a
+// launch keeping the pod tells its role; and the settings overlays the pod's launches are told for
+// each role of its kind (settingsOverlaysAnnotation), which a launch keeping the pod composes that
+// role's PI_CONFIG_FILES from, here of a configuration that names no overlay (noOverlaysRecord).
 func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -387,16 +391,30 @@ func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.
 				t.Fatal(err)
 			}
 			want := map[string]string{
-				doNotDisruptAnnotation: "true",
-				safeToEvictAnnotation:  "false",
-				podShapeAnnotation:     podShape(r, l.kind, l.microVM),
-				leakCheckerAnnotation:  testLeakCheck.ManifestSHA256,
+				doNotDisruptAnnotation:     "true",
+				safeToEvictAnnotation:      "false",
+				podShapeAnnotation:         podShape(r, l.kind, l.microVM),
+				contractAnnotation:         strconv.Itoa(testContracts.Daemon),
+				leakCheckerAnnotation:      testLeakCheck.ManifestSHA256,
+				settingsOverlaysAnnotation: noOverlaysRecord(l.kind.roles()),
 			}
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
 		})
 	}
+}
+
+// noOverlaysRecord is the settings overlays record of a pod whose kind runs roles, built under a
+// configuration that names no overlay at all, written out as the annotation holds it: a key for
+// each role, in name order, holding the operator's entries and the role's own as two empty lists,
+// and no arm's file.
+func noOverlaysRecord(roles []claim.Role) string {
+	keys := make([]string, 0, len(roles))
+	for _, role := range slices.Sorted(slices.Values(roles)) {
+		keys = append(keys, `"`+string(role)+`":{"operator":[],"own":[]}`)
+	}
+	return `{"roles":{` + strings.Join(keys, ",") + `},"arms":[]}`
 }
 
 // Every field of every manifest, podTemplate.spec included, is one the v1.0.3 CRD declares with
@@ -1317,7 +1335,7 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"another pool":              {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "gpu"} }, "legion.dev/pool"},
 		"the pool restated":         {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "legion"} }, "legion.dev/pool"},
 		"no tokens":                 {func(o *Options) { o.Tokens = nil }, "no provisioning token source"},
-		"no gh credential":          {func(o *Options) { o.GitHubCredential = nil }, "no github credential function"},
+		"no gh bundles":             {func(o *Options) { o.GitHubBundles = nil }, "no github bundle source"},
 		"no gh dirs":                {func(o *Options) { o.GitHubDirs = nil }, "no github directories function"},
 		"no repository set":         {func(o *Options) { o.CacheRepositories = nil }, "no repository set for the repository caches"},
 		"no cache volume":           {func(o *Options) { o.RepositoryCache.Volume = resource.Quantity{} }, "repository cache volume 0 is not a positive quantity"},
@@ -1460,7 +1478,8 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 // kept apart by what an operator may do with a name, not by who writes the value the container
 // carries: a composed name reaches the container with the operator's own value inside it
 // (roleOperatorEnv), and every launch has a role, so the spend attributes are in every one of
-// these environments.
+// these environments. The settings overlays reach a role only where something names one, so the
+// operator here sets its own, as a deployment does, and every environment carries them too.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for name, agentSecrets := range map[string]*AgentSecrets{
@@ -1472,6 +1491,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 			opts.AgentSecrets = agentSecrets
 			opts.TestPostgres = true
+			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1479,11 +1499,15 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
 			// The resumed tree agent is told what holds it to the session it resumes, which no fresh
-			// launch is told (runtime.SessionExclusiveVariable).
+			// launch is told (runtime.SessionExclusiveVariable); the reviewer is told its own git, the
+			// head it reviews and the default branch its clone is checked out at (gitConfigEnvFor,
+			// agentEnv).
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
-			for _, spec := range []runtime.SpawnSpec{stamping, resuming, claudeWorkerSpec(t), controllerSpec(t)} {
+			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
+			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
 				spec.Env, spec.Secrets = nil, nil
 				for name := range envOf(workerOf(t, r, spec)) {
 					told[name] = true
@@ -2167,9 +2191,10 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 // Legion's own pods carry: every volume of every pod a launch or
 // the image probe runs, and every mount and variable of the containers the operator's pieces join
 // (the agent's and the probe's), with every optional piece the runtime adds configured and nothing
-// of a spec's or the operator's, under an enrollment that names an exchange audience and under one
-// that names none, whose pods carry none of the exchange identity, and under a session store that
-// names a writer audience and one that names none. Among the goldens' cases is a
+// of a spec's or the operator's but the operator's own settings overlays, a composed name a role
+// is told only where something names one, under an enrollment that names an exchange audience and
+// under one that names none, whose pods carry none of the exchange identity, and under a session
+// store that names a writer audience and one that names none. Among the goldens' cases is a
 // Claude Code worker, which alone is
 // told three of the variables; none of them works a repository the project names, so the worker
 // below, which does, is built here for the one variable such a pod alone carries. The image
@@ -2187,6 +2212,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	// a microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
 	// an issue pod and at ControllerWorkloadIdentityDir in the controller's).
 	opts.TestPostgres = true
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
@@ -2237,11 +2263,17 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					carry(pod, workerOf(t, r, spec))
 				}
 				// A pane whose repository the project names is told the issue key it stamps its
-				// commits with (LEGION_ISSUE_TRAILER), and no golden case works such a repository.
+				// commits with (LEGION_ISSUE_TRAILER), and no golden case works such a repository;
+				// the reviewer is told its own git, the head it reviews and its default branch, and no
+				// golden case is a reviewer.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
+				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+				reviewer.Env, reviewer.Secrets = nil, nil
+				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
+				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 			}
@@ -3039,9 +3071,9 @@ func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 }
 
 // A microVM pod carries the two stop-eviction annotations a gVisor pod does, its kind's pod
-// shape in a microVM, and the checker it was built under
-// (TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction): the sandbox it runs in changes
-// nothing of what asks the autoscaler to leave its node alone.
+// shape in a microVM, the checker it was built under and the settings overlays its launches are
+// told (TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction): the sandbox it runs in
+// changes nothing of what asks the autoscaler to leave its node alone.
 func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
@@ -3050,7 +3082,8 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
-		leakCheckerAnnotation: testLeakCheck.ManifestSHA256}
+		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles)}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}

@@ -574,7 +574,7 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 
 	t.Run("the_round's_notices", func(t *testing.T) {
 		for name, message := range map[string]string{
-			"roundKeptMessage": roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed, false),
+			"roundKeptMessage": roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed),
 			"readFound":        readFound(runtime.WorkspaceWork{}, failed, "at origin"),
 		} {
 			if !strings.Contains(message, end) {
@@ -630,7 +630,7 @@ func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	})
 
 	t.Run("the_round's_notices", func(t *testing.T) {
-		holdsQuoted(t, "roundKeptMessage", roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed, false))
+		holdsQuoted(t, "roundKeptMessage", roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed))
 		holdsQuoted(t, "workspaceTakenMessage", workspaceTakenMessage("LEGION-208", "round-1", "pod-a", runtime.BreakingDrift+podUpdateDrift,
 			nil, runtime.WorkspaceWork{}, failed, false, repositoryMove{}))
 		holdsQuoted(t, "launchTakenMessage", launchTakenMessage(runtime.TakenPod{Claim: mustClaimToken(t, "LEGION-208", claim.RoleReviewer),

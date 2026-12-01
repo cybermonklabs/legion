@@ -40,7 +40,8 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds reads it from this file's source
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
-// populatedState, which reads state.json back. Every key the loader models is set, and every value
+// populatedState, which reads state.json back. Every key the loader models is set but `roles` and
+// `role_types`, which settings_test.go appends to this file where it pins them, and every value
 // a credential, its source or its file could be is a planted fixture a test can look for in the
 // wire bytes (a PEM that is no key, a DSN password that opens nothing, `*_file` paths, the
 // kubeconfig, the session DSN secret's key, each provider key's store key, the pod's env values,
@@ -169,6 +170,8 @@ runtime:
       pi_legion: 10.4.0
       pi_envoy: https://legion:fixture-plugin-password@plugins.internal.example/pi-envoy-10.4.0.tgz?token=fixture-plugin-token
     setup: [/bin/sh, -c, 'echo fixture-setup']
+    test_postgres: true
+    test_postgres_disk: 8Gi
     repository_cache:
       volume: 40Gi
       refresh_minutes: 15

@@ -13,11 +13,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // provenSessionsRow is a project as a route answers it. ProvenSessions is nil where the answer
@@ -197,8 +198,8 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 		}},
 	} {
 		response := refusal.send(t)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != codeScopeRequired {
-			t.Errorf("%s: status=%d body=%s, want 403 %s", refusal.what, response.Code, response.Body.String(), codeScopeRequired)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
+			t.Errorf("%s: status=%d body=%s, want 403 %s", refusal.what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		requireSetting(t, "after "+refusal.what, true, 3)
 	}
@@ -254,6 +255,8 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 		{"a gated-steps publication", map[string]any{"steps": []string{model.GatedStepSpec}, "actor": sessionActor()}, "/gated-steps"},
 	} {
 		t.Run(write.name, func(t *testing.T) {
+			// Each write builds a server and a database of its own, so the two run side by side.
+			t.Parallel()
 			ctx := context.Background()
 			handler, database := newTestHandlerWithStore(t)
 			const project = "REPO"
@@ -281,12 +284,7 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release %s's owner lock: %v", project, err)
 			}
-			var response *httptest.ResponseRecorder
-			select {
-			case response = <-answered:
-			case <-time.After(30 * time.Second):
-				t.Fatalf("%s never answered once the owner lock was released", write.name)
-			}
+			response := testwait.Receive(t, write.name+"'s answer once the owner lock was released", answered)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", write.name, response.Code, response.Body.String())
 			}

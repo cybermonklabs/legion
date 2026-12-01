@@ -20,10 +20,14 @@ import (
 
 const requestTimeout = 10 * time.Second
 
+// unstampedUserAgent is the User-Agent of a client given no release (Release).
+const unstampedUserAgent = "legion-daemon/(devel)"
+
 const dispatchServer = "Dispatch"
 
 type HTTPClient struct {
 	baseURL    string
+	userAgent  string
 	timeout    time.Duration
 	httpClient *http.Client
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
@@ -40,9 +44,22 @@ func WritesAs(session string) Option {
 	return func(c *HTTPClient) { c.session = session }
 }
 
+// Release makes every request of the client name release, the build the daemon runs, in its
+// User-Agent (`legion-daemon/<release>`), so Dispatch's access log tells the daemon's calls from
+// other clients. An empty release names none, and the client keeps `legion-daemon/(devel)`,
+// as a client made without this option does.
+func Release(release string) Option {
+	return func(c *HTTPClient) {
+		if release != "" {
+			c.userAgent = "legion-daemon/" + release
+		}
+	}
+}
+
 func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
+		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
 	}
@@ -87,9 +104,9 @@ func firstRequest(r *http.Request) *http.Request {
 	return r
 }
 
-// ListIssues reads GET /api/v1/issues?project=<project>. Dispatch accepts one status filter, so
-// the client filters the complete ordered list itself. This retains Dispatch's rank order for any
-// requested status subset.
+// ListIssues reads GET /api/v1/issues?project=<project>: every issue of the project, in the order
+// Dispatch lists them (by lifecycle status, then rank). It keeps those whose status is one of
+// statuses, every issue where statuses is empty, and keeps that order.
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
@@ -110,24 +127,31 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 				continue
 			}
 		}
-		issues = append(issues, IssueSummary{
-			Key:           issue.Key,
-			Title:         issue.Title,
-			Status:        issue.Status,
-			Parent:        issue.Parent,
-			Rank:          issue.Rank,
-			Priority:      issue.Priority,
-			Resolved:      resolvedPriority(issue.ResolvedPriority, issue.PriorityFrom),
-			HandedOver:    CarriesLegionLabel(issue.Labels),
-			Labels:        issue.Labels,
-			LastSeq:       issue.LastSeq,
-			ResolvedRepo:  deref(issue.ResolvedRepo),
-			BlockedBy:     issue.BlockedBy,
-			ClaimedBy:     issue.Claim.holder(),
-			ClaimUnread:   issue.Claim.unread(),
-			Assignee:      issue.Assignee.login,
-			AssigneeKnown: issue.Assignee.known,
-		})
+		issues = append(issues, issue.summary())
+	}
+	return issues, nil
+}
+
+// ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=<each of
+// ParkedStatuses>: the issues of project that carry LegionLabel and stand in a parked status, in
+// Dispatch's order, each as the listing answers it. A person's approval queues a handover only of
+// an issue among them (intake.DispatchArtifact.MayQueueHandover). A listing row carries no
+// document, ask or child of its issue, where the issue's detail (GetIssue) carries each version of
+// each of its documents, so this read does not grow with one issue's history. Dispatch matches the
+// label without case, as CarriesLegionLabel does.
+func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
+	query := url.Values{}
+	query.Set("project", project)
+	query.Set("label", LegionLabel)
+	query["status"] = ParkedStatuses
+
+	var response []issueSummaryResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
+		return nil, err
+	}
+	issues := make([]IssueSummary, len(response))
+	for i, issue := range response {
+		issues[i] = issue.summary()
 	}
 	return issues, nil
 }
@@ -229,27 +253,15 @@ func deref(value *string) string {
 	return *value
 }
 
-// SetStatus updates an issue through PATCH /api/v1/issues/{key} and returns the issue as Dispatch
-// answers the write: as the write left it, at the sequence of the event the write made
-// (issue.updated, or issue.closed for done). Dispatch appends that event for every status it is
-// sent, the issue's own status included.
-func (c *HTTPClient) SetStatus(ctx context.Context, key, status string) (Issue, error) {
-	var response issueResponse
-	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), daemonWrite{
-		Status: status,
-		Actor:  c.actor(key),
-	}, &response); err != nil {
-		return Issue{}, err
-	}
-	return response.issue(), nil
-}
-
-// SetStatusAt is SetStatus fenced on the issue's sequence as the caller read it
-// (expected_sequence), as HandOver fences its own write: Dispatch refuses the write with
-// ISSUE_CHANGED when anything was recorded on the issue since that read, rather than writing over
-// it. Every event moves the sequence, the daemon's own messages among them, so a refusal says only
-// that the read is stale: the caller reads the issue again and decides from what it then shows
-// (the outbox's status row).
+// SetStatusAt updates an issue's status through PATCH /api/v1/issues/{key}, fenced on the issue's
+// sequence as the caller read it (expected_sequence), as HandOver fences its own write: Dispatch
+// refuses the write with ISSUE_CHANGED when anything was recorded on the issue since that read,
+// rather than writing over it. Every event moves the sequence, the daemon's own messages among
+// them, so a refusal says only that the read is stale: the caller reads the issue again and decides
+// from what it then shows (the outbox's status row), or answers its own caller so (the routes that
+// write a status for a caller). It returns the issue as Dispatch answers the write: as the write
+// left it, at the sequence of the event the write made (issue.updated, or issue.closed for done).
+// Dispatch appends that event for every status it is sent, the issue's own status included.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	var response issueResponse
 	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{
@@ -613,8 +625,9 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 }
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
-// the issue carrying it, and what the document is on that issue: its primary flag, its role and
-// its slug, which is how a design-gate step finds the document it binds to.
+// with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
+// it, and what the document is on that issue: its primary flag, its role and its slug, which is
+// how a design-gate step finds the document it binds to.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {
@@ -636,6 +649,8 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Primary:       response.Primary,
 		Role:          response.Role,
 		Slug:          response.Slug,
+		CurrentSHA256: response.Approval.CurrentSHA256,
+		DigestOwed:    response.Approval.DigestOwed,
 	}
 	if response.Approval.At != nil {
 		at, err := time.Parse(time.RFC3339Nano, *response.Approval.At)
@@ -863,6 +878,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 		return fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
 	}
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

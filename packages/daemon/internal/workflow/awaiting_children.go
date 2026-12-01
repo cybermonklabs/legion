@@ -38,8 +38,7 @@ const waitingOnChildren = "WAITING_ON_CHILDREN"
 // each move of a parent into awaiting_children (awaitChildren: its issue, its tree, the phase it
 // left, the start it holds and its open children) and at each return out of it
 // (ReturnFromChildren: its issue, its tree, the start it held, the phase it goes back to and
-// whether its pull request merged during the wait). A replay of a recorded window reads both as
-// the parent's phase moves.
+// whether its pull request merged during the wait).
 const (
 	ParentWaitsLine   = "workflow: a parent waits on its open children"
 	ParentReturnsLine = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
@@ -266,8 +265,8 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // It is the reader of the engine's rule's wait that stops the phase under way
 // (record.SlotRule.WaitStopsPhase, the daemon's own since cybermonklabs/legion#4592), as the
 // admission pass's judgement of the started parents is (record.SlotRule.StartedParents): under a
-// rule whose wait stops nothing, the rules the recorded windows ran, no open child holds any start
-// of a started parent, so no move, release or restart moves one into awaiting_children.
+// rule whose wait stops nothing, as under the daemon's releases before #4592, no open child holds
+// any start of a started parent, so no move, release or restart moves one into awaiting_children.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, to phase.Phase, pr *record.PullRequest) ([]record.OpenChild, error) {
 	if !e.cfg.SlotRule.WaitStopsPhase || !record.OpenChildHolds(to) || (pr != nil && pr.State == record.PullRequestMerged) {
 		return nil, nil
@@ -438,8 +437,8 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 // at this pass, and the slot it held is the pass's own release to free, since awaiting_children
 // keeps none (record.PhaseKeepsSlot).
 //
-// Under a rule whose wait stops no phase (record.SlotRule.WaitStopsPhase off: the rules the
-// recorded windows ran, and cover) it moves no parent at all, whatever open children it is given.
+// Under a rule whose wait stops no phase (record.SlotRule.WaitStopsPhase off, as under the
+// daemon's releases before #4592) it moves no parent at all, whatever open children it is given.
 //
 // A parent standing anywhere else is left as it stands, by the phase check that opens this
 // function (record.OpenChildHolds): held, whose release is a start the guard in retryPhase reads,
@@ -602,11 +601,12 @@ func acceptedEntry(row record.PhaseRow) bool {
 //   - The start raises a new phase entry (enter, through start), not a resend of the entry the
 //     wait stopped (restart), and marks it as a move back's out of awaiting_children
 //     (record.PhaseRow.EntryMovedBack, record.PhaseRow.EntryFrom): the return asks for the
-//     phase's work to be done again now that the children's work is in, so the completion
-//     route's entry fence refuses a completion of an entry from before the wait whatever head it
-//     names, the head the record holds among them (api/handoff.go, HANDOFF_STALE_ENTRY), and
-//     leftItsPhase refuses one of a phase the issue has left. The starting role's handoff is
-//     cleared, as a transition clears it (clearHandoff).
+//     phase's work to be done again now that the children's work is in, so the entry fence
+//     (intake.EntryFence, which the completion route judges and the workflow's handoff again)
+//     refuses a completion of an entry from before the wait whatever head it names, the head the
+//     record holds among them (HANDOFF_STALE_ENTRY), and leftItsPhase refuses one of a phase the
+//     issue has left. The starting role's handoff is cleared, as a transition clears it
+//     (clearHandoff).
 //   - The held start goes with the phase (record.Issue.ChildrenWait), and the moment of the last
 //     wait stays (record.Issue.ChildrenWaitedAt), which leftItsPhase reads after the return.
 //   - News of the approved design reaches the return as it reaches every move into a phase. The
@@ -655,8 +655,13 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	role := RoleFor(back.Phase)
 	starts := role != "" && role != claim.RoleArchitect
+	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
+	// agent of the step would get, as a worker's start is given its own (start,
+	// tellOwnersAcceptance): the held task, which holdForChildren built for the place of the
+	// acceptance, with the children that merged during the wait.
+	tells := back.Phase == phase.Accepting
 	work := ""
-	if starts {
+	if starts || tells {
 		at, err := e.standingPart(ctx, tx, back, w)
 		if err != nil {
 			return err

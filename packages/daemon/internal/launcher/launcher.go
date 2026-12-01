@@ -57,6 +57,12 @@ type Config struct {
 	// only an issue pod's container does (RolesDir set). The deployment asks for it with
 	// `runtime.kubernetes.test_postgres`.
 	TestPostgres bool
+	// TestPostgresDisk says the test database's directory is a disk of its own
+	// (--test-postgres-disk, `runtime.kubernetes.test_postgres_disk`), a generic ephemeral
+	// volume rather than the pod's emptyDir. Unlike an emptyDir, that disk reports its own size,
+	// so the free bytes the launcher reads there are the cluster's own, and the launcher resets
+	// the cluster when they fall under a floor. It requires TestPostgres.
+	TestPostgresDisk bool
 	// MicroVM says the pod runs in a GKE Sandbox microVM rather than under gVisor (--microvm), in
 	// either form: the daemon renders it on a microVM issue pod's container and on the project
 	// controller's pod where the project's sandbox is a microVM. It decides the pod's memory watch
@@ -513,6 +519,9 @@ func (c Config) validate() error {
 	if err := c.validateMetadata(); err != nil {
 		return err
 	}
+	if c.TestPostgresDisk && !c.TestPostgres {
+		return errors.New("launcher: --test-postgres-disk says the test database's directory is a disk of its own: it needs --test-postgres")
+	}
 	if c.RolesDir == "" {
 		switch {
 		case c.Token == "":
@@ -915,6 +924,15 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	}
 	m.mu.Unlock()
 	env := mergeEnv(os.Environ(), command.Env)
+	// What this start reads of the pod works the issue's own workspace — the lock sweep, and the
+	// creation record the recreated notice reads — and the reviewer's LEGION_WORKSPACE is its own
+	// clone of the issue (workspace.IssueWorkspace), so those read issueEnv; the child gets env.
+	issueEnv := env
+	if own := envValue(env, "LEGION_WORKSPACE"); own != "" {
+		if issue := workspace.IssueWorkspace(own); issue != own {
+			issueEnv = mergeEnv(env, []string{"LEGION_WORKSPACE=" + issue})
+		}
+	}
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.
@@ -960,7 +978,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.stderr); err != nil {
+		if recreated, sessions, err = resumable(ctx, issueEnv, command.ResumeFile, clientURL, m.stderr); err != nil {
 			return abandon(err)
 		}
 	}
@@ -971,7 +989,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// that had none sweeps it here, before the role's child runs git and jj against that clone,
 	// where a stale lock would fail them (gitLockSweep.learn). A launcher that runs no sweep holds
 	// none here, and the role starts on the clone as it stands.
-	m.gitLocks.learn(ctx, envValue(env, "LEGION_WORKSPACE"))
+	m.gitLocks.learn(ctx, envValue(issueEnv, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	// The pod's own test database: the DSN this launcher serves, over whatever the daemon's start
 	// command carried, and no such variable at all when this launcher serves none (testPGEnv).

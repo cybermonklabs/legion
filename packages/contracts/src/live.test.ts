@@ -16,6 +16,7 @@ import unsubscribe from "../fixtures/live/unsubscribe.json";
 import { AGENT_STREAM_PROTOCOL, type AgentStreamResponder } from "./agent-stream";
 import {
   type AgentLiveView,
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
   type DeliveryLiveCounts,
   type DeliveryLiveDelta,
   type DeliveryLiveFreshness,
@@ -28,13 +29,16 @@ import {
   type DeliveryLiveSnapshot,
   type DeliveryLiveView,
   type DeliveryTimelineWithMeasures,
+  DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
   LIVE_SOCKET_MAX_SUBSCRIPTIONS,
   LIVE_SOCKET_MIN_AGE_MS,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
   type LiveClientFrame,
   type LiveEnded,
@@ -55,7 +59,6 @@ import {
 // and DeliveryLive* contract key for key: each list below must name every key of its type, or the
 // type check fails, so a key the contract gains or loses fails here until the server matches it.
 
-/** `list`, which must hold every member of U. */
 function allOf<U extends string>() {
   return <const L extends readonly U[]>(
     list: L & ([Exclude<U, L[number]>] extends [never] ? unknown : never)
@@ -81,8 +84,6 @@ const DELTA_KEYS = allOf<keyof DeliveryLiveDelta>()([
   "counts",
   "revs",
 ]);
-/** Every frame Dispatch sends, by its type, with the keys it carries: a frame type without a row,
- *  or a row naming a key its type lacks or missing one it has, fails the type check. */
 const SERVER_FRAME_KEYS = {
   snapshot: SNAPSHOT_KEYS,
   delta: DELTA_KEYS,
@@ -94,7 +95,6 @@ const SERVER_FRAME_KEYS = {
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
   heartbeat: allOf<keyof LiveHeartbeat>()(["type"]),
 } satisfies Record<LiveServerFrame["type"], readonly string[]>;
-/** Every frame a page sends, by its type, with the keys it carries. */
 const CLIENT_FRAME_KEYS = {
   subscribe: allOf<keyof LiveSubscribe>()(["type", "sub", "view", "resume"]),
   unsubscribe: allOf<keyof LiveUnsubscribe>()(["type", "sub"]),
@@ -113,7 +113,6 @@ const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
 const AGENT_EVENTS = allOf<LiveAgentFrame["event"]>()(["responder", "replay", "frame"]);
 const RESPONDER_KEYS = allOf<keyof AgentStreamResponder>()(["v", "responding"]);
 const ENDED_REASONS = allOf<LiveEnded["reason"]>()(["behind", "dropped"]);
-/** Every key of the event an event frame carries. */
 const EVENT_KEYS = allOf<keyof DispatchEvent>()([
   "id",
   "issue_key",
@@ -173,7 +172,6 @@ const REVISION = /^[0-9a-f]{16}$/;
 const sorted = (keys: readonly string[]) => [...keys].sort();
 const keysOf = (value: object) => sorted(Object.keys(value));
 
-/** Every leaf of a revisions section, `depth` levels of keys deep. */
 function leaves(section: unknown, depth: number): unknown[] {
   if (depth === 0) return [section];
   return Object.values(section as Record<string, unknown>).flatMap((value) =>
@@ -226,7 +224,6 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
   for (const count of leaves(delta.counts, 3)) {
     expect(count === null || Number.isInteger(count)).toBe(true);
   }
-  // This fixture's change moves at least one of each, so every section is exercised.
   expect(delta.maps.issue_titles).toEqual({ "ACME-2": null });
   // octocat's count holds at 2 (#1 left, #4 merged), so only hubot's, which fell to none, is sent.
   expect(delta.counts.facet_counts.author).toEqual({ hubot: null });
@@ -253,7 +250,7 @@ test("an error frame names its code and its message", () => {
     sub: "timeline-1",
     code: "DELIVERY_NOT_CONFIGURED",
     message:
-      "delivery is not configured; set delivery_settings through PUT /api/v1/settings/delivery",
+      "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
   });
 });
 
@@ -353,4 +350,36 @@ test("a socket ends at an age between thirty minutes and an hour, closing 4001, 
   // An application code, apart from 4000, the page's own close of a silent socket.
   expect(LIVE_SOCKET_MAX_AGE_CLOSE).toBe(4001);
   expect(LIVE_SOCKET_MAX_SUBSCRIPTIONS).toBe(64);
+});
+
+// A page names its build on every request and on its live socket, and Dispatch ends the socket of
+// a retired build with its own code, apart from 4000 and 4001, which the page answers with Reload
+// rather than a reconnect. The server, the page and the e2e rows read these.
+test("a page names its build in Dispatch-Web-Build and web_build, and a retired build's socket closes 4002", () => {
+  expect(DISPATCH_WEB_BUILD_HEADER).toBe("Dispatch-Web-Build");
+  expect(LIVE_SOCKET_WEB_BUILD_PARAM).toBe("web_build");
+  expect(LIVE_SOCKET_BUILD_RETIRED_CLOSE).toBe(4002);
+});
+
+// A page names its build by its entry chunk, the path the build registry records: one pattern,
+// which the server's retirement and the page's build check both read.
+test("an entry chunk is one /assets/index-*.js path and nothing else", () => {
+  const matches = [
+    "/assets/index-DlehwQaL.js",
+    "/assets/index-a.js",
+    "/assets/index-.js",
+    "/assets/vendor-DlehwQaL.js",
+    "/assets/index-a/b.js",
+    "/assets/index-a.js?v=1",
+    "1764470000000",
+  ].map((path) => [path, DASHBOARD_ENTRY_CHUNK_PATTERN.test(path)]);
+  expect(matches).toEqual([
+    ["/assets/index-DlehwQaL.js", true],
+    ["/assets/index-a.js", true],
+    ["/assets/index-.js", false],
+    ["/assets/vendor-DlehwQaL.js", false],
+    ["/assets/index-a/b.js", false],
+    ["/assets/index-a.js?v=1", false],
+    ["1764470000000", false],
+  ]);
 });

@@ -58,8 +58,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 
 		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task", root.Key, issue.Phase, issue.Hold)
+		if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
 		if !record.KeepsSlot(issue) {
 			t.Fatalf("%s held from testing keeps no slot, want the slot of testing kept", root.Key)
@@ -135,8 +135,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from accepting for the stopped task", root.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from accepting for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
 		if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 0 {
 			t.Fatalf("the step stops = %+v, want none: the owner's own step runs no process of Legion's", stops)
@@ -161,8 +161,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from admitted for the stopped task", root.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from admitted for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != (record.TaskPlace{}) {
 			t.Fatalf("task a is %s (%q) at %+v, want stopped at no act with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)

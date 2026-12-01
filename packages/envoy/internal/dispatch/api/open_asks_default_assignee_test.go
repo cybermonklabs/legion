@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -244,15 +245,15 @@ func TestOpenAsksProjectDefault(t *testing.T) {
 			}},
 		} {
 			listed := credential.call(t, http.MethodGet, "/api/v1/settings/project-default-assignees", nil)
-			if listed.Code != http.StatusForbidden || !strings.Contains(listed.Body.String(), `"code":"`+codeScopeRequired+`"`) {
+			if listed.Code != http.StatusForbidden || !strings.Contains(listed.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 				t.Errorf("%s lists every project's default: status=%d body=%s, want 403 %s",
-					credential.name, listed.Code, listed.Body.String(), codeScopeRequired)
+					credential.name, listed.Code, listed.Body.String(), apicode.OAuthScopeRequired.V1Name())
 			}
 			moved := credential.call(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/default-assignee",
 				map[string]any{"assignee": carol})
-			if moved.Code != http.StatusForbidden || !strings.Contains(moved.Body.String(), `"code":"`+codeScopeRequired+`"`) {
+			if moved.Code != http.StatusForbidden || !strings.Contains(moved.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 				t.Errorf("%s moves %s's default: status=%d body=%s, want 403 %s",
-					credential.name, brokerTestProject, moved.Code, moved.Body.String(), codeScopeRequired)
+					credential.name, brokerTestProject, moved.Code, moved.Body.String(), apicode.OAuthScopeRequired.V1Name())
 			}
 		}
 		if login := stored(t, brokerTestProject); login != bob {

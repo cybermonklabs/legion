@@ -1,9 +1,9 @@
-import { itemFromSearch } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import { issueQuery, userStateQuery } from "../../api/queries";
-import type { IssueRoute } from "../refs/routes";
+import type { IssueRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
 
@@ -22,6 +22,8 @@ export function useIssueDetail(route: IssueRoute) {
     route.kind === "ask" || route.kind === "comment" || route.kind === "message"
       ? route.id
       : undefined;
+  // The handoff a handoff's page address names: the Conversation tab opens at its card.
+  const conversationHandoffId = route.kind === "handoff" ? route.handoffId : undefined;
 
   return {
     activeTab,
@@ -29,6 +31,7 @@ export function useIssueDetail(route: IssueRoute) {
     askId,
     commentId,
     conversationFocusItemId,
+    conversationHandoffId,
     drawn,
     isPrimaryArtifactRoute,
     highlightTerm,

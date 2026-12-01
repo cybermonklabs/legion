@@ -81,6 +81,14 @@ jobs:
       # 137388344183. It is a step before the pool's first start, since a harness started in the
       # background takes the PATH the steps before it left.
       - uses: ./.github/actions/install-helm
+      # The runner's load once a second, from before the first harness is queued until the step
+      # "Stop sampling the runner's load" (.github/scripts/runner-load.sh): an entry whose CPU is far
+      # below its wall waited, and the record the upload keeps then says on what over its interval.
+      - name: Sample the runner's load while the harnesses run
+        run: |
+          mkdir -p "$RUNNER_TEMP/harness-pool"
+          .github/scripts/runner-load.sh "$RUNNER_TEMP/harness-pool/runner-load.tsv" </dev/null >/dev/null 2>"$RUNNER_TEMP/runner-load.err" &
+          echo "$!" >"$RUNNER_TEMP/runner-load.pid"
       # The script harnesses of the module, each a bash script of fakes that mostly waits on its
       # fakes' answers, polls and deadlines rather than computing. As one step after another they
       # were 944 s of this job's 1,292 s median (n=724 green pull-request jobs, 2026-11-22, when the
@@ -89,11 +97,6 @@ jobs:
       # and returns. Entries run beside each other in queue order, no more at once than the runner
       # has cores. "Wait for the script harnesses and judge them" is their verdict and prints
       # each one's log.
-      # The operator-token-minters check's harness is queued first: it is the longest, 706 s in its
-      # last whole run on a developer box (2026-11-25), so the shorter ones fill the other cores.
-      - name: Verdict test for infra/scripts/operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud)
-        run: ../../.github/scripts/harness-pool.sh start infra/scripts/operator-token-minters.test.sh bash infra/scripts/operator-token-minters.test.sh
-        working-directory: packages/envoy
       # Each cluster part runs in its own process with its own fakes (`cluster.test.sh --parts`
       # lists them), so the pool can run parts beside each other and beside the other harnesses.
       # The parts queue longest first by the medians below, so the shorter entries fill the
@@ -160,10 +163,11 @@ jobs:
       # as parts, in pull-request job 140965312130 (2026-11-28), each took 14.3 to 59.0 s, and all
       # fourteen 128.4 CPU-seconds; the parts are queued longest first by those walls. The pool counts
       # each entry as one slot however many cores it uses, so the block is queued right after the
-      # minters (about 2.2 cores) and the cluster parts, its parts taking each slot a cluster part frees,
-      # and the CPU-heavy daemon-release-gate (about 1.1 cores) and legacy-subjects-gate start after
-      # it. Queued longest first, all of these before the block, the job asked for more cores than the
-      # runner has: two parts took 97.0 and 64.7 s and the job 756 s (job 140971945901, 2026-11-28).
+      # cluster parts, its parts taking each slot a cluster part frees, and the minter parts, the
+      # CPU-heavy daemon-release-gate (about 1.1 cores) and legacy-subjects-gate start after it.
+      # Queued longest first, all of these before the block (the minters then one entry of about 2.2
+      # cores), the job asked for more cores than the runner has: two parts took 97.0 and 64.7 s and
+      # the job 756 s (job 140971945901, 2026-11-28).
       - name: Test loadtest/vm/vm.sh, part discard-seed-collect (fakes ssh, docker, curl, psql, nc and loadgen; no VMs)
         run: ../../.github/scripts/harness-pool.sh start 'loadtest/vm/vm.test.sh discard-seed-collect' bash loadtest/vm/vm.test.sh discard-seed-collect
         working-directory: packages/envoy
@@ -206,8 +210,21 @@ jobs:
       - name: Test loadtest/vm/vm.sh, part up (fakes ssh, docker, curl, psql, nc and loadgen; no VMs)
         run: ../../.github/scripts/harness-pool.sh start 'loadtest/vm/vm.test.sh up' bash loadtest/vm/vm.test.sh up
         working-directory: packages/envoy
-      - name: Verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or GitHub)
-        run: ../../.github/scripts/harness-pool.sh start scripts/daemon-release-gate.test.sh bash scripts/daemon-release-gate.test.sh
+      # The operator-token-minters check's harness is queued after the cluster and vm parts above,
+      # one pool entry for each of its parts (its row files, which the harness lists with --parts):
+      # the pool admits entries in queue order, so the cluster parts start early enough for their
+      # 15 min bound to fall inside the job's 30 min, and the vm parts take each slot a cluster part
+      # frees, as their comments say. Each minter part is one pool entry under
+      # OPERATOR_MINTERS_TEST_SLOTS=1: one row file and one item at a time, so it keeps about one
+      # core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU), and the pool's
+      # one slot for it is true.
+      - name: Verdict test for infra/scripts/operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), one pool entry for each row file
+        run: |
+          parts=$(bash infra/scripts/operator-token-minters.test.sh --parts)
+          for part in $parts; do
+            ../../.github/scripts/harness-pool.sh start "infra/scripts/operator-token-minters.test.sh $part" \
+              env OPERATOR_MINTERS_TEST_SLOTS=1 bash infra/scripts/operator-token-minters.test.sh "$part"
+          done
         working-directory: packages/envoy
       # The deploy tests' URL cases run under en_US.UTF-8, where bash's [[ =~ ]] ranges reach past
       # ASCII, to hold the deployer's URL grammar to ASCII; their groups refuse to run without that
@@ -277,11 +294,31 @@ jobs:
       - name: Rollback and credential test for deploy/scripts/autodeploy.sh, group url-accepted (fakes docker/jj/curl and a libpq client; the runner's Compose plugin resolves the compose file; no Postgres)
         run: ../../.github/scripts/harness-pool.sh start 'deploy/scripts/autodeploy_test.sh url-accepted' bash deploy/scripts/autodeploy_test.sh url-accepted
         working-directory: packages/envoy
-      - name: Verdict test for listener-deploy-probe.sh (two fake listener tasks on 127.0.0.1 and 127.0.0.2)
-        run: ../../.github/scripts/harness-pool.sh start scripts/listener-deploy-probe.test.sh bash scripts/listener-deploy-probe.test.sh
+      # The two gate harnesses queue one pool entry per group, named `<harness> <group>`, in the
+      # order each harness's --groups prints: longest first by CPU at main, with the numbers over
+      # each harness's list of groups. A group added to a list is queued with no change here.
+      - name: Verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or GitHub)
+        run: |
+          groups=$(bash scripts/daemon-release-gate.test.sh --groups)
+          [ -n "$groups" ]
+          # Print this timing because no pool entry counts the CPU of --real-npm.
+          TIMEFORMAT='daemon-release-gate.test.sh --real-npm: %R s of wall, %U s user and %S s system CPU'
+          time DAEMON_RELEASE_GATE_TEST_REAL_NPM=$(bash scripts/daemon-release-gate.test.sh --real-npm)
+          export DAEMON_RELEASE_GATE_TEST_REAL_NPM
+          for group in $groups; do
+            ../../.github/scripts/harness-pool.sh start "scripts/daemon-release-gate.test.sh $group" bash scripts/daemon-release-gate.test.sh "$group"
+          done
         working-directory: packages/envoy
       - name: Verdict test for legacy-subjects-gate.sh (fakes kubectl, curl and nats; no cluster or bus)
-        run: ../../.github/scripts/harness-pool.sh start scripts/legacy-subjects-gate.test.sh bash scripts/legacy-subjects-gate.test.sh
+        run: |
+          groups=$(bash scripts/legacy-subjects-gate.test.sh --groups)
+          [ -n "$groups" ]
+          for group in $groups; do
+            ../../.github/scripts/harness-pool.sh start "scripts/legacy-subjects-gate.test.sh $group" bash scripts/legacy-subjects-gate.test.sh "$group"
+          done
+        working-directory: packages/envoy
+      - name: Verdict test for listener-deploy-probe.sh (two fake listener tasks on 127.0.0.1 and 127.0.0.2)
+        run: ../../.github/scripts/harness-pool.sh start scripts/listener-deploy-probe.test.sh bash scripts/listener-deploy-probe.test.sh
         working-directory: packages/envoy
       - name: Verdict test for legacy-subjects-purge.sh (fakes kubectl and nats; no cluster or bus)
         run: ../../.github/scripts/harness-pool.sh start scripts/legacy-subjects-purge.test.sh bash scripts/legacy-subjects-purge.test.sh
@@ -303,6 +340,12 @@ jobs:
         working-directory: packages/envoy
       - name: Isolation test for store-live-check.sh (a stub go; no live store and no network)
         run: ../../.github/scripts/harness-pool.sh start scripts/store-live-check.test.sh bash scripts/store-live-check.test.sh
+        working-directory: packages/envoy
+      - name: Count test for backend-count.sh (a stub go; no Go test runs)
+        run: ../../.github/scripts/harness-pool.sh start scripts/backend-count.test.sh bash scripts/backend-count.test.sh
+        working-directory: packages/envoy
+      - name: Isolation test for store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack)
+        run: ../../.github/scripts/harness-pool.sh start scripts/store-forms-check.test.sh bash scripts/store-forms-check.test.sh
         working-directory: packages/envoy
       - name: Identity check test for deploy/scripts/up-dispatch.sh (fakes docker but for the runner's docker compose, which resolves the compose file)
         run: ../../.github/scripts/harness-pool.sh start deploy/scripts/up-dispatch_test.sh bash deploy/scripts/up-dispatch_test.sh
@@ -367,6 +410,15 @@ jobs:
       - name: Name the script harnesses a cancelled job left
         if: cancelled() && steps.harness-wait.outcome == 'skipped'
         run: .github/scripts/harness-pool.sh wait --allow-none --now
+      # Stops the load sampler before the upload reads its file, and prints what the sampler wrote
+      # to its stderr. `continue-on-error`, as for the upload: nothing the record does may change
+      # what a test run decides, so a sampler that had already ended is a red mark on this step alone.
+      - name: Stop sampling the runner's load
+        if: always()
+        continue-on-error: true
+        run: |
+          kill "$(<"$RUNNER_TEMP/runner-load.pid")"
+          if [[ -s $RUNNER_TEMP/runner-load.err ]]; then cat "$RUNNER_TEMP/runner-load.err"; fi
       # After the wait: the scan's bun test runs in the pool, and writes its report when it ends.
       - name: Keep the bun test reports
         if: always()

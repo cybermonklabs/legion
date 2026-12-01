@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,13 +24,13 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 	limit = myAnswersDefaultLimit
 	if value, present, valid := parseQueryInt(query, "limit", 1, myAnswersMaxLimit); present {
 		if !valid {
-			return 0, 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "limit must be one integer from 1 to %d", myAnswersMaxLimit)
+			return 0, 0, errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", myAnswersMaxLimit)
 		}
 		limit = value
 	}
 	if value, present, valid := parseQueryInt(query, "offset", 0, math.MaxInt); present {
 		if !valid {
-			return 0, 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "offset must be one non-negative integer")
+			return 0, 0, errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
 		}
 		offset = value
 	}
@@ -38,7 +40,10 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 // listMyAnswers returns the caller's real answer transitions (answerEventsQuery) and their replies
 // on asks, newest first. A reply the caller edited carries the time of the edit (edited_at), and
 // one the caller deleted carries its mark (deleted_at, deleted_by) and the empty body the delete
-// left, so the page says that the post is edited or deleted.
+// left, so the page says that the post is edited or deleted. Each row's ask state, and whether its
+// answer is the one the ask holds now (current), are the ask's node's (askAnswerRead), as every
+// read of an answer reads them (R3): an answer is current while the ask is answered and its answer
+// was given at that answer's time.
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -46,10 +51,22 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset, err := parseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	response, err := s.readMyAnswers(r, caller, limit, offset)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, response)
+}
 
+// readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
+// the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
+// /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
+// of the whole list as the page's rows carry it, so a page past the end carries none.
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int) (model.MyAnswersResponse, error) {
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
@@ -66,8 +83,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, `+askItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.edited_at,
-		       coalesce(a.state = 'answered' and m.kind = 'answer' and a.answer->>'at' = m.answer->>'at', false) as current,
+		       a.question, a.kind, a.state, a.answer, `+askNodeAnswerColumn+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
 		from mine m
 		join asks a on a.id = m.ask_id::uuid
@@ -77,8 +93,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		limit $2 offset $3
 	`, model.CanonicalLogin(caller.ID), limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return model.MyAnswersResponse{}, err
 	}
 	defer rows.Close()
 
@@ -86,7 +101,8 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	response := model.MyAnswersResponse{Rows: []model.MyAnswerRow{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var row model.MyAnswerRow
-		var answer []byte
+		var answer, askAnswer, nodeAnswer []byte
+		var askState string
 		var replyID *string
 		var body *string
 		var eventID *int64
@@ -109,9 +125,10 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 			&row.Ref,
 			&row.Question,
 			&row.AskKind,
-			&row.AskState,
+			&askState,
+			&askAnswer,
+			&nodeAnswer,
 			&editedAt,
-			&row.Current,
 			&issueKey,
 			&issueTitle,
 			&project,
@@ -119,8 +136,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 			&name,
 			&total,
 		); err != nil {
-			s.writeHandlerError(w, fmt.Errorf("scan my answer: %w", err))
-			return
+			return model.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
 		row.EditedAt = timestampPtr(editedAt)
 		if issueKey != nil {
@@ -130,27 +146,30 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 		if row.Kind == "answer" {
 			if err := json.Unmarshal(answer, &row.Answer); err != nil {
-				s.writeHandlerError(w, fmt.Errorf("decode my answer: %w", err))
-				return
+				return model.MyAnswersResponse{}, fmt.Errorf("decode my answer: %w", err)
 			}
 		} else {
 			// The reply's own marks, so a reply the caller edited reads as edited, and one the
 			// caller deleted reads as deleted and not as an empty line.
 			deletedAt, deletedBy, err := model.DeletedPostMark(replyDeletedAt, replyDeletedBy)
 			if err != nil {
-				s.writeHandlerError(w, err)
-				return
+				return model.MyAnswersResponse{}, err
 			}
 			row.Reply = &model.MyAnswerReply{
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
 			}
 		}
+		ask, err := askAnswerRead(row.AskID, askState, askAnswer, nodeAnswer)
+		if err != nil {
+			return model.MyAnswersResponse{}, err
+		}
+		row.AskState = ask.State
+		row.Current = row.Answer != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(row.Answer.At)
 		response.Total = int(total)
 		response.Rows = append(response.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("list my answers: %w", err))
-		return
+		return model.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
 	// to, the text written with it and each label it chose, and the body of a reply, all of them
@@ -168,5 +187,5 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, response)
+	return response, nil
 }

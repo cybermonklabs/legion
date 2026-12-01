@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,6 +77,31 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
+
+// buildCommit is the legion commit this binary was built from. The image build stamps it
+// (packages/envoy/docker/Dockerfile passes its LEGION_COMMIT build argument through -ldflags -X,
+// and refuses anything but a full commit sha), as it stamps cmd/dispatch's.
+var buildCommit string
+
+// buildRelease is the build the broker's Dispatch reads name themselves by (judge.Dispatch,
+// projectaccess.Client's and projectrepos.Client's Commit): the stamped buildCommit, else the
+// vcs.revision Go records in a build from a checkout (scripts/dev-broker.sh builds with no
+// -ldflags), else empty, which a reader names `(devel)`. The Envoy image is released as a
+// build of one commit, and its version is decided after the image is built, so the commit is the
+// release the broker can name.
+func buildRelease() string {
+	if buildCommit != "" {
+		return buildCommit
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				return setting.Value
+			}
+		}
+	}
+	return ""
+}
 
 // machineLoginPendingTTL bounds how long a typed-code machine login waits for a human to decide
 // it before the Sweeper expires it. Not a BROKER_* config knob (the shared broker contract's
@@ -391,7 +417,8 @@ func main() {
 	// address and one account there (projectAccessClients). config.Load holds the two settings to
 	// both or neither. Built before the loader, which serves a tagged secret, and each profile of
 	// one, only when this broker can ask whether its project is private
-	// (policy.Loader.ProjectChecks). projectAccess is projectClient, for the hold
+	// (policy.Loader.ProjectChecks). Each call of either names the broker's build in its User-Agent
+	// (buildRelease). projectAccess is projectClient, for the hold
 	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
@@ -528,7 +555,8 @@ func main() {
 	// on port 0 reads each one's own metrics address from its own log.
 	slog.Info("broker metrics listening", "addr", started.MetricsListener.Addr().String())
 
-	lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+	// A local stack's BROKER_LEASE_TEST_SECONDS stands in for BROKER_LEASE_SECONDS where it is set.
+	lease, sweep := time.Duration(cmp.Or(cfg.LeaseTestSeconds, cfg.LeaseSeconds))*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
 	enr := &enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount,
@@ -1194,15 +1222,16 @@ func publicURLPortZero(publicURL string) bool {
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the proxy chain's three and the
-// judge's one, unless the store is a development store and so this is a local run, as the port-0
-// refusal above does and for the same reason: each points the broker at a stand-in, lets it dial
-// an address no production proxy may dial, shortens a grant below what production gives it, moves
-// its clock, or turns off a check the proxy or the judge is made of. One reaching a real
-// deployment must fail loudly at boot rather than quietly serve a broker that is not the one the
-// operator configured. The refusal names the variable it found, since an operator reads which of
-// its settings it has to take out. Extracted from main so a test can drive it directly instead of
-// through fatal, which calls os.Exit.
+// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
+// three and the judge's one, unless the store is a development store and so this is a local run,
+// as the port-0 refusal above does and for the same reason: each points the broker at a stand-in,
+// lets it dial an address no production proxy may dial, shortens a grant below what production
+// gives it or a lease below the floor production holds it to, moves its clock, or turns off a
+// check the proxy or the judge is made of. One reaching a real deployment must fail loudly at boot
+// rather than quietly serve a broker that is not the one the operator configured. The refusal
+// names the variable it found, since an operator reads which of its settings it has to take out.
+// Extracted from main so a test can drive it directly instead of through fatal, which calls
+// os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1222,6 +1251,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_NO_KIND", cfg.AirlockTestNoKind},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
+		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
@@ -1646,7 +1676,8 @@ func endUnrecordedSignIns(projectAccess projectaccess.Access) bool {
 // projectAccessClients is the broker's two clients of the Dispatch at baseURL, both reading the
 // broker's own projected ServiceAccount token at tokenFile, read at call time: its project access,
 // over projectAccessHTTPClient, and the repository answer GET /v1/project-repositories relays. Both
-// are nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. The
+// are nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. Each
+// names the broker's build in its User-Agent (buildRelease). The
 // project access client is the concrete client, which main keeps answers on (Client.Keep) and
 // builds the hold gate on; main puts it in an Access field only where it is not nil, since a nil
 // *Client in an interface is a non-nil Access. main wires the broker with these, and the test of the
@@ -1657,7 +1688,11 @@ func projectAccessClients(baseURL, tokenFile string) (*projectaccess.Client, api
 		return nil, nil
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", tokenFile)
-	return projectaccess.New(baseURL, account, projectAccessHTTPClient()), projectrepos.New(baseURL, account, nil)
+	access := projectaccess.New(baseURL, account, projectAccessHTTPClient())
+	access.Commit = buildRelease()
+	repositories := projectrepos.New(baseURL, account, nil)
+	repositories.Commit = buildRelease()
+	return access, repositories
 }
 
 // The broker's group reader answers every question a decision site asks of group members.
@@ -1752,6 +1787,7 @@ func judgeDispatch(cfg config.Config) *judge.Dispatch {
 		BaseURL: cfg.JudgeDispatchURL,
 		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile),
 		HTTP:    &http.Client{Timeout: judgeDispatchTimeout},
+		Commit:  buildRelease(),
 	}
 }
 

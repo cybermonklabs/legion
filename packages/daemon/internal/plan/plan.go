@@ -3,7 +3,8 @@
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
 // and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// and judges a later version's change of a running task (RunningChange); it holds no store and
+// judges a later version's change of a running task (RunningChange), and judges whether the one
+// that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
 //
 // It imports internal/phase alone, so both the configuration loader, which reads a project's
@@ -95,15 +96,11 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
-// ends the plan, where it merges. A need is a task id (FromBlocks).
+// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
+// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
+// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
 func Sinks(tasks []Task) []string {
-	needed := map[string]bool{}
-	for _, task := range tasks {
-		for _, id := range task.Needs {
-			needed[id] = true
-		}
-	}
+	needed := neededIDs(tasks)
 	var sinks []string
 	for _, task := range tasks {
 		if !needed[task.ID] {
@@ -112,6 +109,17 @@ func Sinks(tasks []Task) []string {
 	}
 	slices.Sort(sinks)
 	return sinks
+}
+
+// neededIDs returns the set of task IDs that any task needs.
+func neededIDs(tasks []Task) map[string]bool {
+	needed := map[string]bool{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			needed[id] = true
+		}
+	}
+	return needed
 }
 
 // RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
@@ -142,9 +150,21 @@ type Plan struct {
 // release that is BuiltinRoles alone.
 type Deployment struct{ Roles map[string]RoleDef }
 
+// Defines says whether a step of the deployment can name role: whether its table (Roles) holds
+// it, which in this release holds Legion's own step roles alone (BuiltinRoles).
+func (d Deployment) Defines(role string) bool {
+	_, defined := d.Roles[role]
+	return defined
+}
+
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
 // whole plan, and the reason as the owner reads it.
 type Refusal struct{ Task, Reason string }
+
+// Giver is who gives a version of a plan: "" for the owner of the issue, the architect of its
+// tree, else the id of the task whose sub-owner gives it. Each may change only the tasks it writes
+// (OwnershipRefusals, WriterOf).
+type Giver string
 
 // Element is a `plan_task` block that stands under a task with no sub-owner, or under an element
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
@@ -180,6 +200,20 @@ var builtinRoles = []RoleDef{
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
 }
 
+// RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
+// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment
+// defines runs, where the role that works the step is the one the plan names for it. It reads the
+// role's name and nothing else, never its type or whether a deployment defines it (Defines): a
+// role of the deployment whose type is review still runs as step.
+func RunsAs(role string) phase.Phase {
+	for _, builtin := range builtinRoles {
+		if builtin.Name == role {
+			return builtin.Phase
+		}
+	}
+	return phase.Step
+}
+
 // nameWord is the grammar of a role and of a key.
 var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
@@ -211,6 +245,16 @@ func StepsOf(t Task, defaults []Step) []Step {
 		return defaults
 	}
 	return nil
+}
+
+// WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
+// which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
+// task p does not hold answers "".
+func (p Plan) WriterOf(task string) Giver {
+	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
+		return Giver(p.Tasks[at].PartOf)
+	}
+	return ""
 }
 
 // Line is the phases a task walks in this release, where each step runs as the phase of its

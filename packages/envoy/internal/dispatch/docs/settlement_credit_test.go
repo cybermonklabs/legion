@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -50,9 +51,10 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // process restart between the close and the reopen, where the old service's room state is
 // unavailable. The restarted service's resumption settles the document on the closed issue, unless
 // the old service's shutdown drain already did: either way the block gets no ask, the version
-// shows it resolved, and doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen
-// marks the document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the
-// block's ask, credited to that recorded author.
+// holds it with no state, as a fleet of one build saves every ask block, and
+// doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
+// document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
+// credited to that recorded author.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -82,9 +84,9 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	if asks := asksOn(t, restarted, artifactID); asks != 0 {
 		t.Fatalf("the closed issue's settlement left %d asks on the document, want none while the issue is closed", asks)
 	}
-	const resolved = `#closing-ask urgency="med" multiple="false" state="resolved"`
-	if _, markdown, _ := latestDocumentVersion(t, restarted.store, artifactID); !strings.Contains(markdown, resolved) {
-		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the block saved resolved: %s", markdown, resolved)
+	const saved = `:::ask{#closing-ask urgency="med" multiple="false"}` + "\n"
+	if _, markdown, _ := latestDocumentVersion(t, restarted.store, artifactID); !strings.Contains(markdown, saved) {
+		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the block saved with no state: %s", markdown, saved)
 	}
 	if recorded := recordedAskAuthors(t, restarted.store, artifactID); recorded["closing-ask"] != actor {
 		t.Fatalf("doc_ask_block_authors after the closed issue's settlement = %+v, want closing-ask recorded as %+v", recorded, actor)
@@ -805,15 +807,23 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 // rolling deploy's overlap.
 func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
+	return newTestServiceInstanceTo(t, database, nil)
+}
+
+// newTestServiceInstanceTo is newTestServiceInstance writing its lines to logger (Deps.Logger);
+// nil writes them where the default logger points as each is written.
+func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
+	t.Helper()
 	service := New(Deps{
 		Store:    database,
 		Events:   events.NewBroker(),
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
 		Settle:   time.Hour,
+		Logger:   logger,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

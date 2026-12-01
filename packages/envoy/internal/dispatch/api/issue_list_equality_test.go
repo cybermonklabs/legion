@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -215,6 +216,98 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
+// listing's component terms (issueComponentsTermsWith) is built on: the unpaged text
+// (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
+// (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at that commit
+// letter for letter (sha256 ac30557e…, 095059c5…, 1222b3a0… and 29101349…), frozen in testdata so
+// no change to the package moves them. They take the arguments today's texts take: $1 to $17, the
+// pinned forms' login at $18, and the paged texts' page after them.
+//
+//go:embed testdata/listing-main-8d354c25-unpaged.sql
+var main8d354c25Listing string
+
+//go:embed testdata/listing-main-8d354c25-paged.sql
+var main8d354c25PagedListing string
+
+//go:embed testdata/listing-main-8d354c25-pinned.sql
+var main8d354c25PinnedListing string
+
+//go:embed testdata/listing-main-8d354c25-pinned-paged.sql
+var main8d354c25PinnedPagedListing string
+
+// mainListingText is main's text at 8d354c25 of sent, one of the four listing statements, the
+// oracle the listing's comparisons hold its answers to (compareWithMergeBase).
+func mainListingText(t *testing.T, sent string) string {
+	t.Helper()
+	switch sent {
+	case listIssuesQuery:
+		return main8d354c25Listing
+	case listIssuesPageQuery:
+		return main8d354c25PagedListing
+	case listPinnedIssuesQuery:
+		return main8d354c25PinnedListing
+	case listPinnedIssuesPageQuery:
+		return main8d354c25PinnedPagedListing
+	}
+	t.Fatalf("the listing sent a statement that is none of its four texts")
+	return ""
+}
+
+// No shape of the listing reads more than main's text of the same request, or answers other bytes:
+// R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
+// dearer. On the corpus of production's counts (seedListCorpus), with component attachments of
+// every kind (attachListCorpusComponents), each request below is made of the server, its answer is
+// held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
+// main's text of the same statement (mainListingText) are each read with the arguments it sent,
+// under the plan made for them and under the generic plan (countSpeedStatement): today's may read
+// no more shared buffers than main's, so the byte-order component terms are counted against main's
+// collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
+// repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
+// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
+// open issues, and the three a priority's page sends.
+func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
+	t.Parallel()
+	corpus := seedListCorpus(t)
+	attachListCorpusComponents(t, corpus)
+	trace := &speedTrace{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	connection, err := corpus.database.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take a connection of the corpus: %v", err)
+	}
+	defer connection.Release()
+	largest := corpus.priorities[0]
+	for _, shape := range []struct{ name, target string }{
+		{"an unfiltered page of 50", "/api/v1/issues?limit=50"},
+		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50"},
+		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50"},
+		{"the open issues, unpaged", "/api/v1/issues?open=true"},
+		{"a priority's list", "/api/v1/issues?advances=" + largest},
+		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true"},
+		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50"},
+	} {
+		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
+		mainText := mainListingText(t, listing.sql)
+		for _, generic := range []bool{false, true} {
+			plan := "the plan made for its arguments"
+			if generic {
+				plan = "the generic plan"
+			}
+			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
+			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			if today.buffers > then.buffers {
+				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			}
+		}
 	}
 }
 

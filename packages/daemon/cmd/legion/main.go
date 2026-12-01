@@ -43,10 +43,10 @@ import (
 const (
 	defaultConfigPath = "./legion.yaml"
 	// stopTimeout bounds the wait for a stopping daemon, which returns at most 24 s after its stop
-	// begins once its boot is recorded: its stop budget, the close of the workflow's NATS
-	// connection, the boot's stamp and the store's close (the daemon package's stopBudget). A
-	// signal before then waits out the boot step under way first, each bounded by the boot's own
-	// 30 s (the daemon package's Run).
+	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
+	// boot's stamp and the store's close (the daemon package's stopBudget). A signal before then
+	// waits out the boot step under way first, each bounded by the boot's own 30 s, and then the
+	// stamp of a boot it recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
@@ -98,6 +98,16 @@ var release string
 // (`runtime.kubernetes.plugins`) — `legion version`'s second line, and start's and
 // `legion config check`'s resolution of the pair to install (applyLinkedPlugins, daemon.ResolvedPlugins).
 var piLegionVersion, piEnvoyVersion string
+
+// dispatchRelease is the build the daemon names itself by to Dispatch (`legion-daemon/<release>`,
+// daemon.Run): `release`, which `legion version` prints as its version, else `revision`, which it
+// prints after `commit`, else none, which the daemon's Dispatch client sends as `(devel)`.
+func dispatchRelease() string {
+	if release != "" {
+		return release
+	}
+	return revision
+}
 
 // helpRequested says whether a pass-through command's first argument asks for its usage: such a
 // command reads its own arguments (passThrough), --help among them.
@@ -227,11 +237,11 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code may run at all (runtime.Backends), in claim.Roles' order, the default
-	// steps' order: a role worker_backends puts on it is always one of them, since the loader refuses any
-	// other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
+	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
+	// file's order (config.Config.IssueRoles); the loader refuses any other.
 	var claude []string
-	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+	for _, role := range cfg.IssueRoles() {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
 		}
@@ -269,8 +279,11 @@ func pluginsLine(cfg config.Config) string {
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
 // the steps an issue runs when its owner gives no plan, and, for a project whose
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
-// (watchedWorkflowsLine); a project that names none prints no such line. After them, one line per
-// configured repository rename
+// (watchedWorkflowsLine); a project that names none prints no such line. Then one line per role
+// the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
+// GitHub App it names and its prompt file, which the check reads as boot does
+// (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
+// repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -338,6 +351,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, line)
 		}
 	}
+	for _, role := range cfg.Roles {
+		fmt.Fprintln(stdout, roleLine(role))
+	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
@@ -392,6 +408,17 @@ func productionCheckLine(key string, project config.Project) string {
 	}
 	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
 		key, project.ProductionCheckWord(), effect)
+}
+
+// roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
+// overlay's default where the file names none, and its key where it holds a token's run,
+// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
+func roleLine(role config.Role) string {
+	model := role.ModelShown()
+	if model == "" {
+		model = "the overlay's default"
+	}
+	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
 }
 
 // controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
@@ -544,7 +571,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		}
 	}()
 
-	if err := daemon.Run(ctx, cfg, log, inherited); err != nil {
+	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
 	}

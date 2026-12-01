@@ -38,11 +38,7 @@ func TestAWaitThatStopsThePhaseIsTheRulesChoice(t *testing.T) {
 	t.Parallel()
 	rules := []record.SlotRule{record.MainRule}
 	for _, name := range []string{"legion-v20.42.5", "legion-v19.57.3", "legion-v22.14.1"} {
-		rule, kept := record.SlotRuleNamed(name)
-		if !kept {
-			t.Fatalf("the repository keeps no rule %s", name)
-		}
-		rules = append(rules, rule)
+		rules = append(rules, namedRule(t, name))
 	}
 	pool := migratedPool(t)
 	for i, rule := range rules {

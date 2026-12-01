@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -16,12 +18,20 @@ import (
 // the listing read once the fifth has connected names each of the five once. The server finishes
 // those closes while the later clients connect, and a single read of its Connz then can leave a
 // closed one out, or name it twice (Connections says why).
+//
+// Each client makes one connect, which waits for the server's answer to the end of the test's waits
+// (left): a one-second bound, ConnectSeed's, can end a connect on a loaded machine with "i/o
+// timeout" before the server's answer comes, and connecting again after a try that timed out
+// (AwaitConnectSeed) would leave the server one connection more to list whenever that try had
+// reached it. nats.go spends its Timeout once on the dial and again on the handshake (nats.go
+// v1.55.0 nats.go:2017-2020, 2944), so each takes half of what is left, and the connect ends by
+// that end.
 func TestConnectionsNamesEachConnectionTheServerTookOnce(t *testing.T) {
 	t.Parallel()
 	server, uri := Start(t)
 	const clients, closed = 5, 3
 	for i := range clients {
-		conn, err := ConnectSeed(t, uri, "", natsgo.Name(fmt.Sprintf("client-%d", i)))
+		conn, err := ConnectSeed(t, uri, "", natsgo.Name(fmt.Sprintf("client-%d", i)), natsgo.Timeout(left(t)/2))
 		if err != nil {
 			t.Fatalf("connect client-%d: %v", i, err)
 		}

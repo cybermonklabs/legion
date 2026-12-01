@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch review` sends its existing session actor with the versioned review request.
+  The HTTP client keeps that actor on requests sent directly or through the approval proxy.
+  Dispatch still decides the person from the credential, not from the supplied actor.
+time: 2026-11-30T22:09:40Z
+custom:
+  Issue: INFRA-2897

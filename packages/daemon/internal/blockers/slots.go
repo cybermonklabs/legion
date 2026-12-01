@@ -156,7 +156,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 // (claims, its issue's own, record.HolderClaimFacts, with the tokens nothing will wake in
 // stranded), the start it is owed (record.LineFacts.Owed), its hold, its root's wait on a person
 // that nobody has answered, and the waits it keeps its slot through (KeptWaits, over rows and
-// facts). The slots reading reads each holder by it, and so does a replay's snapshot of the state.
+// facts). The slots reading reads each holder by it.
 func SlotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim, stranded map[claim.Token]bool,
 	rows map[string]Row, facts record.LineFacts,
 ) (record.HolderState, *time.Time) {

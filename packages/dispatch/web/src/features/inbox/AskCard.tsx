@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useState } from "react";
+import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -15,20 +15,22 @@ import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   askUrgencyAccent,
-  badgeBlocking,
   badgeHigh,
   badgeLow,
   badgeMed,
-  card,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
+} from "../../theme/classes";
+import {
+  badgeBlocking,
+  card,
+  pageQuietText,
   surfaceBg,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskBody, askUploadOwner } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
@@ -45,6 +47,7 @@ import { AskThread } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
+import { ReadingViewSlotsContext, StripMark } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 export interface AskCardProps {
@@ -86,6 +89,8 @@ export interface AskCardProps {
   onAnswered?: (id: string) => void;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
+  /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
+  takeInitialChangeFocus?: () => boolean;
   /** Marks the ask's thread read through the shared thread read mark (`useMarkThreadRead`) once
    *  its newest write (the newest reply, or an answer given after every reply) has been on
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
@@ -172,6 +177,7 @@ export function AskCard({
   documentLink = true,
   onAnswered,
   mode = "answer",
+  takeInitialChangeFocus,
   markRead = false,
   unread,
   currentReplyId,
@@ -185,6 +191,7 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [handlesOpen, setHandlesOpen] = useState(false);
@@ -204,6 +211,26 @@ export function AskCard({
   const tmuxTarget = sessionAuthor?.origin?.tmux;
   const urgency = askUrgency(displayedAsk.urgency);
   const hasUrgencyNotch = !inBlock && (urgency === "blocking" || urgency === "high");
+  // In a phone's reading view the card starts its question 8 px under its top edge, and its
+  // urgency mark stands in the view's strip beside the title (`StripMark`), so the question
+  // starts under the strip whatever the urgency.
+  const dense = useContext(ReadingViewSlotsContext) !== null;
+  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
+  const notchWords = ASK_SHARED_WORDS.urgency[urgency].toUpperCase();
+  let notch: ReactNode = null;
+  if (hasUrgencyNotch) {
+    notch = dense ? (
+      <StripMark>
+        <span aria-hidden="true" className={notchClass}>
+          {notchWords}
+        </span>
+      </StripMark>
+    ) : (
+      <span aria-hidden="true" className={`absolute -top-2 left-3 ${notchClass}`}>
+        {notchWords}
+      </span>
+    );
+  }
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -350,13 +377,25 @@ export function AskCard({
     );
   }
 
+  // The thread, and the body that holds the form that answers the ask with the way out of it,
+  // each as one keyed block, so the card moves them past each other when the order changes (below).
+  const threadBlock = <Fragment key="thread">{threadNode}</Fragment>;
+  const answerBlock = (
+    <Fragment key="answer">
+      {body}
+      {handlesNode}
+      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+      {referencedByNode}
+    </Fragment>
+  );
+
   return (
     <article
       aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
       className={
         inBlock
           ? "relative mt-3"
-          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : "px-4 pt-5 pb-4"} ${hasUrgencyNotch ? "mt-3" : ""} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${ON_PAGE.frame} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-5 pb-4"} ${hasUrgencyNotch && !dense ? "mt-3" : ""} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${ON_PAGE.frame} ${PAGE_URGENCY_ACCENT[urgency]}`}`
       }
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority
@@ -367,20 +406,12 @@ export function AskCard({
       data-testid={`ask-${displayedAsk.id}`}
     >
       {questionReads}
-      {hasUrgencyNotch ? (
-        <span
-          aria-hidden="true"
-          className={`absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`}
-        >
-          {ASK_SHARED_WORDS.urgency[urgency].toUpperCase()}
-        </span>
-      ) : null}
-      {answerFirst ? null : threadNode}
-      {body}
-      {handlesNode}
-      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      {referencedByNode}
-      {answerFirst ? threadNode : null}
+      {notch}
+      {/* The options and the answer box sit on the side of the thread the order puts its reply
+          box: before the thread in Newest first, after it in Oldest first. The two blocks
+          are one keyed list, so a change of order moves the thread to the other side of the
+          answer block rather than drawing it again: its fold stays as the reader left it. */}
+      {answerFirst ? [answerBlock, threadBlock] : [threadBlock, answerBlock]}
       <AskRecipients
         askId={displayedAsk.id}
         claimant={threadQuery.data?.claimant ?? null}

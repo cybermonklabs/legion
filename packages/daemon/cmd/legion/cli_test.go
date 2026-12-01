@@ -73,11 +73,6 @@ var legionCommands = [][]string{
 	{"project"}, {"project", "pause"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
 	{"project", "signals"}, {"project", "signals", "on"}, {"project", "signals", "off"}, {"project", "signals", "set-limit"}, {"project", "signals", "clear-limit"},
 	{"sessions"}, {"sessions", "import"},
-	{"replay"}, {"replay", "collect"}, {"replay", "collect-git"}, {"replay", "collect-merges"}, {"replay", "collect-queue"}, {"replay", "neutralize"},
-	{"replay", "run"},
-	{"replay", "scorecard"}, {"replay", "signals"}, {"replay", "models"}, {"replay", "validate"}, {"replay", "forecast"}, {"replay", "compare"},
-	{"replay", "limits"},
-	{"replay", "rules"},
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
@@ -88,7 +83,7 @@ var legionCommands = [][]string{
 // to. Each sets Hidden, so neither help nor completion offers it, its group's included.
 var legionHidden = [][]string{
 	{"worker-shim"},
-	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"},
+	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},

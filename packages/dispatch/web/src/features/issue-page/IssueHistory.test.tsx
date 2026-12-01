@@ -1,44 +1,73 @@
-import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { type ComponentProps, type ReactNode, useState } from "react";
+import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import {
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
+import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   Comment,
   DispatchEvent,
   DisplayTree,
   Handoff,
+  HandoffBodies,
+  HandoffSummary,
   IssueAskRow,
   IssueDetails,
+  IssueSteps,
   MessageRead,
+  StepRecord,
 } from "../../api/types";
-import { linkText, pageInkText } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
+import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
+import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
-import { HistoryHandoff } from "./HistoryHandoff";
+import { DetailsHistory } from "./details-more";
+import { useHandoffFold } from "./HistoryHandoff";
+import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
-import { type AddressedTurn, IssueHistory } from "./IssueHistory";
+import { IssueHistory } from "./IssueHistory";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
@@ -54,6 +83,43 @@ const KEY = "CORE-1";
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
+
+// The history reads the issue's runs, each an entry, through the Steps tab's catch-up while
+// Details is open (here, with no drawer, always), and the list of its handoffs. Each case answers
+// both with none unless it answers them itself, through the spies `stepsRead` and `handoffsRead`
+// give, so no read reaches the network.
+let timelineReads: { mockRestore(): void }[] = [];
+beforeEach(() => {
+  timelineReads = [
+    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+});
+afterEach(() => {
+  for (const read of timelineReads) read.mockRestore();
+});
+
+/** The history's read of the issue's runs (`api.listSteps`), which `beforeEach` answers with none. */
+function stepsRead(): Mock<typeof api.listSteps> {
+  return api.listSteps as unknown as Mock<typeof api.listSteps>;
+}
+
+/** The history's read of the issue's handoffs (`api.listHandoffs`), which `beforeEach` answers with
+ *  none. */
+function handoffsRead(): Mock<typeof api.listHandoffs> {
+  return api.listHandoffs as unknown as Mock<typeof api.listHandoffs>;
+}
+
+/** The history with the fold the page holds for its issue (`useHandoffFold`), as
+ *  `DetailsHistory` draws it, at an address that names no handoff and is no `/steps`, and with
+ *  Details open, as it is with no drawer. */
+function HeldHistory(
+  props: Omit<ComponentProps<typeof IssueHistory>, "addressed" | "fold" | "open">
+): ReactNode {
+  return (
+    <IssueHistory {...props} addressed={undefined} fold={useHandoffFold(props.issue.key)} open />
+  );
+}
 
 /** The entries of the history as it draws them, newest first: a line of an event, a run of
  *  uploads or a thread, and never the line that says what is new. */
@@ -187,7 +253,7 @@ test("an event arriving while the reader is in the history leaves their entry wh
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <IssueHistory
+          <HeldHistory
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
@@ -248,7 +314,7 @@ test("an event arriving just after midnight leaves the entry the reader reads wh
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <IssueHistory
+          <HeldHistory
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
@@ -336,7 +402,7 @@ test("a reader on one of two threads whose events are unread keeps their entry w
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <IssueHistory
+          <HeldHistory
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
@@ -393,7 +459,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
     return null;
   }
   const history = (
-    <IssueHistory
+    <HeldHistory
       activityFollowing={undefined}
       issue={issue}
       item={undefined}
@@ -646,7 +712,7 @@ function drawHistory(
   queryClient.setQueryData(["agents"], []);
   const issue = { artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails;
   const history = (
-    <IssueHistory
+    <HeldHistory
       activityFollowing={undefined}
       issue={issue}
       item={item === undefined ? undefined : { following: FOLLOWING, id: item }}
@@ -1200,15 +1266,10 @@ test("the address of a turn whose thread is the oldest entry read, an older page
 test("a refetch of the log that fails after the next page's read failed with every entry read drawn leaves that page's Retry in Show more's place, and draws no Show more", async () => {
   const firstPage = pageOf(PAGE_SIZE, 400);
   let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
-  const reads = [
-    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
-      if (options?.before !== undefined) throw new Error("the next page is down");
-      return readLog();
-    }),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
+  const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+    if (options?.before !== undefined) throw new Error("the next page is down");
+    return readLog();
+  });
   let unmount: (() => void) | undefined;
 
   try {
@@ -1241,7 +1302,7 @@ test("a refetch of the log that fails after the next page's read failed with eve
     ).toBeNull();
   } finally {
     unmount?.();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 
@@ -2835,7 +2896,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
   const at = (item: AddressedTurn) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <IssueHistory
+        <HeldHistory
           activityFollowing={undefined}
           issue={issue}
           item={item}
@@ -3492,7 +3553,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
           <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
-            <IssueHistory
+            <HeldHistory
               activityFollowing={undefined}
               issue={issue}
               item={undefined}
@@ -3593,25 +3654,64 @@ function handoffRecord(summary: string): Handoff {
   };
 }
 
-/** A handoff's fields in the history, drawn open, with nothing above them but a router and
- *  `queryClient`, a query client that never retries where the case gives none. */
-function drawHandoff(
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-): { queryClient: QueryClient; unmount: () => void } {
-  const { unmount } = render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <HistoryHandoff handoffId="handoff-1" />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return { queryClient, unmount };
+/** The bodies answer that holds the body of each of `ids`, whose summary is `summary`. */
+function bodiesOf(summary: string, ids: readonly string[] = ["handoff-1"]): HandoffBodies {
+  return { bodies: ids.map((id) => ({ body: handoffRecord(summary).body, id })), left: [] };
 }
 
-// Each handoff of the history is drawn open as the history draws its line, its fields and each
-// proof entry read with no press. Only the reader folds it, by its line's Hide fields, and Show
-// fields opens it again from the body read once.
-test("a handoff is drawn open with its fields and each proof entry, and a press on its line folds it", async () => {
+/** Brings the place of every handoff the history watches within one screen of Details' view, as
+ *  the browser's observer reports it, which sends their bodies' read, and lets an answer given at
+ *  once land. */
+async function showHandoffs(near: IntersectionControl): Promise<void> {
+  await act(async () => {
+    for (const element of near.observed()) near.show(element);
+  });
+}
+
+/** The history of `KEY`, with no event, holding the handoffs `ids` its list gives, each drawn
+ *  open, under the observer `near` the case installed: once their fold controls are drawn, their
+ *  places are brought within one screen of Details' view, which sends their bodies' read.
+ *  `prepare` is handed the history's query client before that. */
+async function drawHandoffs(
+  near: IntersectionControl,
+  ids: readonly string[] = ["handoff-1"],
+  prepare?: (queryClient: QueryClient) => void
+): Promise<{ queryClient: QueryClient; unmount: () => void }> {
+  handoffsRead().mockResolvedValue(ids.map((id) => listedHandoff(id, 0)));
+  const { restore: restoreReads } = stubHistoryReads([]);
+  const drawn = drawHistory(undefined);
+  const unmount = () => {
+    drawn.unmount();
+    drawn.queryClient.clear();
+    restoreReads();
+  };
+  try {
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: CONTROL_LABELS.hide_fields })).toHaveLength(
+        ids.length
+      )
+    );
+    prepare?.(drawn.queryClient);
+    await showHandoffs(near);
+    return { queryClient: drawn.queryClient, unmount };
+  } catch (error) {
+    unmount();
+    throw error;
+  }
+}
+
+/** The entry of handoff `id`, which the history draws. */
+function handoffEntryOf(id: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(`[data-history-entry="handoff:${id}"]`);
+  if (found === null) throw new Error(`the history draws no entry of handoff ${id}`);
+  return found;
+}
+
+// Each handoff of the history is drawn open as the history draws its entry, from the list of the
+// issue's handoffs, its fields and each proof entry read with no press once the entry is within
+// one screen of the view. Only the reader folds it, by its Hide fields, and Show fields opens it
+// again from the body read once, though its entry is in view again.
+test("a handoff is drawn open with its fields and each proof entry, and a press on its fold control folds it", async () => {
   const { restore: restoreReads } = stubHistoryReads([
     {
       ...claim(1),
@@ -3619,18 +3719,27 @@ test("a handoff is drawn open with its fields and each proof entry, and a press 
       type: "handoff.recorded",
     } as DispatchEvent,
   ]);
-  const getHandoff = spyOn(api, "getHandoff").mockResolvedValue({
-    ...handoffRecord("Second pass"),
-    body: JSON.stringify({
-      proof: ["The unit cases pass.", "The type check passes."],
-      schemaVersion: 1,
-      summary: "Second pass",
-    }),
+  handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 0)]);
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({
+    bodies: [
+      {
+        body: JSON.stringify({
+          proof: ["The unit cases pass.", "The type check passes."],
+          schemaVersion: 1,
+          summary: "Second pass",
+        }),
+        id: "handoff-1",
+      },
+    ],
+    left: [],
   });
   let unmount: (() => void) | undefined;
 
   try {
     unmount = drawHistory(undefined).unmount;
+    await screen.findByRole("button", { name: CONTROL_LABELS.hide_fields });
+    await showHandoffs(near);
     await screen.findByText("Second pass");
     const list = screen.getByRole("list", { name: CONTROL_LABELS.history_list });
     expect(
@@ -3647,69 +3756,55 @@ test("a handoff is drawn open with its fields and each proof entry, and a press 
 
     await userEvent.click(toggle);
     await screen.findByText("Second pass");
+    await showHandoffs(near);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(getHandoff, "opening the handoff again read its body again").toHaveBeenCalledTimes(1);
+    expect(bodies, "opening the handoff again read its body again").toHaveBeenCalledTimes(1);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
     restoreReads();
   }
 });
 
-/** Fails a refresh of the handoff over the body its opened fields draw (`Second pass`), and then
- *  its first read (`failRefreshOverHeld`). Where `refreshed` is given, it asserts as well that the
- *  handoff has been read that many times once the refresh has failed. */
-function failHandoffRefreshThenFirstRead(
-  queryClient: QueryClient,
-  getHandoff: Mock<typeof api.getHandoff>,
-  refreshed?: number
-): Promise<void> {
-  return failRefreshOverHeld({
-    client: queryClient,
-    failNextFetch: () => getHandoff.mockRejectedValueOnce(new Error("the handoff is down")),
-    held: "the fields",
-    queryKey: ["handoff", "handoff-1"],
-    refresh: () => queryClient.invalidateQueries(),
-    refreshFailed:
-      refreshed === undefined
-        ? undefined
-        : () => expect(getHandoff).toHaveBeenCalledTimes(refreshed),
-    stillDrawn: () => expect(screen.queryByText("Second pass")).not.toBeNull(),
-  });
-}
-
-// A handoff's opened fields hold its body whatever a later read's outcome, as the history holds
-// its log: an invalidation of every read after a write reads the body again, and a read that
-// fails then says no failure over the fields it held.
-test("a handoff's opened fields stay drawn when a read of them again fails", async () => {
-  const getHandoff = spyOn(api, "getHandoff").mockResolvedValue(handoffRecord("Second pass"));
+// A handoff's opened fields hold its body for the page's life, as a version never changes once
+// written: an invalidation of every read after a write reads the body no more, and a failure of
+// the bodies' read meanwhile says no failure over the fields held.
+test("a handoff's opened fields are not read again when every read of the page is, and stay drawn", async () => {
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue(bodiesOf("Second pass"));
   let unmount: (() => void) | undefined;
 
   try {
-    const drawn = drawHandoff();
+    const drawn = await drawHandoffs(near);
     unmount = drawn.unmount;
     await screen.findByText("Second pass");
 
-    getHandoff.mockRejectedValue(new Error("the handoff is down"));
+    bodies.mockRejectedValue(new Error("the bodies are down"));
     await act(async () => {
       await drawn.queryClient.invalidateQueries();
     });
-    expect(getHandoff).toHaveBeenCalledTimes(2);
+    await showHandoffs(near);
+    expect(
+      bodies,
+      "an invalidation of every read read the handoff's body again"
+    ).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByRole("alert"),
-      "a failed read again of the handoff said a failure over the fields it held"
+      "the handoff said a failure over the fields it held"
     ).toBeNull();
     expect(
       screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-      "a failed read again of the handoff offered a Retry over the fields it held"
+      "the handoff offered a Retry over the fields it held"
     ).toBeNull();
     expect(
       screen.queryByText("Second pass"),
-      "a failed read again of the handoff erased the fields it held"
+      "an invalidation of every read erased the fields the handoff held"
     ).not.toBeNull();
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
@@ -3717,20 +3812,21 @@ test("a handoff's opened fields stay drawn when a read of them again fails", asy
 // Retry sends is out. The focus of a keyboard reader on that Retry goes with its line, once the
 // read lands, to the fields it read, rather than falling to the page with the Retry.
 test("a handoff's Retry pressed by keyboard hands the focus on as its line goes, to the fields it read", async () => {
-  const getHandoff = spyOn(api, "getHandoff")
-    .mockRejectedValueOnce(new Error("the handoff is down"))
-    .mockResolvedValue(handoffRecord("Second pass"));
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies")
+    .mockRejectedValueOnce(new Error("the bodies are down"))
+    .mockResolvedValue(bodiesOf("Second pass"));
   let unmount: (() => void) | undefined;
 
   try {
-    unmount = drawHandoff().unmount;
+    unmount = (await drawHandoffs(near)).unmount;
     const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
     retry.focus();
     await userEvent.keyboard("{Enter}");
     await screen.findByText("Second pass");
 
-    expect(getHandoff).toHaveBeenCalledTimes(2);
+    expect(bodies).toHaveBeenCalledTimes(2);
     const active = document.activeElement;
     const fields = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     expect(
@@ -3739,31 +3835,42 @@ test("a handoff's Retry pressed by keyboard hands the focus on as its line goes,
     ).toBe(fields);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
-// A handoff's Retry hands the focus on only after the reader's press of it. A read that answers on
-// its own - a window focus, an invalidation of every read after a write - takes the line away with
-// no press of the reader's, so the focus its Retry held stays on the page's body, as on every page
-// of Dispatch.
+// A handoff's Retry hands the focus on only after the reader's press of it. Another entry's
+// Retry, pressed for the same failed read, asks for this body again with its own and takes this
+// line away with no press of the reader's on it, so the focus its Retry held stays on the page's
+// body, as on every page of Dispatch.
 test("a handoff's Retry taken away by a read the reader did not press for leaves the focus on the page's body", async () => {
-  const getHandoff = spyOn(api, "getHandoff")
-    .mockRejectedValueOnce(new Error("the handoff is down"))
-    .mockResolvedValue(handoffRecord("Second pass"));
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies")
+    .mockRejectedValueOnce(new Error("the bodies are down"))
+    .mockImplementation(async (_key, ids) => bodiesOf("Second pass", ids));
   let unmount: (() => void) | undefined;
 
   try {
-    const drawn = drawHandoff();
-    unmount = drawn.unmount;
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+    unmount = (await drawHandoffs(near, ["handoff-1", "handoff-2"])).unmount;
+    const retry = await within(handoffEntryOf("handoff-1")).findByRole("button", {
+      name: CONTROL_LABELS.retry,
+    });
+    const other = await within(handoffEntryOf("handoff-2")).findByRole("button", {
+      name: CONTROL_LABELS.retry,
+    });
     act(() => retry.focus());
 
+    // The other entry's Retry, pressed with no move of the focus.
     await act(async () => {
-      await drawn.queryClient.invalidateQueries();
+      other.click();
     });
-    await screen.findByText("Second pass");
-    expect(getHandoff).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getAllByText("Second pass")).toHaveLength(2));
+    expect(bodies).toHaveBeenCalledTimes(2);
+    expect(
+      [...(bodies.mock.calls.at(-1)?.[1] ?? [])].sort(),
+      "the other entry's Retry did not ask for this body again with its own"
+    ).toEqual(["handoff-1", "handoff-2"]);
     expect(retry.isConnected, "the handoff's Retry stayed once the read answered").toBe(false);
     expect(
       document.activeElement,
@@ -3771,36 +3878,35 @@ test("a handoff's Retry taken away by a read the reader did not press for leaves
     ).toBe(document.body);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
 // With no body held, the line that says a read of it failed stays, its Retry busy, while the read
-// that Retry sent is out. A press of the busy Retry joins that read and sends no other. A press
-// moves no focus: a reader who presses the busy Retry, or comes back to it and presses it again,
-// keeps the focus there. A refresh that fails over a body held draws no line, so the Retry is a
-// read's that failed holding no body.
+// that Retry sent is out. A press of the busy Retry sends no other read. A press moves no focus: a
+// reader who presses the busy Retry, or comes back to it and presses it again, keeps the focus
+// there.
 test("a handoff's busy Retry sends no read while the one it sent is out, and keeps the focus", async () => {
-  const getHandoff = spyOn(api, "getHandoff").mockResolvedValue(handoffRecord("Second pass"));
+  const near = installIntersectionObserver();
   // The read the Retry sends is held out until the case lets it land.
-  const again = Promise.withResolvers<Handoff>();
+  const again = Promise.withResolvers<HandoffBodies>();
+  const bodies = spyOn(api, "getHandoffBodies")
+    .mockRejectedValueOnce(new Error("the bodies are down"))
+    .mockImplementation(() => again.promise);
   let unmount: (() => void) | undefined;
 
   try {
-    const drawn = drawHandoff();
-    unmount = drawn.unmount;
-    await screen.findByText("Second pass");
-    await failHandoffRefreshThenFirstRead(drawn.queryClient, getHandoff, 2);
-    expect(getHandoff).toHaveBeenCalledTimes(3);
+    unmount = (await drawHandoffs(near)).unmount;
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    getHandoff.mockImplementation(() => again.promise);
+    expect(bodies).toHaveBeenCalledTimes(1);
 
     for (let press = 0; press < 3; press += 1) await userEvent.click(retry);
 
     expect(
-      getHandoff,
+      bodies,
       "each press of the busy Retry sent another read while one was out"
-    ).toHaveBeenCalledTimes(4);
+    ).toHaveBeenCalledTimes(2);
     expect(retry, "the Retry went while the read it sent is out").toBeInTheDocument();
     expect(retry, "Retry does not read busy while the read it sent is out").toHaveAttribute(
       "aria-busy",
@@ -3811,33 +3917,32 @@ test("a handoff's busy Retry sends no read while the one it sent is out, and kee
       "a press of the busy Retry moved the focus off it to the toggle"
     ).toBe(retry);
 
-    await act(async () => again.resolve(handoffRecord("Third pass")));
+    await act(async () => again.resolve(bodiesOf("Third pass")));
     await screen.findByText("Third pass");
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
 // A second press of a handoff's Retry made before React draws the read the first one sent finds
-// the render's `isFetching` still false. A press while the read is out joins it, sends no other
-// read, and moves no focus. A refresh that fails over a body held draws no line, so the Retry is a
-// read's that failed holding no body.
+// the render's state still that of no read out. A press while the read is out sends no other
+// read, and moves no focus.
 test("two presses of a handoff's Retry before a render send one read", async () => {
-  const getHandoff = spyOn(api, "getHandoff").mockResolvedValue(handoffRecord("Second pass"));
+  const near = installIntersectionObserver();
   // Every read sent from here is held out until the case lets it land.
-  const again = Promise.withResolvers<Handoff>();
+  const again = Promise.withResolvers<HandoffBodies>();
+  const bodies = spyOn(api, "getHandoffBodies")
+    .mockRejectedValueOnce(new Error("the bodies are down"))
+    .mockImplementation(() => again.promise);
   let unmount: (() => void) | undefined;
 
   try {
-    const drawn = drawHandoff();
-    unmount = drawn.unmount;
-    await screen.findByText("Second pass");
-    await failHandoffRefreshThenFirstRead(drawn.queryClient, getHandoff, 2);
-    expect(getHandoff).toHaveBeenCalledTimes(3);
+    unmount = (await drawHandoffs(near)).unmount;
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    getHandoff.mockImplementation(() => again.promise);
+    expect(bodies).toHaveBeenCalledTimes(1);
     act(() => retry.focus());
 
     // Both presses in one task inside one `act`, so React draws nothing between them.
@@ -3846,21 +3951,22 @@ test("two presses of a handoff's Retry before a render send one read", async () 
       retry.click();
     });
     expect(
-      getHandoff,
-      "the second press ended the read the first one sent and sent another"
-    ).toHaveBeenCalledTimes(4);
+      bodies,
+      "the second press of Retry sent another read while the first one's was out"
+    ).toHaveBeenCalledTimes(2);
     expect(
       document.activeElement,
       "the press that sent the read moved the focus off the Retry, whose line stays while the read is out"
     ).toBe(retry);
 
-    await act(async () => again.resolve(handoffRecord("Third pass")));
+    await act(async () => again.resolve(bodiesOf("Third pass")));
     await screen.findByText("Third pass");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(getHandoff).toHaveBeenCalledTimes(4);
+    expect(bodies).toHaveBeenCalledTimes(2);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
@@ -3871,53 +3977,55 @@ test("two presses of a handoff's Retry before a render send one read", async () 
 // Show fields with the handoff's read failing, then Enter twice on Retry, left the toggle
 // reading "Show fields" and the fields shut once the read landed.
 test("a handoff's Retry pressed twice by keyboard leaves its fields open once the read lands", async () => {
-  const getHandoff = spyOn(api, "getHandoff").mockRejectedValueOnce(
-    new Error("the handoff is down")
-  );
+  const near = installIntersectionObserver();
   // The read the Retry sends is held out until the case lets it land.
-  const again = Promise.withResolvers<Handoff>();
+  const again = Promise.withResolvers<HandoffBodies>();
+  const bodies = spyOn(api, "getHandoffBodies").mockRejectedValueOnce(
+    new Error("the bodies are down")
+  );
   let unmount: (() => void) | undefined;
 
   try {
-    unmount = drawHandoff().unmount;
+    unmount = (await drawHandoffs(near)).unmount;
     const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    getHandoff.mockImplementation(() => again.promise);
+    bodies.mockImplementation(() => again.promise);
     retry.focus();
     await userEvent.keyboard("{Enter}{Enter}");
-    await act(async () => again.resolve(handoffRecord("Second pass")));
+    await act(async () => again.resolve(bodiesOf("Second pass")));
 
     expect(
       toggle,
       "the second press of Retry landed on the toggle and shut the fields it asked for"
     ).toHaveAttribute("aria-expanded", "true");
     await screen.findByText("Second pass");
-    expect(getHandoff, "the two presses read the handoff more than once").toHaveBeenCalledTimes(2);
+    expect(bodies, "the two presses read the handoff more than once").toHaveBeenCalledTimes(2);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
-// With no body held, a fetch of the read clears its failure and puts it back to pending as it
-// starts, so a press of Retry drew the loading line in its line's place, and the reader's focus
-// went from the Retry to that line. The line that said the read failed stays instead, its Retry
-// busy and holding the focus while the read it sent is out, where a second Enter joins that read
-// and the fields stay open; it stays, with the same Retry and the focus, where the read fails
-// again, and goes once a read lands, handing the focus to the fields it drew.
+// With no body held, the line that said the read failed stays, its Retry busy and holding the
+// focus while the read it sent is out, where a second Enter sends nothing more and the fields
+// stay open; it stays, with the same Retry and the focus, where the read fails again, and goes
+// once a read lands, handing the focus to the fields it drew. The loading line never takes the
+// place of the failure its Retry reads again.
 test("a handoff's Retry with no body held keeps its line and the focus while its read is out, then hands it to what the read drew", async () => {
-  const getHandoff = spyOn(api, "getHandoff").mockRejectedValueOnce(
-    new Error("the handoff is down")
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockRejectedValueOnce(
+    new Error("the bodies are down")
   );
   // Each read a Retry sends is held out until the case lets it land.
-  let again = Promise.withResolvers<Handoff>();
+  let again = Promise.withResolvers<HandoffBodies>();
   let unmount: (() => void) | undefined;
 
   try {
-    unmount = drawHandoff().unmount;
+    unmount = (await drawHandoffs(near)).unmount;
     const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    getHandoff.mockImplementation(() => again.promise);
+    bodies.mockImplementation(() => again.promise);
     retry.focus();
     await userEvent.keyboard("{Enter}");
     await waitFor(() => {
@@ -3946,9 +4054,9 @@ test("a handoff's Retry with no body held keeps its line and the focus while its
     expect(document.activeElement, "the second press of the busy Retry moved the focus").toBe(
       retry
     );
-    expect(getHandoff, "the second press sent another read").toHaveBeenCalledTimes(2);
+    expect(bodies, "the second press sent another read").toHaveBeenCalledTimes(2);
 
-    await act(async () => again.reject(new Error("the handoff is still down")));
+    await act(async () => again.reject(new Error("the bodies are still down")));
     await waitFor(() =>
       expect(retry, "Retry still reads busy after the read failed again").not.toHaveAttribute(
         "aria-busy"
@@ -3960,9 +4068,9 @@ test("a handoff's Retry with no body held keeps its line and the focus while its
     ).toBe(retry);
     expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
 
-    again = Promise.withResolvers<Handoff>();
+    again = Promise.withResolvers<HandoffBodies>();
     await userEvent.keyboard("{Enter}");
-    await act(async () => again.resolve(handoffRecord("Second pass")));
+    await act(async () => again.resolve(bodiesOf("Second pass")));
     await screen.findByText("Second pass");
     const fields = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     expect(fields?.tagName).toBe("DL");
@@ -3971,32 +4079,31 @@ test("a handoff's Retry with no body held keeps its line and the focus while its
       "the failure line went with the focus on its Retry and did not hand it to the fields the read drew"
     ).toBe(fields);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(getHandoff).toHaveBeenCalledTimes(3);
+    expect(bodies).toHaveBeenCalledTimes(3);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
-// A refresh that fails over a body held draws no line, and the fields stay drawn. With no body
-// held, the line that says a read of it failed stays while the read its Retry sent is out, so the
-// focus of a keyboard reader stays on the busy Retry, where a second Enter joins that read and
-// the fields stay open; once the read lands, the line goes and hands the focus to the fields it
-// drew.
-test("a refresh that fails over a handoff's body held draws no line, and its Retry keeps the focus while its read is out, then hands it to the fields", async () => {
-  const getHandoff = spyOn(api, "getHandoff").mockResolvedValue(handoffRecord("Second pass"));
+// With no body held, the line that says a read of it failed stays while the read its Retry sent
+// is out, so the focus of a keyboard reader stays on the busy Retry, where a second Enter sends
+// nothing more and the fields stay open; once the read lands, the line goes and hands the focus
+// to the fields it drew.
+test("a handoff's Retry keeps the focus through a second Enter while its read is out, then hands it to the fields", async () => {
+  const near = installIntersectionObserver();
   // The read the Retry sends is held out until the case lets it land.
-  const again = Promise.withResolvers<Handoff>();
+  const again = Promise.withResolvers<HandoffBodies>();
+  const bodies = spyOn(api, "getHandoffBodies")
+    .mockRejectedValueOnce(new Error("the bodies are down"))
+    .mockImplementation(() => again.promise);
   let unmount: (() => void) | undefined;
 
   try {
-    const drawn = drawHandoff();
-    unmount = drawn.unmount;
+    unmount = (await drawHandoffs(near)).unmount;
     const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
-    await screen.findByText("Second pass");
-    await failHandoffRefreshThenFirstRead(drawn.queryClient, getHandoff);
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    getHandoff.mockImplementation(() => again.promise);
     retry.focus();
 
     await userEvent.keyboard("{Enter}");
@@ -4012,9 +4119,9 @@ test("a refresh that fails over a handoff's body held draws no line, and its Ret
     expect(document.activeElement, "the second press of the busy Retry moved the focus").toBe(
       retry
     );
-    expect(getHandoff, "the second press sent another read").toHaveBeenCalledTimes(4);
+    expect(bodies, "the second press sent another read").toHaveBeenCalledTimes(2);
 
-    await act(async () => again.resolve(handoffRecord("Third pass")));
+    await act(async () => again.resolve(bodiesOf("Third pass")));
     await screen.findByText("Third pass");
     expect(screen.queryByRole("alert")).toBeNull();
     const fields = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
@@ -4025,42 +4132,52 @@ test("a refresh that fails over a handoff's body held draws no line, and its Ret
     ).toBe(fields);
   } finally {
     unmount?.();
-    getHandoff.mockRestore();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
-// A handoff's prose field draws through the shared renderer from the server's reading
-// (`field_trees`), so a `dispatch://` reference in it reads as its target's name and links to
-// it, never as the raw address.
+// A handoff's prose field draws through the shared renderer from the server's reading in the
+// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target's name
+// and links to it, never as the raw address.
 test("a handoff's prose field draws a reference as its target's name, not its address", async () => {
   await warmMarkdownRenderer();
   const reference = "dispatch://CORE-2";
   const summary = `Follows ${reference} and **keeps** the tests green.`;
-  const getHandoff = spyOn(api, "getHandoff").mockResolvedValue({
-    ...handoffRecord(summary),
-    body: JSON.stringify({
-      files: ["a.ts"],
-      proof: [`See ${reference}`],
-      schemaVersion: 1,
-      summary,
-    }),
-    field_trees: {
-      "/proof/0": displayTree(`See ${reference}`) as DisplayTree,
-      "/summary": displayTree(summary) as DisplayTree,
-    },
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({
+    bodies: [
+      {
+        body: JSON.stringify({
+          files: ["a.ts"],
+          proof: [`See ${reference}`],
+          schemaVersion: 1,
+          summary,
+        }),
+        field_trees: {
+          "/proof/0": displayTree(`See ${reference}`) as DisplayTree,
+          "/summary": displayTree(summary) as DisplayTree,
+        },
+        id: "handoff-1",
+      },
+    ],
+    left: [],
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["issue-summary", "CORE-2"], {
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Warm the cache",
-  });
-  const { unmount } = drawHandoff(queryClient);
   const summaryField = () => document.querySelector('[data-handoff-field="summary"]');
+  let unmount: (() => void) | undefined;
 
   try {
+    unmount = (
+      await drawHandoffs(near, ["handoff-1"], (queryClient) =>
+        queryClient.setQueryData(["issue-summary", "CORE-2"], {
+          documents: [],
+          key: "CORE-2",
+          project: "CORE",
+          status: "in_progress",
+          title: "Warm the cache",
+        })
+      )
+    ).unmount;
     const link = await waitFor(() => {
       const found = summaryField()?.querySelector<HTMLAnchorElement>(
         `a[data-dispatch-ref="${reference}"]`
@@ -4079,13 +4196,16 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
       document.querySelector(`[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`)
         ?.textContent
     ).toBe("CORE-2 Warm the cache");
-    expect(document.querySelector('[data-handoff-field="files"] pre')?.textContent).toBe(
-      '[\n  "a.ts"\n]'
-    );
+    // A list is one numbered entry for each item, its words plain text (the plan's D11).
+    expect(
+      [...document.querySelectorAll('[data-handoff-field="files"] ol > li')].map(
+        (item) => item.textContent
+      )
+    ).toEqual(["a.ts"]);
   } finally {
-    unmount();
-    queryClient.clear();
-    getHandoff.mockRestore();
+    unmount?.();
+    near.restore();
+    bodies.mockRestore();
   }
 });
 
@@ -4224,4 +4344,1475 @@ test("a thread is new where it began after the read mark, with the line that say
     unmount?.();
     restoreReads();
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The one timeline (the plan's T1 to T6, T8 and D7): each run of the issue's steps is an entry
+// of the history, which holds the handoff it reports, and the Steps section is gone.
+// ---------------------------------------------------------------------------------------------
+
+/** The instant `seconds` seconds before now, as the server writes one. */
+function secondsAgo(seconds: number): string {
+  return new Date(Date.now() - seconds * 1000).toISOString();
+}
+
+/** What the history draws of the instant `iso`, as the Steps tab draws it: the date and the time
+ *  of day in the reader's locale. */
+function drawnAt(iso: string): string {
+  const date = new Date(iso);
+  const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  return `${day.format(date)} ${time.format(date)}`;
+}
+
+/** The runs `records` of the issue, one task of each list given, in the server's order. */
+function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
+  return {
+    issue: KEY,
+    tasks: tasks.map((records) => ({
+      needs: null,
+      steps: [...records],
+      task: records[0]?.task ?? "default",
+    })),
+  };
+}
+
+/** A handoff of the issue as its list gives it, written `ago` seconds ago by the implementer. */
+function listedHandoff(id: string, ago: number, version = 1): HandoffSummary {
+  return {
+    author: { id: "fedcba9876543210", kind: "session", origin: { session_title: "Implementer" } },
+    created_at: new Date(Date.now() - ago * 1000).toISOString(),
+    id,
+    issue_key: KEY,
+    phase: "implement",
+    version,
+  };
+}
+
+/** The entry of run `id`. */
+function runEntry(id: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(
+    `[data-testid="issue-history"] [data-step-run="${id}"]`
+  );
+  if (found === null) throw new Error(`the history draws no entry of run ${id}`);
+  return found;
+}
+
+/** Each field run `id`'s entry draws, by its field, with the value the reader reads; a field it
+ *  does not draw is not there. */
+function runFields(id: string): Record<string, string> {
+  return Object.fromEntries(
+    [...runEntry(id).querySelectorAll("[data-step-field]")].map((field) => [
+      field.getAttribute("data-step-field"),
+      field.querySelector("dd")?.textContent ?? "",
+    ])
+  );
+}
+
+/** The ids of the runs the history draws, newest first. */
+function drawnRuns(): string[] {
+  return [...document.querySelectorAll('[data-testid="issue-history"] [data-step-run]')].map(
+    (run) => run.getAttribute("data-step-run") ?? ""
+  );
+}
+
+/** The ids the history's entries are drawn under, newest first. */
+function drawnIds(): (string | null)[] {
+  return drawnEntries().map((entry) => entry.getAttribute("data-history-entry"));
+}
+
+describe("the history is the issue's one timeline", () => {
+  // I3: the eleven fields of a run over four runs - a passed step, a failed step that sent the
+  // task back to step 2, a running step with no model and no end, and a merge with no start, no
+  // type and no agent - each the value the Steps section drew for it, None where the record holds
+  // none, and "Returned to" only where a run sent its task back.
+  test("T1: each run's entry draws its task and every field of its Steps row", async () => {
+    const { implement1, implement2, merge1, review1 } = defaultRuns;
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(stepsOf([implement1, review1, implement2, merge1]));
+    const none = CONTROL_LABELS.none;
+    const results = CONTROL_LABELS.step_results;
+    const table: Record<string, Record<string, string | undefined>> = {
+      [implement1.id]: {
+        agent: "legion-core-core-1-implementer",
+        attempt: "1",
+        ended: drawnAt("2026-11-16T09:40:00Z"),
+        model: "anthropic/claude-opus-5",
+        result: results.passed,
+        returned_to: undefined,
+        role: "implementer",
+        started: drawnAt("2026-11-16T09:00:00Z"),
+        step: "2",
+        task: "default",
+        type: "implementation",
+      },
+      [review1.id]: {
+        agent: "legion-core-core-1-reviewer",
+        attempt: "1",
+        ended: drawnAt("2026-11-16T10:30:00Z"),
+        model: "openai/gpt-6.1-sol",
+        result: results.failed,
+        returned_to: "step 2",
+        role: "reviewer",
+        started: drawnAt("2026-11-16T10:00:00Z"),
+        step: "4",
+        task: "default",
+        type: "review",
+      },
+      [implement2.id]: {
+        agent: "legion-core-core-1-implementer",
+        attempt: "2",
+        ended: none,
+        model: none,
+        result: results.running,
+        returned_to: undefined,
+        role: "implementer",
+        started: drawnAt("2026-11-16T10:31:00Z"),
+        step: "2",
+        task: "default",
+        type: "implementation",
+      },
+      [merge1.id]: {
+        agent: none,
+        attempt: "1",
+        ended: drawnAt("2026-11-16T09:40:00Z"),
+        model: none,
+        result: results.passed,
+        returned_to: undefined,
+        role: "merger",
+        started: none,
+        step: "Merge",
+        task: "default",
+        type: none,
+      },
+    };
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() => expect(drawnRuns()).toHaveLength(4));
+      // Newest first, each at its start; the merge, which has none, at its end.
+      expect(drawnRuns()).toEqual([implement2.id, review1.id, merge1.id, implement1.id]);
+      expect(screen.queryByRole("table"), "the runs are drawn as a table").toBeNull();
+      const labels = CONTROL_LABELS.step_fields;
+      expect(
+        [...runEntry(review1.id).querySelectorAll("dt")].map((label) => label.textContent),
+        "the failed review's fields are not labelled in the page's words"
+      ).toEqual([
+        CONTROL_LABELS.steps_task,
+        labels.step,
+        labels.role,
+        labels.type,
+        labels.agent,
+        labels.model,
+        labels.attempt,
+        labels.started,
+        labels.ended,
+        labels.result,
+        labels.returned_to,
+      ]);
+      for (const [id, fields] of Object.entries(table)) {
+        const drawn: Record<string, string | undefined> = runFields(id);
+        for (const [field, value] of Object.entries(fields)) {
+          expect(drawn[field], `the ${field} of run ${id}`).toBe(value);
+        }
+      }
+      // Each time is the record's own instant, in a `<time>` that names it.
+      expect(
+        [...runEntry(review1.id).querySelectorAll("time")].map((time) =>
+          time.getAttribute("datetime")
+        )
+      ).toEqual(["2026-11-16T10:00:00Z", "2026-11-16T10:30:00Z"]);
+      // The step a run went back to wraps: no part of its value keeps it on one line.
+      expect(
+        runEntry(review1.id).querySelector('[data-step-field="returned_to"] .whitespace-nowrap')
+      ).toBeNull();
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
+  });
+
+  // The handoff a run reports is drawn in that run's entry, open, from the list of handoffs, and
+  // nowhere else in the history; its body, and the body of the handoff no run reports, come from
+  // one bodies read once their entries are within one screen of the view.
+  test("T2: the handoff a run reports is drawn open in its entry", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(
+      stepsOf([stepRecord({ id: "implement-1", report: "handoff-1", started_at: secondsAgo(5) })])
+    );
+    handoffsRead().mockResolvedValue([
+      listedHandoff("handoff-1", 60),
+      listedHandoff("alone", 30, 2),
+    ]);
+    const near = installIntersectionObserver();
+    const bodies = spyOn(api, "getHandoffBodies").mockImplementation(async (_key, ids) => ({
+      bodies: ids.map((id) => ({
+        body: handoffRecord(id === "handoff-1" ? "First pass" : "Second pass").body,
+        id,
+      })),
+      left: [],
+    }));
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() =>
+        expect(screen.getAllByRole("button", { name: CONTROL_LABELS.hide_fields })).toHaveLength(2)
+      );
+      await showHandoffs(near);
+      await waitFor(() =>
+        expect(
+          runEntry("implement-1").querySelector('[data-handoff-field="summary"] dd')?.textContent
+        ).toBe("First pass")
+      );
+      const run = runEntry("implement-1");
+      expect(run.textContent).toContain("recorded the implement handoff, version 1");
+      expect(within(run).getByRole("button", { name: CONTROL_LABELS.hide_fields })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      expect(
+        document.querySelectorAll('[data-handoff-line="handoff-1"]'),
+        "the handoff the run reports is drawn in more than one place"
+      ).toHaveLength(1);
+      // The handoff no run reports is an entry of its own, open too.
+      const alone = document.querySelector<HTMLElement>('[data-history-entry="handoff:alone"]');
+      expect(alone?.querySelector("[data-step-run]")).toBeNull();
+      await waitFor(() =>
+        expect(alone?.querySelector('[data-handoff-field="summary"] dd')?.textContent).toBe(
+          "Second pass"
+        )
+      );
+      expect(bodies).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount?.();
+      near.restore();
+      bodies.mockRestore();
+      restoreReads();
+    }
+  });
+
+  // A read of the runs Dispatch refused says so at once under the heading, with its Retry, and
+  // every other entry stays drawn. The read has no retry policy of its own, so nothing asks again
+  // before Retry or the catch-up's next read, though the client's policy would ask twice within
+  // the second. Retry reads again and draws the runs, and the focus it held goes to the heading
+  // once its line goes, never to the page. The catch-up's next read, 2 s after the first, is
+  // refused too, and the runs the read before it drew stay drawn with no failure said over them.
+  test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {
+    await onFakeClock(async () => {
+      setSystemTime(NOON);
+      const user = userOnFakeClock();
+      const { restore: restoreReads } = stubHistoryReads([claim(2), claim(1)]);
+      let refusing = true;
+      // Four runs newer than the log's entries, so the history draws them above the place it
+      // holds once they read.
+      const recent = ["first", "second", "third", "fourth"].map((id, index) =>
+        stepRecord({ id, started_at: secondsAgo(4 - index) })
+      );
+      stepsRead().mockImplementation(async () => {
+        if (refusing) throw new ApiError(500, { code: "INTERNAL", error: "refused" });
+        return stepsOf(recent);
+      });
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
+      });
+      queryClient.setQueryData(["agents"], []);
+      const { unmount } = render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <HeldHistory
+              activityFollowing={undefined}
+              issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
+              item={undefined}
+              state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+              visitMark={99}
+            />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      const history = () => screen.getByTestId("issue-history");
+      const heading = () => within(history()).getByRole("heading", { level: 2 });
+      try {
+        await tick(0);
+        expect(within(history()).getByRole("alert").textContent).toBe(
+          ANSWER_LINES.steps_unreadable
+        );
+        expect(drawnEntries().map((entry) => entry.getAttribute("data-event-seq"))).toEqual([
+          "2",
+          "1",
+        ]);
+        await tick(1_000, 100);
+        expect(
+          stepsRead(),
+          "the refused read was asked again before Retry or the catch-up's next read"
+        ).toHaveBeenCalledTimes(1);
+
+        refusing = false;
+        const retry = within(history()).getByRole("button", { name: CONTROL_LABELS.retry });
+        act(() => retry.focus());
+        await user.keyboard("{Enter}");
+        await tick(0);
+        expect(drawnRuns()).toHaveLength(4);
+        expect(stepsRead()).toHaveBeenCalledTimes(2);
+        expect(within(history()).queryByRole("alert")).toBeNull();
+        expect(document.activeElement, "the Retry that went left the focus on the page").toBe(
+          heading()
+        );
+
+        refusing = true;
+        await tick(1_000, 100);
+        expect(stepsRead()).toHaveBeenCalledTimes(3);
+        expect(
+          within(history()).queryByRole("alert"),
+          "a later failure said a failure over the runs the read holds"
+        ).toBeNull();
+        expect(drawnRuns(), "a later failure took away the runs the read holds").toHaveLength(4);
+      } finally {
+        act(() => unmount());
+        queryClient.clear();
+        restoreReads();
+      }
+    });
+  });
+
+  // The Pin and Unpin of a recorded handoff's event are on the entry that holds the handoff: the
+  // run's that reports it, or the handoff's own, never on a line of the event.
+  test("T4: the pin of a recorded handoff is on the entry that holds it", async () => {
+    const recorded = (seq: number, id: string) =>
+      ({
+        ...claim(seq),
+        payload: { handoff_id: id, phase: "implement", version: 1 },
+        type: "handoff.recorded",
+      }) as DispatchEvent;
+    const { restore: restoreReads } = stubHistoryReads([
+      recorded(3, "alone"),
+      recorded(2, "in-run"),
+      claim(1),
+    ]);
+    stepsRead().mockResolvedValue(
+      stepsOf([stepRecord({ id: "reporter", report: "in-run", started_at: secondsAgo(12) })])
+    );
+    handoffsRead().mockResolvedValue([listedHandoff("in-run", 15), listedHandoff("alone", 10)]);
+    const getHandoff = spyOn(api, "getHandoff").mockImplementation(async (id) => ({
+      ...handoffRecord("Pass"),
+      id,
+    }));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    queryClient.setQueryData(["agents"], []);
+    const { unmount } = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <HeldHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
+            item={undefined}
+            state={{
+              [KEY]: {
+                dismissed: [pinnedItemMarker("event:2")],
+                last_read_seq: 99,
+                pinned: false,
+                seq: 0,
+              },
+            }}
+            visitMark={99}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() => expect(drawnRuns()).toEqual(["reporter"]));
+      expect(
+        [...runEntry("reporter").querySelectorAll("button")].filter(
+          (button) => button.getAttribute("aria-label") === CONTROL_LABELS.unpin
+        ),
+        "the run that holds the pinned handoff draws no Unpin"
+      ).toHaveLength(1);
+      const alone = document.querySelector<HTMLElement>('[data-history-entry="handoff:alone"]');
+      if (alone === null) throw new Error("the handoff no run reports has no entry");
+      expect(
+        [...alone.querySelectorAll("button")].filter(
+          (button) => button.getAttribute("aria-label") === CONTROL_LABELS.pin
+        )
+      ).toHaveLength(1);
+      expect(alone.getAttribute("data-event-seq")).toBe("3");
+      // No event of a recorded handoff is a line of its own.
+      expect(drawnIds()).toEqual(["handoff:alone", "run:reporter", "event:1"]);
+    } finally {
+      unmount();
+      queryClient.clear();
+      getHandoff.mockRestore();
+      restoreReads();
+    }
+  });
+
+  // Where the records of the newest run, the highest generation, name an experiment, the history
+  // draws its experiment and variant once, under its heading and above its list; the older
+  // generation's, which names another variant, is not drawn. Where no record of the newest run
+  // names one, though the older generation's does, it draws no such line.
+  test("T5: the experiment and the variant are named once under the heading", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(
+      stepsOf([
+        stepRecord({ experiment: "planning", generation: 1, id: "older-1", variant: "a" }),
+        stepRecord({ experiment: "planning", generation: 2, id: "newest-1", variant: "b" }),
+        stepRecord({
+          experiment: "planning",
+          generation: 2,
+          id: "newest-2",
+          role: "reviewer",
+          step: 4,
+          type: "review",
+          variant: "b",
+        }),
+      ])
+    );
+    let drawn = drawHistory(undefined);
+    try {
+      const history = screen.getByTestId("issue-history");
+      const line = await within(history).findByText("Experiment planning: variant b");
+      expect(within(history).getAllByText(/^Experiment /u)).toHaveLength(1);
+      expect(line.hasAttribute("data-step-variant")).toBe(true);
+      const heading = within(history).getByRole("heading", { level: 2 });
+      const list = await within(history).findByRole("list", {
+        name: CONTROL_LABELS.history_list,
+      });
+      expect(heading.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      drawn.unmount();
+      drawn.queryClient.clear();
+
+      stepsRead().mockResolvedValue(
+        stepsOf([
+          stepRecord({ experiment: "planning", generation: 1, id: "older-1", variant: "a" }),
+          stepRecord({ generation: 2, id: "newest-1" }),
+        ])
+      );
+      drawn = drawHistory(undefined);
+      await waitFor(() => expect(drawnRuns()).toHaveLength(2));
+      expect(screen.queryByText(/^Experiment /u)).toBeNull();
+      expect(document.querySelector("[data-step-variant]")).toBeNull();
+    } finally {
+      drawn.unmount();
+      restoreReads();
+    }
+  });
+
+  // Details draws no Steps section: the runs are the history's entries, and nothing else on it
+  // lists them.
+  test("T6: no Steps section is drawn", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(stepsOf([...Object.values(defaultRuns)]));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    queryClient.setQueryData(["agents"], []);
+    const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+    const issue = {
+      artifacts: [],
+      key: KEY,
+      status: "in_progress",
+      title: "Review the spec",
+    } as unknown as IssueDetails;
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+        <QueryClientProvider client={queryClient}>
+          <MarginSlotProvider drawer={drawer}>
+            <DetailsHistory issue={issue} state={undefined} />
+          </MarginSlotProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() => expect(drawnRuns()).toHaveLength(4));
+      expect(screen.queryByTestId("issue-steps")).toBeNull();
+      expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
+      expect(
+        document.querySelectorAll("[data-step-run]"),
+        "a run is drawn outside the history"
+      ).toHaveLength(4);
+    } finally {
+      unmount();
+      queryClient.clear();
+      restoreReads();
+    }
+  });
+
+  // A body read for an entry above the one the reader reads grows that entry above Details'
+  // view. The history's anchor is told of the growth by the resize observer of its list, in the
+  // frame after the body's own commit, which is no commit of the anchor's, and scrolls Details by
+  // as much, so the reader's entry stays where it was on the screen.
+  test("T7: a body that arrives above the reader's entry leaves it in place", async () => {
+    // The newest entry is the handoff's; under it, twelve claims.
+    const { restore: restoreReads } = stubHistoryReads(
+      Array.from({ length: 12 }, (_, index) => claimAgo(12 - index, 60 + index))
+    );
+    handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 5)]);
+    const near = installIntersectionObserver();
+    // The bodies read is held out until the case lets it land.
+    const answer = Promise.withResolvers<HandoffBodies>();
+    const bodies = spyOn(api, "getHandoffBodies").mockImplementation(() => answer.promise);
+    // Details' own box, which the history scrolls in, at the top of the window.
+    const box = document.body.appendChild(document.createElement("div"));
+    box.style.overflowY = "auto";
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: VIEW_HEIGHT });
+    // The handoff's entry is one row tall while its body is read, and 300 px once its fields are.
+    const restoreLayout = installDetailsLayout(box, (row) =>
+      row.querySelector("[data-handoff-field]") === null ? ROW_HEIGHT : 300
+    );
+    // The anchor hears a change of height outside its commits from resize observers, which
+    // happy-dom never calls back: the case calls them back as the frame after the change does.
+    const sizes = installResizeObserver();
+    let unmount: (() => void) | undefined;
+
+    try {
+      unmount = drawHistory(undefined, { container: box }).unmount;
+      await waitFor(() => expect(box.querySelectorAll("[data-event-seq]")).toHaveLength(13));
+      await showHandoffs(near);
+      expect(bodies).toHaveBeenCalledTimes(1);
+      // The reader scrolls down past the handoff's entry, and their focus goes to an entry
+      // below it, which names their place.
+      act(() => {
+        box.scrollTop = 200;
+        box.dispatchEvent(new Event("scroll"));
+      });
+      const reading = box.querySelectorAll<HTMLElement>("[data-event-seq]")[6];
+      if (reading === undefined) throw new Error("the history draws no seventh entry");
+      act(() => within(reading).getByRole("button").focus());
+      const before = reading.getBoundingClientRect().top;
+
+      await act(async () => answer.resolve(bodiesOf("Second pass")));
+      await screen.findByText("Second pass");
+      sizes.resize();
+
+      expect(
+        reading.getBoundingClientRect().top,
+        "the body that arrived above the reader's entry moved it"
+      ).toBe(before);
+      expect(box.scrollTop).toBe(200 + 300 - ROW_HEIGHT);
+    } finally {
+      unmount?.();
+      sizes.restore();
+      restoreLayout();
+      box.remove();
+      near.restore();
+      bodies.mockRestore();
+      restoreReads();
+    }
+  });
+
+  // The history draws its loading line, and no entry, until the runs and the list of handoffs
+  // have each answered, so the handoff a run reports is drawn in that run's entry from the first
+  // draw and never moves into it; a read that failed is an answer, after which the history draws.
+  test("T8: the history holds its first place only after the runs and the list of handoffs answered, and a failed read is an answer", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(2), claim(1)]);
+    const runs = Promise.withResolvers<IssueSteps>();
+    const handoffs = Promise.withResolvers<HandoffSummary[]>();
+    stepsRead().mockImplementation(() => runs.promise);
+    handoffsRead().mockImplementation(() => handoffs.promise);
+    const getHandoff = spyOn(api, "getHandoff").mockResolvedValue(handoffRecord("Pass"));
+    let drawn: { queryClient: QueryClient; unmount: () => void } | undefined;
+    try {
+      drawn = drawHistory(undefined);
+      const history = screen.getByTestId("issue-history");
+      await waitFor(() => expect(stepsRead()).toHaveBeenCalled());
+      await act(async () => {});
+      expect(within(history).getByText(ANSWER_LINES.loading_history)).toBeDefined();
+      expect(drawnEntries(), "the history drew before the runs answered").toHaveLength(0);
+
+      await act(async () =>
+        runs.resolve(
+          stepsOf([stepRecord({ id: "reporter", report: "handoff-1", started_at: secondsAgo(5) })])
+        )
+      );
+      expect(within(history).getByText(ANSWER_LINES.loading_history)).toBeDefined();
+      expect(drawnEntries(), "the history drew before the handoffs answered").toHaveLength(0);
+
+      await act(async () => handoffs.resolve([listedHandoff("handoff-1", 30)]));
+      await waitFor(() => expect(drawnIds()).toEqual(["run:reporter", "event:2", "event:1"]));
+      expect(within(history).queryByText(ANSWER_LINES.loading_history)).toBeNull();
+      drawn.unmount();
+      drawn.queryClient.clear();
+
+      // A failed read of the runs is an answer: the history draws, and says so.
+      stepsRead().mockRejectedValue(new Error("the runs are down"));
+      handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 5)]);
+      drawn = drawHistory(undefined);
+      await waitFor(() => expect(drawnIds()).toEqual(["handoff:handoff-1", "event:2", "event:1"]));
+      expect(screen.getByRole("alert").textContent).toBe(ANSWER_LINES.steps_unreadable);
+      drawn.unmount();
+      drawn.queryClient.clear();
+
+      // So is a failed read of the list of handoffs.
+      stepsRead().mockResolvedValue(stepsOf([]));
+      handoffsRead().mockRejectedValue(new Error("the handoffs are down"));
+      drawn = drawHistory(undefined);
+      await waitFor(() => expect(drawnEntries()).toHaveLength(2));
+      expect(screen.getByRole("alert").textContent).toBe(ANSWER_LINES.handoffs_unreadable);
+    } finally {
+      drawn?.unmount();
+      getHandoff.mockRestore();
+      restoreReads();
+    }
+  });
+
+  // D7: a handoff recorded while the history is drawn reaches it over the event feed: the event
+  // reads the list of handoffs again, and the new handoff's entry is drawn, though the event is
+  // no line of its own.
+  test("D7: a recorded handoff reads the list of handoffs again, and its entry is drawn", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    handoffsRead().mockResolvedValue([listedHandoff("first", 5)]);
+    const getHandoff = spyOn(api, "getHandoff").mockImplementation(async (id) => ({
+      ...handoffRecord("Pass"),
+      id,
+    }));
+    let unmount: (() => void) | undefined;
+    try {
+      const drawn = drawHistory(undefined);
+      unmount = drawn.unmount;
+      await waitFor(() => expect(drawnIds()).toEqual(["handoff:first", "event:1"]));
+      expect(handoffsRead()).toHaveBeenCalledTimes(1);
+
+      // The handoff is recorded two seconds on: the held `Date` never lets the refresh
+      // scheduler's second between two reads of one query pass on its own.
+      setSystemTime(new Date(NOON.getTime() + 2_000));
+      handoffsRead().mockResolvedValue([listedHandoff("first", 7), listedHandoff("second", 0, 2)]);
+      const event = {
+        ...claim(2),
+        created_at: new Date().toISOString(),
+        payload: { handoff_id: "second", phase: "implement", version: 2 },
+        type: "handoff.recorded",
+      } as DispatchEvent;
+      act(() => {
+        arriveInHistoryLog(drawn.queryClient, KEY, event);
+        refreshQueries(drawn.queryClient, eventRefreshTargets(event, "alice"));
+      });
+      await waitFor(() =>
+        expect(drawnIds()).toEqual(["handoff:second", "handoff:first", "event:1"])
+      );
+      expect(handoffsRead()).toHaveBeenCalledTimes(2);
+      expect(
+        document
+          .querySelector('[data-history-entry="handoff:second"]')
+          ?.getAttribute("data-event-seq")
+      ).toBe("2");
+    } finally {
+      unmount?.();
+      getHandoff.mockRestore();
+      restoreReads();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// What today's Steps tab draws of a task besides its runs (decision 559 of INFRA-1196), which
+// the Steps section drew and the history now draws: the group of each task under the History
+// heading, above the entries - the tasks it needs, the steps the plan gives it, and the line of a
+// task with no run. The cases are part M's of the Steps section, each assertion where the thing
+// it reads now stands.
+// ---------------------------------------------------------------------------------------------
+
+/** One task of a read of the steps, as the server answers it. */
+type StepTask = NonNullable<IssueSteps["tasks"]>[number];
+
+/** A task of the plan none of whose steps has run: its one step, a tester, not started. */
+function waitingTask(task: string, needs: string[] | null = []): StepTask {
+  return { needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
+}
+
+/** `count` passed runs of the task `task`, each its own record, `<task>-1` and on. */
+function runsOf(task: string, count: number): StepRecord[] {
+  return Array.from({ length: count }, (_, index) =>
+    stepRecord({ id: `${task}-${index + 1}`, task })
+  );
+}
+
+/** The history of `KEY` over a log that holds no event, reading the runs `read` answers, as
+ *  `drawHistory` draws it; `restore` puts everything back. */
+function drawRuns(read: () => Promise<IssueSteps>): { restore: () => void } {
+  const { restore: restoreReads } = stubHistoryReads([]);
+  stepsRead().mockImplementation(read);
+  const drawn = drawHistory(undefined);
+  return {
+    restore: () => {
+      drawn.unmount();
+      drawn.queryClient.clear();
+      restoreReads();
+    },
+  };
+}
+
+/** Waits until the history draws its list, as it does once the runs have answered, with `runs`
+ *  runs among its entries. */
+async function drawnWithRuns(runs: number): Promise<void> {
+  await screen.findByRole("list", { name: CONTROL_LABELS.history_list });
+  await waitFor(() => expect(drawnRuns()).toHaveLength(runs));
+}
+
+/** The group of the task `task`, under the History heading. */
+function group(task: string): HTMLElement {
+  const section = document.querySelector<HTMLElement>(
+    `[data-testid="issue-history"] [data-step-task="${task}"]`
+  );
+  if (section === null) throw new Error(`the history draws no group of the task ${task}`);
+  return section;
+}
+
+/** The text of each element the group of `task` holds that `selector` finds, in its order. */
+function textsIn(task: string, selector: string): (string | null)[] {
+  return [...group(task).querySelectorAll(selector)].map((element) => element.textContent);
+}
+
+/** The tasks whose groups the history draws, in its order. */
+function drawnTasks(): (string | null)[] {
+  return [...document.querySelectorAll('[data-testid="issue-history"] [data-step-task]')].map(
+    (drawn) => drawn.getAttribute("data-step-task")
+  );
+}
+
+/** Whether `later` is drawn after `earlier`. */
+function drawnAfter(earlier: Node, later: Node): boolean {
+  return (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+/** `value`, failing the case with `what` where it is null. */
+function found<T>(value: T | null, what: string): T {
+  if (value === null) throw new Error(what);
+  return value;
+}
+
+// Each task draws the tasks of the plan it needs on a line of its own in its group, above its
+// planned steps and its runs' entries, in the Steps tab's words (`taskNeedsLine`): `Needs docs,
+// default` for the task that needs two, and `Needs not recorded` for a task of the plan whose node
+// recorded no needs. A task that needs none, and one the plan does not hold, draw no such line:
+// the one the plan does not hold ran and has nothing else the plan says of a task, so it draws no
+// group, and the history draws it as its run's entry alone. The line holds the record's task
+// names inside the tab's words, so it is text the page did not author.
+test("each task names the tasks of the plan it needs above its runs, and says where its plan node recorded none", async () => {
+  const steps = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [
+      {
+        needs: [],
+        planned: [{ name: "implementer", state: "passed", step: 1 }],
+        steps: [stepRecord({ id: "docs-1", step: 1, task: "docs" })],
+        task: "docs",
+      },
+      {
+        needs: [],
+        planned: [{ name: "implementer", state: "passed", step: 1 }],
+        steps: [stepRecord({ id: "default-1", step: 1 })],
+        task: "default",
+      },
+      {
+        needs: ["docs", "default"],
+        planned: [{ name: "tester", state: "running", step: 1 }],
+        steps: [
+          stepRecord({
+            ended_at: null,
+            id: "release-1",
+            result: "",
+            role: "tester",
+            step: 1,
+            task: "release",
+          }),
+        ],
+        task: "release",
+      },
+      waitingTask("cleanup", null),
+      {
+        needs: null,
+        steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
+        task: "earlier",
+      },
+    ],
+  }));
+  try {
+    await drawnWithRuns(4);
+    expect(
+      textsIn("release", "[data-step-needs]"),
+      "the task that needs two tasks of the plan does not name them"
+    ).toEqual(["Needs docs, default"]);
+    const needs = found(
+      group("release").querySelector("[data-step-needs]"),
+      "the task that needs two draws no line of needs"
+    );
+    const releasePlanned = found(
+      group("release").querySelector("[data-step-planned]"),
+      "the task that needs two draws no planned steps"
+    );
+    expect(
+      drawnAfter(needs, releasePlanned) && drawnAfter(needs, runEntry("release-1")),
+      "the line of needs is not above the task's planned steps and its runs"
+    ).toBe(true);
+    expect(
+      needs.hasAttribute(AUTHOR_TEXT_ATTRIBUTE),
+      "the line of needs is not marked as text the page did not author"
+    ).toBe(true);
+    expect(
+      textsIn("cleanup", "[data-step-needs]"),
+      "the task whose plan node recorded no needs does not say so"
+    ).toEqual(["Needs not recorded"]);
+    for (const task of ["docs", "default"]) {
+      expect(
+        textsIn(task, "[data-step-needs]"),
+        `${task}, which needs no task or which the plan does not hold, draws a line of needs`
+      ).toEqual([]);
+    }
+    // `earlier` stands in the history as its run's entry alone, with no group to hold a line.
+    runEntry("earlier-1");
+    expect(
+      drawnTasks(),
+      "earlier, which needs no task or which the plan does not hold, draws a line of needs"
+    ).not.toContain("earlier");
+  } finally {
+    steps.restore();
+  }
+});
+
+// Each task of the plan draws the steps the plan gives it in its group, above its runs' entries,
+// as a list named as the Steps tab names it (`plannedStepsName`), which names the task: each
+// step's place, its name and where it stands - `not started` before any run of it, else its newest
+// run's state, in the words a run's result is drawn in. The place and the name are the plan's, the
+// state the page's own words. A task the plan gives no step draws no such list.
+test("each task lists the steps the plan gives it, each with its place, its name and its state, above its runs", async () => {
+  const { step_not_started: notStarted, step_results: results } = CONTROL_LABELS;
+  const steps = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [
+      {
+        needs: [],
+        planned: [
+          { name: "implementer", state: "passed", step: 1 },
+          { name: "reviewer", state: "failed", step: 2 },
+          { name: "tester", state: "not started", step: 3 },
+        ],
+        steps: [
+          stepRecord({ id: "implement-1", step: 1 }),
+          stepRecord({
+            id: "review-1",
+            result: "failed",
+            returned_to: 1,
+            role: "reviewer",
+            step: 2,
+            type: "review",
+          }),
+        ],
+        task: "default",
+      },
+      {
+        needs: null,
+        steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
+        task: "earlier",
+      },
+    ],
+  }));
+  try {
+    await drawnWithRuns(3);
+    const planned = found(
+      within(group("default")).queryByRole("list", { name: "Planned steps of task default" }),
+      "the task of the plan draws no list of its planned steps"
+    );
+    const items = within(planned).getAllByRole("listitem");
+    expect(
+      items.map((item) => item.textContent),
+      "the planned steps do not each read their place, their name and where they stand"
+    ).toEqual([
+      `1 implementer ${results.passed}`,
+      `2 reviewer ${results.failed}`,
+      `3 tester ${notStarted}`,
+    ]);
+    expect(planned.hasAttribute("data-step-planned")).toBe(true);
+    expect(
+      drawnAfter(planned, runEntry("implement-1")),
+      "the planned steps are not above the task's runs"
+    ).toBe(true);
+    expect(
+      items.map((item) =>
+        [...item.querySelectorAll(`[${AUTHOR_TEXT_ATTRIBUTE}]`)].map((text) => text.textContent)
+      ),
+      "a planned step's place and name are not marked as the plan's"
+    ).toEqual([
+      ["1", "implementer"],
+      ["2", "reviewer"],
+      ["3", "tester"],
+    ]);
+    expect(
+      items.map((item) =>
+        [...item.querySelectorAll(`[${PAGE_CHROME_ATTRIBUTE}]`)].map((word) => word.textContent)
+      ),
+      "a planned step's state is not the page's own word"
+    ).toEqual([[results.passed], [results.failed], [notStarted]]);
+    // `earlier` stands in the history as its run's entry alone, with no group to hold a list.
+    runEntry("earlier-1");
+    expect(
+      within(screen.getByTestId("issue-history")).queryByRole("list", {
+        name: "Planned steps of task earlier",
+      }),
+      "a task the plan gives no step lists planned steps"
+    ).toBeNull();
+  } finally {
+    steps.restore();
+  }
+});
+
+// A task none of whose steps has run draws the Steps tab's line saying so in its group
+// (`noRunLine`), under its planned steps, and a task with a run draws none. A read whose tasks
+// hold no run at all draws those tasks, each with that line, and no run entry: None stands only
+// for a read that holds no task.
+test("a task with no run says so in place of its runs, and a read whose tasks hold no run draws them rather than None", async () => {
+  const ran = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [
+      {
+        needs: [],
+        planned: [{ name: "implementer", state: "passed", step: 1 }],
+        steps: [stepRecord({ id: "default-1", step: 1 })],
+        task: "default",
+      },
+      waitingTask("review", ["default"]),
+    ],
+  }));
+  try {
+    await drawnWithRuns(1);
+    expect(
+      textsIn("review", "[data-step-no-run]"),
+      "the task none of whose steps has run does not say so"
+    ).toEqual(["No step of task review has run yet."]);
+    expect(
+      drawnAfter(
+        found(
+          group("review").querySelector("[data-step-planned]"),
+          "review draws no planned steps"
+        ),
+        found(group("review").querySelector("[data-step-no-run]"), "review draws no line of no run")
+      ),
+      "the line is not under the task's planned steps"
+    ).toBe(true);
+    expect(textsIn("default", "[data-step-no-run]"), "a task with a run says none ran").toEqual([]);
+  } finally {
+    ran.restore();
+  }
+
+  const none = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [waitingTask("default"), waitingTask("review", ["default"])],
+  }));
+  try {
+    await drawnWithRuns(0);
+    expect(drawnTasks(), "a read whose tasks hold no run does not draw its tasks").toEqual([
+      "default",
+      "review",
+    ]);
+    expect(
+      ["default", "review"].map((task) => textsIn(task, "[data-step-no-run]")),
+      "a task of a read that holds no run does not say none of its steps has run"
+    ).toEqual([["No step of task default has run yet."], ["No step of task review has run yet."]]);
+    expect(
+      within(screen.getByTestId("issue-history")).queryByText(CONTROL_LABELS.none, {
+        exact: true,
+      }),
+      "a read that holds tasks reads None"
+    ).toBeNull();
+  } finally {
+    none.restore();
+  }
+});
+
+// A task with no run holds no place among the entries the history draws 20 at a time: its group
+// stands with every other task's under the History heading, above the entries, in the server's
+// order, and is drawn on the first view whichever page the runs around it stand on. Show more
+// counts entries alone and still moves the focus into the first run it drew: the runs stand at
+// one instant, so by their ids (`comparePlaces`), and the first a press draws is `default-5`,
+// whose reported handoff gives its entry the control the focus is handed to.
+test("a task with no run is drawn where it stands, above every page of runs, and counts among no page of runs", async () => {
+  handoffsRead().mockResolvedValue([listedHandoff("default-handoff", 60)]);
+  const steps = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [
+      { needs: [], steps: runsOf("docs", 15), task: "docs" },
+      waitingTask("first"),
+      {
+        needs: [],
+        steps: runsOf("default", 5).map((record) =>
+          record.id === "default-5" ? { ...record, report: "default-handoff" } : record
+        ),
+        task: "default",
+      },
+      waitingTask("second"),
+      { needs: [], steps: runsOf("release", 5), task: "release" },
+      waitingTask("third"),
+    ],
+  }));
+  try {
+    await drawnWithRuns(PAGE_SIZE);
+    expect(
+      drawnTasks(),
+      "the first view does not draw every task's group, each where it stands in the server's order"
+    ).toEqual(["first", "second", "third"]);
+    const more = within(screen.getByTestId("issue-history")).getByRole("button", {
+      name: SHOW_MORE,
+    });
+    expect(more.textContent, "Show more counts a task with no run").toBe(showMoreName(5));
+
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(drawnTasks(), "Show more changed the tasks drawn").toEqual(["first", "second", "third"]);
+    expect(
+      runEntry("default-5").contains(document.activeElement),
+      "Show more did not move the focus to the first run it drew"
+    ).toBe(true);
+  } finally {
+    steps.restore();
+  }
+});
+
+// A run that reports no handoff holds no control, and before every entry of the history had one.
+// A keyboard press of Show more whose first new entry is such a run hands the focus to that
+// entry itself, out of the tab order and named by its task and its step, so the reader is where
+// the press drew and never sent back up the history.
+test("Show more whose first entry it draws is a run with no handoff moves the focus to that run's entry", async () => {
+  const records = Array.from({ length: PAGE_SIZE + 5 }, (_, index) =>
+    stepRecord({ id: `run-${index + 1}`, started_at: secondsAgo(index + 1) })
+  );
+  const steps = drawRuns(async () => stepsOf(records));
+  try {
+    await drawnWithRuns(PAGE_SIZE);
+    const more = within(screen.getByTestId("issue-history")).getByRole("button", {
+      name: SHOW_MORE,
+    });
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(drawnRuns()).toHaveLength(PAGE_SIZE + 5);
+    const first = runEntry(`run-${PAGE_SIZE + 1}`);
+    expect(
+      first.querySelector("a[href], button"),
+      "the run drawn first holds a control"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "Show more did not move the focus to the run with no handoff it drew first"
+    ).toBe(first);
+    expect(first.tabIndex, "the run's entry is in the tab order").toBe(-1);
+    expect(first.getAttribute("aria-label"), "the run's entry is not named by its run").toBe(
+      `${CONTROL_LABELS.history_run}: ${CONTROL_LABELS.steps_task} default, ${CONTROL_LABELS.step_fields.step} 2`
+    );
+  } finally {
+    steps.restore();
+  }
+});
+
+/** The handoffs the addresses of table E name, each id a UUID, as the server writes a handoff's. */
+const ADDRESSED = "0195f3a4-0000-7000-8000-000000000001";
+const NEWER = "0195f3a4-0000-7000-8000-000000000002";
+const NOT_LISTED = "0195f3a4-0000-7000-8000-000000000003";
+
+/** The page address of handoff `id` of `KEY`. */
+function handoffPath(id: string): string {
+  return buildIssuePath({ handoffId: id, key: KEY, kind: "handoff" });
+}
+
+/** What a row of table E holds of the page it draws (`drawAtAddress`): Details' drawer and the
+ *  page's router, every element the page brought into view, how many times the history's heading
+ *  landed, the bodies read, the band's observer, and what puts it all back. */
+interface AddressedPage {
+  readonly bodies: Mock<typeof api.getHandoffBodies>;
+  readonly headingLandings: () => number;
+  readonly hold: AddressHold;
+  readonly landed: readonly Element[];
+  readonly near: IntersectionControl;
+  readonly restore: () => void;
+}
+
+/** Details' drawer around the history, and the page's router, as `DetailsAtAddress` hands them
+ *  over: whether Details is open, what opens and shuts it, and what follows an address. */
+interface AddressHold {
+  isOpen?: boolean;
+  navigate?: NavigateFunction;
+  open?: (open: boolean) => void;
+}
+
+/** Details as the page draws it around the history (`DetailsHistory`), in its drawer, which
+ *  starts shut, so an address opens it. */
+function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
+  const [open, setOpen] = useState(false);
+  hold.isOpen = open;
+  hold.navigate = useNavigate();
+  hold.open = setOpen;
+  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  return (
+    <MarginSlotProvider drawer={drawer}>
+      <DetailsHistory
+        issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
+        state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+      />
+    </MarginSlotProvider>
+  );
+}
+
+/** The page at `path`, its log answering `events`, and Details' history in a box of its own that
+ *  it scrolls in, as Details' drawer is; each handoff's body, once read, says whose it is. */
+function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1)]): AddressedPage {
+  const { restore: restoreReads } = stubHistoryReads(events);
+  const sockets = installFakeLiveSockets();
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockImplementation(async (_key, ids) => ({
+    bodies: ids.map((id) => ({ body: handoffRecord(`The body of ${id}`).body, id })),
+    left: [],
+  }));
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.overflowY = "auto";
+  let headings = 0;
+  box.addEventListener(HISTORY_HEADING_LANDED_EVENT, () => {
+    headings += 1;
+  });
+  const landed: Element[] = [];
+  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    landed.push(this);
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  const hold: AddressHold = {};
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <DetailsAtAddress hold={hold} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: box }
+  );
+  return {
+    bodies,
+    headingLandings: () => headings,
+    hold,
+    landed,
+    near,
+    restore: () => {
+      view.unmount();
+      liveSocketFor(queryClient).close();
+      queryClient.clear();
+      sockets.restore();
+      near.restore();
+      intoView.mockRestore();
+      bodies.mockRestore();
+      box.remove();
+      restoreReads();
+    },
+  };
+}
+
+/** How many times the page brought into view the entry `id` or a part of it. */
+function landingsOn(page: AddressedPage, id: string): number {
+  return page.landed.filter(
+    (element) => element.closest("[data-history-entry]")?.getAttribute("data-history-entry") === id
+  ).length;
+}
+
+/** Whether the history draws the entry `id` marked. */
+function entryMarked(id: string): boolean {
+  return (
+    document.querySelector(`[data-history-entry="${id}"]`)?.getAttribute("aria-current") === "true"
+  );
+}
+
+/** The control that folds and opens handoff `id`'s fields. */
+function handoffFold(id: string): HTMLElement {
+  const found = document
+    .querySelector(`[data-handoff-line="${id}"]`)
+    ?.parentElement?.querySelector<HTMLElement>("button[aria-expanded]");
+  if (found == null) throw new Error(`the history draws no handoff ${id}`);
+  return found;
+}
+
+/** Lets the reads a draw started answer, and the effects of what they drew run, so a row can say
+ *  that the page sent no other read. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await act(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 10);
+      return promise;
+    });
+  }
+}
+
+// A handoff's page address and `/steps` open Details at the history (R3, the plan's D14): the
+// handoff's entry marked, its handoff drawn open and brought into view once for each following,
+// however old it is, with no page of the log read for it; an id the list does not hold says so;
+// and `/steps` lands on the newest run, else on the History heading.
+describe("an address lands as its table says", () => {
+  test("E1: a handoff's address marks its entry, draws the handoff open and brings it into view once for each following", async () => {
+    handoffsRead().mockResolvedValue([listedHandoff(NEWER, 30, 2), listedHandoff(ADDRESSED, 60)]);
+    const page = drawAtAddress(handoffPath(ADDRESSED));
+    const entry = `handoff:${ADDRESSED}`;
+    try {
+      await waitFor(() =>
+        expect(entryMarked(entry), "the handoff's address marked no entry").toBe(true)
+      );
+      expect(page.hold.isOpen, "the handoff's address left Details shut").toBe(true);
+      expect(entryMarked(`handoff:${NEWER}`), "an entry the address does not name is marked").toBe(
+        false
+      );
+      expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true");
+      await waitFor(() =>
+        expect(landingsOn(page, entry), "the address did not bring its entry into view").toBe(1)
+      );
+      expect(page.headingLandings()).toBe(0);
+      // The bodies are read once the history has landed, the addressed handoff's first (B12).
+      await showHandoffs(page.near);
+      await waitFor(() => expect(page.bodies).toHaveBeenCalled());
+      expect(
+        page.bodies.mock.calls[0]?.[1][0],
+        "the first read of bodies is not led by the handoff the address names"
+      ).toBe(ADDRESSED);
+      await within(
+        document.querySelector<HTMLElement>(`[data-history-entry="${entry}"]`) as HTMLElement
+      ).findByText(`The body of ${ADDRESSED}`);
+
+      act(() => page.hold.navigate?.(handoffPath(ADDRESSED)));
+      await waitFor(() =>
+        expect(
+          landingsOn(page, entry),
+          "the same address followed again did not bring the entry into view again"
+        ).toBe(2)
+      );
+      expect(entryMarked(entry)).toBe(true);
+    } finally {
+      page.restore();
+    }
+  });
+
+  test("E2: the address of a handoff the reader folded opens it", async () => {
+    handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 60)]);
+    const page = drawAtAddress(`/issues/${KEY}`);
+    try {
+      act(() => page.hold.open?.(true));
+      await waitFor(() => expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true"));
+      await userEvent.click(handoffFold(ADDRESSED));
+      expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");
+
+      act(() => page.hold.navigate?.(handoffPath(ADDRESSED)));
+      await waitFor(() =>
+        expect(
+          handoffFold(ADDRESSED),
+          "the address left the folded handoff folded"
+        ).toHaveAttribute("aria-expanded", "true")
+      );
+      expect(entryMarked(`handoff:${ADDRESSED}`)).toBe(true);
+    } finally {
+      page.restore();
+    }
+  });
+
+  // The log's first page is full, 200 claims of the last few minutes, and the handoff was written
+  // an hour ago, before every event of it: its entry is drawn under them all, and no older page of
+  // the log is read for it, so the requests of a first load stay bounded however long the log.
+  test("E3: a handoff older than the log read so far is drawn, and no page is read for it", async () => {
+    const firstPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 1));
+    handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 3600)]);
+    const page = drawAtAddress(handoffPath(ADDRESSED), firstPage);
+    const entry = `handoff:${ADDRESSED}`;
+    try {
+      await waitFor(() =>
+        expect(entryMarked(entry), "a handoff older than the log read is not drawn marked").toBe(
+          true
+        )
+      );
+      await waitFor(() => expect(landingsOn(page, entry)).toBe(1));
+      expect(drawnIds().at(-1), "the handoff does not stand under every entry read").toBe(entry);
+      expect(drawnEntries()).toHaveLength(201);
+      await settle();
+      const reads = (api.getIssueEvents as Mock<typeof api.getIssueEvents>).mock.calls;
+      expect(
+        reads.filter(([, options]) => options?.before !== undefined),
+        "the history read an older page of the log for the handoff the address names"
+      ).toEqual([]);
+      expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      page.restore();
+    }
+  });
+
+  test("E4: an id the list does not hold says that no such handoff exists", async () => {
+    handoffsRead().mockResolvedValue([listedHandoff(NEWER, 30, 2)]);
+    const page = drawAtAddress(handoffPath(NOT_LISTED));
+    try {
+      const history = await screen.findByTestId("issue-history");
+      await within(history).findByText(ANSWER_LINES.handoff_missing);
+      expect(page.hold.isOpen, "an address of no handoff of the issue left Details shut").toBe(
+        true
+      );
+      expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
+      await waitFor(() =>
+        expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
+      );
+      await showHandoffs(page.near);
+      await waitFor(() => expect(page.bodies).toHaveBeenCalled());
+      expect(
+        page.bodies.mock.calls.flatMap(([, ids]) => ids),
+        "the page asked for the body of a handoff the issue does not hold"
+      ).not.toContain(NOT_LISTED);
+    } finally {
+      page.restore();
+    }
+  });
+
+  // An id that is not in a handoff's form, mistyped or cut short to its first part, names no
+  // handoff of the issue either. The bodies route refuses a whole request that holds such an id
+  // (`400 HANDOFF_ID_INPUT`), as the read here does, so the page asks it for no such id, and the
+  // bodies of the entries in view still arrive.
+  test("E10: an id that is not a UUID says that no such handoff exists, and the bodies in view still arrive", async () => {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    for (const id of ["not-a-uuid", NEWER.slice(0, 8)]) {
+      handoffsRead().mockResolvedValue([listedHandoff(NEWER, 30, 2)]);
+      const page = drawAtAddress(handoffPath(id));
+      page.bodies.mockImplementation(async (_key, ids) => {
+        if (!ids.every((one) => uuid.test(one))) throw new Error("HANDOFF_ID_INPUT");
+        return {
+          bodies: ids.map((one) => ({ body: handoffRecord(`The body of ${one}`).body, id: one })),
+          left: [],
+        };
+      });
+      try {
+        const history = await screen.findByTestId("issue-history");
+        await within(history).findByText(ANSWER_LINES.handoff_missing);
+        expect(page.hold.isOpen, `the address of ${id} left Details shut`).toBe(true);
+        expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
+        await waitFor(() =>
+          expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
+        );
+        await showHandoffs(page.near);
+        await waitFor(() => expect(page.bodies).toHaveBeenCalled());
+        expect(
+          page.bodies.mock.calls.flatMap(([, ids]) => ids),
+          `the page asked the bodies route for ${id}, which no handoff of the issue has`
+        ).not.toContain(id);
+        await within(
+          document.querySelector<HTMLElement>(
+            `[data-history-entry="handoff:${NEWER}"]`
+          ) as HTMLElement
+        ).findByText(`The body of ${NEWER}`);
+      } finally {
+        page.restore();
+      }
+    }
+  });
+
+  test("E5: a list that did not read says so with a Retry, and not that the handoff is missing", async () => {
+    handoffsRead().mockRejectedValue(new Error("the handoffs are down"));
+    const page = drawAtAddress(handoffPath(ADDRESSED));
+    try {
+      const history = await screen.findByTestId("issue-history");
+      await waitFor(() =>
+        expect(within(history).getByRole("alert").textContent).toBe(
+          ANSWER_LINES.handoffs_unreadable
+        )
+      );
+      expect(
+        within(history).queryByText(ANSWER_LINES.handoff_missing),
+        "a list that did not read said the handoff is missing"
+      ).toBe(null);
+      await waitFor(() => expect(page.headingLandings()).toBe(1));
+
+      handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 60)]);
+      await userEvent.click(within(history).getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() =>
+        expect(entryMarked(`handoff:${ADDRESSED}`), "the list read again marked no entry").toBe(
+          true
+        )
+      );
+      expect(within(history).queryByText(ANSWER_LINES.handoff_missing)).toBe(null);
+    } finally {
+      page.restore();
+    }
+  });
+
+  test("E6: /steps lands on the newest run", async () => {
+    stepsRead().mockResolvedValue(
+      stepsOf(
+        [
+          stepRecord({ id: "plan-1", started_at: secondsAgo(300) }),
+          stepRecord({ id: "implement-1", started_at: secondsAgo(10) }),
+        ],
+        [stepRecord({ id: "other-1", started_at: secondsAgo(100), task: "other" })]
+      )
+    );
+    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
+    try {
+      await waitFor(() =>
+        expect(landingsOn(page, "run:implement-1"), "/steps did not land on the newest run").toBe(1)
+      );
+      expect(page.hold.isOpen, "/steps left Details shut").toBe(true);
+      expect(landingsOn(page, "run:plan-1") + landingsOn(page, "run:other-1")).toBe(0);
+      expect(page.headingLandings()).toBe(0);
+    } finally {
+      page.restore();
+    }
+  });
+
+  test("E7: /steps with no run lands on the heading", async () => {
+    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
+    try {
+      await waitFor(() =>
+        expect(page.headingLandings(), "/steps with no run did not land on the heading").toBe(1)
+      );
+      expect(page.hold.isOpen).toBe(true);
+      expect(page.landed).toEqual([]);
+    } finally {
+      page.restore();
+    }
+  });
+
+  test("E8: /steps whose runs did not read lands on the heading, beside the failure line", async () => {
+    stepsRead().mockRejectedValue(new Error("the runs are down"));
+    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
+    try {
+      const history = await screen.findByTestId("issue-history");
+      await waitFor(() =>
+        expect(within(history).getByRole("alert").textContent).toBe(ANSWER_LINES.steps_unreadable)
+      );
+      await waitFor(() =>
+        expect(page.headingLandings(), "/steps whose runs failed did not land on the heading").toBe(
+          1
+        )
+      );
+      expect(page.hold.isOpen).toBe(true);
+      expect(page.landed).toEqual([]);
+    } finally {
+      page.restore();
+    }
+  });
+
+  // Back to an address the history already landed at finds Details where the reader left it: the
+  // handoff's entry is not brought into view again, and the fold the reader made stays.
+  test("E9: coming back to an address already landed moves nothing", async () => {
+    handoffsRead().mockResolvedValue([listedHandoff(NEWER, 30, 2), listedHandoff(ADDRESSED, 60)]);
+    const page = drawAtAddress(handoffPath(ADDRESSED));
+    const entry = `handoff:${ADDRESSED}`;
+    try {
+      await waitFor(() => expect(landingsOn(page, entry)).toBe(1));
+      act(() => page.hold.navigate?.(`/issues/${KEY}`));
+      await waitFor(() => expect(entryMarked(entry)).toBe(false));
+      await userEvent.click(handoffFold(ADDRESSED));
+      expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");
+
+      act(() => page.hold.navigate?.(-1));
+      await waitFor(() => expect(entryMarked(entry)).toBe(true));
+      await settle();
+      expect(landingsOn(page, entry), "Back to the address brought its entry into view again").toBe(
+        1
+      );
+      expect(
+        handoffFold(ADDRESSED),
+        "Back to the address opened the handoff the reader folded"
+      ).toHaveAttribute("aria-expanded", "false");
+      expect(page.headingLandings()).toBe(0);
+    } finally {
+      page.restore();
+    }
+  });
 });

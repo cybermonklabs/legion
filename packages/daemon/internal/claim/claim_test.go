@@ -13,9 +13,10 @@ import (
 	"time"
 )
 
-// The six words a role travels as: the pane's `LEGION_ROLE`, the register response's `role`, the
-// `workers` key in the state the plugin reads. A renamed word is a cross-language break, so the
-// list is pinned here rather than left to the constant declarations.
+// The six words Legion's own roles travel as (a role of the deployment travels as its name): the
+// pane's `LEGION_ROLE`, the register response's `role`, the `workers` key in the state the plugin
+// reads. A renamed word is a cross-language break, so the list is pinned here rather than left to
+// the constant declarations.
 func TestRoleConstantsAreTheWireWords(t *testing.T) {
 	roles := []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 	want := []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
@@ -261,7 +262,7 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	}{
 		{"a lowercase issue key", "legion", "legion-208", RoleTester, `"legion-208"`},
 		{"an issue key with no number", "legion", "LEGION", RoleTester, `"LEGION"`},
-		{"a role no agent holds", "legion", "LEGION-208", Role("operator"), `"operator"`},
+		{"a role outside the grammar", "legion", "LEGION-208", Role("Operator"), `"Operator"`},
 		{"a project that is not a token", "Legion", "LEGION-208", RoleTester, `"Legion"`},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -273,6 +274,110 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 				t.Errorf("the refusal does not name %s: %v", testCase.wantFragment, err)
 			}
 		})
+	}
+}
+
+// roleNames is every name the tests of a role read, each with the answer of each test written out:
+// the role grammar (IsRoleName), a role a claim of an issue can be on (IsRole), one of Legion's six
+// (IsBuiltin), and a role of the deployment's shape (IsDeploymentRole). `acceptance`, the name of
+// Legion's own step of acceptance, which the architect works, is of the grammar, so each test but
+// IsBuiltin takes it: which names a deployment defines is its settings' to say.
+var roleNames = []struct {
+	role                                        Role
+	isRoleName, isRole, isBuiltin, isDeployment bool
+}{
+	{RoleArchitect, true, true, true, false},
+	{RolePlanner, true, true, true, false},
+	{RoleImplementer, true, true, true, false},
+	{RoleTester, true, true, true, false},
+	{RoleReviewer, true, true, true, false},
+	{RoleMerger, true, true, true, false},
+	{"checker", true, true, false, true},
+	{"code-checker", true, true, false, true},
+	{"c", true, true, false, true},
+	{Role("c" + strings.Repeat("x", 31)), true, true, false, true},
+	{"acceptance", true, true, false, true},
+	{RoleController, true, false, false, false},
+	{RoleSubOwner, true, false, false, false},
+	{"", false, false, false, false},
+	{"Checker", false, false, false, false},
+	{"1checker", false, false, false, false},
+	{"-checker", false, false, false, false},
+	{"a::b", false, false, false, false},
+	{"code_checker", false, false, false, false},
+	{Role("c" + strings.Repeat("x", 32)), false, false, false, false},
+}
+
+// A deployment defines roles of its own, so a claim can be on a role outside Legion's six: a name
+// of the role grammar, `^[a-z][a-z0-9-]{0,31}$`, but the controller's and the sub-owner's. Its
+// token has the shape of every role token, and the role after the issue's part may hold a "-" of
+// its own. A token whose issue's part is not `legion-<project>-<issue project>-<number>`, each
+// part of its own grammar, names no role, whatever it ends in: one with three parts before its
+// role, one whose issue's project is not lowercased, and one with no number.
+func TestATokenOfADeploymentRole(t *testing.T) {
+	if token, err := NewToken("acme", "ACME-1", Role("checker")); err != nil || token != "legion-acme-acme-1-checker" {
+		t.Errorf("NewToken(acme, ACME-1, checker) = %q, %v; want legion-acme-acme-1-checker", token, err)
+	}
+	for token, want := range map[Token]struct {
+		issue string
+		role  Role
+	}{
+		"legion-acme-acme-1-checker":      {"legion-acme-acme-1", "checker"},
+		"legion-acme-acme-1-code-checker": {"legion-acme-acme-1", "code-checker"},
+		"legion-acme-acme-1-x-tester":     {"legion-acme-acme-1", "x-tester"},
+		"legion-acme-acme-1-tester":       {"legion-acme-acme-1", RoleTester},
+	} {
+		if issue, role, ok := token.Cut(); !ok || issue != want.issue || role != want.role {
+			t.Errorf("%s.Cut() = %q, %q, %t; want %q, %q, true", token, issue, role, ok, want.issue, want.role)
+		}
+		if role, ok := token.Role(); !ok || role != want.role {
+			t.Errorf("%s.Role() = %q, %t; want %q", token, role, ok, want.role)
+		}
+	}
+	for _, token := range []Token{
+		"legion-acme-acme-1-controller", "legion-acme-acme-1-sub-owner", "legion-acme-acme-1-Checker",
+		"legion-acme-acme-1", "legion-acme-acme-1-", "legion-LEGION-209-implementer",
+		"legion-acme-ACME-1-tester", "legion-acme-acme-x-tester", "other-acme-acme-1-tester",
+	} {
+		if issue, role, ok := token.Cut(); ok {
+			t.Errorf("%s.Cut() = %q, %q; want no role", token, issue, role)
+		}
+		if role, ok := token.Role(); ok {
+			t.Errorf("%s.Role() = %q; want no role", token, role)
+		}
+	}
+	if role, ok := Token("legion-acme-controller").Role(); !ok || role != RoleController {
+		t.Errorf("legion-acme-controller.Role() = %q, %t; want the controller", role, ok)
+	}
+	for _, name := range roleNames {
+		token, err := NewToken("acme", "ACME-1", name.role)
+		if (err == nil) != name.isRole {
+			t.Errorf("NewToken(acme, ACME-1, %q) = %q, %v; want a token %t", name.role, token, err, name.isRole)
+		}
+	}
+}
+
+func TestIsDeploymentRoleDistinguishesTheIssueClaimRoles(t *testing.T) {
+	for _, name := range roleNames {
+		if got := IsDeploymentRole(name.role); got != name.isDeployment {
+			t.Errorf("IsDeploymentRole(%q) = %t, want %t", name.role, got, name.isDeployment)
+		}
+	}
+}
+
+// A claim can be on one of Legion's six or on any name of the role grammar but the controller's
+// and the sub-owner's; IsBuiltin takes the six alone, and IsRoleName the whole grammar.
+func TestARoleIsLegionsOrANameOfTheRoleGrammar(t *testing.T) {
+	for _, name := range roleNames {
+		if got := IsRoleName(string(name.role)); got != name.isRoleName {
+			t.Errorf("IsRoleName(%q) = %t, want %t", name.role, got, name.isRoleName)
+		}
+		if got := IsRole(name.role); got != name.isRole {
+			t.Errorf("IsRole(%q) = %t, want %t", name.role, got, name.isRole)
+		}
+		if got := IsBuiltin(name.role); got != name.isBuiltin {
+			t.Errorf("IsBuiltin(%q) = %t, want %t", name.role, got, name.isBuiltin)
+		}
 	}
 }
 
@@ -300,6 +405,20 @@ func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	}
 	if IsController(RoleArchitect, "", "") {
 		t.Error("IsController(architect, no issue, no tree) = true, want false")
+	}
+}
+
+// The sub-owner of a task writes the task's parts on the role `sub-owner`. It is none of Roles, so
+// no pod's role list holds it, IsRole refuses it, and no NewToken builds a token of it.
+func TestTheSubOwnerRoleIsNoneOfRoles(t *testing.T) {
+	if RoleSubOwner != "sub-owner" {
+		t.Fatalf("RoleSubOwner = %q, want the wire word sub-owner", RoleSubOwner)
+	}
+	if IsRole(RoleSubOwner) {
+		t.Errorf("IsRole(RoleSubOwner) = true; Roles = %q, want none of them sub-owner", Roles)
+	}
+	if token, err := NewToken("legion", "LEGION-208", RoleSubOwner); err == nil {
+		t.Errorf("NewToken on an issue as the sub-owner = %q, want a refusal", token)
 	}
 }
 

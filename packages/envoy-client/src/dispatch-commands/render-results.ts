@@ -148,6 +148,18 @@ function checkWordsText(check: CheckBlock, result: CheckResult, asOf: string | u
     : `The check's words did not move after this result (${versions})`;
 }
 
+/** Whom a pass that stands came from, as `A pass stands: yes` names them: each role, then a
+ *  session with no role of the issue where the server says the pass of one stands (`no_role`).
+ *  The server never names that session among the roles. Empty where it names neither. */
+function passFromText(pass: CheckPassStands): string {
+  const roles = pass.roles ?? [];
+  const from = [
+    ...(roles.length === 0 ? [] : [roles.join(", ")]),
+    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
+  ];
+  return from.length === 0 ? "" : `, from ${from.join(" and from ")}`;
+}
+
 /** Head checks and CI keep their wording; branch checks name the fact that decides them. At a cut
  *  (`asOf`) whether a pass stands is left out: it is read from GitHub and the deploys now. */
 function passStandsText(
@@ -180,9 +192,8 @@ function passStandsText(
     const repo = repository ?? check.compared_with?.[0]?.repo ?? "the repository";
     const deploy = pass.deploy;
     const program = deploy?.program ?? check.program ?? "the program";
-    const roles = (pass.roles ?? []).join(", ");
     if (pass.answer === "yes" && passed !== undefined)
-      return `A pass stands: yes, from ${roles}, as the newest result is pass ${passed.id} at ${pass.commit ?? passed.commit_sha}`;
+      return `A pass stands: yes${passFromText(pass)}, as the newest result is pass ${passed.id} at ${pass.commit ?? passed.commit_sha}`;
     switch (pass.reason) {
       case "fail":
         if (failed !== undefined)
@@ -214,12 +225,7 @@ function passStandsText(
         break;
     }
   }
-  if (pass.answer === "yes") {
-    const roles = pass.roles ?? [];
-    return roles.length === 0
-      ? "A pass stands: yes"
-      : `A pass stands: yes, from ${roles.join(", ")}`;
-  }
+  if (pass.answer === "yes") return `A pass stands: yes${passFromText(pass)}`;
   if (pass.answer === "no") return "A pass stands: no";
   return "A pass stands: not known";
 }
@@ -240,16 +246,32 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   return [`${indent}Reading: ${observed}`];
 }
 
-/** One result, in the order the API served it: the verdict, the role, the whole commit, R4's two
- *  facts, the time, the id, the retraction that stands against it, and the reading. */
+/** Who recorded a result, with no punctuation of its own: the role its session holds on the issue
+ *  it was recorded on, or, where the result stores no role, that session or person and that it
+ *  was recorded with no role of the issue. "With no role" is true whether the session holds no
+ *  role there or its credential did not prove it on a project that records proven sessions, and
+ *  for a person. `dispatch results` and the answer of `dispatch result` both name the recorder
+ *  with it, each with its own punctuation. */
+export function recorderPhrase(result: CheckResult): string {
+  if (result.role !== "") return result.role;
+  return result.session === ""
+    ? `${actorText(result.actor)}, with no role of ${result.issue_key}`
+    : `session ${result.session}, with no role of ${result.issue_key}`;
+}
+
+/** One result, in the order the API served it: the verdict, who recorded it, the whole commit,
+ *  R4's two facts, the time, the id, the retraction that stands against it, and the reading. */
 function resultLines(
   check: CheckBlock,
   result: CheckResult,
   brief: boolean,
   asOf: string | undefined
 ): string[] {
+  // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
+  // from the issue.
+  const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
   const lines = [
-    `  - ${result.verdict} by ${result.role} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
@@ -325,12 +347,25 @@ function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): strin
  *  in the same words as a recorded check's head line, so the gate reads both kinds alike, and
  *  where it does not stand it names each head that keeps it from standing (headsWithoutPassText):
  *  `ci` is the newest head's read alone, so a check read at two heads can pass at one and not the
- *  other. The pull-request body line Dispatch wrote for the check follows, which the implementer
- *  copies, and then the run's reading: its conclusion, output and URL. */
-function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
+ *  other. In a read at a commit (`at`), `ci` is the read at that commit, and the line is the result
+ *  that read derived (`ci.result`), or that read's reason for none: a result derived at another
+ *  head is never the line's answer at that commit. The pull-request body line Dispatch wrote for
+ *  the check follows, which the implementer copies, and then the run's reading: its conclusion,
+ *  output and URL. */
+function ciCheckLines(
+  check: CheckBlock,
+  ci: CheckCI,
+  brief: boolean,
+  at: string | undefined
+): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
-  const derived = check.results?.[0];
+  const derived =
+    at === undefined
+      ? check.results?.[0]
+      : ci.result === undefined
+        ? undefined
+        : check.results?.find((result) => result.id === ci.result);
   if (derived === undefined) {
     return [
       `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
@@ -366,14 +401,15 @@ function comparedText(check: CheckBlock, asOf: string | undefined): string {
 /** One check: a head line naming what it compared with and whether a pass of it stands, the
  *  check's own words once, then every result recorded against it. A read at a cut (`asOf`)
  *  reads nothing from GitHub, so a check CI proves reads as any other, its derived result left
- *  out. */
+ *  out. `at` is the commit a read at a commit names (`--at`). */
 function checkLines(
   check: CheckBlock,
   brief: boolean,
   asOf: string | undefined,
+  at: string | undefined,
   repository?: string
 ): string[] {
-  if (check.ci !== undefined) return ciCheckLines(check, check.ci, brief);
+  if (check.ci !== undefined) return ciCheckLines(check, check.ci, brief, at);
   const compared = comparedText(check, asOf);
   const results = check.results ?? [];
   return [
@@ -397,17 +433,19 @@ function checkLines(
  *  check with no result says so, and an issue with no Verification document says that instead of
  *  printing an empty list: Dispatch answers `verification_artifact_id` "" for such an issue, never
  *  null, so that is what is compared. At a cut (`asOf`) what GitHub and the deploys say now is
- *  left out. */
+ *  left out. `at` is the commit the read named (`--at`), at which a check CI proves is read. */
 export function formatCheckResults(
   results: IssueCheckResults,
   {
     brief = false,
     repositories,
     asOf,
+    at,
   }: {
     brief?: boolean;
     repositories?: Readonly<Record<string, string>>;
     asOf?: string | undefined;
+    at?: string | undefined;
   } = {}
 ): string {
   if (results.verification_artifact_id === "") {
@@ -418,7 +456,7 @@ export function formatCheckResults(
     return `${results.issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, asOf, at, repositories?.[check.issue_key]).join("\n")
   );
   return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
 }

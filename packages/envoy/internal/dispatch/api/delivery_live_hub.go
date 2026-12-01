@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -287,10 +288,10 @@ type hubGeneration struct {
 	known bool
 }
 
-// hubClock is the hub's clock: what time it is, and a timer that calls f once the clock reaches
-// at, at once when it already has. The timer names a moment rather than a wait, so a clock that
-// moves between the hub's read of it and the arm (a test's, which moves forward without waiting)
-// fires the timer all the same.
+// hubClock is the hub's clock: what time it is, and a timer At arms, which waits from the clock's
+// present, as At reads it, to at and then calls f, at once when the clock has already reached at.
+// A clock that moves between At's read of it and the arm moves the timer on by as much, so a test
+// moves its fake only once the timer is armed.
 type hubClock interface {
 	Now() time.Time
 	At(at time.Time, f func()) hubTimer
@@ -298,13 +299,15 @@ type hubClock interface {
 
 type hubTimer interface{ Stop() bool }
 
-// deliveryHubClock is the real clock.
-type deliveryHubClock struct{}
+// hubClockOf is a clock.Clock as the hub's clock: Now in UTC, where the hub counts its days and
+// their midnights, and At an AfterFunc of at less Now. Register builds the server's hub on the
+// server's clock (Deps.Clock) through it.
+type hubClockOf struct{ clock clock.Clock }
 
-func (deliveryHubClock) Now() time.Time { return time.Now().UTC() }
+func (c hubClockOf) Now() time.Time { return c.clock.Now().UTC() }
 
-func (deliveryHubClock) At(at time.Time, f func()) hubTimer {
-	return time.AfterFunc(time.Until(at), f)
+func (c hubClockOf) At(at time.Time, f func()) hubTimer {
+	return c.clock.AfterFunc(at.Sub(c.clock.Now()), f)
 }
 
 // deliveryView is one view the open pages show, shared by every sub that names it.
@@ -600,7 +603,10 @@ func (h *deliveryHub) catchUpNow() {
 	}
 }
 
-// liveRefusal is the error frame refusing sub with code.
+// liveRefusal is the error frame refusing sub with code. The live socket is no /api route, so a
+// frame names a code apicode declares by the name /api/v1 gives it (Code.V1Name), and a refusal
+// of the socket's own, which no /api route answers and apicode declares no constant for, by its
+// own name: INVALID_FRAME and TOO_MANY_SUBSCRIPTIONS.
 func liveRefusal(sub, code, message string) LiveError {
 	return LiveError{Type: "error", Sub: sub, Code: code, Message: message}
 }

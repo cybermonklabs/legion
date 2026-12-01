@@ -1,10 +1,10 @@
-import {
-  type BlockInvalidEventPayload,
-  type CommentDeliveryEventPayload,
-  DELETED_POST_DELIVERY_ERROR,
-  type IssueEventPayload,
-  type MessageDeliveryEventPayload,
+import type {
+  BlockInvalidEventPayload,
+  CommentDeliveryEventPayload,
+  IssueEventPayload,
+  MessageDeliveryEventPayload,
 } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
@@ -69,6 +69,14 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
+/** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
+ *  alike: a person, or a session, with no role of the issue it recorded on. "With no role" is true
+ *  whether the session holds no role there or its credential did not prove it on a project that
+ *  records proven sessions, and for a person. */
+export function noRoleRecorder(actorKind: string, issue: string): string {
+  return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
+}
+
 /**
  * A delivery receipt's line, a message's and a comment mention's alike. A queued attempt reads as
  * queued, a queued repeat included: the listener holds it for a session that is not running. Any
@@ -110,6 +118,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Default assignee updated: ${event.payload.project} → ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "Architecture source removed" : "Architecture source updated"}: ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "Spec source removed" : "Spec source updated"}: ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced": {
@@ -275,8 +285,15 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":
       return blockInvalidDescription(event.payload);
-    case "result.recorded":
-      return `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}, recorded by ${event.payload.role}${event.payload.issue === event.payload.check_issue ? "" : ` on ${event.payload.issue}`}`;
+    case "result.recorded": {
+      // That line names the recording issue, so it adds no " on".
+      const { issue, role } = event.payload;
+      const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
+      if (role !== "") {
+        return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
+      }
+      return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
+    }
     case "result.retracted":
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).

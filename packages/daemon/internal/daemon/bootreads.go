@@ -56,7 +56,8 @@ type variantInstructions struct {
 // daemon's own NATS credential (natsauth.DaemonCredential: its service token's file, else its own
 // nkey seed, else the pane seed, with their refusals), the instructions file, every declared
 // variant's instructions file, the file of every hook that reads its words from one
-// (`hooks[].prompt_file`), the Dispatch bearer's file, or under dispatch_token_broker the
+// (`hooks[].prompt_file`), the prompt file of every role of `roles` (`roles.<name>.prompt_file`),
+// the Dispatch bearer's file, or under dispatch_token_broker the
 // transition token's file where the configuration names one, and the runtime's own reads
 // (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
@@ -114,7 +115,7 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 		return bootReads{}, err
 	}
 	if cfg.InstructionsPath != "" {
-		if r.instructions, err = config.ReadDeploymentInstructions(cfg.InstructionsPath); err != nil {
+		if r.instructions, err = cfg.ReadInstructions(); err != nil {
 			return bootReads{}, err
 		}
 	}
@@ -122,11 +123,11 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	// the deployment's instructions are and refused the same way. The engine is given words and
 	// never a path, so a file a hook names is as much a part of boot as the instructions are: a
 	// missing one refuses boot, and `legion config check` with it.
-	for _, hook := range cfg.Hooks {
+	for index, hook := range cfg.Hooks {
 		if hook.PromptFile == "" {
 			continue
 		}
-		words, err := config.ReadHookPrompt(hook.Name, hook.PromptFile)
+		words, err := config.ReadHookPrompt(index, hook)
 		if err != nil {
 			return bootReads{}, err
 		}
@@ -134,6 +135,15 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 			r.hookPrompts = map[string]string{}
 		}
 		r.hookPrompts[hook.Name] = words
+	}
+	// The prompt file of every role of `roles`, read and refused as a hook's is
+	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
+	// check` and `legion probe-boot` alike. Nothing launches such a role yet, so the words are read
+	// to be refused and kept nowhere.
+	for _, role := range cfg.Roles {
+		if _, err := config.ReadRolePrompt(role); err != nil {
+			return bootReads{}, err
+		}
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments

@@ -302,12 +302,19 @@ type Consumers struct {
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
 // facts are applied and positions kept.
 //
+// Once the three are open, it deletes the consumers its earlier releases made for this project and
+// this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
+// which a daemon whose NATS user lacks the grant for it meets at every start, is logged and does
+// not stop the start. The deletes come after the opens, not before them: NATS keeps a refused
+// delete as the connection's last error, and boot names that error as the cause of a failure of
+// this call (natsauth.WithLastError), so a refusal sent before an open that then failed would be
+// named as the open's cause. Nothing here fails after the deletes.
+//
 // A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
 // same token is refused before any consumer is opened, naming its version and the fixed releases
-// (envoy's natsversion.ConnectedRefusal, the rule the listener refuses one by): the Dispatch
-// consumer filters on the issue family beside this project's merge holds document
-// (mergeHoldsSubject), and the stream is the listener's, whose session consumers filter so and
-// need such a server too. The daemon's boot ends on the error.
+// (envoy's natsversion.ConnectedRefusal, the rule the listener refuses one by): the stream is the
+// listener's, whose session consumers filter so and need such a server. The daemon's boot ends on
+// the error.
 // The version is decided on one the connection reports: a connection reconnecting or draining when
 // the boot reaches this is looked at again, within ctx (the boot attempt's 30 s bootTimeout, the
 // bound the stream lookup after this has), and is never read as a server of no version.
@@ -328,15 +335,14 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 
 	remade := &remadeFailures{}
-	// The Dispatch durable hears every issue event, every event of the project's merge holds
-	// document (mergeHoldsSubject), and this project's one settings event the approvals signal
-	// reads, the move of its default assignee (defaultAssigneeSubject), and no other setting. A
-	// durable an earlier daemon created with other filters takes the whole list here and keeps its
-	// position (openConsumer): JetStream keeps the stream sequence it delivers next, so an event at
-	// or past that sequence is delivered to it, and one it has passed is not.
+	// The Dispatch durable hears every issue event and this project's one settings event the
+	// approvals signal reads, the move of its default assignee (defaultAssigneeSubject), and no
+	// other setting. A durable an earlier daemon created with other filters takes the whole list
+	// here and keeps its position (openConsumer): JetStream keeps the stream sequence it delivers
+	// next, so an event at or past that sequence is delivered to it, and one it has passed is not.
 	dispatch, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
-		FilterSubjects: []string{"notifications.dispatch.issue.>", mergeHoldsSubject(spec.Project), defaultAssigneeSubject(spec.Project)},
+		FilterSubjects: []string{"notifications.dispatch.issue.>", defaultAssigneeSubject(spec.Project)},
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	})
@@ -362,7 +368,56 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
 	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
+}
+
+// previousConsumerDeleteBound bounds the delete of one earlier release's consumer
+// (deletePreviousConsumers). NATS answers a publish it refuses with an asynchronous -ERR alone, so
+// the delete of a daemon whose user lacks its grant never answers. Without this bound such a
+// delete would hold every start to the end of the boot attempt's 30 s bootTimeout, the bound
+// OpenConsumers runs in; with it, the refusal costs each start this much.
+const previousConsumerDeleteBound = 2 * time.Second
+
+// deletePreviousConsumers deletes from stream each consumer an earlier release of the daemon made
+// for spec.Project that this release no longer opens (previousConsumerNames). Each delete is one
+// CONSUMER.DELETE request of that name and nothing before it: no list or info call, which a
+// daemon's user may be refused while it holds the delete of exactly these names. A delete JetStream
+// answers with 10014, consumer not found, is done: the consumer is gone already, as it is at every
+// start after the one that deleted it. A delete cut by a cancel of ctx logs nothing and ends the
+// deletes: the daemon stops, and its next start sends them again. A delete not answered in time,
+// within previousConsumerDeleteBound or before ctx's own deadline, whichever comes first, is
+// logged at warn with the consumer, the delete's subject, the bound and the error, saying that a
+// NATS that is only slow may still delete the consumer: every delete the user's grant lacks is
+// one, since NATS refuses it without an answer. Any other failure is logged at warn with the
+// consumer, the subject and the error. Either way the start goes on: the consumer holds nothing
+// this release reads, and the next start sends the delete again.
+func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec ConsumerSpec) {
+	for _, name := range previousConsumerNames(spec.Project) {
+		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
+		err := stream.DeleteConsumer(deleting, name)
+		cancel()
+		switch {
+		case err == nil:
+			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
+		case errors.Is(err, jetstream.ErrConsumerNotFound):
+		case errors.Is(ctx.Err(), context.Canceled):
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
+				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
+		default:
+			spec.Logger.Warn("intake: an earlier release's durable consumer could not be deleted, and the daemon starts; the next start sends the delete again",
+				"consumer", name, "subject", consumerDeleteSubject(name), "error", err)
+		}
+	}
+}
+
+// consumerDeleteSubject is the JetStream API subject of the delete of the notification stream's
+// consumer name: the one request deletePreviousConsumers sends for it, and the subject a NATS
+// user's grant names to allow that delete.
+func consumerDeleteSubject(name string) string {
+	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
@@ -1032,6 +1087,18 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
 	}
+	// A pull request on an issue's branch whose head is not in the event's repository decodes to no
+	// fact and is acknowledged below, so this line is all that is left of it: at INFO when it names
+	// another repository, a fork; at WARN when it names none, which is a deleted fork or a listener
+	// before legion-envoy-v29.1.0, whose every pull-request event the daemon drops.
+	if foreign := decoded.ForeignHead; foreign != nil {
+		level := slog.LevelInfo
+		if foreign.headRepo == "" {
+			level = slog.LevelWarn
+		}
+		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
+			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
+	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
@@ -1531,4 +1598,19 @@ func githubConsumerName(project string) string {
 
 func wakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
+}
+
+// previousConsumerNames are the durable consumers of the notification stream that earlier releases
+// of the daemon made for project and that this release no longer opens, each spelled as the release
+// that made it spelled it. OpenConsumers deletes each at every start (deletePreviousConsumers), and
+// deletes no other consumer. legion-go-<project>-dispatch-server is the durable on Dispatch's
+// server.started announcement, which releases v13.19.0 to v19.29.3 opened and v19.30.0 stopped
+// opening.
+//
+// A release that renames one of the consumers this one opens adds the old name here. The delete of
+// each name here, $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<name>, must be in the grant of the
+// daemon's NATS user before a release that lists the name reaches the daemon: otherwise NATS refuses
+// the delete at every start, and the consumer stays on the stream.
+func previousConsumerNames(project string) []string {
+	return []string{"legion-go-" + project + "-dispatch-server"}
 }

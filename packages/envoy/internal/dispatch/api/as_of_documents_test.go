@@ -1,15 +1,16 @@
 // as_of_documents_test.go holds the document routes at a cut to
 // the cases the equality harness (as_of_equality_test.go) does not write: a document read after a
 // version and an unsettled edit made after the cut, with a typed block, two blocks of one text and
-// a table; a document removed after the cut; a version made after the cut; an approval request
-// written before approval requests held their documents; and a review whose hash the boot fill
-// pinned with no event.
+// a table; a version this build cannot read back; a document removed after the cut; a version
+// made after the cut; an approval request written before approval requests held their documents;
+// and a review whose hash the boot fill pinned with no event.
 package api
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -70,6 +71,7 @@ const repeatedBlockText = "To be decided."
 // block's token, embedding state and anchored counts, which the version does not record. Every
 // other member is the member of the answer read at the cut.
 func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
+	t.Parallel()
 	// A document service that settles nothing during the test and admits a browser's socket.
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "ASDV", "Documents read at a cut", "# Spec\n\nThe spec.\n")
@@ -186,11 +188,82 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 }
 
+// TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre: the text route reads at a cut a
+// version this build cannot read back, here one holding an element only a newer build knows
+// (docs.UnknownElementForTest), and answers it as it did before it read asks at a cut, never 500.
+// A version that holds no ask block is served its stored markdown as it is, a plan's version
+// among them, whose `:::plan_task{` opener holds `ask{`; with ?blocks=true it answers 409
+// DOC_NEWER_CONTENT, as its blocks answer on every route. A version that holds an ask block
+// answers 409 DOC_NEWER_CONTENT with blocks and without: its stored bytes hold the block's
+// server-owned attributes, an answer's words among them, which the text routes take off,
+// so none of them is served. Each answers so to a reader of asks and to every other reader.
+func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createInteractionIssue(t, handler, "ASDU", "Versions this build cannot read", "The spec.\n")
+	const answerWord = "kestrel"
+	newer := "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
+	versions := []struct {
+		name, markdown string
+		holdsAsk       bool
+	}{
+		{name: "plain", markdown: newer},
+		{name: "planned", markdown: newer + "\n:::plan_task{#t1}\nRead the version.\n:::\n"},
+		{name: "asked", holdsAsk: true, markdown: newer + "\n" +
+			`:::ask{#count urgency="low" multiple="false" state="answered" answered_by="alice" selected="[&#x22;Heron&#x22;]" answer="The ` +
+			answerWord + ` count."}` + "\nWhich count goes first?\n\n- Heron: The first.\n- Egret: The second.\n:::\n"},
+	}
+	documents := make([]model.Artifact, len(versions))
+	for index, version := range versions {
+		documents[index] = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, version.name+".md", "Before.\n").Artifact
+	}
+	settleServed(t, served)
+	// Each document's one version holds what a newer build wrote there.
+	for index, version := range versions {
+		written, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1`,
+			documents[index].ID, version.markdown)
+		if err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("store the %s version a newer build wrote: %v, %d rows; want one", version.name, err, written.RowsAffected())
+		}
+	}
+	cut := databaseCut(t, database)
+
+	for index, version := range versions {
+		for _, query := range []string{"", "?blocks=true"} {
+			for _, readsAsks := range []bool{false, true} {
+				target := withAsOf(t, "/api/v1/artifacts/"+documents[index].ID+"/text"+query, cut)
+				response := textRead(t, handler, target, readsAsks)
+				what := fmt.Sprintf("GET %s (the %s version, Dispatch-Asks %t)", target, version.name, readsAsks)
+				if version.holdsAsk || query != "" {
+					var refusal refusalAnswer
+					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+					if response.Code != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
+						t.Errorf("%s answers %d %s, want 409 DOC_NEWER_CONTENT", what, response.Code, abbreviateAnswer(response.Body.Bytes()))
+					}
+					if strings.Contains(response.Body.String(), answerWord) {
+						t.Errorf("%s shows %q, a word of the answer the stored version holds: %s", what, answerWord, response.Body.String())
+					}
+					continue
+				}
+				var text artifactText
+				if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
+					t.Errorf("%s answers %d %s (%v), want 200 with the stored markdown", what, response.Code, abbreviateAnswer(response.Body.Bytes()), err)
+					continue
+				}
+				if text.Markdown != version.markdown {
+					t.Errorf("%s serves the markdown %q, want the stored %q", what, text.Markdown, version.markdown)
+				}
+			}
+		}
+	}
+}
+
 // TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval: a document removed after the cut is absent
 // at the cut, as its removal left no row of it: each read of it by id or by slug answers 404
 // ARTIFACT_NOT_FOUND as of the cut, and the issue's document list and the issue read, as of the
 // cut, are the answers read at the cut without it.
 func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "ASDR", "A document removed after the cut", "The spec.\n")
 	scratch := emptyDocument(t, handler, issue.Key, "Scratch")
@@ -246,6 +319,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 // download's file name counts the versions at the cut, so the document's newest version then
 // carries no number in it.
 func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "ASDN", "Versions read at a cut", "The spec.\n")
 	owner := "/api/v1/issues/" + issue.Key
@@ -319,6 +393,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 // approval awaits it, names it, and leaves out its documents and names them absent (reason B), as
 // the request's own read does.
 func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDA")
 	issue := asOfIssue(t, world.handler, map[string]any{
 		"project": "ASDA", "title": "An approval from before its documents", "spec": "# Spec\n\nApprove this.\n",
@@ -388,6 +463,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 // its state and version among them, is the member of the present read, which gives the fill's
 // hash and source.
 func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDH")
 	ctx := context.Background()
 	pool := world.served.deps.Store.Pool

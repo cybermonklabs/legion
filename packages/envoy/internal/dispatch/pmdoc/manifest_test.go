@@ -269,12 +269,13 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6, 7 and 8 add each have a row of their own
+// elements versions 4, 5, 6, 7, 8 and 11 add each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
-// TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne).
+// TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
+// TestTheAttributeMergesIsUnknownToABuildOneVersionBack).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -412,13 +413,12 @@ func TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour(t *testing.T)
 
 // The check block's marks, subject and program (what a check reads - code, production or the
 // graph - and which deployed program it reads), are read from manifest version 6, N, and created
-// from version 7, N+1: the first elements a release reads one release before it creates them. A
-// build at N reads a check carrying either, and writes one only into a document that already holds
-// that mark, so no write of it puts one into a document that holds none; a build at N-1, the
-// release before, declares the check block but neither mark, so it creates none and reads a stored
-// check carrying one as an element it does not know (ErrUnknownElement, answered 409
-// DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version (manifestAsOf), so each
-// assertion holds whether this build is N or N+1.
+// from version 7, N+1, so a build at N reads a check carrying either, and writes one only into a
+// document that already holds that mark, so no write of it puts one into a document that holds
+// none; a build at N-1, the release before, declares the check block but neither mark, so it
+// creates none and reads a stored check carrying one as an element it does not know
+// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of
+// its version (manifestAsOf), so each assertion holds whether this build is N or N+1.
 func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	const n = 6
 	const withoutIt = ":::check{#b-c1}\nBody.\n:::\n"
@@ -566,6 +566,99 @@ func requirePlanTaskAttributeReadAtN(t *testing.T, name string, n int, markdown,
 		t.Errorf("a build at version %d reading a stored plan task carrying %s = %v, want ErrUnknownElement", before, name, err)
 	}
 	restore()
+}
+
+// planTaskWithoutMerges is a plan task that holds no merges, and planTaskWithMerges is the same
+// plan task carrying merges=value.
+const planTaskWithoutMerges = ":::plan_task{#a steps=\"implementer\"}\nDo it.\n:::\n"
+
+func planTaskWithMerges(value string) string {
+	return ":::plan_task{#a merges=\"" + value + "\" steps=\"implementer\"}\nDo it.\n:::\n"
+}
+
+// Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
+// tasks, but it cannot read or write one that holds merges.
+func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at two versions.
+	const reads, creates = 11, 12
+	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
+	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
+		t.Fatalf("attribute merges of plan_task = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, reads))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", reads, err)
+	}
+	t.Cleanup(restore)
+
+	plain, err := Parse(planTaskWithoutMerges)
+	if err != nil {
+		t.Fatalf("read a plan task without merges: %v", err)
+	}
+	for _, value := range []string{"true", "false"} {
+		written := planTaskWithMerges(value)
+		stored, err := Parse(written)
+		if err != nil {
+			t.Fatalf("version %d reading a stored plan task carrying merges=%q: %v", reads, value, err)
+		}
+		refusal := `this Dispatch build reads attribute "merges" of typed block "plan_task" but cannot write it yet`
+		if _, err := ParseForWrite(written, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("adding merges=%q to a document without it = %v, want ErrSchema saying %q", value, err, refusal)
+		}
+		if _, err := ParseForWrite(strings.Replace(written, "Do it.", "Do it again.", 1), stored); err != nil {
+			t.Errorf("editing a document that already holds merges=%q: %v", value, err)
+		}
+	}
+	if _, err := ParseForWrite(planTaskWithMerges("maybe"), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "must be one of true, false") {
+		t.Errorf("writing merges=\"maybe\" = %v, want ErrSchema naming the choices true and false", err)
+	}
+	restore()
+
+	const before = reads - 1
+	restoreOlder, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restoreOlder)
+	if _, err := Parse(planTaskWithoutMerges); err != nil {
+		t.Errorf("version %d reading a plan task without merges: %v", before, err)
+	}
+	if _, err := ParseForWrite(planTaskWithoutMerges, nil); err != nil {
+		t.Errorf("version %d writing a plan task without merges: %v", before, err)
+	}
+	if _, err := Parse(planTaskWithMerges("true")); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("version %d reading a stored plan task carrying merges = %v, want ErrUnknownElement naming merges", before, err)
+	}
+	if _, err := ParseForWrite(planTaskWithMerges("true"), nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("version %d writing a plan task carrying merges = %v, want ErrUnknownElement naming merges", before, err)
+	}
+}
+
+// This build creates plan_task.merges, read from version 11 and created from version 12: a write
+// that puts merges into a document that holds none is taken, and so is one that writes a plan task
+// carrying it into no document. The build at 11 refuses the first, as
+// TestTheAttributeMergesIsUnknownToABuildOneVersionBack shows. This case reads the shipped manifest
+// as it is, so it fails when blocks.json creates merges only from a version above its own.
+func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	versions, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
+	if !declared || versions.CreatableSince > version {
+		t.Errorf("attribute merges of plan_task = %+v, %t; want it declared and created from version %d or earlier, this build's", versions, declared, version)
+	}
+	plain, err := Parse(planTaskWithoutMerges)
+	if err != nil {
+		t.Fatalf("read a plan task without merges: %v", err)
+	}
+	for _, value := range []string{"true", "false"} {
+		written := planTaskWithMerges(value)
+		if _, err := ParseForWrite(written, plain); err != nil {
+			t.Errorf("this build, at version %d, adding merges=%q to a document that holds none = %v, want it taken", version, value, err)
+		}
+		if _, err := ParseForWrite(written, nil); err != nil {
+			t.Errorf("this build, at version %d, writing a plan task carrying merges=%q into no document = %v, want it taken", version, value, err)
+		}
+	}
 }
 
 // A test process creates each element its manifest stages for the next version once it is told

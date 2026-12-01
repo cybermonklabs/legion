@@ -184,8 +184,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // route takes that phase's completion from it, since only a report that names its check
 // (checkOpenedAt) is taken on the check route. A look the record holds open for the claim's role
 // while the claim serves none — its task not yet taken, or a testing turn still running behind a
-// merged close — is not owed yet: a report sent from that turn is refused as no report on
-// production (CHECK_LOOK_NOT_SERVED), and the look's task comes as the next prompt.
+// merged close — is not owed yet: the look's task comes as the next prompt. This reading is the
+// owed route's alone. The check route reads no turn: it records a report that gives the current
+// look's id, which only that look's task gives, whatever the claim serves (the completion route's
+// checkReport).
 //
 // The retro Legion runs after the issue's close is read the same way, after the look: a claim
 // serving that retro (servedRetroRun, the rule the completion route takes the retro's report on:
@@ -219,13 +221,13 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
-//     route's entry fence (entryFence) reads the same predicate (record.EntriesDiffer). A claim
-//     behind its entry owes nothing: the route refuses its completion HANDOFF_STALE_ENTRY
-//     wherever behindEntryClause gives a clause, and the daemon sends that entry's task itself
-//     (the delivery it already queued, the owed-entry repair, the silence sweep), so the claim
-//     stands level once a turn confirms that task. The entry read is the one the claim serves, not
-//     the one it was given (supervise.Claim.GivenEntry): a task queued and not yet confirmed
-//     leaves the claim behind for the route.
+//     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
+//     A claim behind its entry owes nothing: the route refuses its completion
+//     HANDOFF_STALE_ENTRY wherever intake.BehindEntryClause gives a clause, and the daemon sends
+//     that entry's task itself (the delivery it already queued, the owed-entry repair, the
+//     silence sweep), so the claim stands level once a turn confirms that task. The entry read is
+//     the one the claim serves, not the one it was given (supervise.Claim.GivenEntry): a task
+//     queued and not yet confirmed leaves the claim behind for the route.
 //   - The row does not record the claim's completion of that entry (record.PhaseRow.Completed). A
 //     reviewer whose round waits for a review, or a merger whose completion the workflow recorded
 //     without moving the issue, owes nothing, and the daemon sends a level claim no entry's work.
@@ -245,8 +247,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
-// ServingCheck, ServingRetro, ServingRun and ServingEntry, and the completion route with them,
-// read here.
+// ServingCheck, ServingRetro and claimServes read here. The completion route reads a phase
+// completion's run and entry through claimServes too, and the retro's run through ServingRetro
+// (servedRetroRun), and reads no ServingCheck.
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, roleFor func(phase.Phase) claim.Role) OwedResponse {
 	issue := position.issue
 	if issue == nil {

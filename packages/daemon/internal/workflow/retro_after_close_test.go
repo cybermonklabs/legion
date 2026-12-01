@@ -1238,9 +1238,9 @@ func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 }
 
 // A todo on a closed child while its retro after the close is open takes the child into a new run
-// (ReenterChild) and ends that retro: its step row ends stopped with no rating, as the re-entry
-// ends an open production check as not run, and the run's record ends stopped by the todo. The new
-// run stands at admitted at the next generation, as any re-entry leaves it.
+// (ReenterChild) and ends that retro: its step row ends stopped with no rating, and the run's
+// record ends stopped by the todo. The new run stands at admitted at the next generation, as any
+// re-entry leaves it.
 func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)

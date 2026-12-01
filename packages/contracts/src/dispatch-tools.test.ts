@@ -28,12 +28,13 @@ import {
   PROJECT_KEY_RULE,
   pathKeepsBytesOf,
   SEARCH_QUERY_MAX,
+  uploadExtensionOf,
+  uploadTypeFrom,
 } from "./dispatch-tools";
 import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
 
 const schemaApi = zodSchemaApi(z);
 
-/** A schema node that records the builder chain instead of validating anything. */
 interface Recorder extends SchemaNode<Recorder> {
   readonly calls: readonly string[];
 }
@@ -167,6 +168,7 @@ const validCalls = {
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
+  dispatch_spec_source: specFor("dispatch_spec_source").example,
   dispatch_open_asks: {},
   dispatch_answers: {},
   dispatch_whoami: {},
@@ -183,7 +185,6 @@ function schemaFor(name: keyof typeof validCalls) {
   return dispatchToolSchema(specFor(name), schemaApi);
 }
 
-/** `schema` refuses each of `inputs` once, naming the project-key rule and nothing else. */
 function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string, unknown>[]): void {
   for (const input of inputs) {
     const refused = schema.safeParse(input);
@@ -294,6 +295,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
+      "dispatch_spec_source",
       "dispatch_open_asks",
       "dispatch_answers",
       "dispatch_whoami",
@@ -404,7 +406,8 @@ describe("dispatchToolSpecs", () => {
 
     // The key's length limits, and anchors that hold at the ends of the whole value rather than
     // of a line, are what keep the search URL short (the URL budget in `SEARCH_QUERY_MAX`'s doc
-    // comment, src/dispatch-tools.ts), and this copy of the pattern changes without a migration.
+    // comment, src/dispatch-tools-constants.ts), and this copy of the pattern changes without a
+    // migration.
     for (const project of [undefined, "", "AB", "K8S", "LEGION", "LEGSMOKE", "ABCDEFGHIJ"]) {
       expect(schema.safeParse({ query: "ok", project }).success).toBe(true);
     }
@@ -458,6 +461,36 @@ describe("dispatchToolSpecs", () => {
         refused.error?.issues.map((issue) => issue.message),
         JSON.stringify(repo)
       ).toEqual(["repo is not a repository: give it as owner/name, such as acme/infra."]);
+    }
+  });
+
+  // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
+  // message, a field its mode does not take or a repository that is not owner/name.
+  test("dispatch_spec_source takes add, list and remove each with its own fields, refusing anything else by name", () => {
+    const schema = schemaFor("dispatch_spec_source");
+
+    for (const call of [
+      { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+      { action: "list", project: "CORE" },
+      { action: "remove", project: "CORE", repo: "acme/app" },
+    ]) {
+      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+    }
+    for (const call of [
+      { action: "list", project: "CORE", repo: "acme/app" },
+      { action: "remove", project: "CORE", repo: "acme/app", branch: "main" },
+      { action: "add", project: "CORE", repo: "acme/app" },
+      { action: "add", project: "CORE", repo: "acme/app", branch: " " },
+      { action: "add", project: "CORE", repo: "acme", branch: "main" },
+      { action: "remove", project: "CORE", repo: "acme" },
+    ]) {
+      const refused = schema.safeParse(call);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(call)
+      ).toEqual([
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+      ]);
     }
   });
 
@@ -606,6 +639,12 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({ retract: "res-2", reason: "Stale build.", ...record })).toEqual([
       "retract takes reason alone, and this call also carries issue, check, role, verdict, commit. Retract the result, then record a new one with a call of its own.",
     ]);
+    // Dispatch reads the reason with Go's `strings.TrimSpace`, so the check does (goTrimSpace):
+    // U+0085 alone is blank to Go and refused, and U+FEFF alone is text to Go and goes through.
+    expect(refusal({ retract: "res-2", reason: "\u0085" })).toEqual([
+      "retract needs reason, the words that say why the result is wrong.",
+    ]);
+    expect(schema.safeParse({ retract: "res-2", reason: "\uFEFF" }).success).toBe(true);
     expect(refusal({ ...record, reason: "Stale build." })).toEqual([
       "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.",
     ]);
@@ -653,7 +692,6 @@ describe("dispatchToolSpecs", () => {
     }
     const { commit: _commit, verdict: _verdict, ...partial } = job;
     expect(refusal(partial)).toEqual([`a CI job's result needs verdict, commit. ${rule}`]);
-    // A role's record of a Verification document's check passes or fails, as before.
     expect(refusal({ ...validCalls.dispatch_result, verdict: "could_not_run" })).toEqual([
       "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.",
     ]);
@@ -698,7 +736,6 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(call).success).toBe(true);
     expect(schema.safeParse({ ...call, in_reply_to: "message-1" }).success).toBe(true);
-    // The route is issue-less: a session, not an issue, is what it addresses.
     expect(schema.safeParse({ ...call, issue: "DSP-1" }).success).toBe(false);
     for (const missing of ["session", "body", "delivery"] as const) {
       const { [missing]: _left, ...rest } = call;
@@ -734,7 +771,6 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ref: "dispatch://DSP-1/comment/comment-1" }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", history: true }).success).toBe(false);
     expect(schema.safeParse({ message, history: true }).success).toBe(false);
-    // history false names no post, so it breaks nothing.
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
@@ -750,10 +786,8 @@ describe("dispatchToolSpecs", () => {
       const call = edits ? { [post]: id, body: "Corrected." } : { [post]: id };
 
       expect(schema.safeParse(call).success, name).toBe(true);
-      // The post is required, and the call names no owner beside it.
       expect(schema.safeParse(edits ? { body: "Corrected." } : {}).success, name).toBe(false);
       expect(schema.safeParse({ ...call, issue: "DSP-1" }).success, name).toBe(false);
-      // An edit replaces the body, so it needs one; a delete clears the body and takes none.
       expect(
         schema.safeParse(edits ? { [post]: id } : { ...call, body: "Corrected." }).success,
         name
@@ -798,7 +832,6 @@ describe("dispatchToolSpecs", () => {
         true
       );
     }
-    // A call with no method is a GET, so GET is no value of method.
     expect(schema.safeParse({ path: "/api/v1/whoami", method: "GET" }).success).toBe(false);
     expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
@@ -979,6 +1012,7 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", external_links: ["https://github.com/owner/repo/pull/7"] },
       { issue: "DSP-1", route: "" },
       { issue: "DSP-1", parent: "DSP-2" },
+      { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
       { issue: "DSP-1", blocked_by: ["DSP-2"] },
       { issue: "DSP-1", blocked_by: [] },
@@ -1034,7 +1068,8 @@ describe("dispatchToolSpecs", () => {
       "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit.";
     const artifactOwner =
       "Exactly one of issue and project is required; with project, artifact names the document.";
-    const notMarkdownName = `a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and "rows.jsonl" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores a file whose path does not end in .md or .markdown as its bytes, unchanged; a document takes a name ending in .md or .markdown or with no extension.`;
+    const notMarkdownName =
+      "a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and \"rows.jsonl\" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.";
     const edit = { artifact: "spec.md", ops: [{ op: "delete", find: "x" }] };
     const readOwner =
       "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
@@ -1049,7 +1084,6 @@ describe("dispatchToolSpecs", () => {
       ["dispatch_artifact", { issue: "DSP-1", name: "n", path: "p", content: "c" }, source],
       ["dispatch_artifact", { name: "n", content: "c" }, artifactOwner],
       ["dispatch_artifact", { name: "n", path: "p", content: "c" }, `${artifactOwner} ${source}`],
-      // A call that breaks the owner rule and the Markdown-name rule is told of both at once.
       [
         "dispatch_artifact",
         { name: "rows.jsonl", content: "c" },
@@ -1112,6 +1146,8 @@ describe("dispatchToolSpecs", () => {
       [{ issue: "DSP-1", status: "done" }, ISSUE_UPDATE_DONE_RULE],
       [{ issue: "DSP-1", status: "done", reason: "" }, ISSUE_UPDATE_DONE_RULE],
       [{ issue: "DSP-1", status: "done", reason: "  \n" }, ISSUE_UPDATE_DONE_RULE],
+      // Blank to Go's `strings.TrimSpace`, which Dispatch reads the reason with (goTrimSpace).
+      [{ issue: "DSP-1", status: "done", reason: "\u0085" }, ISSUE_UPDATE_DONE_RULE],
       [{ issue: "DSP-1", status: "done", title: "Renamed" }, ISSUE_UPDATE_DONE_RULE],
       [
         { issue: "DSP-1", status: "in_progress", reason: "Starting." },
@@ -1130,6 +1166,10 @@ describe("dispatchToolSpecs", () => {
         JSON.stringify(args)
       ).toEqual([refusal]);
     }
+    // U+FEFF is text to Go's `strings.TrimSpace`, so a reason of it alone closes the issue.
+    expect(schema.safeParse({ issue: "DSP-1", status: "done", reason: "\uFEFF" }).success).toBe(
+      true
+    );
     // The Dispatch server owns the bound on a body (INFRA-370), so the schema takes a reason the
     // old client-side cap of 32,000 characters refused.
     expect(
@@ -1216,7 +1256,6 @@ describe("dispatchToolSpecs", () => {
 
     const description = json.properties.priority?.description;
     expect(typeof description).toBe("string");
-    // It names the two ends of the scale the schema takes, and the null that clears it.
     expect(namesMissing(description ?? "", ["P0", "P3", "null"])).toEqual([]);
   });
 
@@ -1285,8 +1324,6 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  // An option needs only its label, so eight bare options are taken and a ninth is refused by the
-  // bound alone. Each ask tool declares the bound of its own options.
   test("both ask tools take up to eight options that each need only a label, and refuse a ninth", () => {
     const options = (count: number) =>
       Array.from({ length: count }, (_, index) => ({ label: `Option ${index}` }));
@@ -1484,9 +1521,6 @@ describe("dispatchToolSpecs", () => {
     ).toBe(false);
   });
 
-  // A create takes at most one source: a file, inline text, or neither, which makes an empty
-  // document under the name. The name of a document is Markdown whichever of the three it is, so
-  // the Markdown-name rule holds a name-only create as it holds inline content.
   test("takes at most one artifact upload source", () => {
     const schema = schemaFor("dispatch_artifact");
     const shared = { issue: "DSP-1", name: "spec.md" };
@@ -1521,6 +1555,68 @@ describe("dispatchToolSpecs", () => {
       expect(pathKeepsBytesOf(name)).toBe(false);
     }
   });
+
+  // INFRA-4071 R15: the name decides the type an upload goes up as. A trailing extension of the
+  // digits 0 to 9 alone is a version or a date, not a type, so the extension before it decides,
+  // and a name with none left takes the path's type.
+  test("reads an upload's type from its name, past trailing extensions of the digits 0 to 9 alone", () => {
+    const rows: Array<[string, "markdown" | "name" | "path"]> = [
+      ["Plan v1.2", "path"],
+      ["Notes 2026.11", "path"],
+      ["rows.jsonl.1", "name"],
+      ["cases.txt", "name"],
+      ["v1.2.md", "markdown"],
+      ["x.MARKDOWN", "markdown"],
+      ["Design notes", "path"],
+    ];
+    expect(rows.map(([name]) => [name, uploadTypeFrom(name)])).toEqual(rows);
+  });
+
+  // INFRA-4071 R15, review 6011588028: the name is read once, from its end, and its last part is
+  // an extension only when an extension can hold it. `notes.md/` has none, so its path decides,
+  // for the type the command sends and for AskGate alike; a tail longer than 32 is no type. The
+  // name is trimmed as Dispatch trims it, with Go's strings.TrimSpace (goTrimSpace): U+0085 is
+  // cut, so `cases.txt` then U+0085 is a .txt name, and U+FEFF is kept, so it is part of the last
+  // part, which an extension cannot hold.
+  test("reads the extension that decides an upload's type, once, from the name's end", () => {
+    const rows: Array<[string, string | undefined]> = [
+      ["notes.md/", undefined],
+      ["Notes.MD/", undefined],
+      ["a/b.markdown/", undefined],
+      ["notes.md//", undefined],
+      ["notes.txt.1", "txt"],
+      ["data.json.1", "json"],
+      ["x.md.1", "md"],
+      ["Plan v1.2", undefined],
+      ["x.MARKDOWN", "MARKDOWN"],
+      ["x.tar.gz", "gz"],
+      ["rows.jsonl_", "jsonl_"],
+      ["отчёт.данные", "данные"],
+      ["Dr. Smith's notes", undefined],
+      ["notes v2. draft", undefined],
+      ["x.", undefined],
+      ["x.t\u0000xt", undefined],
+      [`x.${"a".repeat(32)}`, "a".repeat(32)],
+      [`x.${"a".repeat(33)}`, undefined],
+      ["cases.txt\u0085", "txt"],
+      ["notes.md\uFEFF", undefined],
+    ];
+    expect(rows.map(([name]) => [name, uploadExtensionOf(name)])).toEqual(rows);
+  });
+
+  // A name is the writer's own argument, and AskGate's gate reads it on the session's own thread
+  // (uploadIsDocument), so reading it takes time in step with its length. At 30d7caaa the
+  // trailing-digit pattern was not anchored at its start (CodeQL js/polynomial-redos), and a name
+  // of 256,000 ".0" parts took 11 s, against 2 ms at e5e5e945. A long tail of digit parts is
+  // still cut whole.
+  test("reads a name of many digit parts in time in step with its length", () => {
+    const started = performance.now();
+    expect(uploadTypeFrom(`${".0".repeat(256_000)}x`)).toBe("name");
+    expect(uploadTypeFrom(`rows.jsonl${".1".repeat(256_000)}`)).toBe("name");
+    expect(uploadTypeFrom(`Plan v1${".2".repeat(256_000)}`)).toBe("path");
+    expect(uploadTypeFrom(`notes.md${".3".repeat(256_000)}`)).toBe("markdown");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  }, 60_000);
 
   // --help prints the tool's description, so the description carries the stored-text rule as the
   // code composes it; which names --path keeps the bytes of is the case above.
@@ -1596,7 +1692,6 @@ describe("dispatchToolSpecs", () => {
         content: "# Runbook",
       }).success
     ).toBe(true);
-    // A project alone is the read of its documents' list.
     expect(schemaFor("dispatch_read").safeParse({ project: "CORE" }).success).toBe(true);
   });
 
@@ -1972,10 +2067,8 @@ describe("dispatchToolSpecs", () => {
       const schema = schemaFor(name);
       expect(schema.safeParse({ ask: "ask-1" }).success).toBe(true);
       expect(schema.safeParse({ comment: "comment-1" }).success).toBe(true);
-      // The tool is the action: the argument that named it once is gone.
       expect(schema.safeParse({ ask: "ask-1", action: "follow" }).success).toBe(false);
       expect(schema.safeParse({ ask: "ask-1", issue: "DSP-1" }).success).toBe(false);
-      // Both, or neither, is one refusal that names the two.
       for (const call of [{ ask: "ask-1", comment: "comment-1" }, {}]) {
         const parsed = schema.safeParse(call);
         expect(parsed.success, JSON.stringify(call)).toBe(false);
@@ -2000,8 +2093,6 @@ describe("dispatchToolSpecs", () => {
     expect(unfollow).toContain(
       "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it."
     );
-    // Releasing the claim ends what the claim delivers; the route delivers while it names the
-    // session, whatever the claim does.
     expect(unfollow).toContain(
       "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
     );
@@ -2026,7 +2117,6 @@ const generatedTools = readFileSync(
   "utf8"
 );
 
-/** One tool's entry of the generated Go, from its name to the next tool's. */
 function generatedTool(name: string): string {
   const start = generatedTools.search(new RegExp(`^\\t\\tName: +${JSON.stringify(name)},$`, "m"));
   if (start < 0) throw new Error(`the generated Go holds no ${name}`);
@@ -2035,14 +2125,12 @@ function generatedTool(name: string): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-/** Each bound a stretch of the generated Go writes, in its order, as `Min:N` or `Max:N`. */
 function goBounds(text: string): string[] {
   return [...text.matchAll(/\b(Min|Max): new\(float64\(([^()]+)\)\)/g)].map(
     ([, side, value]) => `${side}:${value}`
   );
 }
 
-/** The bounds one field's line of the generated Go writes: its own, and its list item's. */
 function goFieldBounds(tool: string, field: string): { own: string[]; item: string[] } {
   const line = generatedTool(tool)
     .split("\n")
@@ -2052,7 +2140,6 @@ function goFieldBounds(tool: string, field: string): { own: string[]; item: stri
   return { own: goBounds(own), item: goBounds(item) };
 }
 
-/** A schema node that keeps the bounds its builder states and those of the nodes it holds. */
 interface Bounded extends SchemaNode<Bounded> {
   readonly bounds: readonly string[];
 }
@@ -2102,8 +2189,8 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
 
   // Each row is the bounds a route holds a field to, one of each kind among them: a text's length,
   // a list's count of items and a number's value. An upper bound is a constant gen-go writes into
-  // Go for the handler that enforces it: one of dispatch-api-limits.ts, or SEARCH_QUERY_MAX of
-  // dispatch-tools.ts. A lower bound is the route's refusal of an empty value (1) or of a
+  // Go for the handler that enforces it: one of dispatch-api-constants.ts, or SEARCH_QUERY_MAX of
+  // dispatch-tools-constants.ts. A lower bound is the route's refusal of an empty value (1) or of a
   // one-character search (2). The field's generated Go states the same bounds, no looser and no
   // tighter.
   test.each([
@@ -2159,7 +2246,6 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
         expect(messages, JSON.stringify(components)).toHaveLength(1);
         for (const message of messages) refusals.add(message);
       }
-      // The four calls get one refusal, the rule, and it is not empty.
       expect(refusals.size).toBe(1);
       const [rule = ""] = refusals;
       expect(rule.trim()).not.toBe("");
@@ -2179,10 +2265,6 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     }
   );
 
-  // POST /api/v1/issues refuses the import of a GitHub issue already imported into another
-  // project with 400 EXTERNAL_PROJECT_MISMATCH (createIssue).
-  // TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers in server_test.go holds the route to
-  // that code, and the tool's generated copy to naming it.
   test("dispatch_issue's external names the code its route refuses an import into another project with", () => {
     const description = argumentDescription("dispatch_issue", "external");
     expect(namesMissing(description, ["400 EXTERNAL_PROJECT_MISMATCH"])).toEqual([]);

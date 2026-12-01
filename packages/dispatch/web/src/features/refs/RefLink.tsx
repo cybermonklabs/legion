@@ -6,11 +6,11 @@ import {
   type WordsPiece,
   wordsAreAddress,
   wordsFormatting,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-mentions";
 import { type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { borderDefault } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
@@ -38,14 +38,19 @@ export interface WordStretch {
 const NO_STRETCHES: readonly WordStretch[] = [];
 
 export interface ReferenceAnchor {
-  /** The element the `RefLink` portal renders into: the `<a>` itself, or whatever a surface put
-   *  in its place (a host that is one control keeps no link inside its link, and a person, whom
-   *  no page shows, is a `<span>` from the start). */
+  /** The element that is the reference's link: the `<a>` itself, or whatever a surface put in
+   *  its place (a host that is one control keeps no link inside its link, and a person, whom no
+   *  page shows, is a `<span>` from the start). `RefLink` sets its href, and takes the link off
+   *  it where the target does not exist. */
   readonly anchor: HTMLElement;
+  /** The element the `RefLink` portal renders into (`portalHost`): `anchor` itself, the
+   *  formatting all of its words are under, or an empty span that opens `anchor` where its words
+   *  stay as the paint drew them (`wordsKept`). */
+  readonly host: HTMLElement;
   readonly key: string;
   readonly route: DispatchReferenceRoute;
-  /** The words the anchor showed before they were cleared for the portal: a bare reference's
-   *  `dispatch://…`, or the text a Markdown link gave it. */
+  /** The words the anchor showed as the paint drew it: a bare reference's `dispatch://…`, or the
+   *  text a Markdown link gave it. */
   readonly text: string;
   /** What the anchor's words read as (`@legion/contracts`'s `ReferenceReading`). */
   readonly reads: ReferenceReading;
@@ -53,6 +58,9 @@ export interface ReferenceAnchor {
    *  under a mark inside the anchor (`collectReferenceAnchors`); none where the anchor's words
    *  held no mark. */
   readonly marked: readonly WordStretch[];
+  /** Whether the anchor keeps the words the paint drew, with their formatting and search marks,
+   *  so the portal draws none of them: words formatted in part (`portalHost`). */
+  readonly wordsKept: boolean;
 }
 
 /** The 40 px square a picture shows as beside its title, wherever a line holds it: the Artifacts
@@ -85,26 +93,29 @@ export interface ReferenceLinking {
  * there to say. A reference the reader may not see is the same case as the words themselves:
  * the words the writer wrote, with no title drawn over them. A reference whose target Dispatch
  * answered does not exist is its words with no link at all (R8), as the document editor draws
- * it: the element it renders into stops being a link (`unlinkMissingReference`).
+ * it: the element that is its link (`anchor`) stops being one (`unlinkMissingReference`).
  *
  * A search hit's marks follow the same rule (`marked`). Wherever the words are drawn, the server's
  * marks stay on them exactly as it sent them; only a title drawn in their place is marked, whole,
  * since none of its characters is one the server matched. A late answer moves them either way:
  * the words keep their marks while the title loads, the title is marked whole once it comes, and
- * the words have their marks back when the target turns out not to exist.
+ * the words have their marks back when the target turns out not to exist. Words formatted in part
+ * are their author's and stay in the anchor as the paint drew them, with their formatting and the
+ * server's marks (`wordsKept`), so it draws none of them.
  *
- * Beside the words goes the picture's thumbnail when the reference names an image artifact. It
+ * Before the words goes the picture's thumbnail when the reference names an image artifact. It
  * shows no document text, so it reads none. A thumbnail the browser cannot draw (a pinned
  * version the server does not serve) is dropped, leaving the title alone, so a stale or
- * hand-written reference never shows a broken-image glyph. When the element it renders into is
- * a link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only
- * once its issue's summary is read. */
+ * hand-written reference never shows a broken-image glyph. When its element (`anchor`) is a
+ * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
+ * its issue's summary is read. */
 export function RefLink({
   anchor,
   marked = NO_STRETCHES,
   reads,
   route,
   text,
+  wordsKept = false,
 }: {
   anchor?: HTMLElement;
   /** The stretches of `text` a search marked (`ReferenceAnchor.marked`); none by default. */
@@ -112,9 +123,13 @@ export function RefLink({
   /** What the words the anchor showed read as (`ReferenceAnchor.reads`). */
   reads: ReferenceReading;
   route: DispatchReferenceRoute;
-  /** The words the anchor showed before they were cleared for this portal: the reference as the
-   *  author wrote it, or a Markdown link's own text. */
+  /** The words the anchor showed as the paint drew it: the reference as the author wrote it, or
+   *  a Markdown link's own text. */
   text: string;
+  /** Whether the anchor keeps the words the paint drew (`ReferenceAnchor.wordsKept`), so this
+   *  draws none of them, only a picture's thumbnail before them; false by default. Only words
+   *  formatted in part are kept, and they read as `words`, so no name is drawn beside them. */
+  wordsKept?: boolean;
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture } = target;
@@ -161,7 +176,7 @@ export function RefLink({
           />{" "}
         </>
       )}
-      {named === undefined ? (
+      {wordsKept ? null : named === undefined ? (
         markedWords(text, marked)
       ) : marked.length > 0 ? (
         <SearchMark>{named}</SearchMark>
@@ -514,12 +529,11 @@ function addressOf(anchor: Element): string | null {
 
 /**
  * Whether `anchor` stands against another anchor of its own address on one side, with nothing
- * between them but formatting and at most one hard break. Proof's schema draws emphasis, strong
- * and code outside a link, and a hard break holds no link, so a link formatted in part, or one a
- * hard break cuts, is drawn as more than one anchor - `[@x **y**](…)` as
- * `<a>@x </a><strong><a>y</a></strong>`, a break as `<a>@x</a><br><a>y</a>` - and each of them
- * is a part of that one link, read as the plain-text projection and the document editor read it
- * (`markdown-engine.ts`'s `linkWordsAt`).
+ * between them but formatting and at most one hard break. Proof's schema draws emphasis, strong,
+ * code and strikethrough inside a link, so a link formatted in part is one anchor; only a hard
+ * break, which holds no link, draws a link as more than one anchor - `<a>@x</a><br><a>y</a>` -
+ * and each of them is a part of that one link, read as the plain-text projection and the
+ * document editor read it (`markdown-engine.ts`'s `linkWordsAt`).
  */
 function adjoinsItsLink(
   anchor: HTMLAnchorElement,
@@ -544,7 +558,7 @@ function adjoinsItsLink(
  * applies (`@legion/contracts`'s `WordsFormatting`), read off the elements as the plain-text
  * projection and the document editor read it off the marks: code anywhere in the words, or
  * formatting over some of them, makes them their author's words, and formatting over all of them
- * leaves the link what it reads as. An anchor that is one part of a link drawn as several
+ * leaves the link what it reads as. An anchor that is one part of a link a hard break cuts
  * (`adjoinsItsLink`) is formatted in part. A search hit's mark formats nothing.
  */
 function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFormatting {
@@ -576,12 +590,42 @@ function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFo
 }
 
 /**
+ * Where the `RefLink` portal of the reference whose link is `link` draws, and whether the words
+ * the paint drew stay (`ReferenceAnchor.host`, `ReferenceAnchor.wordsKept`). Proof's schema draws
+ * emphasis, strong, strikethrough and code inside a link, so `link` holds all of its words with
+ * their formatting. Words that are plain, or all under one formatting (each formatting element
+ * the one child of the one around it), are what the portal draws - the words while the target
+ * loads, or the name drawn in their place - so the innermost formatting is emptied for it, and a
+ * name keeps the formatting the words had. Words formatted in part are their author's
+ * (`referenceReading`), so no name is drawn in their place: they stay as the paint drew them, each
+ * formatting and search mark over its own words, and the portal draws into an empty span that
+ * opens `link`, which puts a picture's thumbnail before the words.
+ */
+function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean } {
+  let reached = link;
+  while (reached.childNodes.length === 1) {
+    const only = reached.firstChild;
+    if (!(only instanceof HTMLElement && only.matches(WORD_FORMATTING_OR_CODE))) {
+      break;
+    }
+    reached = only;
+  }
+  if (reached.querySelector(WORD_FORMATTING_OR_CODE) === null) {
+    reached.replaceChildren();
+    return { host: reached, wordsKept: false };
+  }
+  const opening = document.createElement("span");
+  link.prepend(opening);
+  return { host: opening, wordsKept: true };
+}
+
+/**
  * Finds every already-rendered `<a>` in root whose href is a dispatch:// reference or a
  * dashboard path of any origin of this Dispatch (`dispatchOrigins`) — a link
  * `linkifyDispatchRefs` just inserted, an ordinary Markdown link a user wrote by hand, or a bare
  * `http(s)://` URL remark-gfm autolinked — rewrites its href
- * to the SPA route via `buildReferencePath`, and clears its text so the caller can
- * portal a `RefLink` in to render the resolved title. A URL its author left as text - what GFM
+ * to the SPA route via `buildReferencePath`, and readies it for the `RefLink` the caller portals
+ * in (`portalHost`) to render the resolved title. A URL its author left as text - what GFM
  * autolinks, a bare `https://…` (a bare `www.…`, whose target gains `http://`) or one in angle
  * brackets (`<dispatch://…>` too), the anchor `linkifyDispatchRefs` wraps around a bare
  * `dispatch://…`, and a Markdown link whose words are its own target, the form a document stores
@@ -600,10 +644,11 @@ function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFo
  * reference, which opens no page, becomes a `<span>` the portal draws their login into, or its
  * words where its author wrote their own.
  *
- * Before it clears an anchor, it notes which of the anchor's words a search mark inside it
- * covers (`ReferenceAnchor.marked`, `markedStretches`), so `RefLink` can draw the server's marks
- * again wherever it draws those words. An anchor that becomes its words keeps its own nodes, and
- * with them the marks inside it.
+ * Before it empties an anchor's words for the portal, it notes which of them a search mark inside
+ * it covers (`ReferenceAnchor.marked`, `markedStretches`), so `RefLink` can draw the server's
+ * marks again wherever it draws those words. An anchor that becomes its words, and one whose
+ * words are formatted in part and stay as the paint drew them (`portalHost`), keep their own
+ * nodes, and with them the marks inside them.
  *
  * `@legion/proof-editor`'s Markdown link serializer sanitizes a `dispatch://` href to `""`
  * (Milkdown's link sanitizer only allows http/https/mailto/tel/ftp — a document strangers can
@@ -620,7 +665,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
   const anchors = Array.from(
     root.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")
   );
-  // Read before any anchor is rewritten below: a link formatted in part is told by the anchors
+  // Read before any anchor is rewritten below: a link a hard break cuts is told by the anchors
   // that stand against it, each still carrying the address its author wrote.
   const formatting = anchors.map((anchor) => anchorFormatting(anchor, root));
   for (const [position, anchor] of anchors.entries()) {
@@ -674,25 +719,28 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
-    // The element the portal draws into: the anchor itself, or, for a person whose words are
-    // not the author's own, who still reads as their login, a `<span>` in its place, which is no
-    // link and opens no hover card.
-    let host: HTMLElement = anchor;
+    // The element that is the link: the anchor itself, or, for a person whose words are not the
+    // author's own, who still reads as their login, a `<span>` in its place holding its words,
+    // which is no link and opens no hover card.
+    let link: HTMLElement = anchor;
     if (path === undefined) {
-      host = document.createElement("span");
-      anchor.replaceWith(host);
+      link = document.createElement("span");
+      link.append(...anchor.childNodes);
+      anchor.replaceWith(link);
     } else {
       anchor.setAttribute("href", path);
       anchor.setAttribute("data-dispatch-ref", reference);
-      anchor.replaceChildren();
     }
+    const { host, wordsKept } = portalHost(link);
     targets.push({
-      anchor: host,
+      anchor: link,
+      host,
       key: `${reference}:${targets.length}`,
       marked,
       reads,
       route,
       text,
+      wordsKept,
     });
   }
   return targets;

@@ -12,6 +12,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import {
+  answerAsk,
   createAsk,
   createIssue,
   createProject,
@@ -34,6 +35,7 @@ import {
 } from "./dashboard-seed";
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
+import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
@@ -158,7 +160,16 @@ const SURFACES: readonly Surface[] = [
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
       await expect(row.locator(BODY)).toHaveCount(0);
-      await selectRow(page, seed.asks.byOption.id);
+      // The row's age, as `selectRow` clicks it. The view then draws in place of the list, under
+      // the pointer the click left, and a reference link it draws there - its head's owner link,
+      // or a reference in the card's words - starts its hover card, whose prefetch is a read the
+      // row's own script caused, not the view. So the pointer moves off right after the click,
+      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
+      // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
+      // and stays at the top of the window: the open view fills the window and scrolls in a box
+      // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
+      await row.locator("time").first().click();
+      await page.mouse.move(0, 0);
       return ask(readingView(page), seed.asks.byOption.id);
     },
   },
@@ -718,6 +729,31 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   expect(
     a !== null && b !== null && a.x < b.x && a.y < b.y + b.height && b.y < a.y + a.height
   ).toBe(true);
+});
+
+// SLOW(>=2s): Write a real answer, then load its record in Conversation before opening the form.
+test("Change answer on a recorded answer puts the focus on the answer form", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Recorded answer" });
+  const record = await createAsk(
+    issue.key,
+    { question: "When should we ship?" },
+    WHOLE_WORDS_AGENT
+  );
+  await answerAsk(record.id, { expected_edited_at: null, selected: [], text: "After review." });
+
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const card = turn(page, record.id);
+  await expect(card).toContainText(`Answered by ${READER}`);
+  await expect(card).toContainText("After review.");
+  const change = button(card, "Change answer");
+  await change.focus();
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const first = card.locator(ANSWER);
+  await expect(first).toHaveValue("After review.");
+  await expect.poll(() => focusLabel(first, "answer field")).toBe("answer field");
 });
 
 function decisionRoots(page: Page, entry: AskTodayDecision, inMargin: boolean): Locator {

@@ -7,10 +7,11 @@
 -- of those times were held nowhere, and this migration adds a place for each, written when the
 -- state begins:
 --
---   - issue_holds.held_at is when an issue's hold began (record.Hold.Since). The engine's move into
---     held, the one path into that phase, writes it in the transaction that writes the hold
---     (workflow's claimFailed, record.Store.MarkHoldBegan), and a later hold of the same issue
---     replaces it. The row goes with its issue.
+--   - issue_holds.held_at is when an issue's hold began (record.Hold.Since). Each of the engine's
+--     three moves into held writes it in the transaction that writes the hold (workflow's
+--     holdBegan, record.Store.MarkHoldBegan): a failed claim's hold (claimFailed), the stop of a
+--     task (stopTask) and a parent's hold before its retro (holdBeforeRetro). A later hold of the
+--     same issue replaces it. The row goes with its issue.
 --   - slot_waits.since is when a slot holder began to wait on another issue while it keeps its
 --     slot (record.Slot.WaitsSince). The admission pass writes it when the holder's waits go from
 --     none to some and deletes it when they end (admit's markSlotWaits, record.Store.MarkSlotWait).
@@ -21,7 +22,7 @@
 --
 -- issue_holds and slot_waits are tables of their own rather than columns of issues and slots, so
 -- neither of those tables changes shape. Every time is written from the daemon's clock, never by
--- a column default: a replay of a recorded window writes its simulated times there.
+-- a column default.
 --
 -- Every row the tables would hold for a state that began before this release is absent, and every
 -- claim stopped before it holds no stopped_at: a holder in such a state reads its state with no

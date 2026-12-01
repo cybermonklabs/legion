@@ -97,6 +97,10 @@ type Runtime interface {
 	// with, in the place the working copy actually lives (which under a sandbox is not a
 	// directory the daemon can see).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
+	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
+	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
+	// refusal of the shim's own is ErrStartAtRefused.
+	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -118,26 +122,29 @@ type Runtime interface {
 	// tell the daemon's stop from a refusal, and charges that try nothing.
 	LaunchBound() time.Duration
 	// PodDrift is why the place k's process runs in no longer matches the configuration the
-	// runtime would build it from now, one short phrase an operator reads per reason, and nil when
-	// nothing differs. Only a runtime whose processes share a place fixed at its creation has any
-	// — the Sandbox runtime's issue pod, whose image, reservation, operator volumes and mounts,
-	// disk, role overlays, secrets broker enrollment and session store are all fixed for the pod's
-	// life — and only for a claim that runs in one: it answers nothing for a claim with no
-	// process, which records no place at all, and nothing for the project controller's own pod,
-	// which has no issue workspace and nothing to push. The daemon opens an update round on a
-	// non-empty answer: the round asks each role of that place to do the steps of its update
+	// runtime would build it from now, one reason per facet, each with its kind (DriftKind) and a
+	// short phrase an operator reads, and nil when nothing differs. Only a runtime whose processes
+	// share a place fixed at its creation has any — the Sandbox runtime's issue pod, whose image,
+	// reservation, operator volumes and mounts, disk, leak check, account, role overlays, secrets
+	// broker enrollment, session store and gh directories are all fixed for the pod's life, and
+	// which records the contract of the daemon that made it — and only for a claim that runs in
+	// one: it answers nothing for a claim with no process, which records no place at all, and
+	// nothing for the project controller's own pod, which has no issue workspace and nothing to
+	// push. The daemon opens an update round only where a reason is of a kind that breaks
+	// (DriftReasons.Breaks): the round asks each role of that place to do the steps of its update
 	// message (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
 	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
 	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted.
+	// suspension excepted. A place whose drift is only of kinds that drain keeps working as it is,
+	// however long, until a release of it.
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:
 	// nothing can be read of a place that is going, so nothing says it has drifted from nothing,
 	// and the round open over it ends. Any other error means the runtime itself could not be
 	// asked, and is never a statement that something drifted either.
-	PodDrift(ctx context.Context, k Known) ([]string, error)
+	PodDrift(ctx context.Context, k Known) (DriftReasons, error)
 	// PodRepository is the repository the place k's process runs in was built from: the
 	// repository that place's own workspace fetch names, fixed at the place's creation as
 	// everything else about it is. Only a runtime whose processes share such a place has an
@@ -240,43 +247,40 @@ func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingP
 // claim, the Sandbox and the pod uid.
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
-// BreakingDrift is the mark a reason of PodDrift starts with where the drift breaks the pod: no
-// role can keep working in it (R7 of #5285). The runtime sets it where it decides
-// the drift, at the start of that drift's reason (Breaks), and the daemon sets it on the one reason
-// it decides itself, a pod built from a repository the issue's record has left (internal/daemon's
-// repositoryReason, R3 of #3712), and nowhere else: a value a reason
-// displays, an image name or an account among them, follows the reason's own first words, so it
-// can hold the mark's words without making the drift one that breaks the pod. The Sandbox
-// runtime's PodDrift marks a drift of the Kubernetes service account the pod runs as (spec v23:
-// a role must not be able to keep a pod on an account the operator replaced by leaving its
-// working copy dirty or its read failing), and a drift of the pod's exchange identity only where a
-// launch into the pod is refused until its round replaces it (spec v26, unchanged since: the
-// deployment sets dispatch_token_broker, names no dispatch_token_transition_file, and the pod
-// carries no identity the exchange trades, the condition the Sandbox runtime's awaitsPodRound reads
-// for the refusal and the mark alike), since a keep of that pod could leave an issue whose only
-// claim waits on it unable to run. Any other drift of the exchange identity, a token of another
-// lifetime among them, is one the roles keep working under. A later change declares which
-// other kinds of drift break a pod, and a pod below a declared contract floor breaks too, and it
-// opens an update round over such a pod at once, whatever its spec names as the cause. A round
-// records its reasons as one string at its open (RoundReasons, supervise.Claim.UpdateReasons),
-// with every marked reason first, so the string opens on the mark exactly where one of its
-// reasons does (Breaks). Such a round replaces its pod whatever the read of its workspace finds,
-// and tells the issue's architect what it took. Every other round is one the pod's roles can keep
-// working under, and a read that finds work, or that cannot be made, keeps that pod. The leak
-// check digest's drift is not marked: a later change declares that it drains, and a kept pod's
-// roles are told the checker they run.
+// BreakingDrift is the mark a round's recorded reasons put at the start of each reason of a kind
+// that breaks the pod (DriftKind.Drains false: no role can keep working in it, R7 of #5285 and
+// dispatch://INFRA-4754's R1), and nowhere else. The kind decides it, not the text: PodDrift gives
+// each reason with its kind (DriftReasons), and DriftReasons.String writes the mark where the round
+// records its reasons. A value a reason displays, an image name or an account among them, follows
+// the reason's own first words, so it can hold the mark's words without making the drift one that
+// breaks the pod. The kinds that break are declared once (DriftDeclarations): the Kubernetes
+// service account the pod runs as (spec v23 of #5285: a role must not be able to keep a pod on an
+// account the operator replaced by leaving its working copy dirty or its read failing), the
+// exchange identity only where a launch into the pod is refused until its round replaces it (spec
+// v26 of #5285, DriftExchangeIdentity; any other drift of it, DriftExchangeIdentityServed, drains),
+// the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
+// that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
+// has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
+// R3 of #3712). The daemon opens an update round over a pod only for such a kind, at once. A round
+// records its reasons as one string at its open (DriftReasons.String, RoundReasons,
+// supervise.Claim.UpdateReasons), with every marked reason first, so the string opens on the mark
+// exactly where one of its reasons does (Breaks). Such a round replaces its pod whatever the read
+// of its workspace finds, and tells the issue's architect what it took. Every other round — the
+// project's controller's request, or a round an older daemon opened that a sweep has not read yet
+// — is one the pod's roles can keep working under, and a read that finds work, or that cannot be
+// made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
-// one reason PodDrift gave, and a round's recorded reasons alike (RoundReasons): those open on the
-// mark exactly where one of the round's reasons does, and the mark inside a displayed value
-// further on says nothing.
+// a round's recorded reasons (RoundReasons): those open on the mark exactly where one of the
+// round's reasons does, and the mark inside a displayed value further on says nothing.
 func Breaks(reason string) bool { return strings.HasPrefix(reason, BreakingDrift) }
 
-// RoundReasons is the one string an update round records of the reasons PodDrift gave for its pod
-// (supervise.Claim.UpdateReasons): each reason of a drift that breaks the pod (Breaks) first, then
-// every other, each group in the order given, joined with ", ". The string opens on BreakingDrift
-// exactly where a reason does (Breaks).
+// RoundReasons is the one string an update round records of the reasons it is over
+// (supervise.Claim.UpdateReasons), each one marked where its kind breaks (DriftReasons.Marked):
+// each reason of a drift that breaks the pod (Breaks) first, then every other, each group in the
+// order given, joined with ", ". The string opens on BreakingDrift exactly where a reason does
+// (Breaks).
 func RoundReasons(reasons []string) string {
 	ordered := make([]string, 0, len(reasons))
 	for _, reason := range reasons {
@@ -441,6 +445,18 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
+// as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
+// differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the
+// roles whose own facets are read (a role's overlays and its gh directories are its own). It
+// exists beside PodDrift for an update round whose claims record no pod (internal/daemon's
+// podlessRound): a round still open at a daemon's boot ends with no replacement where its pod's
+// drift only drains, and such a round has no claim to ask PodDrift through. A runtime whose
+// processes run in no pod implements nothing here.
+type IssuePodDriftReader interface {
+	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
+}
+
 // IssuePodReplacer ends the pod of an update round that has no role process in it, asked by the
 // issue alone, and returns when the runtime no longer has that pod. It is ReplacePod for a round
 // with no claim left to name the pod through: every role of the pod is suspended or between
@@ -538,14 +554,15 @@ type IssueVolumeReader interface {
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a role, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
-// exception); the read that may end an earlier round's keep of the pod is made through a live
-// role in the pod too, where one runs (internal/daemon's readKeptPod). The idle release and
+// exception). The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
 // named must be one whose process runs in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The read keeps nothing of the
-// work; the one thing it writes is jj's snapshot of the working copy (Conn.WorkspaceWork). A
-// runtime whose processes share no workspace implements nothing here.
+// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
+// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
+// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
+// nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
 }
@@ -553,9 +570,8 @@ type WorkspaceWorkReader interface {
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
 // process does, to make WorkspaceWorkReader's read of the issue workspace, with the same count
 // (R6 of #5285). The release of a pod no claim owns and the close of a left pod
-// with no live claim make it before they delete a disk, an update round before a replacement it
-// makes by issue or at a launch, and the read that may end an earlier round's keep of a pod in
-// which no role runs (internal/daemon's readKeptPod), since no role's shim runs there to read
+// with no live claim make it before they delete a disk, and an update round before a replacement
+// it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
 // (internal/runtime/sandbox's launchTaken). The pod read
 // is the one the runtime holds for the issue now; a pod with no launcher
@@ -586,6 +602,41 @@ type WorkspaceWork struct {
 	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
 	// holds another disk (R6 of #5285, Sol's point 2).
 	PodUID string
+}
+
+// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
+// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
+// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
+// that cannot finish in this long fails, since the shim ends its commands at the budget and the
+// stream waits no longer than the budget and the RPC timeout for the answer
+// (stream.Conn.StartAtBranch).
+const StartAtBranchTimeout = 2 * time.Minute
+
+// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
+// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
+// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
+// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
+// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
+// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
+// merged head: without it the start cannot tell that pull request's commits from work only the
+// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
+// no start.
+type StartAt struct {
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+}
+
+// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
+// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
+// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
+// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
+// (shimwire.StartAtBranchResult.Validate).
+type StartedAt struct {
+	Moved      bool   `json:"moved"`
+	From       string `json:"from"`
+	At         string `json:"at"`
+	BehindBase bool   `json:"behindBase"`
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does
@@ -791,7 +842,14 @@ func (k Known) Validate() error {
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of).
+// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
+// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
+// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
+// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
+// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
+// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
+// head of this launch alone: a reviewer whose record's head has moved since is started again, on
+// its session, by a launch that reads the head again (supervise's ReviewHeadMoved).
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -813,6 +871,7 @@ type SpawnSpec struct {
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend
+	ReviewHead        string
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the
@@ -1134,10 +1193,13 @@ func RoleIdentities(identities map[claim.Role]GitIdentity) string {
 
 // ReadRoleIdentities reads the table, value, as RoleIdentities writes it. It answers the table and
 // "", or why value cannot be used: empty, not one JSON object of identities (trailing data after
-// the object included), a role outside claim.Roles, or a name or an email that is empty or holds a
-// line break. An identity may hold fields it does not know, which it passes over: a role's image
-// may run a `legion` of another release than the daemon's, and a field a later daemon adds must not
-// turn its step off. The reason names no value, so the line it goes into stays one line.
+// the object included), a key that is no role (claim.IsRole), or a name or an email that is empty
+// or holds a line break. A key of a role outside Legion's six is a key the reader takes: a daemon
+// of a later release may write one, though this daemon's launch writes Legion's six alone
+// (internal/daemon's specs.go). An identity may hold fields it does not know, which it passes
+// over: a role's image may run a `legion` of another release than the daemon's, and a field a
+// later daemon adds must not turn its step off. The reason names no value, so the line it goes
+// into stays one line.
 func ReadRoleIdentities(value string) (map[claim.Role]GitIdentity, string) {
 	if value == "" {
 		return nil, "empty"

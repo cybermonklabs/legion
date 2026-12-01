@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -158,7 +159,7 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	const token = claim.Token("legion-test-legion-1-implementer")
 	const bootToken = "the-pane-boot-token"
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
-	sup.machines[token] = &member{}
+	sup.members.Store(token, &member{})
 	close(sup.restored)
 	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
 
@@ -264,6 +265,16 @@ func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, st
 	return true, nil
 }
 
+// ReadClaim is the current row, as the store's own read answers it; this fake keeps no delivery.
+func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current.Token != token {
+		return supervise.Claim{}, false, nil
+	}
+	return s.current, true, nil
+}
+
 // A claim stored mid-launch across a restart (generation 1, no locator) is written at generation 2
 // while a shim's hello for generation 1's own token is already held in helloResolver, resolved once
 // before the hold started. Judging that hold by the first resolve alone would accept the old
@@ -323,7 +334,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			}
 
 			sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
-			sup.machines[claim.Token("a-claim")] = &member{}
+			sup.members.Store(claim.Token("a-claim"), &member{})
 			const resolveTimeout = 20 * time.Millisecond
 			resolve := sup.helloResolver(tokens, resolveTimeout)
 
@@ -611,16 +622,7 @@ func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supe
 	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-" + string(role)},
-	} {
-		if err := machine.Handle(r.ctx, ev); err != nil {
-			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
-		}
-	}
+	r.sayReady(token, machine)
 	return token, machine
 }
 
@@ -839,5 +841,114 @@ func TestATurnStartADecisionOutsideTheFeedWritesIsToldOnce(t *testing.T) {
 	testwait.Receive(t, "the feed's decision of the sweep", decided)
 	if got := edges(); !sameEdges(got) {
 		t.Fatalf("after the feed's next event the edges told are %+v, want only the one start, %+v", got, want)
+	}
+}
+
+// supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
+// map add stores each new machine in. After each Create, every claim created so far, the ones
+// before it and the one it added, is found as the machine its Create returned, and a claim the
+// daemon does not supervise is found nowhere. An add that lost an earlier machine, or did not
+// store the new one, fails here.
+func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	unsupervised := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	if machine, found := sup.supervisedMachine(unsupervised); found {
+		t.Fatalf("with no claim supervised, supervisedMachine(%s) = %p, want none", unsupervised, machine)
+	}
+	var added []claim.Token
+	created := map[claim.Token]*supervise.Machine{}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+		token := mustClaimToken(t, "LEGION-208", role)
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Fatalf("create %s: %v", token, err)
+		}
+		added = append(added, token)
+		created[token] = machine
+		for _, each := range added {
+			if got, found := sup.supervisedMachine(each); !found || got != created[each] {
+				t.Errorf("after %d claims, supervisedMachine(%s) = (%p, %t), want (%p, true), the machine its Create returned", len(added), each, got, found, created[each])
+			}
+		}
+		if machine, found := sup.supervisedMachine(unsupervised); found {
+			t.Errorf("after %d claims, supervisedMachine(%s) = %p, want none: the daemon does not supervise it", len(added), unsupervised, machine)
+		}
+	}
+}
+
+// Readers of supervised range over the machines and append to what they got while Creates add
+// machines: add appends to the list's spare capacity under mu, and supervised hands each reader
+// its list clipped to its length, so neither a read nor a reader's append touches the slot add
+// writes. Each reader sees every machine of its list set; the race detector, which the daemon's
+// race legs run this package under, holds that the readers race with no add. The last step holds
+// the clip on every run, with no timing: once add's next append fits in the list's spare capacity,
+// a reader takes its list, the next Create adds a machine into that capacity, and the reader
+// appends to its list. The machine stays at its place, since the reader's append went to a copy.
+func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	create := func(i int) *supervise.Machine {
+		issue := fmt.Sprintf("LEGION-%d", 300+i)
+		token := mustClaimToken(t, issue, claim.RoleImplementer)
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Errorf("create %s: %v", token, err)
+		}
+		return machine
+	}
+	const claims = 64
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				read := sup.supervised()
+				for i, m := range read {
+					if m == nil {
+						t.Errorf("supervised()[%d] of %d is nil, want each machine of the list set", i, len(read))
+						return
+					}
+				}
+				_ = append(read, nil)
+			}
+		}()
+	}
+	for i := range claims {
+		create(i)
+	}
+	close(done)
+	readers.Wait()
+	if got := len(sup.supervised()); got != claims {
+		t.Fatalf("supervised() holds %d machines after %d Creates, want %d", got, claims, claims)
+	}
+
+	added := claims
+	for held := sup.all.Load(); cap(*held) == len(*held); held = sup.all.Load() {
+		create(added)
+		added++
+	}
+	read := sup.supervised()
+	next := create(added)
+	if next == nil {
+		t.Fatal("the Create after the reader took its list made no machine")
+	}
+	_ = append(read, nil)
+	got := sup.supervised()
+	if len(got) != len(read)+1 {
+		t.Fatalf("supervised() holds %d machines after one more Create than the reader's list of %d, want %d", len(got), len(read), len(read)+1)
+	}
+	if got[len(read)] != next {
+		t.Errorf("after a reader appended to its list of %d, supervised()[%d] = %p, want %p, the machine the next Create added: "+
+			"the reader's append wrote into the capacity add appends to", len(read), len(read), got[len(read)], next)
 	}
 }

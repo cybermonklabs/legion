@@ -83,10 +83,11 @@ func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 }
 
 // Each choice of a slot rule has a reader whose outcome it moves: for every field of
-// record.SlotRule but its name and its commit, some row of the table above changes that field and
-// gives another outcome under its rule than under the same rule with that field set back to the
-// daemon's own. So a choice added to the rule later fails here until a row reads it, and a row
-// whose reader ignores its choice moves nothing and covers nothing.
+// record.SlotRule but its name, its commit and what a start may take from the cap (Take), some row
+// of the table above changes that field and gives another outcome under its rule than under the
+// same rule with that field set back to the daemon's own. So a choice added to the rule later fails
+// here until a row reads it, and a row whose reader ignores its choice moves nothing and covers
+// nothing.
 //
 // Each row names the fields its rule changes, as data, and the names are held to the rule itself:
 // a row's rule differs from record.MainRule in exactly the fields it names.
@@ -121,11 +122,14 @@ func TestTheChoicesOfARuleAreTheReadersRows(t *testing.T) {
 }
 
 // slotRuleChoices is every field of record.SlotRule that is a choice of the rule, by name: each
-// field but the rule's name and the commit it comes from, in the order the type declares them.
+// field but the rule's name, the commit it comes from and Take, in the order the type declares
+// them. Take is left out because the admission pass reads no take but the daemon's own
+// (record.TakeOwnSlot): its one other value, record.TakeCover, was the cover rule's, whose
+// admission went with that rule, so no row reads a take.
 func slotRuleChoices() []string {
 	var choices []string
 	for field := range reflect.TypeFor[record.SlotRule]().Fields() {
-		if field.Name != "Name" && field.Name != "Commit" {
+		if field.Name != "Name" && field.Name != "Commit" && field.Name != "Take" {
 			choices = append(choices, field.Name)
 		}
 	}
@@ -204,8 +208,7 @@ func statusIn(stands phase.Phase) string {
 }
 
 // slotRuleReaders is the table of the readers of the slot rule, one row for each, but the grace's
-// reader, which has one row for each grace a kept rule names (keptWaitGraces), so each kept rule
-// with a grace finds a row whose choice it makes the row's way.
+// reader, which has one row for each of two graces (waitGraces).
 //
 // "Holds no slot because its phase keeps none" is the rule's complement over the working phases
 // (record.SlotRule.InSlotlessPhase), and its two readers are rows here. The questions that sound
@@ -226,10 +229,16 @@ func statusIn(stands phase.Phase) string {
 //     retro or merging moves the issue back or asks the implementer at once. Rows: the four rows of
 //     the conflict path past the review below, one for each path, each a confirmed conflict in each
 //     of the three phases (pastReviewConflictOutcome).
-//   - workflow's mergeForwardLanded (merge_forward.go) reads the issue's own walk: a merge forward
-//     that lands under an issue whose reviewer step already ran asks the reviewer to read it,
-//     because the issue stands on a review of the older head. The task's line decides it, and no
-//     rule does. No row.
+//   - classify.ConflictNeedsMergeUnder, through classify.ConflictDefersForRoundUnder, reads whether
+//     the rule defers a confirmed conflict in testing and reviewing for the round
+//     (record.SlotRule.ConflictDefersForRound, cybermonklabs/legion#6233): under the daemon's own
+//     the round goes on at the head, and under a recorded rule the conflict is decided there by the
+//     base's rules and acted on by the rule's path. A row, in testing (roundConflictOutcome), and
+//     the two rows of the conflict path in testing, whose move back needs the choice off too.
+//     Workflow's mergeForwardOnEntry and withdrawUnowed read the same choice at a move into either
+//     phase, and its excusedByConflict at a move's counts, through the same seam; no rows of their
+//     own, as workflow's TestARecordedRuleKeepsTheImplementersAskIntoTheRound and
+//     TestARecordedRuleExcusesAMoveAtAConflictingHead hold them.
 //   - workflow's startHeldRetro and beneathRetro (retro_hold.go) read the workflow: whether the
 //     parent is still in the workflow (record.InWorkflow) and whether its task's last step is the
 //     owner's acceptance. The hold before the retro stands in place of a phase that keeps no slot
@@ -275,7 +284,8 @@ func statusIn(stands phase.Phase) string {
 //   - R10's start outside the cap (record.SlotRule.StartsNow) is read through one seam in record
 //     (record.SlotRule.StartsOutsideCap and record.SlotRule.CapCounted, over record.HoldersOf), by four
 //     readers, each with rows under main, which starts a P0 outside the cap since
-//     cybermonklabs/legion#5488, and under before-p0, the kept rule that changes that choice alone:
+//     cybermonklabs/legion#5488, and under before-p0, record.MainRule with that choice alone
+//     changed (beforeP0Rule):
 //     admit's capLets, in the promotion and in lineCanMove, which lets a P0 entry through under
 //     the P0 bound and no other through but under the cap; promoteHolds, whose count of the
 //     holders leaves a P0 holder out of the cap's and whose line of each start and refusal names
@@ -328,7 +338,7 @@ func slotRuleReaders() []slotRuleReader {
 			why: "a started issue keeps its slot in a phase the rule keeps one in, and gives it back in any other",
 		})
 	}
-	for _, grace := range keptWaitGraces() {
+	for _, grace := range waitGraces() {
 		rows = append(rows, slotRuleReader{
 			reader:  "blockers.waitsOf: a wait within a grace of " + grace.String(),
 			changes: []string{"WaitGrace"},
@@ -609,29 +619,6 @@ func slotRuleReaders() []slotRuleReader {
 				"that orders them so, and the slot the waiter gave back goes to the first of them",
 		},
 		slotRuleReader{
-			reader:  "record.Waiting's order of the line: returned work by first slot",
-			changes: []string{"Order"},
-			rule:    ruleWith("main with returned work by first slot", func(rule *record.SlotRule) { rule.Order = record.LineReturnedByFirstSlot }),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const holder, returnedFirst, startedFirst = "ACME-115", "ACME-116", "ACME-117"
-				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
-				acmeRoot(t, pool, returnedFirst, phase.Implementing, "in_progress", "b", nil, nil)
-				oweMemberStart(t, pool, returnedFirst, returnedFirst, phase.Implementing)
-				acmeRoot(t, pool, startedFirst, phase.Implementing, "in_progress", "c", nil, nil)
-				oweMemberStart(t, pool, startedFirst, startedFirst, phase.Implementing)
-				admission := ruledAdmission(t, 2, rule, silent())
-				admission.UseRuleTables(firstSlotTables{returnedFirst: fixedNow.Add(-time.Hour), startedFirst: fixedNow.Add(-3 * time.Hour)})
-				tickThrough(t, pool, admission, "the pass")
-				return slotWord(t, pool, returnedFirst) + "; " + slotWord(t, pool, startedFirst)
-			},
-			main:    "ACME-116 holds a slot; ACME-117 holds no slot",
-			changed: "ACME-116 holds no slot; ACME-117 holds a slot",
-			why: "the issues whose work came back take a free slot in the order their work came back, or by the moment of their " +
-				"first slot under a rule that orders them so",
-		},
-		slotRuleReader{
 			reader:  "record.Waiting's order of the line: work in progress before the trees not yet opened",
 			changes: []string{"Order"},
 			rule:    ruleWith("main with work in progress first", func(rule *record.SlotRule) { rule.Order = record.LineReworkFirst }),
@@ -667,7 +654,7 @@ func slotRuleReaders() []slotRuleReader {
 				oweMemberStart(t, pool, cameBackFirst, cameBackFirst, phase.Implementing)
 				acmeRoot(t, pool, startedFirst, phase.Implementing, "in_progress", "b", nil, nil)
 				oweMemberStart(t, pool, startedFirst, startedFirst, phase.Implementing)
-				line, _, _ := lineUnderTables(t, pool, rule, orderTables{firstSlots: map[string]time.Time{
+				line, _, _ := lineUnderTables(t, pool, rule, &orderTables{firstSlots: map[string]time.Time{
 					cameBackFirst: fixedNow.Add(-time.Hour), startedFirst: fixedNow.Add(-3 * time.Hour)}})
 				return lineWord(line)
 			},
@@ -694,7 +681,7 @@ func slotRuleReaders() []slotRuleReader {
 				approvedGate(t, pool, started)
 				acmeChild(t, pool, laterChild, started, phase.Admitted, "todo", "b")
 				acmeChild(t, pool, earlierChild, started, phase.Admitted, "todo", "c")
-				line, _, _ := lineUnderTables(t, pool, rule, orderTables{
+				line, _, _ := lineUnderTables(t, pool, rule, &orderTables{
 					firstSlots: map[string]time.Time{ranked: fixedNow.Add(-time.Hour), started: fixedNow.Add(-3 * time.Hour)},
 					arrivals: map[string]time.Time{rankedChild: fixedNow.Add(-30 * time.Minute), laterChild: fixedNow.Add(-time.Hour),
 						earlierChild: fixedNow.Add(-2 * time.Hour)}})
@@ -755,7 +742,7 @@ func slotRuleReaders() []slotRuleReader {
 				acmeQueuedRoot(t, pool, earliest, "b")
 				acmeRoot(t, pool, cameBack, phase.Implementing, "in_progress", "c", nil, nil)
 				oweMemberStart(t, pool, cameBack, cameBack, phase.Implementing)
-				line, _, _ := lineUnderTables(t, pool, rule, orderTables{arrivals: map[string]time.Time{
+				line, _, _ := lineUnderTables(t, pool, rule, &orderTables{arrivals: map[string]time.Time{
 					ranked: fixedNow.Add(-time.Hour), earliest: fixedNow.Add(-3 * time.Hour), cameBack: fixedNow.Add(-2 * time.Hour)}})
 				return lineWord(line)
 			},
@@ -763,27 +750,6 @@ func slotRuleReaders() []slotRuleReader {
 			changed: "the line is [ACME-202 ACME-203 ACME-201]",
 			why: "the issues whose work came back stand before every issue that has not started, and those stand by rank, or, " +
 				"under one queue in arrival order, each issue stands by the moment it arrived, whatever its part and its rank",
-		},
-		slotRuleReader{
-			reader:  "admit's capLets in the promotion",
-			changes: []string{"Take"},
-			rule:    ruleWith("main with a cover", func(rule *record.SlotRule) { rule.Take = record.TakeCover }),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const holder, blocker = "ACME-130", "ACME-131"
-				// The holder is a root whose architect writes its design, which keeps its row
-				// whatever it waits on (blockers.waitsOf), so under the daemon's own take the cap
-				// stays full and a cover is the one choice that starts what it waits on.
-				acmeRoot(t, pool, holder, phase.Admitted, "in_progress", "a", []string{blocker}, nil)
-				takeSlot(t, pool, holder)
-				acmeQueuedRoot(t, pool, blocker, "b")
-				tickThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "the pass")
-				return treeWord(t, pool, blocker)
-			},
-			main:    "the tree of ACME-131 is not open",
-			changed: "the tree of ACME-131 is open",
-			why:     "a full cap lets no start through that needs a slot, save one a cover lets start on the slot of a holder that waits on it",
 		},
 		slotRuleReader{
 			reader:  "admit's capLets in lineCanMove",
@@ -811,22 +777,31 @@ func slotRuleReaders() []slotRuleReader {
 				"opens under a full cap and the line moves, and one whose phase keeps a slot is held by the cap and the line is stopped",
 		},
 		slotRuleReader{
+			// In testing a rule's conflict path is read only where the rule defers no conflict for
+			// the round, as each recorded rule that moves a conflicting head back does
+			// (record.SlotRule.ConflictDefersForRound), so each of these two rows changes both.
 			reader:  "the conflict path: move back by conflict",
-			changes: []string{"Conflict"},
-			rule:    ruleWith("main with a conflict that moves back", func(rule *record.SlotRule) { rule.Conflict = record.ConflictMovesBack }),
+			changes: []string{"Conflict", "ConflictDefersForRound"},
+			rule: ruleWith("main with a conflict that moves back", func(rule *record.SlotRule) {
+				rule.Conflict, rule.ConflictDefersForRound = record.ConflictMovesBack, false
+			}),
 			outcome: conflictOutcome,
 			main:    "ACME-150 stands in testing; no phase move was logged",
 			changed: "ACME-150 stands in implementing; the phase moved by conflict",
-			why:     "a confirmed conflict keeps the phase and merges the base forward, or moves the issue back to implementing by the rule's trigger",
+			why: "a confirmed conflict in testing keeps the phase under main, which defers it for the round, or, under a rule that " +
+				"defers none, moves the issue back to implementing by the rule's trigger",
 		},
 		slotRuleReader{
 			reader:  "the conflict path: move back by checks_red",
-			changes: []string{"Conflict"},
-			rule:    ruleWith("main with a conflict that moves back by red checks", func(rule *record.SlotRule) { rule.Conflict = record.ConflictChecksRed }),
+			changes: []string{"Conflict", "ConflictDefersForRound"},
+			rule: ruleWith("main with a conflict that moves back by red checks", func(rule *record.SlotRule) {
+				rule.Conflict, rule.ConflictDefersForRound = record.ConflictChecksRed, false
+			}),
 			outcome: conflictOutcome,
 			main:    "ACME-150 stands in testing; no phase move was logged",
 			changed: "ACME-150 stands in implementing; the phase moved by checks_red",
-			why:     "a confirmed conflict keeps the phase and merges the base forward, or moves the issue back to implementing by the rule's trigger",
+			why: "a confirmed conflict in testing keeps the phase under main, which defers it for the round, or, under a rule that " +
+				"defers none, moves the issue back to implementing by the rule's trigger",
 		},
 		slotRuleReader{
 			// The row under main of the conflict path past the review. A rule that names no conflict
@@ -1021,7 +996,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's capLets in the promotion: a P0 starts outside the cap",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1049,7 +1024,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's capLets in lineCanMove: a P0 starts outside the cap",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1077,7 +1052,7 @@ func slotRuleReaders() []slotRuleReader {
 			// a person, and the root that waits in the line is at P1, so only the count decides.
 			reader:  "admit's lineCanMove: the cap counts no P0 holder",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1105,7 +1080,7 @@ func slotRuleReaders() []slotRuleReader {
 			// one under before-p0, and two P0 roots and one at P1 wait, under a bound of two.
 			reader:  "admit's promoteHolds: the cap counts the holders below P0, and the P0 bound the rest",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1137,7 +1112,7 @@ func slotRuleReaders() []slotRuleReader {
 			// line at a cap of one.
 			reader:  "admit's slotFree: a P0 holder and a P0 candidate take none of the cap's slots",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1266,6 +1241,19 @@ func slotRuleReaders() []slotRuleReader {
 			why: "under main the close of a run that started and had no retro opens that retro after the close, as the daemon does " +
 				"since cybermonklabs/legion#5630; under a rule of a release before it, as each recorded rule is, the close opens none",
 		},
+		slotRuleReader{
+			// A root in testing whose head a second read confirms conflicting with a base that
+			// requires a check the head has not passed.
+			reader:  "classify.ConflictNeedsMergeUnder in testing: the tester's round goes on at a conflicting head",
+			changes: []string{"ConflictDefersForRound"},
+			rule:    ruleWith("main with no conflict deferred for the round", func(rule *record.SlotRule) { rule.ConflictDefersForRound = false }),
+			outcome: roundConflictOutcome,
+			main:    "ACME-150's conflict in testing waits for the round: it stands in testing and nobody is asked to merge forward",
+			changed: "ACME-150's conflict in testing is acted on at once",
+			why: "under main a confirmed conflict in testing leaves the tester's round to go on at its head, as the daemon does since " +
+				"cybermonklabs/legion#6233; under a rule of a release before it, as each recorded rule is, the conflict needs the merge " +
+				"there and the rule's own conflict path acts on it at once: the implementer is asked, or the issue moves back",
+		},
 	)
 	return append(rows, signalRuleReaders()...)
 }
@@ -1285,12 +1273,11 @@ func retroAfterCloseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return fmt.Sprintf("the close of %s opens %d retro after it, with %d retro_bound row", key, opened, bounds)
 }
 
-// conflictOutcome is the outcome of the two rows of the conflict path in testing: a root in testing
-// holding its slot, whose open pull request's head GitHub reads conflicting twice a minute apart
-// against a base that requires a check the head has not passed, so the conflict is confirmed and
-// needs the merge (workflow's mergeability, classify.ConflictNeedsMergeUnder). The engine's own log
-// says which move it made ("workflow: phase changed").
-func conflictOutcome(t *testing.T, rule record.SlotRule) string {
+// conflictInTesting seeds a root in testing holding its slot, whose open pull request's head GitHub
+// reads conflicting twice a minute apart against a base that requires a check the head has not
+// passed, so the conflict is confirmed (workflow's mergeability, classify.ConflictNeedsMergeUnder),
+// under rule. It answers the pool and the engine's own log.
+func conflictInTesting(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *bytes.Buffer) {
 	t.Helper()
 	pool := migratedPool(t)
 	const key = "ACME-150"
@@ -1309,7 +1296,38 @@ func conflictOutcome(t *testing.T, rule record.SlotRule) string {
 			Number: 150, Base: "main", HeadSHA: "head", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
 			ReadAt: fixedNow.Add(after), Rules: &record.BaseRules{Required: []string{"ci"}}})
 	}
-	return phaseWord(t, pool, key) + "; " + movesWord(phaseMoves(t, &logged))
+	return pool, &logged
+}
+
+// conflictOutcome is the outcome of the two rows of the conflict path in testing: the confirmed
+// conflict of conflictInTesting, which needs the merge under a rule that defers no conflict for
+// the round. The engine's own log says which move it made ("workflow: phase changed").
+func conflictOutcome(t *testing.T, rule record.SlotRule) string {
+	t.Helper()
+	pool, logged := conflictInTesting(t, rule)
+	return phaseWord(t, pool, "ACME-150") + "; " + movesWord(phaseMoves(t, logged))
+}
+
+// roundConflictOutcome is the outcome of the row of the deferral for the round: whether the
+// confirmed conflict of conflictInTesting waits for the round, the issue still in testing and
+// nobody asked to merge the base forward (record.MergeForward), or is acted on at once, by the
+// rule's own conflict path: the issue moved back, or a role asked. The words name no path, so the
+// row holds under each kept rule that defers no conflict for the round, whichever path it runs.
+func roundConflictOutcome(t *testing.T, rule record.SlotRule) string {
+	t.Helper()
+	pool, _ := conflictInTesting(t, rule)
+	asked := false
+	inTx(t, pool, func(tx pgx.Tx) {
+		pr, err := record.NewStore().PullRequest(context.Background(), tx, "ACME-150")
+		if err != nil || pr == nil {
+			t.Fatalf("read the pull request of ACME-150: %+v, %v", pr, err)
+		}
+		asked = pr.MergeForward != nil
+	})
+	if issue(t, pool, "ACME-150").Phase == phase.Testing && !asked {
+		return "ACME-150's conflict in testing waits for the round: it stands in testing and nobody is asked to merge forward"
+	}
+	return "ACME-150's conflict in testing is acted on at once"
 }
 
 // pastReviewIssues is the issues of the rows of the conflict path past the review, one in each
@@ -1624,15 +1642,10 @@ func prioritizedAdmission(t *testing.T, cap int, rule record.SlotRule, prioritie
 	return admission
 }
 
-// keptSlotRule is the rule the repository keeps under name (record.SlotRuleNamed), which a row
-// reads its choice under where a kept rule changes that choice alone, and panics where it keeps
-// none, since the table is built before any test runs.
-func keptSlotRule(name string) record.SlotRule {
-	rule, kept := record.SlotRuleNamed(name)
-	if !kept {
-		panic("the repository keeps no slot rule named " + name)
-	}
-	return rule
+// beforeP0Rule is record.MainRule with no issue started outside the cap (StartsNow off), the rule
+// the daemon admitted under before R10, which the rows of R10's start read their choice under.
+func beforeP0Rule() record.SlotRule {
+	return ruleWith("before-p0", func(rule *record.SlotRule) { rule.StartsNow = false })
 }
 
 // p0LinesWord is the lines of R10's starts a pass logged to logged as JSON (P0StartLine,
@@ -1695,16 +1708,15 @@ func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record
 	return lineUnderTables(t, pool, rule, nil)
 }
 
-// lineUnderTables is lineUnder with what a rule the daemon does not run records read in beside the
-// record from tables (RuleTables.ReadRuleFacts), as a pass given those tables reads it; nil tables
-// read nothing, as the daemon's own pass reads nothing.
-func lineUnderTables(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, tables RuleTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
+// lineUnderTables is lineUnder with the moments tables holds added to the facts beside the record
+// (orderTables); nil tables add nothing, as the daemon's own pass adds nothing.
+func lineUnderTables(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, tables *orderTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
 	t.Helper()
 	return lineUnderStore(t, pool, record.NewStore(), rule, tables)
 }
 
 // lineUnderStore is lineUnderTables over the records records reads.
-func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule record.SlotRule, tables RuleTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
+func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule record.SlotRule, tables *orderTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
 	t.Helper()
 	var line []record.LineEntry
 	var held []record.HeldIssue
@@ -1723,9 +1735,7 @@ func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if tables != nil {
-			if err := tables.ReadRuleFacts(ctx, tx, issues, &facts); err != nil {
-				t.Fatalf("read what the rule records: %v", err)
-			}
+			facts.FirstSlots, facts.Arrivals = tables.firstSlots, tables.arrivals
 		}
 		if _, facts, line, held, err = blockers.JudgeLine(ctx, tx, records, acmeProject, issues, record.OwnSlots(issues, slots), facts, nil, fixedNow); err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
@@ -1734,22 +1744,13 @@ func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule
 	return line, held, facts
 }
 
-// orderTables is a replay's rule tables as far as the line's moments go (RuleTables): the moment
-// of each issue's first slot in its generation and of its arrival in the line, by key, held as data
-// and added to the facts of every pass whatever its rule, since a rule that places by neither never
-// reads them (record.LineFacts.FirstSlots, record.LineFacts.Arrivals). The daemon keeps neither; a
-// replay keeps them in tables of its own database (the replay's ruleTables), whose keeping that
-// package's tests read.
+// orderTables is the moments of the line a rule that places issues by them reads, held as data: the
+// moment of each issue's first slot in its generation and of its arrival in the line, by key,
+// added to the facts of a judgement whatever its rule, since a rule that places by neither never
+// reads them (record.LineFacts.FirstSlots, record.LineFacts.Arrivals). The daemon keeps neither.
 type orderTables struct {
 	firstSlots, arrivals map[string]time.Time
 }
-
-func (tables orderTables) ReadRuleFacts(_ context.Context, _ pgx.Tx, _ []record.Issue, facts *record.LineFacts) error {
-	facts.FirstSlots, facts.Arrivals = tables.firstSlots, tables.arrivals
-	return nil
-}
-
-func (orderTables) KeepCovers(context.Context, pgx.Tx, map[string]string) error { return nil }
 
 // phaseMoves is the trigger of each phase move the engine logged, in order, read from the JSON
 // lines it wrote ("workflow: phase changed").
@@ -1814,6 +1815,15 @@ func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
 // lineWord is the keys of a waiting line, in its order.
 func lineWord(line []record.LineEntry) string {
 	return "the line is [" + strings.Join(lineKeys(line), " ") + "]"
+}
+
+// lineKeys is the key of each member of line, in its order.
+func lineKeys(line []record.LineEntry) []string {
+	keys := make([]string, len(line))
+	for i, entry := range line {
+		keys[i] = entry.Issue.Key
+	}
+	return keys
 }
 
 // heldWord is the word the rows a judgement left behind give key: the first row of key, as the

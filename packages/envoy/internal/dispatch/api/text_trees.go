@@ -320,7 +320,7 @@ func (r *displayTreeReader) storedTrees(sums [][32]byte) map[[32]byte]json.RawMe
 // be an INSERT a cold reader with misses waits out, after its answer is built and before it has
 // every byte of it.
 //
-// It runs on the request's context detached from its cancellation (context.WithoutCancel), since
+// It runs on the request's context detached from its cancellation and its line (detachedFrom), since
 // a reader who goes away must not leave the saving to the next one, and bounded by
 // storeTreesTimeout, which is what bounds it once cancellation no longer does. The hold mark is
 // the goroutine's own (store.ForConcurrentWorker), as the fill's connections are marked and as
@@ -351,7 +351,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if len(built) == 0 {
 		return
 	}
-	storing := store.ForConcurrentWorker(context.WithoutCancel(r.ctx))
+	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
 	r.server.detached.goDetached(func() {
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()

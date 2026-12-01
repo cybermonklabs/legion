@@ -1,8 +1,13 @@
 package admit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -133,5 +139,99 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	}
 	if got, ticked := slotsReadingSaid(t, *stated), slotsReadingSaid(t, *notice.Slots); got != ticked {
 		t.Fatalf("the state's admission.slots = %s and the tick notice's slots = %s: one reading of one project reads the same wherever it is read", got, ticked)
+	}
+}
+
+// unreadHolderClaims is the record store whose read of the slot holders' claims
+// (record.Store.HolderClaims) fails as a real failed read does: it sends a statement Postgres
+// refuses, `select 1/0`, on the transaction it is given, which aborts that transaction, and
+// answers that statement's error. It counts its reads, so a test can say the read was made. Every
+// other read and write is the real store's.
+type unreadHolderClaims struct {
+	record.Store
+	reads int
+}
+
+func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _ string) ([]record.HolderClaim, error) {
+	s.reads++
+	var quotient int
+	if err := tx.QueryRow(ctx, "select 1/0").Scan(&quotient); err != nil {
+		return nil, fmt.Errorf("read the slot holders' claims: %w", err)
+	}
+	return nil, errors.New("select 1/0 answered a row")
+}
+
+// A tick whose slots reading fails leaves its admission as it would be without the reading: the
+// read of the holders' claims fails with a real SQL error on the tick's own transaction
+// (unreadHolderClaims), which aborts that transaction, and the tick still promotes the root the
+// free slot takes, still wakes the controller with its lists — the blocked rows and the held issue
+// — and its fact commits. Its notice carries no slots reading, which the payload validator takes
+// on a tick, and the daemon logs the failure with its error in place of the reading's line.
+func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testing.T) {
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
+	unread := &unreadHolderClaims{Store: admission.store}
+	admission.store = unread
+	registerController(t, pool)
+
+	// A running root, and a child of its tree held at admitted behind an issue still in progress.
+	seedSlotted(t, pool, "LEGION-208", "A")
+	putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C"})
+	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
+	seedMirror(t, pool, "LEGION-300", "in_progress")
+	// A root that waits on a Dispatch issue nobody has finished, so it keeps its place in the line,
+	// and a root ranked below it, which the one free slot takes.
+	seedWaiting(t, pool, "LEGION-211", "B")
+	seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
+	seedWaiting(t, pool, "LEGION-212", "D")
+
+	if _, err := intake.ApplyFact(context.Background(), pool, "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
+		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)
+	}
+	if unread.reads != 1 {
+		t.Fatalf("the tick read the slot holders' claims %d times, want 1, the read that fails", unread.reads)
+	}
+	var marked int
+	if err := pool.QueryRow(context.Background(), `select count(*) from processed_events where source = 'controller' and event_id = 'tick-unread'`).Scan(&marked); err != nil {
+		t.Fatalf("read the tick's mark: %v", err)
+	}
+	if marked != 1 {
+		t.Fatalf("the tick's fact is marked %d times, want 1: its fact commits", marked)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-212", Index: 1, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{"LEGION-211"})
+
+	notice, payload := tickNoticeOf(t, pool, testProject)
+	want := record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
+		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
+		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
+	}, Held: []record.HeldIssue{
+		{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
+	}}
+	if !reflect.DeepEqual(notice, want) {
+		t.Fatalf("the tick notice = %#v, want %#v: the tick's lists and no slots reading", notice, want)
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &stored); err != nil {
+		t.Fatalf("decode the tick notice's payload: %v: %s", err, payload)
+	}
+	if _, carried := stored["slots"]; carried {
+		t.Fatalf("the tick notice's payload carries a slots key, want none where the reading failed: %s", payload)
+	}
+
+	if loggedMessage(t, &logged, "admission: slots reading") {
+		t.Fatalf("the daemon logged a slots reading for a tick whose reading failed:\n%s", logged.String())
+	}
+	failures := loggedLines(t, &logged, "admission: slots reading failed")
+	if len(failures) != 1 {
+		t.Fatalf("the daemon logged %d lines of the failed slots reading, want 1:\n%s", len(failures), logged.String())
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(failures[0], &failure); err != nil || !strings.Contains(failure.Error, "division by zero") {
+		t.Fatalf("the failed slots reading's line = %s (%v), want its error, the division by zero", failures[0], err)
 	}
 }

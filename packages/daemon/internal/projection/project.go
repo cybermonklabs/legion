@@ -71,10 +71,9 @@ type Inputs struct {
 	// Now is the instant the held rows are read at (record.Store.HeldRows) and their waits are
 	// measured from.
 	Now time.Time
-	// SlotRule is the slot rule the state is read under (record.SlotRule): the daemon's own, and
-	// a replay's under the rule it replays, so the line, the held words and the answer of `why`
-	// name each issue by the rule that placed it. The zero value is the daemon's own rule
-	// (record.SlotRule.OrMain).
+	// SlotRule is the slot rule the state is read under (record.SlotRule), so the line, the held
+	// words and the answer of `why` name each issue by the rule that placed it. The zero value is
+	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
 	// HolderClaims are the project's claims as a slot holder's state reads them, read by the
 	// caller in this transaction through the statement the admission pass's tick reads them
@@ -439,11 +438,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
 	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
-	// under the rule the state is read under (Inputs.SlotRule, the daemon's own unless a replay
-	// names another), so the line, the held words and the answer of `why` below place each issue by
-	// the rule that placed it in the pass. The line it judged, the mirror rows it judged the links
-	// from and the facts it read are what each issue's view below is read from, so a member's place
-	// and every issue's `why` come from the judgement whose lists the block serves. The block
+	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
+	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
+	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
+	// view below is read from, so a member's place and every issue's `why` come from the judgement
+	// whose lists the block serves. The block
 	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
 	// the number the state gives is the number the pass admitted under.
 	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
@@ -1084,9 +1083,8 @@ func checkView(check record.ProductionCheck) *api.CheckView {
 // for a round that waits on nothing there. The rule is classify.RoundWaitsOnMergeState, the one
 // the engine reads to decide whether this round waits on a read of GitHub (workflow's
 // reviewRound), so the view carries the object for exactly the rounds the daemon is reading for.
-// The daemon also reads the merge state where no round waits - a head moved, or a base pushed
-// under an issue past implementing (classify.MergeStateReadOwed) - to find a conflict with the
-// base, and those reads put no wait on the view. The rule holds only for an open pull request, so
+// The daemon also reads on a head move or a base push for an active pull request, to find a
+// conflict. Those reads put no wait on the view. The rule holds only for an open pull request, so
 // a record of a closed or merged one carries no wait here, and not for a head the record holds in
 // a confirmed conflict with its base, whose approval ends the round whatever the state. It never
 // holds for a nil one, so the reads below always have a pull request.

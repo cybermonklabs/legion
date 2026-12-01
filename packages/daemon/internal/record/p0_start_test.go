@@ -1,19 +1,59 @@
 package record
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// keptRule is the rule SlotRules keeps under name, and fails t where it keeps none.
-func keptRule(t *testing.T, name string) SlotRule {
-	t.Helper()
-	rule, kept := SlotRuleNamed(name)
-	if !kept {
-		t.Fatalf("the repository keeps no rule named %q", name)
-	}
+// ruleWith is MainRule under name with change applied to it, its phases a copy so no change
+// reaches MainRule's own: the one way a test of this package builds a rule other than the daemon's.
+func ruleWith(name string, change func(*SlotRule)) SlotRule {
+	rule := MainRule
+	rule.Name = name
+	rule.KeepsSlotIn = slices.Clone(MainRule.KeepsSlotIn)
+	change(&rule)
 	return rule
+}
+
+// beforeP0 is MainRule with no issue started outside the cap (StartsNow off), the rule the daemon
+// admitted under before R10.
+func beforeP0() SlotRule {
+	return ruleWith("before-p0", func(rule *SlotRule) { rule.StartsNow = false })
+}
+
+// recordedRules is the slot rules three releases of the daemon ran, as values of the test's own:
+// legion-v20.42.5 moves a conflicting head back to implementing (ConflictMovesBack);
+// legion-v19.57.3 keeps a started issue's slot in every phase of the workflow until the merger's
+// ready mark, gives no slot back for a wait on another issue and moves a conflicting head back by
+// red checks (ConflictChecksRed); and legion-v22.14.1 asks the implementer to merge the base
+// forward in every phase (ConflictImplementerMergesForward). Each release came before the line's
+// band by priority, the wait that stops a started parent's phase and the acceptance an open child
+// holds, R10's start of a P0 outside the cap, the retro after a close and the conflict deferred for
+// the round, so each rule makes none of those choices.
+func recordedRules() []SlotRule {
+	before := func(rule *SlotRule) {
+		rule.PriorityFirst, rule.WaitStopsPhase, rule.OpenChildHoldsAcceptance = false, false, false
+		rule.StartsNow, rule.RetroAfterClose, rule.ConflictDefersForRound = false, false, false
+	}
+	return []SlotRule{
+		ruleWith("legion-v20.42.5", func(rule *SlotRule) {
+			rule.Commit, rule.Conflict = "958173da0ea4cd03290a1964edf9eb92e6685200", ConflictMovesBack
+			before(rule)
+		}),
+		ruleWith("legion-v19.57.3", func(rule *SlotRule) {
+			rule.Commit, rule.Conflict, rule.ReleaseAtReady = "9542c6fbbecd184ccee73523ab3defa39d6cf23a", ConflictChecksRed, true
+			rule.KeepsSlotIn = []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
+				phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
+			rule.LinkWaitGivesBack, rule.ChildrenWaitGivesBack = false, false
+			before(rule)
+		}),
+		ruleWith("legion-v22.14.1", func(rule *SlotRule) {
+			rule.Commit, rule.Conflict = "bafd3618eb58722419c77f34174c1b77525c891b", ConflictImplementerMergesForward
+			before(rule)
+		}),
+	}
 }
 
 // An issue starts outside the cap only under a rule whose field says so (StartsNow), and only by
@@ -35,7 +75,7 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 		want map[string]bool
 	}{
 		{MainRule, map[string]bool{"ACME-1": true, "ACME-2": false, "ACME-3": true, "ACME-4": false, "ACME-5": false}},
-		{keptRule(t, "before-p0"), map[string]bool{"ACME-1": false, "ACME-2": false, "ACME-3": false, "ACME-4": false, "ACME-5": false}},
+		{beforeP0(), map[string]bool{"ACME-1": false, "ACME-2": false, "ACME-3": false, "ACME-4": false, "ACME-5": false}},
 		{SlotRule{}, map[string]bool{"ACME-1": true, "ACME-2": false, "ACME-3": true, "ACME-4": false, "ACME-5": false}},
 	} {
 		for _, issue := range []Issue{root, child, urgent, high, none} {
@@ -68,32 +108,33 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 		want SlotHolders
 	}{
 		{MainRule, SlotHolders{Capped: 2, P0: 2}},
-		{keptRule(t, "before-p0"), SlotHolders{Capped: 4}},
-		{keptRule(t, "legion-v20.42.5"), SlotHolders{Capped: 4}},
+		{beforeP0(), SlotHolders{Capped: 4}},
+		{recordedRules()[0], SlotHolders{Capped: 4}},
 	} {
-		if got := heldUnder(tc.rule, HoldersOf(issues, own)); got != tc.want {
+		if got := countedUnder(tc.rule, HoldersOf(issues, own)); got != tc.want {
 			t.Errorf("under the rule %q the holders count %+v, want %+v", tc.rule.Name, got, tc.want)
 		}
 		var added SlotHolders
 		for _, issue := range []Issue{root, child, urgent, high} {
 			added.Add(issue)
 		}
-		if got := heldUnder(tc.rule, added); got != tc.want {
+		if got := countedUnder(tc.rule, added); got != tc.want {
 			t.Errorf("under the rule %q the holders added one by one count %+v, want %+v as HoldersOf counts them", tc.rule.Name, got, tc.want)
 		}
-		if empty := heldUnder(tc.rule, HoldersOf(issues, nil)); empty != (SlotHolders{}) {
+		if empty := countedUnder(tc.rule, HoldersOf(issues, nil)); empty != (SlotHolders{}) {
 			t.Errorf("under the rule %q no slot counts %+v holders, want none", tc.rule.Name, empty)
 		}
 	}
 	lowered := withPriority(urgent, P2)
-	if got := heldUnder(MainRule, HoldersOf([]Issue{root, child, lowered, high}, own[:4])); got != (SlotHolders{Capped: 3, P0: 1}) {
+	if got := countedUnder(MainRule, HoldersOf([]Issue{root, child, lowered, high}, own[:4])); got != (SlotHolders{Capped: 3, P0: 1}) {
 		t.Errorf("with ACME-3 lowered to P2 while it holds its slot, the holders count %+v under main, want 3 of the cap's and 1 P0", got)
 	}
 }
 
-// heldUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
-// (SlotRule.CapCounted), and the rest, the P0 holders that started outside it.
-func heldUnder(rule SlotRule, held SlotHolders) SlotHolders {
+// countedUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
+// (SlotRule.CapCounted), and the rest, the P0 holders that started outside it. It is no heldUnder,
+// which names the outbox's lease test in store.go.
+func countedUnder(rule SlotRule, held SlotHolders) SlotHolders {
 	capped := rule.CapCounted(held)
 	return SlotHolders{Capped: capped, P0: held.Total() - capped}
 }
