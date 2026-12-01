@@ -81,8 +81,13 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // boot Secret for that repository. If the latest cache read yielded a usable token and a pod's
 // boot Secret holds a different one, the walk reads the cache Secret again: a launch may have
 // written a newer token. When a cache token changes, each later pod that still holds the old
-// one costs one more cache read. A failed mint or an unreadable or malformed cache token is
-// logged once per repository per tick, and a missing cache Secret is skipped in silence.
+// one costs one more cache read. The repository is the one the pod's workspace-init names, as
+// the walk listed the pod (fetchRepository), and the boot Secret records none: a launch that
+// moves the pod's Sandbox to another repository while a tick runs can have that tick write the
+// old repository's lease and cache token into the new boot Secret, as the lease write did before
+// this Secret held the cache token, and the next tick writes both keys for the new repository.
+// A failed mint or an unreadable or malformed cache token is logged once per repository per
+// tick, and a missing cache Secret is skipped in silence.
 // Each available token is written independently of the other. The gh bundles are built once per
 // App role and repository of the tick (appauth.Bundles), so a tick over an issue pod reads its
 // two Apps' installations and not its six roles'.
@@ -176,9 +181,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 // as it was. Only differing, known tokens are set, in one write that leaves all other keys as
 // they were. Each attempt reads the pod's boot Secret first and skips a Secret another Sandbox
 // owns. It writes a cache token only from a cache Secret read made after that boot Secret read
-// in the same attempt, so it never overwrites a launch's newer token. A conflicting write is
-// retried once: the walk reads the boot Secret again and checks its cache token again. Other
-// failures are logged and tried at the next tick.
+// in the same attempt, and updates at the version it read, so a launch on the same repository
+// that wrote a newer token before that read leaves a token the second read agrees with, and one
+// that writes after it makes the update conflict; a launch that moves the pod's Sandbox to
+// another repository while the tick runs is the one exception (refreshGitHubCredentials).
+// A conflicting write is retried once: the walk reads the boot Secret again, and reads the
+// cache's Secret again only when the tick's read found a usable token that the boot Secret does
+// not hold. Other failures are logged and tried at the next tick.
 func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(bootToken string) string) {
 	name := secretName(pod.Name)
 	failed := func(err error) {
