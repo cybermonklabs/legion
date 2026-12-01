@@ -956,7 +956,7 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       // The decisions are blocks of the spec, whose text the spec surface reads on its load to
       // draw it, so only the Decisions tab leaves the read to the Change that sends.
-      if (where === "decisions") expect(reads).not.toContain(text);
+      if (where !== "spec") expect(reads).not.toContain(text);
       await button(card, "Change").click();
       // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
       // browser scrolls the page under the pointer to show the box. A reference link that comes to
