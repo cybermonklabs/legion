@@ -300,9 +300,9 @@ func (g *Guard) remoteStaysLocal(ctx context.Context, dir, name string) bool {
 // the key). The review of cybermonklabs/legion#5914 measured that with git 2.47.3: with
 // remote..receivepack.url at a local path and remote..receivepack a receive-pack program that
 // wrote to another repository, `git push .receivepack` wrote there, and a guard that skipped the
-// key cleared the push. The hook clears no push Guard.StaysLocal answers false for
-// (writesOnlyToItsURL), and Guard.readsReachItsRepository makes neither read of what the
-// destination holds for one.
+// key cleared the push. The hook clears no push this function answers false for
+// (Guard.StaysLocal, through writesOnlyToItsURL), and Guard.readsReachItsRepository makes
+// neither read of what the destination holds for one.
 func knowsEveryInput(env []string, config string) bool {
 	for _, entry := range env {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "GIT_") && !knownGitName(name) {
