@@ -748,9 +748,9 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   holds a recorded result. A `ci_check` on a fresh block id is stored, and a new block under the
   old id is refused again. A check carrying neither `ci_check` nor `run` is stored as before. A
   document socket that declares schema version 3 is admitted with the scope `readonly`, and one
-  that declares version 4 with `read-write` (`e2e/acceptance/socket-scope.ts`, the Hocuspocus
-  frames the browser sends). The live editor's half of `k1` is the browser row of
-  `e2e/verification.e2e.ts`.
+  that declares the version the server's manifest declares with `read-write`
+  (`e2e/acceptance/socket-scope.ts`, the Hocuspocus frames the browser sends). The live editor's
+  half of `k1` is the browser row of `e2e/verification.e2e.ts`.
 - `k2`: `dispatch results` answers the check with the result of the named run at the issue's open
   pull request head: the run's name, conclusion, output and URL, and a pull-request body line that
   names the run and no recorder. A failed run prints `fail`, and `check_results` holds no row for
