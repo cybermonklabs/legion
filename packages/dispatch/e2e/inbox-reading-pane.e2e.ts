@@ -815,10 +815,9 @@ test("on a phone the reading view answers a decision block, steps and approves a
   }
 });
 
-/** The first drawn text in `element` that its clipping boxes, up to the phone strip, cut with no
- *  room left for its first letter and an ellipsis (`cutText`), or null; and whether the first
- *  drawn text has that room (`firstLetterAndEllipsisFits`). A text drawn whole, cut after at
- *  least its first letter and "…", or hidden whole passes. */
+/** Reports the first drawn text cut by a clipping box, or null if none is cut. Text passes if
+ *  it is whole, fits at least its first letter and a drawn ellipsis when its holder clips it,
+ *  or is hidden whole. Also reports whether the first drawn text has room for that prefix. */
 function readStripText(element: Element): {
   cutText: string | null;
   firstLetterAndEllipsisFits: boolean;
@@ -873,8 +872,9 @@ function readStripText(element: Element): {
     const [firstLetter] = text;
     const fits = visibleWidth >= canvas.measureText(`${firstLetter}…`).width;
     firstLetterAndEllipsisFits ??= fits;
+    const clipsInHolder = holder.scrollWidth > holder.clientWidth + 0.5;
     const clips =
-      holder.scrollWidth > holder.clientWidth + 0.5 ||
+      clipsInHolder ||
       rects.some(
         (rect) =>
           rect.left < left - 0.5 ||
@@ -882,9 +882,44 @@ function readStripText(element: Element): {
           rect.top < top - 0.5 ||
           rect.bottom > bottom + 0.5
       );
-    if (clips && !fits) return { cutText: text, firstLetterAndEllipsisFits };
+    if ((clips && !fits) || (clipsInHolder && holderStyle.textOverflow !== "ellipsis")) {
+      return { cutText: text, firstLetterAndEllipsisFits };
+    }
   }
   return { cutText: null, firstLetterAndEllipsisFits: firstLetterAndEllipsisFits ?? false };
+}
+
+/** Reads whether the strip shows the key's first three characters and an ellipsis if it truncates. */
+function readStripKey(bar: Element): { headCut: boolean; ellipsisFits: boolean } {
+  const title = bar.querySelector("[data-inbox-reading-title]");
+  if (title === null) throw new Error("the strip lost its title");
+  const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+  const holder = key?.parentElement;
+  if (key === null || holder == null) throw new Error("the strip's title draws no key");
+
+  let clipRight = Number.POSITIVE_INFINITY;
+  for (let box: Element | null = holder; box !== null && box !== bar; box = box.parentElement) {
+    if (getComputedStyle(box).overflowX !== "visible") {
+      clipRight = Math.min(clipRight, box.getBoundingClientRect().right);
+    }
+  }
+  const range = document.createRange();
+  range.setStart(key, 0);
+  range.setEnd(key, 3);
+  const head = range.getBoundingClientRect();
+  const style = getComputedStyle(holder);
+  const headCut =
+    head.width === 0 || head.right > clipRight + 0.5 || style.visibility !== "visible";
+  if (holder.scrollWidth <= holder.clientWidth + 0.5) return { headCut, ellipsisFits: true };
+  if (style.textOverflow !== "ellipsis") return { headCut, ellipsisFits: false };
+
+  const canvas = document.createElement("canvas").getContext("2d");
+  if (canvas === null) throw new Error("could not measure the key's ellipsis");
+  canvas.font = style.font;
+  return {
+    headCut,
+    ellipsisFits: holder.clientWidth - head.width >= canvas.measureText("…").width,
+  };
 }
 
 // At 390 px the chip does not cover the key. At 320 px More fits, the chip keeps at least
@@ -960,38 +995,7 @@ test("on a phone the strip of an approval of one document keeps its chip, which 
       )
       .toBe(true);
     // The More measurement above flushes the resized layout, so the key reads where it stands.
-    const keyFit = await strip.evaluate((bar) => {
-      const title = bar.querySelector("[data-inbox-reading-title]");
-      if (title === null) throw new Error("the strip lost its title");
-      const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
-      if (key === null || key.parentElement === null) {
-        throw new Error("the strip's title draws no key");
-      }
-      let clipRight = Number.POSITIVE_INFINITY;
-      for (
-        let box: Element | null = key.parentElement;
-        box !== null && box !== bar;
-        box = box.parentElement
-      ) {
-        if (getComputedStyle(box).overflowX !== "visible") {
-          clipRight = Math.min(clipRight, box.getBoundingClientRect().right);
-        }
-      }
-      const range = document.createRange();
-      range.setStart(key, 0);
-      range.setEnd(key, 3);
-      const head = range.getBoundingClientRect();
-      const holder = key.parentElement;
-      const canvas = document.createElement("canvas").getContext("2d");
-      if (canvas === null) throw new Error("could not measure the key's ellipsis");
-      canvas.font = getComputedStyle(holder).font;
-      return {
-        headCut: head.width === 0 || head.right > clipRight + 0.5,
-        ellipsisFits:
-          holder.scrollWidth <= holder.clientWidth + 0.5 ||
-          holder.clientWidth - head.width >= canvas.measureText("…").width,
-      };
-    });
+    const keyFit = await strip.evaluate(readStripKey);
     expect
       .soft(keyFit.headCut, "at 320 px the strip cuts the key's first three characters")
       .toBe(false);
@@ -1352,32 +1356,12 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
             const { left: markLeft, right: markRight } = mark.getBoundingClientRect();
             const range = document.createRange();
             const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
-            if (key === null || key.parentElement === null) {
-              throw new Error("the strip's title draws no key");
-            }
+            if (key === null) throw new Error("the strip's title draws no key");
             range.selectNodeContents(key);
             const keyClip = clipOf(key);
             const keyUnderMark = [...range.getClientRects()].some(
               (rect) => rect.width > 0 && Math.min(rect.right, keyClip) > markLeft + 0.5
             );
-            range.setStart(key, 0);
-            range.setEnd(key, 3);
-            const keyHead = range.getBoundingClientRect();
-            const keyHolder = key.parentElement;
-            const keyStyle = getComputedStyle(keyHolder);
-            const keyHeadCut =
-              keyHead.width === 0 ||
-              keyHead.right > keyClip + 0.5 ||
-              keyStyle.visibility !== "visible";
-            // keyEllipsis passes if the whole key fits or "…" fits after its first three characters.
-            let keyEllipsis = true;
-            // The owner link and mark checks above wait for the strip content before this measurement.
-            if (keyHolder.scrollWidth > keyHolder.clientWidth + 0.5) {
-              const canvas = document.createElement("canvas").getContext("2d");
-              if (canvas === null) throw new Error("could not measure the key's ellipsis");
-              canvas.font = keyStyle.font;
-              keyEllipsis = keyHolder.clientWidth - keyHead.width >= canvas.measureText("…").width;
-            }
             // Whether `text` in the mark is drawn cut: a character past a box that clips it, or an
             // ellipsis in the element that holds it.
             const cut = (text: string): boolean => {
@@ -1405,8 +1389,6 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
             });
             return {
               controls,
-              keyEllipsis,
-              keyHeadCut,
               keyUnderMark,
               markRight,
               nameCut: cut("Verification"),
@@ -1425,11 +1407,13 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
           .toBeLessThanOrEqual(fit.previousLeft + 0.5);
         // Only the synthetic wide key at 320 px may give up the three-character minimum.
         if (seed !== wide) {
+          // The owner and mark already show the expected text at this width.
+          const keyFit = await strip.evaluate(readStripKey);
           expect
-            .soft(fit.keyHeadCut, `${caseLabel}: the strip cuts the key's first three characters`)
+            .soft(keyFit.headCut, `${caseLabel}: the strip cuts the key's first three characters`)
             .toBe(false);
           expect
-            .soft(fit.keyEllipsis, `${caseLabel}: the strip cuts the key without its ellipsis`)
+            .soft(keyFit.ellipsisFits, `${caseLabel}: the strip cuts the key without its ellipsis`)
             .toBe(true);
         }
         expect

@@ -303,7 +303,7 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   // above the ask will not move before a later read.
   const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, asker, time]);
   const [kindBox, authorBox, timeBox] = boxes;
-  // The line's foot first: beside the words, it stands below their top.
+  // Each part ends at or above the top of the words' first line.
   for (const box of boxes) {
     expect(
       box.y + box.height,
