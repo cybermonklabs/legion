@@ -859,8 +859,8 @@ Dispatch identity the broker can issue").
 
 `roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
 The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
-`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of the deployment yet.
-Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`).
+`worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take such a role. Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role, but no claim of a role of the deployment is launched yet: the operator's spawn and `register_plan` take Legion's roles alone.
+Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), and none of the names an issue pod uses for itself in its log and its roles directory (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.

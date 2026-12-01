@@ -937,7 +937,7 @@ func renamedIssueOnBothOwners(t *testing.T) (g *rig, pod, name string, app appau
 // the hour its tokens last has passed.
 func staleGhKeys(g *rig, pod, dflt string, dirs ...string) {
 	g.t.Helper()
-	for _, role := range podKindFor(claim.RoleArchitect).roles(g.r) {
+	for _, role := range podKindFor(claim.RoleArchitect).roles(g.r.issueRoles) {
 		name := roleSecretName(pod, role)
 		if g.secret(name) == nil {
 			continue
@@ -1154,7 +1154,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 			}))
 			g.spawn(rootSpec(t))
 			pod := SandboxName(rootToken)
-			roles := podKindFor(claim.RoleArchitect).roles(g.r)
+			roles := podKindFor(claim.RoleArchitect).roles(g.r.issueRoles)
 			recorded := tc.launched.routed
 			// pairs is what every role's Secret holds under GitHubPairsKey: the launch's own
 			// here, and after each tick the pairs that tick wrote.

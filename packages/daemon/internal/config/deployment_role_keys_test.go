@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -125,6 +126,42 @@ func TestRoleConfigFilesTakesARoleOfTheDeployment(t *testing.T) {
 			_, err := Load(rolesFile(t, tc.body), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("Load = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A project's `memory` overlays reach every role of a memory-group tree, so a role of the
+// deployment on Claude Code, which reads no PI_CONFIG_FILES, refuses them as an issue role of
+// Legion's on Claude Code does; on Oh My Pi it takes them.
+func TestADeploymentRolesOverlaysAreJudgedAsAnIssueRolesAre(t *testing.T) {
+	const block = "{mode: on, config_files: [/etc/x.yml]}"
+	_, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: claude}\n")), noEnv)
+	want := "projects.DEMO.memory names config_files, and worker_backends.checker is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the block"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Load with the role on Claude Code = %v, want %q", err, want)
+	}
+	if _, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: omp}\n")), noEnv); err != nil {
+		t.Fatalf("Load with the role on Oh My Pi: %v", err)
+	}
+}
+
+// No role of the deployment takes a name an issue pod uses for itself (claim.PodNames): the
+// launcher's own log prefix, the test database program's, the Go runtime's crash lines of the
+// launcher, and the pod's own entries of its roles directory. The loader refuses each as it
+// refuses Legion's own names (legionNames), and claim.IsRole refuses each, so no token, trailer or
+// probe flag of it is taken. The control is the list emptied, which every row fails.
+func TestNoRoleOfTheDeploymentTakesANameAnIssuePodUsesForItself(t *testing.T) {
+	for _, name := range []string{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"} {
+		t.Run(name, func(t *testing.T) {
+			body := "roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n"
+			_, err := Load(rolesFile(t, body), noEnv)
+			want := "roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"
+			if err == nil || err.Error() != want {
+				t.Errorf("Load with a role named %s = %v, want %q", name, err, want)
+			}
+			if claim.IsRole(claim.Role(name)) {
+				t.Errorf("claim.IsRole(%s) = true, want false: a claim of a role of that name would be taken for the pod's own", name)
 			}
 		})
 	}

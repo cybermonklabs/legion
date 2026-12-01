@@ -16,7 +16,7 @@ import (
 
 // RoleConfigRoles are Legion's roles `role_config_files` may name, in claim.Roles' order (the
 // default steps' order): every issue role, then the controller, which only `controller: daemon`
-// launches. The key may also name each role of `roles` (Config.roleConfigRoles).
+// launches. The key may also name each role of `roles` (Config.OverlayRoles).
 var RoleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
 
 // readRoleConfigFiles is `role_config_files`: a mapping of a role (RoleConfigRoles, or a role of
@@ -101,7 +101,7 @@ func readOverlayFiles(value *yaml.Node, key, reader, owner string) ([]string, er
 // the image probe reads every role's overlays in the mounts a role sees.
 func checkRoleConfigFiles(cfg Config) error {
 	everyRole := operatorOverlays(cfg)
-	for _, role := range cfg.roleConfigRoles() {
+	for _, role := range cfg.OverlayRoles() {
 		files := cfg.RoleConfigFiles[role]
 		if len(files) == 0 {
 			continue

@@ -175,7 +175,7 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 		}
 	}
 	var roles []string
-	for _, role := range kind.roles(r) {
+	for _, role := range kind.roles(r.issueRoles) {
 		if claim.IsDeploymentRole(role) {
 			roles = append(roles, string(role))
 		}
@@ -834,38 +834,13 @@ func podKindFor(role claim.Role) podKind {
 	return issuePod{}
 }
 
-// templateRoles are the roles the stored template of the Sandbox read as s builds its pod with
-// (builtRoles). It reads every pod this layout builds, its template recording a shape or none, so
-// a pod is judged by the roles it was built with, never by the roles the runtime has now. None is
-// a template no launcher of this layout wrote.
-func templateRoles(s *sandbox) []claim.Role {
-	return builtRoles(s.Spec.PodTemplate.Spec)
-}
-
-// builtRoles are the roles a pod of spec runs: the --role values its launcher container's command
-// names (issuePod.launcherContainer writes one for each role of the launch,
-// controllerPod.launcherContainer the controller's), read off a running pod's spec or off a stored
-// template's alike.
-func builtRoles(spec corev1.PodSpec) []claim.Role {
-	var roles []claim.Role
-	for _, container := range spec.Containers {
-		for i := 0; i+1 < len(container.Command); i++ {
-			if container.Command[i] == "--role" {
-				roles = append(roles, claim.Role(container.Command[i+1]))
-				i++
-			}
-		}
-	}
-	return roles
-}
-
 // rolesDrift is the one reason a pod built before a role of the deployment drifts by: where
 // roles (the roles the pod is read for, drift's) hold one that the Sandbox s's template was built
-// without, `roles <the template's>, without <each such role>`, of the kind a start waits on
-// (runtime.DriftRoles, which drains and opens a round at once). A pod read for roles it was built
-// with gets no reason, whatever roles the deployment defined since: those roles keep working in
-// it, and a role it lacks waits for it only once a start or a claim of that role does (the
-// outbox's roleWaitsForItsPod; internal/daemon's groupDrift adds that start's reason).
+// without (templateRoles), `roles <the template's>, without <each such role>`, of the kind a start
+// waits on (runtime.DriftRoles, which drains). A pod read for roles it was built with gets no
+// reason, whatever roles the deployment defined since: those roles keep working in it, and a role
+// it lacks waits for it only once a start or a claim of that role does (the outbox's
+// roleWaitsForItsPod, and a launch's refusal in relaunch).
 func rolesDrift(s *sandbox, roles []claim.Role) runtime.DriftReasons {
 	held := templateRoles(s)
 	var lacking []claim.Role

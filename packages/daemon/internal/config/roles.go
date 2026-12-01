@@ -89,9 +89,11 @@ var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImpl
 
 // legionNames are the names Legion gives roles of its own, which no role of the deployment takes:
 // its six roles of a claim (claim.Roles), the controller's, the sub-owner's of a task
-// (claim.RoleSubOwner), then each other role of a step (plan.BuiltinRoles: acceptance), in that
-// order. `owner` is none: it is the key of a task's owner, and the name of no role, claim, token or
-// slot. readRoles refuses each of them, and the key table lists them (codeWords).
+// (claim.RoleSubOwner), each other role of a step (plan.BuiltinRoles: acceptance), then each name
+// an issue pod uses for itself (claim.PodNames: its log's own prefixes and its roles directory's
+// own entries), in that order. `owner` is none: it is the key of a task's owner, and the name of no
+// role, claim, token or slot. readRoles refuses each of them, and the key table lists them
+// (codeWords).
 var legionNames = func() []claim.Role {
 	names := append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner)
 	for _, name := range slices.Sorted(maps.Keys(plan.BuiltinRoles())) {
@@ -99,7 +101,7 @@ var legionNames = func() []claim.Role {
 			names = append(names, claim.Role(name))
 		}
 	}
-	return names
+	return append(names, claim.PodNames...)
 }()
 
 // readRoles is `roles`: a mapping of a role's name to its block, read in the file's order. A name
@@ -256,10 +258,11 @@ func (c Config) IssueRoles() []claim.Role {
 	return c.withRoles(claim.Roles)
 }
 
-// roleConfigRoles are the roles `role_config_files` and `worker_stall_backstop_hours` may name:
+// OverlayRoles are the roles `role_config_files` and `worker_stall_backstop_hours` may name:
 // Legion's (RoleConfigRoles, the controller among them), then each role of `roles`, in the
-// file's order.
-func (c Config) roleConfigRoles() []claim.Role {
+// file's order. The loader's checks of both keys walk it, and so does the daemon's boot, which
+// reads each role's overlays (internal/daemon's checkRoleConfigFiles and checkPaneRoleOverlays).
+func (c Config) OverlayRoles() []claim.Role {
 	return c.withRoles(RoleConfigRoles)
 }
 
@@ -283,10 +286,10 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", cfg.IssueRoles()); err != nil {
 		return err
 	}
-	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", cfg.roleConfigRoles()); err != nil {
+	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", cfg.OverlayRoles()); err != nil {
 		return err
 	}
-	return namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.roleConfigRoles())
+	return namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.OverlayRoles())
 }
 
 // namedRoles refuses the first role in name order that key names and roles does not hold, as the
