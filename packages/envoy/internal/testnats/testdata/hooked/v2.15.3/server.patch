@@ -204,3 +204,23 @@ index e49281c..6cb2b4a 100644
  
  	// If we are running any raftNodes transfer leaders.
  	if hadTransfers := s.transferRaftLeaders(); hadTransfers {
+diff --git a/server/stream.go b/server/stream.go
+index 9cd4d75..c836c97 100644
+--- a/server/stream.go
++++ b/server/stream.go
+@@ -2830,6 +2830,7 @@ func (mset *stream) updateWithAdvisory(config *StreamConfig, sendAdvisory bool,
+ 			mset.ddtmr.Reset(time.Microsecond)
+ 		}
+ 		mset.ddMu.Unlock()
++		measureDedupeReset(mset, cfg.Name, ocfg.Duplicates, cfg.Duplicates, "dedupe.reset")
+ 
+ 		// Check for Sources.
+ 		if len(cfg.Sources) > 0 || len(ocfg.Sources) > 0 {
+@@ -5748,6 +5749,7 @@ func (mset *stream) purgeMsgIds() {
+ 		mset.ddarr = nil
+ 		mset.ddindex = 0
+ 	}
++	measureDedupePurged(mset, "dedupe.purged")
+ }
+ 
+ // storeMsgId will store the message id for duplicate detection.

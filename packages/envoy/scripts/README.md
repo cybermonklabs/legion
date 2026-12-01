@@ -778,7 +778,7 @@ the hooked copy would take the replacement's place. It reads go's JSON with `jq`
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
-`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 alone: a stream update past its
+`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 and 2.15.3: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there);
@@ -811,14 +811,14 @@ passing packages with interleaved events, a skip-only package whose `ok` event f
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
 `ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
-so on the version the workspace links, on `./internal/testnats/hooktest/` and `./cmd/listener/`
-(whose forced-order row holds `dedupe.reset`), and with `-server 2.15.3` and with
-`-server 2.10.29` on `./internal/testnats/hooktest/` alone, since neither version's hooks report
-`dedupe.reset`, so the listener row would skip there and leave a package whose every forced-order
-test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no `-server` and with
-`-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when `go.mod` moves to a
-nats-server with no hooks, both unversioned steps fail until the hooks are ported. Each job counts
-the 10 minutes of each step in its time budget.
+so on the version the workspace links, and with `-server 2.15.3`, each on
+`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
+`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
+version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
+every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
+`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
+`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
+ported. Each job counts the 10 minutes of each step in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes

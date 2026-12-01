@@ -907,13 +907,13 @@ FORCED_ORDER_GO_TEST = (
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
 # step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. cmd/listener's
-# forced-order row holds a point v2.10.29 has not (internal/testnats/hooks.go's missing: its purge
-# takes the lock its update holds, so the order cannot happen there), where it would skip, and a
-# package whose every forced-order test skipped fails forced-order.sh; v2.15.3's hooks do not
-# report that point yet. So that package runs on the linked server alone.
+# forced-order row holds dedupe.reset, which v2.15.1 and v2.15.3 hook and v2.10.29 has not
+# (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
+# cannot happen there), where it would skip, and a package whose every forced-order test skipped
+# fails forced-order.sh. So that package runs on the linked server and on 2.15.3, not on 2.10.29.
 ENVOY_FORCED_ORDER_PKGS = {
     "": ["./internal/testnats/hooktest/", "./cmd/listener/"],
-    "2.15.3": ["./internal/testnats/hooktest/"],
+    "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/"],
 }
 # The daemon steps, each over DAEMON_FORCED_ORDER_PKGS: one on the linked version and one on
