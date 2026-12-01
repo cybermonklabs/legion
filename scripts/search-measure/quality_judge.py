@@ -26,9 +26,12 @@ DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
-# JudgePrompt.hash of the System and User blocks of the reference set issue's judge-prompt.md,
-# pinned as the held-out salt is. If the model or hash differs on that issue, the run uses
-# neither the stored grades nor the stored sample.
+# JudgePrompt.hash of the System and User blocks parsed from the reference set's
+# judge-prompt.md (not a hash of the document), pinned as the held-out salt is.
+# On the reference set's issue, the run's judge and the second judge each count
+# as version 1's judge only with the pinned model and this hash. Only version 1's
+# judge uses the stored pool grades. The run uses the stored sample only when
+# its judge is version 1's judge.
 _REFERENCE_PROMPT_HASH = "6288ad93f06f"
 # The model that produced the reference set's stored pool grades.
 _REFERENCE_JUDGE_MODEL = "claude-opus-5-5"

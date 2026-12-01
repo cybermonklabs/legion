@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from dispatch_read import SEARCH_USER_AGENT
 from quality_dispatch import ItemReads
-from quality_gate import compare, print_comparison
+from quality_gate import GATE_RECORD, compare, print_comparison
 import quality_judge
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
@@ -96,7 +96,7 @@ class SetJudgePathsTest(unittest.TestCase):
         ungraded = "Ungraded items (3):"
         missing = "no judge-prompt.md document"
         reference = REFERENCE_SET_ISSUE
-        # P1 scores a published set, P2 scores local files without judging, and P3 gates a scratch set.
+        # P1 scores a published set. P2 scores local files with --no-judge. P3 gates with --no-judge.
         cases = [
             ("P1", reference, "set judge", "stored", {}),
             ("P1", reference, "another model", "regrade", {"model": other_model}),
@@ -128,6 +128,18 @@ class SetJudgePathsTest(unittest.TestCase):
             ("P2", ISSUE, "edited header prompt", "offline", {"published": edited}),
             ("P2", ISSUE, "line moved in header prompt", "offline",
              {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
+            ("P3", reference, "set judge", "stored", {}),
+            ("P3", reference, "another model", ungraded, {"model": other_model}),
+            ("P3", reference, "another prompt", ungraded, {"alternate": edited}),
+            ("P3", reference, "edited prompt", ungraded, {"published": edited}),
+            ("P3", reference, "line moved to User", ungraded,
+             {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
+            ("P3", reference, "another header model", ungraded, {"header_model": other_model}),
+            ("P3", reference, "no published prompt", missing, {"published": None}),
+            ("P3", ISSUE, "set judge, published prompt", "stored", {}),
+            ("P3", ISSUE, "edited header prompt", "stored", {"published": edited}),
+            ("P3", ISSUE, "line moved in header prompt", "stored",
+             {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
             ("P3", ISSUE, "set judge, no published prompt", "stored", {"published": None}),
             ("P3", ISSUE, "no published prompt or stored sample", "stored", {"published": None, "has_sample": False}),
             ("P3", ISSUE, "another model, no published prompt", missing, {"published": None, "model": other_model}),
@@ -145,7 +157,11 @@ class SetJudgePathsTest(unittest.TestCase):
         held_id = next(qid for n in range(3, 20) if held_out(qid := f"A{n:03d}"))
         rows = [agent(qid, pool={ITEM: grade}, opened=[ITEM])
                 for qid, grade in (("A001", 3), ("A002", 1), (held_id, 3))]
-        set_bytes = data(*rows, meta={**header(frozen=issue != REFERENCE_SET_ISSUE), "judge_model": header_model})
+        if path == "P3" and issue == REFERENCE_SET_ISSUE:
+            # A frozen reference set needs 300 agent queries. Only three have pool grades.
+            rows.extend(agent(f"F{n:03d}", pool={}, opened=[]) for n in range(300 - len(rows)))
+        set_bytes = data(*rows, meta={**header(frozen=path == "P3" or issue != REFERENCE_SET_ISSUE),
+                                      "judge_model": header_model})
         client = DispatchFixture(rows)
         index = f"/api/v1/issues/{issue}/artifacts"
         client.routes[index] = []
@@ -216,15 +232,22 @@ class SetJudgePathsTest(unittest.TestCase):
         run_text = alternate if alternate is not None else published
         prompt = JudgePrompt.parse(run_text) if run_text is not None and expected != "offline" else None
         prompt_id = prompt.hash if prompt is not None else "judge-prompt.md"
-        self.assertIn(f"Judge {model or header_model}@{prompt_id}: ", out)
+        judge_id = f"{model or header_model}@{prompt_id}"
+        self.assertIn(f"Judge {judge_id}: ", out)
         if expected in ("stored", "offline"):
             grade.assert_not_called()
             self.assertIn("0 judge calls; 0 unjudged pairs", out)
             agreement = "n/a over 0 pairs" if not has_sample else (
                 "-1.000 over 2 pairs" if path == "P2" else "1.000 over 2 pairs")
             self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa {agreement}", out)
-            self.assertIn(("main opened" if path == "P3" else "Opened") + " items graded 2 or 3: 2 of 3 graded", out)
-            if path != "P3":
+            if path == "P3":
+                for side in ("main", "change"):
+                    self.assertIn(f"{side} opened items graded 2 or 3: 2 of 3 graded", out)
+                record, = client.history(CHANGE, GATE_RECORD)
+                self.assertEqual(record["numbers"]["judge"], judge_id)
+                self.assertFalse(any(name.startswith("judgments-") for name in client.names.values()))
+            else:
+                self.assertIn("Opened items graded 2 or 3: 2 of 3 graded", out)
                 self.assertEqual(client.records, {})
             if expected == "offline":
                 self.assertNotIn(index, client.reads)
@@ -339,10 +362,10 @@ class JudgeTest(unittest.TestCase):
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
                     "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
 
-    def set_bytes(self, *, frozen=True, judge_model=SET_MODEL):
+    def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
                 for qid in ("A001", "A002", "A003", self.held_id)] + [person()]
-        return data(*rows, meta={**header(frozen=frozen), "judge_model": judge_model})
+        return data(*rows)
 
     def put(self, name, contents, *, version=1):
         (self.directory / f"{self.issue}.{version}.{name}").write_bytes(contents)
