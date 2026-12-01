@@ -10,6 +10,7 @@ package natsgrant
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -691,9 +692,11 @@ func DispatchCleanupConnection(logical, generation string) string {
 	return dispatchCleanupConnection + "/" + logical + "/" + generation
 }
 
-// ListenerIntakeConnection is the name of the connection the listener beside Dispatch, as machine
-// machineID, opens to create generation of its own durable and deliver from it, after it reads and
-// deletes old ("" when it replaces none): listener-intake/<machine id>/<generation>[/<old>].
+// ListenerIntakeConnection is the name of the connection the listener beside Dispatch opens to
+// create generation of its own durable and deliver from it, after it reads and deletes old (""
+// when it replaces none): listener-intake/<machine>/<generation>[/<old>], machine being its
+// machine id in its durable's spelling (bus.ListenerSpelling), the token after listener- in
+// bus.ListenerDurable.
 func ListenerIntakeConnection(machineID, generation, old string) string {
 	name := listenerIntakeConnection + "/" + machineID + "/" + generation
 	if old != "" {
@@ -703,8 +706,8 @@ func ListenerIntakeConnection(machineID, generation, old string) string {
 }
 
 // ListenerCleanupConnection is the name of the connection that reads and deletes one retired
-// generation of the durable of the listener beside Dispatch, as machine machineID:
-// listener-cleanup/<machine id>/<generation>.
+// generation of the durable of the listener beside Dispatch, machine spelled as in
+// ListenerIntakeConnection: listener-cleanup/<machine>/<generation>.
 func ListenerCleanupConnection(machineID, generation string) string {
 	return listenerCleanupConnection + "/" + machineID + "/" + generation
 }
@@ -713,11 +716,17 @@ func ListenerCleanupConnection(machineID, generation string) string {
 // and DispatchCleanupConnection's shapes, for a logical name of DispatchDurables, and
 // ListenerIntakeConnection's and ListenerCleanupConnection's, with each generation one to
 // maxGenerationLen letters and digits and
-// an old generation other than the new one. Any other name, Dispatch's publisher's and the fixed
+// an old generation other than the new one. The name is read without what bus appends to every
+// connection's name (clientName): a deployed build's ` legion@<commit>`, and a private listener's
+// ` privacy-required` after it. Any other name, Dispatch's publisher's and the fixed
 // mode's intakes' included, asks for nothing (the zero DispatchIntake), so no name reaches past
 // Dispatch's own durables (DispatchDurables) and its own listener's or holds a wildcard, a dot or
-// a space.
+// another word.
 func ParseDispatchConnection(name string) DispatchIntake {
+	name, ok := clientName(name)
+	if !ok {
+		return DispatchIntake{}
+	}
 	parts := strings.Split(name, "/")
 	if len(parts) < 3 || len(parts) > 4 || !generationToken(parts[2]) {
 		return DispatchIntake{}
@@ -744,6 +753,21 @@ func ParseDispatchConnection(name string) DispatchIntake {
 	return DispatchIntake{}
 }
 
+// connectionBuild is the build bus appends to a connection's name (bus.connectionName,
+// buildversion.ConnectionBuild): a space, `legion@` and a commit of 40 hexadecimal characters.
+var connectionBuild = regexp.MustCompile(` legion@[0-9a-f]{40}$`)
+
+// clientName is name as its client gave it to bus, without the ` privacy-required` a private
+// listener's name ends with (bus.PrivacyRequiredSuffix) and the build before it (connectionBuild),
+// and false for a name that still holds a space: no word but those two is ever appended.
+func clientName(name string) (string, bool) {
+	name = strings.TrimSuffix(name, bus.PrivacyRequiredSuffix)
+	if build := connectionBuild.FindStringIndex(name); build != nil {
+		name = name[:build[0]]
+	}
+	return name, !strings.Contains(name, " ")
+}
+
 // generationToken reports whether token can be a generation: one to maxGenerationLen ASCII letters
 // and digits.
 func generationToken(token string) bool {
@@ -761,11 +785,13 @@ func generationToken(token string) bool {
 // of the old one; a cleanup connection's info and delete of its one generation. A Dispatch durable's
 // create is nats.go's form with the filter subject after the name; a listener generation's is the
 // one form the listener's fixed durable is granted (listenerGrant), without it. None for the zero
-// DispatchIntake, nor for a listener intake naming another machine than machineID.
+// DispatchIntake, nor for a listener intake naming another machine than machineID. The listener
+// names its connections by its durable's spelling of its machine id (bus.ListenerSpelling, which
+// escapes a dot, `host%2Eexample%2Einternal`), so that spelling is what the name's machine must be.
 func (intake DispatchIntake) entries(machineID string) []string {
 	durable, create := intake.Logical, ".>"
 	switch {
-	case intake.ListenerMachine != "" && intake.ListenerMachine == machineID:
+	case intake.ListenerMachine != "" && intake.ListenerMachine == bus.ListenerSpelling(machineID):
 		durable, create = bus.ListenerDurable(machineID), ""
 	case intake.ListenerMachine != "", intake.Logical == "":
 		return nil

@@ -118,13 +118,12 @@ func drainAll(client *bus.Client, deadline time.Time) []error {
 	return errs
 }
 
-// machine is the machine id the durable is the listener durable of (bus.ListenerDurable), as the
-// auth service's entry names it: the durable's name without its "listener-" prefix. A machine id
-// holding a space, which the durable's name writes as a hyphen, gives a name the auth service's
-// entry does not match, so that listener is granted no generation and its start fails: closed, on
-// purpose, rather than a guess at which machine the hyphen stood for.
+// machine is the listener's machine id in its durable's spelling (bus.ListenerSpelling), the token
+// the durable's name carries after consumernames.ListenerDurablePrefix: the auth service matches
+// it against the spelling of its entry's machine id, and grants the generations of the durable
+// bus.ListenerDurable makes of that id (natsgrant.DispatchIntake's entries).
 func (d *durableConns) machine() string {
-	return strings.TrimPrefix(d.durable, "listener-")
+	return strings.TrimPrefix(d.durable, consumernames.ListenerDurablePrefix)
 }
 
 // generation is physical's generation, or "" for a name that is no generation of the durable.

@@ -90,6 +90,32 @@ func TestADispatchConnectionNameIsReadAsTheIntakeItNames(t *testing.T) {
 	}
 }
 
+// A deployed build names every connection `<name> legion@<commit>` (bus.connectionName), and a
+// listener of a private hub `… privacy-required` after it, and the auth service reads the name as
+// the client sent it: such a name asks for the intake its first word names. Any other trailing word,
+// a build that is not 40 hexadecimal characters among them, still asks for nothing.
+func TestADeployedBuildsConnectionNameIsReadAsTheIntakeItsFirstWordNames(t *testing.T) {
+	build := " legion@" + strings.Repeat("0123456789", 4)
+	intake := natsgrant.DispatchIntakeConnection(bus.DispatchLegionStateDurable, ownGen, oldGen)
+	want := natsgrant.DispatchIntake{Logical: bus.DispatchLegionStateDurable, Generation: ownGen, Old: oldGen}
+	listener := natsgrant.ListenerIntakeConnection(exampleMachine, ownGen, "")
+	for name, want := range map[string]natsgrant.DispatchIntake{
+		intake + build: want,
+		intake + build + bus.PrivacyRequiredSuffix: want,
+		intake + bus.PrivacyRequiredSuffix:         want,
+		listener + build:                           {ListenerMachine: exampleMachine, Generation: ownGen},
+		natsgrant.DispatchCleanupConnection(bus.DispatchJobDurable, oldGen) + build: {Logical: bus.DispatchJobDurable, Generation: oldGen, Cleanup: true},
+		intake + " legion@0123":                       {},
+		intake + " legion@" + strings.Repeat("g", 40): {},
+		intake + build + " " + natsgrant.DispatchCleanupConnection(bus.DispatchJobDurable, oldGen): {},
+		intake + " " + natsgrant.DispatchCleanupConnection(bus.DispatchJobDurable, oldGen):         {},
+		intake + build + build: {},
+		build:                  {},
+	} {
+		require.Equal(t, want, natsgrant.ParseDispatchConnection(name), "connection name %q", name)
+	}
+}
+
 // The grant rows of an intake connection named for one generation and the one it replaces, for
 // each of Dispatch's durables: it creates, reads and acknowledges its own generation and reads and
 // deletes the old one, and nothing else of any consumer the fixed grant does not already reach,
@@ -272,4 +298,18 @@ func TestAListenerIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T
 	}
 	// Control: the fixed grant refuses the same generation, so the rows above read the name.
 	require.False(t, allows(natsgrant.Dispatch(exampleMachine, natsgrant.DispatchIntake{}), consumerCall("CREATE", own)))
+	// A dotted machine id: the listener names its connections by its durable's spelling
+	// (bus.ListenerSpelling, `host%2Eexample%2Einternal`), and that name is granted the generations
+	// of the durable bus.ListenerDurable makes of the entry's machine id.
+	const dotted = "host.example.internal"
+	dottedDurable := bus.ListenerDurable(dotted)
+	dottedGrant := natsgrant.Dispatch(dotted, natsgrant.ParseDispatchConnection(natsgrant.ListenerIntakeConnection(bus.ListenerSpelling(dotted), ownGen, oldGen)))
+	for subject, want := range map[string]bool{
+		consumerCall("CREATE", dottedDurable+"~"+ownGen): true,
+		consumerAck(dottedDurable + "~" + ownGen):        true,
+		consumerCall("DELETE", dottedDurable+"~"+oldGen): true,
+		consumerCall("CREATE", own):                      false,
+	} {
+		require.Equal(t, want, allows(dottedGrant, subject), "%s for a listener intake of the dotted machine %s", subject, dotted)
+	}
 }

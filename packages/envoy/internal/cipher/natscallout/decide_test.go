@@ -325,6 +325,9 @@ func TestADispatchConnectionsNameAddsTheGenerationsItNames(t *testing.T) {
 	}{
 		{"dispatch-token", intake, natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(intake))},
 		{"dispatch-token", cleanup, natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(cleanup))},
+		// A deployed build appends its commit to every connection's name (bus.connectionName), and
+		// the name the CONNECT carries is that whole name.
+		{"dispatch-token", intake + " legion@" + strings.Repeat("ab", 20), natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(intake))},
 		{"dispatch-token", "dispatch-intake", natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
 		{"dispatch-token", "dispatch", natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
 		{"dispatch-token", "dispatch-intake/listener-m2/Gen1", natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
