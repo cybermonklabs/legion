@@ -5,15 +5,21 @@ body: |-
   and it asks Dispatch for no read of a head it holds, so beside it no record carried its head and
   the pass read every open head only on its wait that doubles from ten minutes to six hours, where
   `legion-envoy-v35.68.1` read every open head at each pass. The pass now tells the two listeners
-  apart by what the listener writes, with no setting: while no record the pass read in the last
-  six hours (`MarkWindow`) carried the mark, a head whose record carries nothing is read again at
-  the next pass, the unread heads the pass has not read first and then those it read longest ago.
-  That round is bound by each pass's bound and the request pace, some 200 heads a pass, about what
-  the release before spent. Once a pass reads a marked record, #6376's doubling wait and order
-  apply; beside a listener that marks records, a marked record comes with each push to a pull
-  request. A process starts beside the older listener until a pass reads a marked record, and goes
-  back to it after six hours in which no pass read one, so for six hours after a rollback of the
-  listener below #6376 the pass keeps #6376's waits.
+  apart by what the listener writes, with no setting: by the last event of each marked record it
+  reads, the time a listener that marks records last changed it (`cistore.Carriage.MarkedAt`).
+  While no such change is less than an hour old (`MarkWindow`), the pass runs beside the older
+  listener: it reads every open head again at each pass in turn, the heads it has not read first,
+  the newest event first, and then those it read longest ago, and only an overflowed record
+  carries its head. That round is bound by each pass's bound and the request pace, some 200 heads
+  a pass, about what the release before spent. As a pass begins beside the older listener, at a
+  process's first pass and after the process judged a head beside a listener that marks records,
+  it leaves every open head unread again (`ci reconcile reads every open head again`), so after a
+  rollback of the listener below #6376, or a restart, it reads again the heads it stamped beside
+  the marking listener. A mark the rolled-back listener left in the bucket keeps the pass on
+  #6376's waits for an hour after that listener's last write and no longer. Once a pass reads a
+  record a listener that marks records changed in the last hour, #6376's doubling wait and order
+  apply; beside such a listener a marked record comes with each push to a pull request, and an
+  hour with no push makes the next pass make the older listener's round.
   A GitHub Actions suite that completed `action_required` with no pull request listed, a fork's
   workflow run waiting for a person to approve it, is now written with the status `waiting`, its
   conclusion and `no_pull_request` kept. A listener of the release before keeps a suite's status
@@ -23,7 +29,8 @@ body: |-
   a writer of the release before, and GitHub's approved suite replaces it. The listener's held line
   names such a suite `status=waiting conclusion=action_required`.
   The pass line adds `listener_marks`, whether the pass began beside a listener that marks records.
-  `cistore.Writer.CarriesHead` also answers whether the record carries the mark.
+  `cistore.Writer.CarriesHead` answers a `cistore.Carriage`: whether the record carries its head,
+  whether it overflowed, and when a listener that marks records last changed it.
 time: 2026-12-01T20:46:47Z
 custom:
     Issue: INFRA-7278

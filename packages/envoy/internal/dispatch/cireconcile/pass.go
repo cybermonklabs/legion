@@ -30,15 +30,17 @@ type unreadHead struct {
 // $1 seconds old (UnreadGrace), so its own check runs' webhooks have reached the listener first.
 // The heads the pass waits on (waits.go), named by the arrays $3, $4 and $5, are left out, so a
 // head waiting holds no place of the $2 a pass takes up. Beside a listener of the release before
-// #6376 (besideMarks) the heads the pass read before that are due again are named, each with when
-// it read it, by the arrays $6, $7, $8 and $9, and come after every head the pass has not read, the
-// one read longest ago first, so a round of passes reaches each open head before it reads one
-// again; beside a listener that marks records those arrays are empty, every read_at is null, and
-// the order is the event's alone. Within each, the oldest event is taken first. The partial index
-// of migration 20261130021129, pull_request_heads_ci_unread, holds exactly the rows the where
-// clause reads, so the read never touches a head a pass has taken up, nor a closed or merged pull
-// request; the order beside the older listener sorts those rows rather than reading them in the
-// index's order.
+// #6376 (besideMarks, $10) the heads the pass read before that are due again are named, each with
+// when it read it, by the arrays $6, $7, $8 and $9, and come after every head the pass has not
+// read, the one read longest ago first, so a round of passes reaches each open head before it reads
+// one again; and of the heads the pass has not read, the newest event comes first, so a head just
+// pushed is read at the next pass and a marked record of a listener that marks records, should one
+// run after all, is found at once. Beside a listener that marks records those arrays are empty,
+// every read_at is null, $10 is false, and the order is #6376's own: the oldest event first. The
+// partial index of migration 20261130021129, pull_request_heads_ci_unread, holds exactly the rows
+// the where clause reads, so the read never touches a head a pass has taken up, nor a closed or
+// merged pull request; the order beside the older listener sorts those rows rather than reading
+// them in the index's order.
 const unreadHeadsQuery = `
 	select h.repo, h.number, h.head_sha from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
@@ -48,7 +50,8 @@ const unreadHeadsQuery = `
 	  and not exists (
 		select 1 from unnest($3::text[], $4::bigint[], $5::text[]) as w(repo, number, sha)
 		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)
-	order by r.read_at nulls first, h.event_at nulls first, h.repo, h.number
+	order by r.read_at nulls first, case when $10::boolean then h.event_at end desc nulls last,
+	  h.event_at nulls first, h.repo, h.number
 	limit $2`
 
 // unreadHeads reads at most limit open heads an event left unread for CI, whose event is at least
@@ -60,7 +63,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	held := len(pending.waitRepos)
 	rows, err := r.Pool.Query(ctx, unreadHeadsQuery, grace.Seconds(), limit,
 		pending.waitRepos, pending.waitNumbers, pending.waitSHAs,
-		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes)
+		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes, !marks)
 	if err != nil {
 		return nil, held, err
 	}
@@ -90,6 +93,28 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 	}
 }
 
+// unstampOpenHeads leaves every open head unread for CI again: it clears each open row's
+// ci_read_sha, so the round the pass makes beside a listener of the release before reaches the
+// heads that passes stamped beside a listener that marks records, whose marks the older listener
+// neither keeps nor writes again, and which it asks Dispatch to read no head of. The pass calls it
+// as it begins beside the older listener after this process judged a head beside one that marks
+// records, and at the first such pass of the process, since a restart remembers nothing of the
+// listener before it (takeUp). Where a listener that marks records runs after all, the first head
+// whose record it changed within MarkWindow puts the pass back beside it, and each head whose
+// marked record carries it is stamped again at its take-up with no GitHub read; a head that was
+// given up or overflowed is read once more and stamped again. It answers how many rows it left
+// unread.
+func (r *Reconciler) unstampOpenHeads(ctx context.Context) (int64, error) {
+	tag, err := r.Pool.Exec(ctx, `
+		update pull_request_heads set ci_read_sha = null
+		where state = 'open' and ci_read_sha is not null
+	`)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // Pass runs one reconcile pass within ctx and logs exactly one INFO line for it: the pass line
 // (report), or, for a pass that could not bind the CI record writer, the line saying so. It also
 // records the pass in ci_reconcile_passes (passes.go), and how the pass ended, which the line
@@ -115,12 +140,14 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 // asks Dispatch to read the heads it holds, the pass reads such a head again after a wait that
 // doubles from 10 minutes to 6 hours, for as long as the pull request is open at that commit, and a
 // rerun, a reopen, a workflow_run chain or a late App's check reaches the record at the next read.
-// Beside a listener of the release before, which marks no record and asks for no read, every
-// record carries nothing and a held head whose end webhook was lost reaches its record only through
-// the pass's read, so the pass reads such a head again at its next pass, as the release before,
-// legion-envoy-v35.68.1, read every open head at each pass: first the heads it has not read, then
-// those it read longest ago. That round costs what the release before spent, bound by the pass's
-// own bound and RequestPace: some 200 heads a pass. A head whose read failed is left unread and
+// Beside a listener of the release before, which marks no record and asks for no read, only an
+// overflowed record carries its head, and a held head whose end webhook was lost reaches its record
+// only through the pass's read, so the pass reads every open head again at its next pass, as the
+// release before, legion-envoy-v35.68.1, read every open head at each pass: first the heads it has
+// not read, the newest event first, then those it read longest ago, and, as it begins beside that
+// listener, the heads it stamped beside one that marks records too (unstampOpenHeads). That round
+// costs what the release before spent, bound by the pass's own bound and RequestPace: some 200
+// heads a pass. A head whose read failed is left unread and
 // read again after the verify loop's wait, 1 minute doubled to 8, beside either listener; one whose
 // read no later read mends (permanentVerifyFailure) is stamped and named at WARN.
 //
@@ -186,8 +213,22 @@ func (r *Reconciler) Pass(ctx context.Context) {
 
 // takeUp takes up the unread heads of one pass in turn (takeUpHead), until the last of them, the
 // pass's own bound or a rate limit, and answers the limit that ended it with the head it ended at.
-// It chooses the heads by the listener the pass runs beside as the pass began (counts.marks).
+// It chooses the heads by the listener the pass runs beside as the pass began (counts.marks), and as
+// it begins beside the older listener after a head was judged beside one that marks records
+// (carriesHead), or at the first pass of this process, it leaves every open head unread again first
+// (unstampOpenHeads).
 func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*stop, string) {
+	if !c.marks && !r.unstamped {
+		rows, err := r.unstampOpenHeads(ctx)
+		if err != nil {
+			if !r.cutShort(ctx, c) {
+				r.Logger.Warn("ci reconcile did not leave the open heads unread beside a listener that marks no record", "error", err)
+			}
+			return nil, ""
+		}
+		r.unstamped = true
+		r.Logger.Info("ci reconcile reads every open head again: it runs beside a listener that marks no record", "heads_unstamped", rows)
+	}
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks)
 	c.held = held
 	if err != nil {
@@ -209,14 +250,12 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*sto
 }
 
 // takeUpHead takes up one unread head: it stamps a head whose record carries it on by itself, and
-// reads and records one whose record does not, or that has none (Pass). Each of its answers from
-// CarriesHead that finds the webhook mark on the record moves markedAt to now: the mark is what a
-// listener of #6376's release or later writes and one of the release before does not, so it is
-// what keeps the pass beside a listener that marks records (besideMarks). A head whose record still
-// carries nothing after its read is left unread to read again: after a wait, named at INFO, beside
-// a listener that marks records, and at the next pass, named by no line of its own, beside the
-// older listener, where such heads are some hundreds a pass. It answers the rate limit that ended
-// the pass at this head, which leaves the head unread, and nil for every other outcome.
+// reads and records one whose record does not, or that has none (Pass), each by the listener the
+// pass runs beside as it looks at the head (carriesHead). A head whose record still carries nothing
+// after its read is left unread to read again: after a wait, named at INFO, beside a listener that
+// marks records, and at the next pass, named by no line of its own, beside the older listener,
+// where such heads are some hundreds a pass. It answers the rate limit that ended the pass at this
+// head, which leaves the head unread, and nil for every other outcome.
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
 	if err != nil {
@@ -317,23 +356,45 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 }
 
 // carriesHead asks the CI bucket whether head's record, keyed by owner, repo and number, carries
-// the head on by itself (cistore's CarriesHead), and answers it with ok. A record holding the
-// webhook mark moves markedAt to now, whatever it carries: the mark is what a listener of #6376's
-// release or later writes and one of the release before does not, so it is what keeps the pass
-// beside a listener that marks records (besideMarks). A read that fails is counted failed, left
-// unread for the verify loop's wait and named at WARN, and answers ok false.
+// the head on by itself (cistore's CarriesHead), and answers it with ok.
+//
+// A record holding the webhook mark moves markedAt to when a listener that marks records last
+// changed it (cistore.Carriage.MarkedAt, at most now), whatever it carries: the mark is what a
+// listener of #6376's release or later writes and one of the release before does not, so it is
+// what keeps the pass beside a listener that marks records (besideMarks). It is the record's own
+// time, not the time the pass read it, so a mark a listener rolled back below #6376 left in the
+// bucket keeps the pass beside a listener that marks records for MarkWindow after that listener's
+// last write and no longer, however often the pass reads the record.
+//
+// Beside a listener that marks records, the record carries the head as cistore decides it. Beside
+// one of the release before, only an overflowed record does, which no read mends: that listener
+// asks Dispatch for no read of a head it holds, so a marked record it left in place carries
+// nothing, and the pass reads the head as the release before read every open head. A read that
+// fails is counted failed, left unread for the verify loop's wait and named at WARN, and answers ok
+// false.
 func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried, ok bool) {
-	carried, marked, err := writer.CarriesHead(owner, repo, number, head.sha)
+	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return false, false
 	}
-	if marked {
-		r.markedAt = r.clock()
+	now := r.clock()
+	if at := carriage.MarkedAt; !at.IsZero() {
+		if at.After(now) {
+			at = now
+		}
+		if at.After(r.markedAt) {
+			r.markedAt = at
+		}
 	}
-	return carried, true
+	if r.besideMarks(now) {
+		// A head judged so may be stamped, which the pass beside the older listener undoes.
+		r.unstamped = false
+		return carriage.Carried, true
+	}
+	return carriage.Overflowed, true
 }
 
 // githubName is the name GitHub gives the repository a row names, as a head's read last answered

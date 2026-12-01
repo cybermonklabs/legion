@@ -341,3 +341,37 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 		t.Fatalf("the pass MarkWindow after the last marked record a pass read says %v, want false", marks)
 	}
 }
+
+// A process of Dispatch that starts after the listener was rolled back below #6376 remembers
+// nothing of the listener before it, while the heads an earlier process stamped beside the
+// listener that marked records stay stamped in Postgres. Its first pass runs beside the older
+// listener, since it has read no marked record, and leaves every open head unread again
+// (unstampOpenHeads), so it reads the held head whose record the rolled-back listener wrote again
+// without the mark, and whose completion webhook was lost, and the head settles green. The control
+// is a process that leaves the stamps an earlier process made, under which no pass of it takes the
+// head up again and the head stays held on a run GitHub has finished.
+func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	h.listHead()
+	settlements := h.subscribe()
+	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "restart-1")
+	h.pass()
+	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
+		t.Fatalf("beside a listener that marks records the held head is stamped read at %q, want %q", read, headSHA)
+	}
+
+	// The listener is rolled back below #6376 and drops the mark at its next write; GitHub finishes
+	// the run, and the completion webhook is lost. A new process of Dispatch takes the pass over.
+	h.rewriteAsTheOlderListener()
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	successor := h.replica()
+	successor.Pass(h.ctx)
+
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
+		t.Fatalf("the first pass of the process started after the rollback read the held head %d times, want once", len(asked))
+	}
+	if settled := h.settlement(settlements, "after the new process's first pass"); settled.Passed.Count != 1 {
+		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}

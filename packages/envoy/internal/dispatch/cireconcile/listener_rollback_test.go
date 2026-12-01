@@ -13,9 +13,10 @@ import (
 // release does: its next write of the record drops the mark, and it asks Dispatch for no read of a
 // head it holds. The run's completion webhook is lost. Dispatch of the release before,
 // legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval, so it brings
-// the run's end to the record within one round of the open heads. The test asserts that once the
-// pass runs beside the older listener again (its line says listener_marks false, MarkWindow after
-// the last marked record it read), the pass reads the head's check runs from GitHub and the head
+// the run's end to the record within one round of the open heads. R1 lets the server keep #6376's
+// wait for the first hour after a rollback and no longer. The test asserts that the passes one hour
+// and one hour and one Interval after the last marked record it read run beside the older listener
+// again (the line says listener_marks false), read the head's check runs from GitHub, and the head
 // settles green. The control is a pass that takes up only the heads it has not stamped, as at
 // 7b639a61: the stamp stays, no pass takes the head up again, and the head stays held on a run
 // GitHub has finished for as long as its pull request stays at that commit.
@@ -43,17 +44,18 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
 
-	advance(MarkWindow)
+	advance(time.Hour)
 	h.pass()
-	if line := h.passLine(); line["listener_marks"] != false {
-		t.Fatalf("the pass MarkWindow after the last marked record it read says listener_marks %v, want false: it runs beside the older listener", line["listener_marks"])
-	}
+	marks := h.passLine()["listener_marks"]
 	advance(Interval)
 	h.pass()
 
 	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
 		t.Fatalf("beside the rolled-back listener no pass read the check runs of the held head that a pass stamped beside a listener that marks records: " +
 			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval, and the older listener asks for no read")
+	}
+	if marks != false {
+		t.Fatalf("the pass an hour after the last marked record it read says listener_marks %v, want false: it runs beside the older listener", marks)
 	}
 	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
@@ -65,15 +67,15 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 // head comes after the rollback, so the older listener never writes its record again, and the record
 // keeps its mark for the bucket's TTL while the pass reads the head again on its doubling wait.
 // Beside it the older listener holds another head on a check run whose completion webhook is lost.
-// MarkWindow is how long the pass still runs beside a listener that marks records once that
-// listener has stopped writing marks (waits.go), and Dispatch of the release before,
-// legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval. The test runs a
-// pass every Interval, as the loop does, and asserts that the pass MarkWindow and one Interval after
-// the last mark any listener wrote runs beside the older listener (listener_marks false), reads the
-// held head's check runs again, and the head settles green. The control is a pass whose every read
-// of the stale marked record moves the time it last read a mark, as at 7b639a61: the pass keeps
-// #6376's waits beside the older listener for as long as that record lives, and reads the held head
-// next at its doubling wait, 630 minutes after its first read.
+// R1 lets the server keep #6376's wait for the first hour after a rollback and no longer, and
+// Dispatch of the release before, legion-envoy-v35.68.1, read every open head at each pass of its
+// 5-minute Interval. The test runs a pass every Interval, as the loop does, and asserts that the
+// passes one hour and one hour and one Interval after the last mark any listener wrote read the
+// held head's check runs again, run beside the older listener (listener_marks false), and the head
+// settles green. The control is a pass whose every read of the stale marked record moves the time
+// it last read a mark, as at 7b639a61: the pass keeps #6376's waits beside the older listener for
+// as long as that record lives, and reads the held head next at its doubling wait, 70 minutes
+// after its first read.
 func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -105,12 +107,12 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 
 	// From here on no listener writes a mark: the listener is rolled back below #6376.
 	h.pass()
-	for elapsed := Interval; elapsed < MarkWindow; elapsed += Interval {
+	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
 		advance(Interval)
 		h.pass()
 	}
 	if asked := h.github.sincePath(0, runsOf(stale)); len(asked) < 2 {
-		t.Fatalf("the pass read the head whose stale record carries nothing %d times in MarkWindow, want it read again", len(asked))
+		t.Fatalf("the pass read the head whose stale record carries nothing %d times in the hour, want it read again", len(asked))
 	}
 
 	// GitHub finishes the held head's run, and its completion webhook is lost.
@@ -121,13 +123,13 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	advance(Interval)
 	h.pass()
 
-	if line := h.passLine(); line["listener_marks"] != false {
-		t.Fatalf("the pass MarkWindow and one Interval after the last mark a listener wrote says listener_marks %v, want false: "+
-			"a mark left in the bucket by a listener rolled back below #6376 keeps the pass beside a listener that marks records", line["listener_marks"])
-	}
 	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == before {
 		t.Fatalf("beside the rolled-back listener the pass did not read the held head after its run ended (%d reads in all): "+
 			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval", len(asked))
+	}
+	if line := h.passLine(); line["listener_marks"] != false {
+		t.Fatalf("the pass an hour and one Interval after the last mark a listener wrote says listener_marks %v, want false: "+
+			"a mark left in the bucket by a listener rolled back below #6376 keeps the pass beside a listener that marks records", line["listener_marks"])
 	}
 	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)

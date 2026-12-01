@@ -27,18 +27,22 @@ import "time"
 //     doubled at each such read in a row up to UnrecordedRetryMax, for as long as it stays open at
 //     that commit and its record carries nothing. Only the heads no webhook marks wait so.
 //   - Beside a listener of the release before #6376, which neither writes the mark nor keeps it,
-//     no record carries its head and that listener asks Dispatch for no read, so a held head whose
-//     end webhook was lost reaches its record only through the pass's own read. Dispatch of the
-//     release before, legion-envoy-v35.68.1, read every open head at each pass, so the pass reads
-//     such a head again at its next pass: it waits on nothing but a failed read's retry, and the
-//     read of the unread heads takes first those the pass has not read and then those it read
-//     longest ago (unreadHeadsQuery). That round is bound by each pass's own bound and by
-//     RequestPace, about what the release before spent: some 200 heads a pass, so some 2,700 open
-//     heads in about 70 minutes.
+//     and asks Dispatch for no read, a held head whose end webhook was lost reaches its record
+//     only through the pass's own read, and only an overflowed record carries its head
+//     (carriesHead). Dispatch of the release before, legion-envoy-v35.68.1, read every open head
+//     at each pass, so the pass reads such a head again at its next pass: it waits on nothing but a
+//     failed read's retry, and the read of the unread heads takes first those the pass has not
+//     read, the newest event first, and then those it read longest ago (unreadHeadsQuery). As it
+//     begins beside the older listener, the pass leaves every open head unread again
+//     (unstampOpenHeads), so the round reaches the heads it stamped beside a listener that marks
+//     records too. That round is bound by each pass's own bound and by RequestPace, about what
+//     the release before spent: some 200 heads a pass, so some 2,700 open heads in about 70
+//     minutes.
 //
-// A head is stamped once a read, or the pass's look before one, finds its record carrying it: a
-// webhook marked it, and it holds a check run, finished or not, or GitHub Actions' suite waiting
-// for a person to approve its run. Its record then carries it on: it settles, or the listener
+// Beside a listener that marks records, a head is stamped once a read, or the pass's look before
+// one, finds its record carrying it: a webhook marked it, and it holds a check run, finished or
+// not, or GitHub Actions' suite waiting for a person to approve its run; beside the older listener
+// only an overflowed record is stamped so. Its record then carries it on: it settles, or the listener
 // holds it and asks Dispatch to read it on the listener's own doubling wait (cistore's read
 // requests) until the run ends or is approved. So the waits here stand only for a head whose record
 // carries nothing, and a restart that forgets them reads each such head once more at once, since
@@ -62,20 +66,18 @@ const (
 	// hours, about 3 requests each, while its pull request is open at that commit. Beside the
 	// older listener it is how long the pass remembers a head no pass has read since.
 	UnrecordedRetryMax = 6 * time.Hour
-	// MarkWindow is how long after a pass last read a record holding the webhook mark (cistore's
-	// State.Webhook) the pass still runs beside a listener that marks records (besideMarks). A
-	// listener of #6376's release or later writes the mark at every webhook write, and the pass
-	// takes up each head an event moved, so beside one it reads a marked record within the grace
-	// of each push to a pull request; a listener of the release before writes no mark and drops
-	// it at its writes. Beside a listener that marks records, a marked head is stamped at once, so
-	// the marked records a pass reads are those of the heads pushed since the pass before; six
-	// hours with no such push is far past what the deployment sees, where a shorter window would
-	// turn a quiet night into the older listener's round of every unmarked head, at that round's
-	// cost. A pass that has read no marked record for six hours runs beside the older listener:
-	// after a restart, until it reads one, after six hours in which it took up no head a webhook
-	// marked, and, after the listener is rolled back below #6376, from six hours after the last
-	// marked record it read.
-	MarkWindow = 6 * time.Hour
+	// MarkWindow is how long after a listener that marks records last changed a marked record the
+	// pass has read (markedAt) the pass still runs beside such a listener (besideMarks). A listener
+	// of #6376's release or later writes the mark at every webhook write, and the pass takes up
+	// each head an event moved, so beside one it reads a record such a listener changed within the
+	// grace of each push to a pull request; a listener of the release before writes no mark and
+	// drops it at its writes. A pass runs beside the older listener once no listener has changed a
+	// marked record it read for an hour: after a restart, until it reads one; after an hour in which
+	// no pull request was pushed, at the older listener's round of every open head; and from an
+	// hour after the last mark a listener rolled back below #6376 wrote, however long its marks stay
+	// in the bucket. An hour is the bound the server keeps a held head on #6376's wait after such a
+	// rollback.
+	MarkWindow = time.Hour
 )
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.
@@ -127,8 +129,9 @@ func unrecordedRetryAfter(reads int) time.Duration {
 }
 
 // besideMarks reports whether the pass runs at now beside a listener that marks records, one of
-// #6376's release or later, rather than one of the release before, which writes no mark: a pass of
-// this process read a record holding the webhook mark less than MarkWindow before now (markedAt).
+// #6376's release or later, rather than one of the release before, which writes no mark: a record a
+// pass of this process read was changed by a listener that marks records less than MarkWindow before
+// now (markedAt).
 // It is told by what the listener writes, with no setting.
 func (r *Reconciler) besideMarks(now time.Time) bool {
 	return !r.markedAt.IsZero() && now.Sub(r.markedAt) < MarkWindow

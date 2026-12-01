@@ -713,37 +713,57 @@ func marked(source writeSource, mutate func(*State) bool) func(*State) bool {
 	}
 }
 
-// CarriesHead answers whether the bucket holds the record of one head and that record carries the
-// head on by itself, with no one reading GitHub for it again (carries): a webhook has written it
-// (State.Webhook), and it holds a check run, whose head settles once its runs are terminal and,
-// while one is not, has the listener ask for a read of the head (read requests), or a suite that
-// holds it (suiteHolds), which has the listener ask for reads too. A record of commit statuses
-// alone, or of finished suites with no check run, carries nothing: no settlement comes of it and
-// the listener asks no read of it. Neither does a record without the webhook mark, which may be
-// one only Dispatch's reads change.
+// Carriage is what the bucket's record of one head says to a reader deciding whether to read the
+// head from GitHub again (Writer.CarriesHead).
+type Carriage struct {
+	// Carried says the record carries the head on by itself, with no one reading GitHub for it
+	// again (carries).
+	Carried bool
+	// Overflowed says the record overflowed (State.Overflowed), which no read mends.
+	Overflowed bool
+	// MarkedAt is the record's last event (State.LastEventAt) where the record holds the webhook
+	// mark (State.Webhook), and zero where it holds none or the bucket holds no record. A listener
+	// of #6376's release or later sets the mark at each webhook write, and its writes move the
+	// last event, so MarkedAt says when such a listener last changed the record; a listener of the
+	// release before neither writes the mark nor keeps it, and a mark it left in place keeps the
+	// time of that listener's last write.
+	MarkedAt time.Time
+}
+
+// CarriesHead answers what the bucket's record of one head says (Carriage). The record carries the
+// head on by itself when a webhook has written it (State.Webhook) and it holds a check run, whose
+// head settles once its runs are terminal and, while one is not, has the listener ask for a read
+// of the head (read requests), or a suite that holds it (suiteHolds), which has the listener ask
+// for reads too, and when it overflowed. A record of commit statuses alone, or of finished suites
+// with no check run, carries nothing: no settlement comes of it and the listener asks no read of
+// it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
+// change.
 //
-// It answers too whether the record holds the webhook mark (marked), false where the bucket holds
-// no record of the head. Only a listener of #6376's release or later ever writes the mark, so the
-// pass tells by it a listener that marks records from one of the release before, which neither
-// writes nor keeps it.
+// Only a listener of #6376's release or later ever writes the mark, so the pass tells by it, and
+// by when such a listener last changed a marked record (Carriage.MarkedAt), a listener that marks
+// records from one of the release before.
 //
 // It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
 // rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
 // head, and a record may be deleted, after which the head must be read in full again.
-func (w *Writer) CarriesHead(owner, repo, number, sha string) (carried, marked bool, err error) {
+func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, false, nil
+		return Carriage{}, nil
 	}
 	if err != nil {
-		return false, false, err
+		return Carriage{}, err
 	}
 	var st State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		return false, false, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+		return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
-	return carries(st), st.Webhook, nil
+	carriage := Carriage{Carried: carries(st), Overflowed: st.Overflowed}
+	if st.Webhook && st.LastEventAt > 0 {
+		carriage.MarkedAt = time.UnixMilli(st.LastEventAt)
+	}
+	return carriage, nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,

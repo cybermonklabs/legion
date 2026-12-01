@@ -184,13 +184,15 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 // action_required, a fork's, written waiting), which holds the head (suiteHolds) so the listener
 // asks reads of it, and for one that overflowed, which no read mends. The same suite listing its
 // pull request, and another App's action_required suite, hold nothing. It answers too whether the
-// record holds the webhook mark: true for every record the listener's webhook route wrote
-// (Store.Record, Store.RecordSuite), whether or not it carries its head, and false for no record,
-// for one only the writer's own writes made, the overflowed one among them, and for one written
-// without the mark. The control for the record written without the mark is the rule that a record
-// carries its head unless a read made it, under which that record carries its head; the control
-// for the mark is one that answers whether the record carries its head, under which a webhook's
-// suite that holds nothing reads unmarked and the overflowed record marked.
+// record holds the webhook mark, as the time of the record's last event (MarkedAt): set, and no
+// earlier than the write, for every record the listener's webhook route wrote (Store.Record,
+// Store.RecordSuite), whether or not it carries its head, and zero for no record, for one only the
+// writer's own writes made, the overflowed one among them, and for one written without the mark;
+// and whether the record overflowed, for the overflowed record alone. The control for the record
+// written without the mark is the rule that a record carries its head unless a read made it, under
+// which that record carries its head; the control for the mark is one that answers whether the
+// record carries its head, under which a webhook's suite that holds nothing reads unmarked and the
+// overflowed record marked.
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -274,12 +276,17 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		}, false, false},
 	} {
 		sha := fmt.Sprintf("%040s", c.number)
+		written := time.Now().Truncate(time.Millisecond)
 		if err := c.write(sha); err != nil {
 			t.Fatalf("%s: write the record: %v", c.name, err)
 		}
-		carried, marked, err := writer.CarriesHead(owner, repo, c.number, sha)
-		if err != nil || carried != c.want || marked != c.marked {
-			t.Fatalf("%s: CarriesHead = carried %t, marked %t (%v), want carried %t, marked %t", c.name, carried, marked, err, c.want, c.marked)
+		carriage, err := writer.CarriesHead(owner, repo, c.number, sha)
+		marked := !carriage.MarkedAt.IsZero()
+		if err != nil || carriage.Carried != c.want || marked != c.marked || carriage.Overflowed != (c.number == "47") {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried %t, marked %t, overflowed %t", c.name, carriage, err, c.want, c.marked, c.number == "47")
+		}
+		if marked && carriage.MarkedAt.Before(written) {
+			t.Fatalf("%s: the marked record's time is %s, before the write at %s", c.name, carriage.MarkedAt, written)
 		}
 	}
 }

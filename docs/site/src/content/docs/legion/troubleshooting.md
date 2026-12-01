@@ -2611,9 +2611,12 @@ notice comes once per handoff commit, from whichever read finds it first.
     that commit. Beside a listener that marks records it reads it 10 minutes after its first read
     and then on a wait that doubles up to 6 hours, and writes `ci reconcile reads a head again
     later: its record carries nothing on by itself` with `retry_in` at each read. Beside a listener
-    of the release before, which marks no record, it reads it again at each pass in turn, the
-    heads it read longest ago first, and its pass line reads `listener_marks=false`. Approved or
-    rerun CI reaches the record at its next read.
+    of the release before, which marks no record, it reads every open head again in turn, those it
+    has not read first, the newest event first, and then those it read longest ago, and its pass
+    line reads `listener_marks=false`; a head it stamped beside a listener that marks records is
+    read again too, from an hour after that listener's last mark (`ci reconcile reads every open
+    head again: it runs beside a listener that marks no record`). Approved or rerun CI reaches the
+    record at its next read.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
