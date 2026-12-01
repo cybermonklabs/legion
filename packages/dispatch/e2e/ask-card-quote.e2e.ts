@@ -822,14 +822,30 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     await requestApproval(issue.primary_artifact_id, { summary: "The order." }, asTester)
   );
   const block = await seedSurface("decision block", { title: "Flip order" });
+  const open = await createComment(
+    issue.key,
+    { body: "The fox moves first because the cat waits on it." },
+    asTester
+  );
+
+  // The control: on the same page, the words of a thread that takes a reply draw the bar, so
+  // each absence below is this page's rule and not a bar this build lacks.
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const openTurn = page.locator(`[data-turn="comment:${open.id}"]`);
+  await openTurn.getByRole("button", { name: "Expand thread" }).click();
+  const openThread = openTurn.locator(`[data-margin-item="${open.id}"]`);
+  await expect(openThread.getByRole("textbox", { name: "Reply" })).toBeVisible();
+  await releaseFocus(page);
+  await selectWords(openThread.locator(".dispatch-markdown").first(), "the cat waits on it.");
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
 
   // A decided suggestion's thread takes no reply.
-  await page.goto(`/issues/${issue.key}/conversation`);
   const turn = page.locator(`[data-turn="comment:${suggestion.id}"]`);
   await turn.getByRole("button", { name: "Expand thread" }).click();
   const thread = turn.locator(`[data-margin-item="${suggestion.id}"]`);
   await expect(thread.getByText(/^Rejected by bob/)).toBeVisible();
   // Its card draws the replacement it proposed, which was decided.
+  await releaseFocus(page);
   await selectWords(thread.getByRole("insertion"), "cat");
   await expectNoQuoteReply(page);
 
