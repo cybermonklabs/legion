@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -36,7 +38,11 @@ var taskHeldAddedFields = []string{"PlanTask"}
 // its wait on the issue alone, where the release before wrote it. The store refuses a hold reason on
 // a task that is not held, a reason that holds no task, a state that is none, a held start of a
 // phase no child holds, and a task or a reason of a held start beside no start. It adds
-// pending_task_deliveries.plan_task, unknown before it. The way back the migration's header gives
+// pending_task_deliveries.plan_task, unknown before it: the pending task of LEGION-211's
+// implementer, which the release before wrote in its own columns, reads empty there, not null,
+// and the store reads that claim with the task the release before wrote and no plan task; and the
+// release before's write of a pending task, which names no plan_task, writes the tester's after
+// it, which the store reads with no plan task too. The way back the migration's header gives
 // writes each held task running again with no reason and drops the column of the hold's reason and
 // the three of a task's held start, after LEGION-213's task held a start, and leaves the issue's
 // one wait as it stood: LEGION-213 reads the wait the release before wrote. It takes planTask off
@@ -51,9 +57,13 @@ var taskHeldAddedFields = []string{"PlanTask"}
 // control: the migration without its update, where the task of each held issue reads running), a
 // way back that leaves a column of a task's held start standing (its control,
 // p4-children-wayback.patch: the way back without the drop of those columns, where a write of
-// children_wait_start after it finds the column), and a way back that leaves planTask on a queued
+// children_wait_start after it finds the column), a way back that leaves planTask on a queued
 // start (its control: the way back without its update of the outbox, where the release before's
-// decode of that start refuses the key).
+// decode of that start refuses the key), a plan task's column that a pending task the release
+// before wrote reads as null (its control: the column added with no default and no not null, where
+// the plan_task of LEGION-211's implementer reads null), and one the release before's write of a
+// pending task cannot fill (its control: the column's default dropped once it is added, where that
+// write of the tester's is refused with 23502).
 func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -117,12 +127,65 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err := exec(planTaskWrite); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("a write of pending_task_deliveries.plan_task before the migration = %v, want the column unknown", err)
 	}
+	// The claims of LEGION-211's implementer and tester, and the implementer's pending task, as the
+	// release before writes them. Its write of a pending task (its claim store's putDelivery) names
+	// each column of pending_task_deliveries but plan_task, which it does not know; this one names
+	// the columns of a task of a run, and the others take their defaults.
+	claimed := func(role claim.Role) claim.Token {
+		t.Helper()
+		token, err := claim.NewToken("legion", "LEGION-211", role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'legion', 'LEGION-211', 'LEGION-211', $2, 1, $3, '/session.jsonl', 'idle', 0, 0, 0, 0)`,
+			string(token), string(role), "ses-"+string(role)); err != nil {
+			t.Fatalf("record the claim of LEGION-211's %s before the migration: %v", role, err)
+		}
+		return token
+	}
+	implementer, tester := claimed(claim.RoleImplementer), claimed(claim.RoleTester)
+	const releaseBeforeDelivery = `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, entry, queued_at)
+		values ($1, $2, $3, $4, 1, $5, now())`
+	if err := exec(releaseBeforeDelivery, string(implementer), "outbox:7", "Build the widget.", "implementing", 2); err != nil {
+		t.Fatalf("the release before's write of the pending task of LEGION-211's implementer: %v", err)
+	}
+	type pending struct {
+		id, task, planTask string
+		phase              phase.Phase
+		generation         uint64
+		entry              int64
+	}
+	// pendingOf is the pending task of token's claim as the store reads it (ReadClaim, as a daemon's
+	// start reads each claim).
+	pendingOf := func(token claim.Token) pending {
+		t.Helper()
+		held := onlyClaimOf(t, st, token).Pending
+		if held == nil {
+			t.Fatalf("the store reads the claim %s with no pending task, want the one the release before wrote", token)
+		}
+		return pending{id: held.ID, task: held.Task, planTask: held.PlanTask, phase: held.Phase, generation: held.Generation, entry: held.Entry}
+	}
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the held task: %v", err)
 	}
+	const implementersPlanTask = `select coalesce(plan_task, 'null') from pending_task_deliveries where delivery_id = 'outbox:7'`
+	if got := rowsAsText(t, st, implementersPlanTask); !slices.Equal(got, []string{""}) {
+		t.Errorf("the plan_task of the pending task the release before wrote, after the migration = %q, want '': a task that names no plan task", got)
+	}
+	if got, want := pendingOf(implementer), (pending{id: "outbox:7", task: "Build the widget.", phase: phase.Implementing, generation: 1, entry: 2}); got != want {
+		t.Errorf("the pending task of LEGION-211's implementer after the migration = %+v, want %+v: the task the release before wrote, with no plan task", got, want)
+	}
 	if err := exec(planTaskWrite); err != nil {
 		t.Fatalf("a write of pending_task_deliveries.plan_task after the migration = %v, want the column to stand", err)
+	}
+	if err := exec(releaseBeforeDelivery, string(tester), "outbox:8", "Test the widget.", "testing", 3); err != nil {
+		t.Fatalf("the release before's write of the pending task of LEGION-211's tester after the migration = %v, want it written: the write names no plan_task", err)
+	}
+	if got, want := pendingOf(tester), (pending{id: "outbox:8", task: "Test the widget.", phase: phase.Testing, generation: 1, entry: 3}); got != want {
+		t.Errorf("the pending task the release before wrote for LEGION-211's tester after the migration = %+v, want %+v: the task it wrote, with no plan task", got, want)
 	}
 	type stands struct {
 		state, reason, kind string
