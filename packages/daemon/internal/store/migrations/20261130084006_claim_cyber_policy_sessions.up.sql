@@ -32,8 +32,8 @@
 -- retry --fresh-session` and the controller's fresh_session, and a forget-session alone leaves the
 -- claim held. The retry of this release that ends the hold then forgets no session, so the session
 -- the claim left behind is recorded here, and the machine records it at that retry too (supervise's
--- holdCyberPolicySession), for a claim forgotten so after this migration ran. Both take only a
--- session abandoned after the failure (abandoned_session's `at` after failed_at): a session
+-- holdCyberPolicySession), for a claim forgotten so after this migration ran. This leg takes only
+-- a session abandoned after the failure (abandoned_session's `at` after failed_at): a session
 -- abandoned before it was not the one refused. This leg records nothing for a row whose failed_at
 -- is null, as 20261111212544_claim_failure_cause left each claim it backfilled.
 --
