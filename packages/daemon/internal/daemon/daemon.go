@@ -302,6 +302,11 @@ type overrides struct {
 	// so a test can act on Dispatch between the two and release the call by returning. nil, in
 	// production, tells no one.
 	gateRegistrationRead func(ctx context.Context, issue string)
+	// statusWriteRead is api.Options.StatusWriteRead: told of each status write of set_status,
+	// release_children and rerun_child once the route holds the reading it writes at and before
+	// the write goes to Dispatch, on the route's goroutine, so a test can act on Dispatch between
+	// the two and release the write by returning. nil, in production, tells no one.
+	statusWriteRead func(ctx context.Context, route, issue string)
 	// dropConsumedEvent answers whether the workflow's handlers skip a fact the intake consumers
 	// delivered (workflowRuntime.consumerHandlers): the event is acknowledged and recorded as
 	// applied (processed_events), as every delivered event is, and nothing of the workflow acts
@@ -1172,7 +1177,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 		return nil, fmt.Errorf("dispatch_token_broker: the daemon's Dispatch credential, a token of the session %s, cannot be traded at %s: %w", session, broker, err)
 	}
 	transport := cipherclient.NewTokenTransport(client, http.DefaultTransport)
-	daemonDispatch := daemonDispatchClient(cfg, transport, release)
+	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
 	var caller dispatch.Caller
 	err = bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
@@ -1201,12 +1206,15 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 // writes the issues of other projects too, when it runs a claim on one (legion claims spawn). With
 // the setting off the bearer proves no session, and each write names the session of the daemon of
 // the issue's project (dispatch.DaemonSession), as it did before the setting. release is the build
-// the daemon runs, which every request names in its User-Agent.
-func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string) *dispatch.HTTPClient {
-	if !cfg.DispatchTokenBroker {
-		return dispatch.New(cfg.DispatchURL, transport, dispatch.Release(release))
+// the daemon runs, which every request names in its User-Agent, and log is the daemon's logger,
+// which the client logs to (dispatch.Logs): the line of each read of an issue's detail that a
+// Dispatch not serving the issue's row read makes it read.
+func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
+	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
+	if cfg.DispatchTokenBroker {
+		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
-	return dispatch.New(cfg.DispatchURL, transport, dispatch.Release(release), dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
+	return dispatch.New(cfg.DispatchURL, transport, options...)
 }
 
 // renewDispatchCredential renews the daemon's Dispatch token off the request path until ctx ends,
@@ -1399,7 +1407,7 @@ type plan struct {
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
-	phaseHolds           func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	phaseHolds           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
@@ -1548,11 +1556,12 @@ type plan struct {
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
-	// holdOutbox, beforeStartTask, gateRegistrationRead and dropConsumedEvent are the overrides of
-	// those names; nil holds, runs, tells and drops nothing.
+	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead and dropConsumedEvent are
+	// the overrides of those names; nil holds, runs, tells and drops nothing.
 	holdOutbox           func(record.OutboxRow) bool
 	beforeStartTask      func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead func(ctx context.Context, issue string)
+	statusWriteRead      func(ctx context.Context, route, issue string)
 	dropConsumedEvent    func(intake.Fact) bool
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
@@ -1741,7 +1750,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		totalsClock: totalsClock,
 	}
@@ -3533,8 +3542,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged: roleHoldersChanged,
 		ReleaseRecords:     st,
 		ClaimActivity:      st,
-		// A test's seam alone (overrides.gateRegistrationRead); nil in production.
+		// Tests' seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead); nil in
+		// production.
 		GateRegistrationRead: p.gateRegistrationRead,
+		StatusWriteRead:      p.statusWriteRead,
 		Pause:                pauses,
 		P0BoundConfigured:    cfg.AdmissionP0Bound,
 	})

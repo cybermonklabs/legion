@@ -4,16 +4,18 @@ import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   focusBorder,
+  pageHairBorder,
+  pagePaperBg,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
   focusVisibleRing,
   inputClasses,
-  pageHairBorder,
   pageInkText,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  textSecondaryHoverToPrimary,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
 import { useDetailsRefusal } from "./HeaderDetails";
