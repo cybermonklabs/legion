@@ -4203,18 +4203,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var hold *podHold
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
-			// A grant whose start's work the issue left while the try waited at its issue pod's
-			// gate starts no process, by the rule every wait's end keeps (startLeftWhileParked):
-			// the claim is suspended for the daemon, and the hold, which podStartDue took off the
-			// machine with the wake, is recorded on it again, so it leaves the gate at the end of
-			// this decision as the claim then stands (unlock's endPodPark, after a refused write is
-			// settled), and the pod goes to the next start that waits. The exception is that rule's
-			// own: a claim that holds a task of work its issue still holds, queued during the wait,
-			// goes on with the granted launch, for that task.
-			if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
-				m.podPark = hold
-				return err
-			}
 		} else {
 			var err error
 			if token, err = m.writeTry(starting, l); err != nil {
@@ -5971,11 +5959,9 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // fire hands the machine ev, a timer of its own firing, on the goroutine it fires on: the
 // clock's, for a timer the clock holds (arm), and the one the pod gate posts the grant of a launch
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
-// runs on a fresh context.
-//
-// A decision that answers only that the launch it ran ended for a start its issue left (startLeft,
-// StartLeftAlone) logs no fault, since startLeft wrote its own line: its answer is written whole at
-// Debug, so a reader of a timer's decisions still finds what it said.
+// runs on a fresh context. A decision that answers only that the launch it ran ended for a start
+// its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:

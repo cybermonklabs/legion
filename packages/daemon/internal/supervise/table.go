@@ -1460,9 +1460,11 @@ func fillTable(t *builder) {
 	// what it left of the claim and disarms this timer (endPodPark, after suspended, retire, and
 	// letGo, which a failure makes), so the grant reaches a launching claim alone. Its launch ends
 	// as any launch does: started and launching, failed, or launching again for a retry; or held
-	// by the pause's gate, where the project is paused at the grant (pauseGate).
+	// by the pause's gate, where the project is paused at the grant (pauseGate); or suspended for
+	// the daemon, where the start the launch is for is of work its issue left during the park
+	// (startLeftWhileParked, startLeft).
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed}, StateLaunching)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching)
 	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
 		StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
 		StateSuspended, StateFailed, StateRetired)
@@ -1702,11 +1704,6 @@ func fillTable(t *builder) {
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
-
-	// A launch waiting at its issue pod's gate may also end suspended for the daemon at its grant,
-	// where the start the launch is for is of work its issue left during the wait
-	// (launchTries, startLeftWhileParked, startLeft).
-	t.allowEnd(onPodStartTimer, StateLaunching, StateSuspended)
 }
 
 type builder struct{ rules map[key]rule }
@@ -1728,17 +1725,6 @@ func (b *builder) row(kind eventKind, name string, act func(*Machine, context.Co
 	for _, state := range states {
 		b.put(key{state, kind}, rule{name: name, to: to, act: act})
 	}
-}
-
-// allowEnd adds states to the ends the row for (state, kind) may leave the claim in.
-func (b *builder) allowEnd(kind eventKind, state ClaimState, to ...ClaimState) {
-	k := key{state, kind}
-	r, ok := b.rules[k]
-	if !ok || r.act == nil {
-		panic(fmt.Sprintf("supervise: no action row for %s in %s", k.kind, k.state))
-	}
-	r.to = append(slices.Clone(r.to), to...)
-	b.rules[k] = r
 }
 
 func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
