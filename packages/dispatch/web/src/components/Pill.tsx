@@ -189,19 +189,19 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
 /** The approval pill's full class string, for hosts whose chip must stay an interactive
  * element (ApprovalChip's button opens the review history) while looking identical.
  *
- * It wraps and it shrinks, for every host that draws it: the longest label the chip can carry
+ * Outside the strip, it wraps and shrinks. The longest label the chip can carry
  * (`Awaiting approval of spec.md v1 and verification.md v1`, one request covering a spec and
- * its Verification document) is wider than a 320 px phone, and a pill that could neither wrap
- * nor shrink pushed the whole page sideways. The label is never clamped, ellipsized or hidden
+ * its Verification document) is wider than a 320 px phone. Without wrap or shrink, the pill
+ * pushes the whole page sideways. The label is never clamped, ellipsized or hidden
  * behind a `title`, so a phone reader still reads all of it; `[overflow-wrap:anywhere]` is what
  * lets a long document name break, and so drops the pill's min-content width to something a
- * narrow row can hold. Both utilities belong to this one string rather than being appended by a
- * host, for the reason `pillShapeClassName` records above: two conflicting Tailwind utilities
- * are settled by the generated CSS's order, not the attribute's. The one exception is the phone
- * reading view's 44 px strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`), one line that must
- * hold four controls at 320 px. The version stays whole. Other text ends in an ellipsis
- * or moves to a clipped line. The full label remains the accessible name, and the title too,
- * except on a stale chip, whose title names both versions.
+ * narrow row can hold. Hosts select a size rather than append conflicting utilities, which
+ * the generated CSS resolves in its own order (`pillShapeClassName`).
+ *
+ * `strip` uses `compact`'s height and the content minimum in the phone reading view's 44 px
+ * strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`). The version stays whole. Other text
+ * ends in an ellipsis or moves to a clipped line. The full label remains the accessible name
+ * and title, except on a stale chip, whose title names both versions.
  *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on
@@ -210,9 +210,10 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * outline in that page's colours (`pageApprovalPill`). */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
+  size: "compact" | "default" | "strip" = "default",
   onPage = false
 ): string {
-  const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
-  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
+  const height = size === "default" ? "py-1" : "min-h-6 py-0 leading-[18px]";
+  const minWidth = size === "strip" ? "min-w-min" : "min-w-0";
+  return `inline-flex ${minWidth} items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }

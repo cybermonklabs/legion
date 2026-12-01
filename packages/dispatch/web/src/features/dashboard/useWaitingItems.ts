@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
 import type {
-  AskApproval,
+  AskApprovalDocument,
   Decision,
   IssueAskRow,
   IssueCoverage,
@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
+import { approvalDocuments } from "../doc/form-refusals";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
@@ -80,9 +81,6 @@ export interface WaitingReads {
   readonly nodes?: readonly NodeStateRead[];
 }
 
-/** One document an approval request covers, with the version it asks the reader to approve. */
-type ApprovalDocument = NonNullable<AskApproval["documents"]>[number];
-
 /** A document of the issue read. */
 type IssueDocument = NonNullable<IssueDetails["artifacts"]>[number];
 
@@ -100,7 +98,7 @@ export type WaitingItem =
   | (ItemBase & {
       readonly kind: "approval";
       readonly ask: IssueAskRow;
-      readonly documents: readonly ApprovalDocument[];
+      readonly documents: readonly AskApprovalDocument[];
     })
   | (ItemBase & { readonly kind: "stale"; readonly document: IssueDocument })
   | (ItemBase & { readonly kind: "decision"; readonly decision: Decision })
@@ -114,24 +112,6 @@ function newest(moments: readonly (string | null | undefined)[]): string {
       (held, moment) => (held === "" || compareTimestamps(moment, held) > 0 ? moment : held),
       ""
     );
-}
-
-/** The documents an approval request covers: each of `approval.documents`, or the one document
- *  of a request that lists none. */
-function approvalDocuments(ask: IssueAskRow): readonly ApprovalDocument[] {
-  const approval = ask.approval;
-  if (approval === undefined) return [];
-  const documents = approval.documents ?? [];
-  return documents.length > 0
-    ? documents
-    : [
-        {
-          artifact_id: approval.artifact_id,
-          name: approval.name,
-          requested_version: approval.requested_version,
-          version: approval.version,
-        },
-      ];
 }
 
 /**
@@ -203,7 +183,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     .map((ask) => ({
       ask,
       at: askTime(ask),
-      documents: approvalDocuments(ask),
+      documents: approvalDocuments(ask.approval),
       id: ask.id,
       kind: "approval",
     }));

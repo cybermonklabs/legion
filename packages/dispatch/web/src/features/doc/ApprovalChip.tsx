@@ -8,7 +8,6 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -52,16 +51,16 @@ import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
-  approvalRefusalKey,
+  approvalRefusalRead,
   type FormRefusalPress,
   focusIsFreeFor,
   pressOn,
-  requestVersions,
   setFormRefusal,
   takeFormRefusalFocus,
   useFormRefusal,
   useRefusalSurface,
 } from "./form-refusals";
+import { reviewReadKeys } from "./review-reads";
 
 /**
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
@@ -148,16 +147,6 @@ function approvalScope(approval: ArtifactApproval): string {
   }
   const named = documents.map((document) => `${document.name} v${document.version}`);
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
-}
-
-/** The versions an Approve of `artifact` judges: each document of its open request at the version
- *  the request names, or the document's latest version when the request names it alone
- *  (`requestVersions`), as each card of the request writes them. */
-export function approvalVersionsOf(artifact: Artifact): string | undefined {
-  return requestVersions(artifact.approval?.documents, {
-    artifact_id: artifact.id,
-    version: artifact.approval?.latest_version,
-  });
 }
 
 function ReviewsDialog({
@@ -448,6 +437,7 @@ export interface ApprovalChipProps {
 interface DocumentReview {
   readonly artifact: Artifact;
   readonly input: CreateArtifactReviewInput;
+  readonly refusalKey: string;
   readonly at?: FormRefusalPress;
 }
 
@@ -482,8 +472,8 @@ export function ApprovalChip({
   // versions of the request's documents that Approve judged. With no request open it is kept for
   // the document alone (`approvalRefusalKey`). It holds the press (`DocumentReview.at`), so the
   // focus goes back to the place where the person pressed.
-  const formRefusalKey = approvalRefusalKey(approval, artifact.id);
-  const formRefusal = useFormRefusal(formRefusalKey, approvalVersionsOf(artifact));
+  const { key: formRefusalKey, versions: formRefusalVersions } = approvalRefusalRead(artifact);
+  const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
   const refusalSurface = useRefusalSurface();
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -505,16 +495,16 @@ export function ApprovalChip({
     method: "POST",
     write: ({ artifact: reviewed, input }, bounds) =>
       api.createArtifactReview(reviewed.id, input, bounds),
-    onError: (error, { artifact: reviewed, at, input }) => {
+    onError: (error, { at, input, refusalKey }) => {
       if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
-        setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), {
+        setFormRefusal(refusalKey, {
           error,
           press: at,
         });
       }
     },
-    onSuccess: (_result, { artifact: reviewed }) => {
-      setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), undefined);
+    onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
+      setFormRefusal(refusalKey, undefined);
       // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
       // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
       // TanStack Query awaits before the write stops pending: Approve, Request changes and the
@@ -524,25 +514,9 @@ export function ApprovalChip({
       // press.
       if (page === null) setRequestChangesOpen(false);
       onReviewed?.();
-      const rereads = [
-        queryClient.invalidateQueries({ queryKey: ["artifact-reviews", reviewed.id] }),
-        queryClient.invalidateQueries({ queryKey: ["artifact", reviewed.id] }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey }),
-        ...(reviewed.issue_key === null
-          ? [
-              queryClient.invalidateQueries({
-                queryKey: ["project", reviewed.project, "artifacts"],
-              }),
-              queryClient.invalidateQueries({
-                queryKey: ["artifact-ref", `${reviewed.project}/${reviewed.slug}`],
-              }),
-            ]
-          : [
-              queryClient.invalidateQueries({ queryKey: ["issue", reviewed.issue_key] }),
-              queryClient.invalidateQueries({ queryKey: ["artifacts", reviewed.issue_key] }),
-              queryClient.invalidateQueries({ queryKey: ["asks", reviewed.issue_key] }),
-            ]),
-      ];
+      const rereads = reviewReadKeys(reviewed).map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      );
       if (page === null) return;
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
@@ -623,7 +597,7 @@ export function ApprovalChip({
         // so a key's three characters ("INF…", 41.5 px) and a padded two-digit version, whose
         // separator wraps away with the words (`StripVersionedText`), fit side by side; a wider
         // key gives way below three characters (`PhoneReadingView`'s `ReadingViewTitle`).
-        className={`${approvalPillClassName(approval.state, size, page !== null)}${fitStrip ? " min-w-min!" : ""}`}
+        className={approvalPillClassName(approval.state, fitStrip ? "strip" : size, page !== null)}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
@@ -676,8 +650,9 @@ export function ApprovalChip({
                   if (page !== null) setSentReview("approved");
                   review.mutate({
                     artifact,
-                    at: pressOn(refusalSurface, approvalVersionsOf(artifact)),
+                    at: pressOn(refusalSurface, formRefusalVersions),
                     input: { state: "approved" },
+                    refusalKey: formRefusalKey,
                   });
                 });
               }}
@@ -758,7 +733,11 @@ export function ApprovalChip({
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               if (page !== null) setSentReview("changes_requested");
-              review.mutate({ artifact, input: { reason, state: "changes_requested" } });
+              review.mutate({
+                artifact,
+                input: { reason, state: "changes_requested" },
+                refusalKey: formRefusalKey,
+              });
             })
           }
           project={artifact.project}

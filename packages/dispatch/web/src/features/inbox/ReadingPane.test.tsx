@@ -898,6 +898,9 @@ test("the strip names the one document of an approval that waits", () => {
   });
   try {
     const pill = expectWaitingMark(mark, "Verification v2", "Verification v2 awaits you");
+    expect(pill).toHaveClass("min-w-min", "min-h-6");
+    expect(pill).not.toHaveClass("min-w-0");
+    expect(pill).not.toHaveClass("min-w-min!");
     expect(within(pill).getByText("Verification")).toHaveClass("truncate");
     expect(within(pill).getByText("v2")).toHaveClass("shrink-0");
     expect(pill.querySelector('[data-strip-size="V…"]')).toHaveAttribute("aria-hidden", "true");
@@ -1039,7 +1042,8 @@ test("an approval of two documents answers the ask at the revision shown", async
   await warmMarkdownRenderer();
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
   const ask = twoDocumentApproval();
-  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const invalidateQueries = spyOn(client, "invalidateQueries");
 
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
@@ -1053,9 +1057,70 @@ test("an approval of two documents answers the ask at the revision shown", async
       selected: ["Approve"],
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
+    const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    const expected = [
+      ["inbox"],
+      ["asks", "CORE-1"],
+      ["issue", "CORE-1"],
+      ["issues"],
+      ["artifacts", "CORE-1"],
+      ["artifact", "artifact-1"],
+      ["artifact", "artifact-v"],
+      ["artifact-reviews", "artifact-1"],
+      ["artifact-reviews", "artifact-v"],
+    ];
+    expect(keys).toHaveLength(expected.length);
+    expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
     answerAsk.mockRestore();
+    invalidateQueries.mockRestore();
     view.unmount();
+  }
+});
+
+test("an Inbox approval refreshes the project document list and reference card", async () => {
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  const spec = document({
+    approval: { latest_version: 4, state: "approved", version: 4 },
+    issue_key: null,
+    ref_key: "CORE/spec",
+    versions: [version(4)],
+  });
+  const verification = verificationDocument({
+    approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+    issue_key: null,
+    ref_key: "CORE/verification-md",
+    versions: [version(1), version(2)],
+  });
+  const ask = {
+    ...twoDocumentApproval(),
+    artifact_id: spec.id,
+    document: { name: spec.name, project: spec.project, slug: spec.slug },
+    issue: undefined,
+    issue_key: null,
+  };
+  const projectList = ["project", spec.project, "artifacts"];
+  const referenceCard = ["artifact-ref", spec.ref_key];
+  const { answered, client, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedDocument(client, spec, { 4: "# Spec\n\nThe spec.\n" });
+      seedDocument(client, verification);
+      client.setQueryData(projectList, [spec, verification]);
+      client.setQueryData(referenceCard, spec);
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    expect({
+      projectList: client.getQueryState(projectList)?.isInvalidated,
+      referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
+    }).toEqual({ projectList: true, referenceCard: true });
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
   }
 });
 
