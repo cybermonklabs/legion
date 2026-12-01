@@ -16,6 +16,7 @@ import {
   ASK_CARD_WORDS,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
+  ASK_LINE_WORDS,
   ASK_LINK_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
@@ -33,6 +34,7 @@ import {
   type CardShapes,
   type CardStateName,
   type CardStateSeed,
+  DESCRIBED_OPTIONS,
   forgetSeedProject,
   HEADER_STATES,
   type HeaderCase,
@@ -44,6 +46,7 @@ import {
   retractAsk,
   SETTLED_WORDS,
   SHORT_QUESTION,
+  seedAnsweredOptions,
   seedAnsweredQuestion,
   seedApprovalOfTwo,
   seedApprovalWithReplies,
@@ -60,13 +63,16 @@ import {
   seedR1Shapes,
   seedRootIssue,
   seedRootWithLinks,
+  seedThreadRows,
   seedThreeOpenQuestions,
+  TALL_DOCUMENT_STEPS,
 } from "./header-ask-card-seed";
 import {
   dragDividerTo,
   headControls,
   inboxPane,
   paneScroller,
+  readingView,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -1091,6 +1097,23 @@ test("row 13: the card draws its kind once @phone", async ({ page }) => {
     CARD_KINDS.question,
     "the open question in the Inbox drawer"
   );
+  // Dashboard's own card of the approval request: the kind's word is the ask's own, so
+  // "Approval requested" stands on its first line and "question" never beside it (c-fixes row
+  // 13; dispatch://INFRA-1196/artifact/smoke-dashboard-kind-twice-1440-png, where the line
+  // reads "Approval requested · High · question").
+  await page.goto(`/issues/${approval.issueKey}/dashboard`);
+  await page.waitForLoadState("networkidle");
+  const waiting = page.getByTestId(`dashboard-item-approval-${approval.askId}`);
+  await expect(waiting, "the approval request on today's Dashboard").toBeVisible();
+  const dashboardLine = firstLineOf(waiting);
+  await expect(
+    dashboardLine,
+    `today's Dashboard: "${ASK_APPROVAL_WORDS.requested}" on the approval's first line`
+  ).toContainText(ASK_APPROVAL_WORDS.requested);
+  expect(
+    (await dashboardLine.innerText()).toLowerCase().includes(ASK_LINE_WORDS.kind),
+    `today's Dashboard: "${ASK_LINE_WORDS.kind}" stands beside the approval's own kind`
+  ).toBe(false);
   for (const [address, where] of [
     [`/issues/${question.issueKey}/conversation`, "the issue page's Conversation"],
     [`/issues/${question.issueKey}/threads/${question.askId}?issue_page=new`, "Threads"],
@@ -1284,21 +1307,32 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
 /** An issue title of 160 characters, of whole words, as row 16 reads one. */
 const TITLE_160 = `${"The mirror's nightly window over the ledger's eastern cap ".repeat(3).slice(0, 159)}X`;
 
-/** How a head or a phone's strip draws an issue title: its box, whether it is cut, and its
- *  tooltip. `unit` is the issue as one unit - the card head's `[data-issue-unit]`, or the link
- *  the reading view's strip carries - whose last element is the title itself. */
+/** How a head or a phone's strip draws an issue: the title's box, whether it is cut, its
+ *  tooltip, and the key beside it with whether that key is cut. `unit` is the issue as one
+ *  unit - the card head's `[data-issue-unit]`, or the link the reading view's strip carries -
+ *  whose last element is the title itself and whose element before it is the key. */
 async function titleOf(unit: Locator) {
   return unit.evaluate((element) => {
     const link = element.querySelector("a") ?? element;
     const title = link.lastElementChild ?? link;
     const box = title.getBoundingClientRect();
     const line = Number.parseFloat(getComputedStyle(title).lineHeight);
+    const keyNode = link.children.length < 2 ? null : link.children[link.children.length - 2];
     return {
       cut: title.scrollHeight > title.clientHeight + 1 || title.scrollWidth > title.clientWidth + 1,
       head:
         element.closest("[data-ask-card-head], [data-inbox-reading-bar]")?.getBoundingClientRect()
           .width ?? 0,
       height: box.height,
+      key:
+        keyNode === null
+          ? null
+          : {
+              cut:
+                keyNode.scrollWidth > keyNode.clientWidth + 1 ||
+                keyNode.getBoundingClientRect().right > link.getBoundingClientRect().right + 1,
+              text: (keyNode.textContent ?? "").trim(),
+            },
       line: Number.isNaN(line) ? 24 : line,
       tooltip: link.getAttribute("title") ?? title.getAttribute("title") ?? "",
       width: box.width,
@@ -1349,6 +1383,11 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
         drawn.height,
         `${named}: the title's box is ${Math.round(drawn.height)} px tall, more than its one line of ${Math.round(drawn.line)} px`
       ).toBeLessThanOrEqual(drawn.line + 2);
+      // The key is drawn whole at every width, and only the title is cut (c-fixes row 16;
+      // dispatch://INFRA-1196/artifact/smoke-inbox-card-key-cut-390-png, where the key reads
+      // "IN" at 390 px).
+      expect(drawn.key?.text, `${named}: the key, drawn whole`).toBe(seed.issueKey);
+      expect(drawn.key?.cut, `${named}: the key is cut`).toBe(false);
       expect(drawn.tooltip, `${named}: the whole key and title as the link's tooltip`).toContain(
         title
       );
@@ -1367,6 +1406,102 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
         `${named}: the title's box is ${Math.round(drawn.width)} px wide, under half the head's ${Math.round(drawn.head)} px`
       ).toBeGreaterThanOrEqual(drawn.head / 2 - 1);
     }
+  }
+});
+
+// Row 19 of Verification v29, "a thread's card and a message's card draw their kind, and their
+// head does not repeat the first message": PreviewSmoke read both cards with no kind at all and
+// a bold head over the thread holding the first message word for word
+// (dispatch://INFRA-1196/artifact/smoke-inbox-thread-card-no-kind-1440-png). The design's Part
+// 2, 10.3, gives the two cards one frame: its head holds the kind, the issue line or the
+// session, and the controls (row 1), and the thread under it holds every message (row 2).
+
+/** The kind each thread card draws, as Part 4 names it ("↩ Reply", "✦ Agent message"): the
+ *  Inbox's own words for a row's type (`inbox/grouping.ts`'s `TYPE_LABELS`). */
+const THREAD_KINDS = { agent: "Agent message", reply: "Reply" } as const;
+
+test("row 19: a thread's card and a message's card draw their kind once @phone", async ({
+  page,
+}) => {
+  // Two threads, each in the pane and in the reading view.
+  test.slow();
+  const seed = await seedThreadRows();
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    for (const [thread, kind, what] of [
+      [seed.reply, THREAD_KINDS.reply, "the reply thread"],
+      [seed.agent, THREAD_KINDS.agent, "the agent message thread"],
+    ] as const) {
+      const named = `${what} in the Inbox at ${width} px`;
+      await openInboxAt(
+        page,
+        thread.rowId,
+        inboxPane(page).locator("[data-inbox-pane-body]").first()
+      );
+      // The kind stands where the reader sees it with no menu opened: in the card's head, and
+      // below the split width in the strip over it, where the card's kind stands (row 15).
+      const surface = width < SPLIT_WIDTH ? readingView(page) : inboxPane(page);
+      const kinds = surface.locator("[data-inbox-kind]").filter({ visible: true });
+      await expect(kinds, `${named}: the kind, drawn once`).toHaveCount(1);
+      await expect(kinds.first(), `${named}: "${kind}"`).toContainText(kind);
+      // No line over the thread repeats its first message: the bold head that held it is the
+      // fault PreviewSmoke read, and the thread itself draws that message once.
+      expect(
+        (await inboxPane(page).innerText()).split(thread.first).length - 1,
+        `${named}: the first message stands once in the card`
+      ).toBe(1);
+    }
+  }
+});
+
+// Row 20 of Verification v29, "an answered question's record keeps each option's description
+// whole": PreviewSmoke read a record whose options lost their descriptions
+// (dispatch://INFRA-1196/artifact/smoke-answered-options-cut-1440-png), against R4, which drops
+// no field Parts 1 and 2 hold. The record draws each option with its whole description, and
+// marks the one the reader picked with "✓".
+test("row 20: an answered question's record keeps each option's description whole @phone", async ({
+  page,
+}) => {
+  // One record on three surfaces, at two widths.
+  test.slow();
+  const seed = await seedAnsweredOptions();
+  /** Each option of the record `where`: its whole description, and the "✓" on the picked one
+   *  alone. */
+  const readRecord = async (record: Locator, named: string): Promise<void> => {
+    await expect(record, `${named}: the record`).toBeVisible();
+    for (const option of DESCRIBED_OPTIONS) {
+      const line = record.locator("li").filter({ hasText: option.label }).first();
+      await expect(line, `${named}: "${option.label}" with its whole description`).toContainText(
+        option.description
+      );
+      const picked = option.label === seed.picked;
+      expect(
+        (await line.innerText()).includes("✓"),
+        `${named}: "${option.label}" ${picked ? "is the picked option and carries no ✓" : "carries a ✓ and was not picked"}`
+      ).toBe(picked);
+    }
+  };
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    // The row the Inbox lists the answered question as: its own while the Inbox keeps the ask,
+    // else the reader's Reply row, whose body is the ask's own card (`inbox/ThreadBody.tsx`).
+    await openInboxAt(
+      page,
+      seed.rowId,
+      page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
+    );
+    await readRecord(inboxCard(page, seed.askId), `the Inbox's reading pane at ${width} px`);
+    // Today's issue page draws the record in the ask's card; the new page's Conversation draws
+    // it in the ask's own row of the outline.
+    await page.goto(`/issues/${seed.issueKey}/conversation`);
+    await page.waitForLoadState("networkidle");
+    await readRecord(inboxCard(page, seed.askId), `today's issue page at ${width} px`);
+    await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+    await page.waitForLoadState("networkidle");
+    await readRecord(
+      page.locator(`[data-node-id="${seed.askId}"]`).first(),
+      `the new page's Conversation at ${width} px`
+    );
   }
 });
 
@@ -4141,13 +4276,14 @@ test(`${VERSION_CONTROL}: loading v2, the read fails: the panel keeps v3 and say
   await expect(documentVersion(pane, 3), "the panel keeps v3").toBeVisible();
 });
 
-/** The place the approval's answer takes, which replaces the pinned foot and its jump of the
- *  design's 9.6 row 4: Approve, the request for changes and the note box stand in the card,
+/** The place the approval's answer takes in a card that holds a document (the design's Part 4,
+ *  9.6 row 4): the Inbox's reading column pins it at the foot of the column, so a reader at the
+ *  top of a document taller than the screen reaches it with no scroll. With no reply the note
+ *  box and the two controls stand in that pinned block; with replies the box keeps its place
  *  beside the newest reply in both thread orders (c-fixes row 12; INFRA-6758's architect,
- *  dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). The three cases of the
- *  jump - the jump drawn, pressed, and gone on a scroll - held the pinning alone and are gone
- *  with it. */
-const APPROVAL_FOOT = "the approval's answer in the card";
+ *  dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e) and the jump to them
+ *  stands pinned in its place, until the discussion is on screen. */
+const APPROVAL_FOOT = "row 18: a long approval's answer is in reach from its top";
 
 /** Scrolls the pane by `delta` px with the mouse wheel over its middle, as a reader does. */
 async function wheelInPane(page: Page, delta: number): Promise<void> {
@@ -4157,64 +4293,147 @@ async function wheelInPane(page: Page, delta: number): Promise<void> {
   await page.mouse.wheel(0, delta);
 }
 
-// Row 18 of Verification v29, "a long approval's answer is in reach from its top": the card that
-// holds a document pins what answers it at the foot of the column (the design's Part 4, 9.6 row
-// 4). With no reply the box and the two controls stand there, in view with no scroll; with
-// replies the jump to them stands there instead, and a press on it brings the discussion and
-// those controls into view.
-test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve, Request changes and the note box stand pinned at its foot`, async ({
-  page,
-}) => {
-  const seed = await seedLongApproval({ replies: 0 });
-  const pane = await openApproval(page, seed.askId);
-  await expect(documentVersion(pane, 2), "the document").toBeVisible();
-  const pinned = pane.locator("[data-ask-pinned-answer]").first();
-  await expect(pinned, "the answer pinned at the pane's foot").toBeInViewport();
-  for (const name of ["Approve", "Request changes"]) {
-    await expect(
-      pinned.getByRole("button", { exact: true, name }),
-      `${name} at the pane's foot`
-    ).toBeInViewport();
-  }
-  await expect(
-    pinned.locator("[data-ask-answer]").first(),
-    "the note box at the pane's foot"
-  ).toBeInViewport();
-  // It stays there while the document scrolls under it.
-  const before = (await pinned.boundingBox())?.y ?? 0;
-  await wheelInPane(page, 400);
+/** Opens the approval `askId` at `width` with its request drawn: at 1440 px in the reading
+ *  column beside the list, at 390 px in the reading view that takes the list's place. */
+async function openApprovalAt(page: Page, askId: string, width: number): Promise<Locator> {
+  await at(page, width);
+  await openInboxAt(page, askId, page.getByTestId("pane-approval-question"));
+  return inboxPane(page);
+}
+
+/** What answers an approval request beside its note box. */
+const APPROVAL_CONTROLS = ["Approve", "Request changes"] as const;
+
+/** The document the pane draws, over the 100,000 px row 18 seeds (`TALL_DOCUMENT_STEPS`): a
+ *  reader of this card starts above a document taller than a hundred screens. */
+async function expectTallDocument(pane: Locator, named: string): Promise<void> {
+  const document = documentVersion(pane, 2);
+  await expect(document, `${named}: the document`).toBeVisible();
+  // The editor draws its blocks as it mounts them, so the height is polled: what the row needs
+  // is the drawn document, over 100,000 px of it.
   await expect
     .poll(
-      () => paneScroller(page).evaluate((scroller) => scroller.scrollTop),
-      "the document scrolls"
+      async () => Math.round((await document.boundingBox())?.height ?? 0),
+      `${named}: the document is not drawn over 100,000 px tall`
     )
-    .toBeGreaterThan(0);
-  expect(
-    Math.abs(((await pinned.boundingBox())?.y ?? 0) - before),
-    "the answer keeps the pane's foot while the document scrolls"
-  ).toBeLessThanOrEqual(2);
-});
+    .toBeGreaterThan(100_000);
+}
 
-test(`${APPROVAL_FOOT}: replies below the screen, the pane opens: the jump to them stands at its foot`, async ({
+/** The kind in the card's head and nowhere else in the pane ("✓ Approval request"), which row
+ *  13 reads on every surface and row 18 reads on this long one. */
+async function expectKindOnce(pane: Locator, named: string): Promise<void> {
+  await expect(
+    pane.locator("[data-ask-card-head] [data-ask-kind]").first(),
+    `${named}: "${CARD_KINDS.approval}" in the card's head`
+  ).toContainText(CARD_KINDS.approval);
+  await expect(pane.locator("[data-ask-kind]"), `${named}: the kind, once`).toHaveCount(1);
+}
+
+/** Reads that neither menu of the phone's reading view holds what answers the approval: the
+ *  card's own "⋯" and the view's More, each opened and closed in turn (PreviewSmoke's
+ *  smoke-inbox-approval-more-menu-390-png, where Approve and Request changes stand behind
+ *  "⋯"). A menu the page does not draw hides nothing, so it is passed over. */
+async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
+  for (const [what, control, panel] of [
+    ["the card's ⋯", "[data-ask-more]", "[data-ask-more-menu]"],
+    ["the view's More", "[data-inbox-more]", "[data-inbox-more-menu]"],
+  ] as const) {
+    const opener = page.locator(control).filter({ visible: true }).first();
+    if ((await opener.count()) === 0) continue;
+    await opener.click();
+    const menu = page.locator(panel).first();
+    await expect(menu, `${named}: ${what} opens`).toBeVisible();
+    for (const name of APPROVAL_CONTROLS) {
+      await expect(
+        menu.getByRole("button", { exact: true, name }),
+        `${named}: ${what} holds ${name}`
+      ).toHaveCount(0);
+    }
+    await expect(
+      menu.locator("[data-ask-answer]"),
+      `${named}: ${what} holds the note box`
+    ).toHaveCount(0);
+    await opener.click();
+    await expect(menu, `${named}: ${what} closes again`).toBeHidden();
+  }
+}
+
+// Row 18 of Verification v29, "a long approval's answer is in reach from its top": the card that
+// holds a document over 100,000 px tall pins what answers it at the foot of the column (the
+// design's Part 4, 9.6 row 4), and draws the kind once in its head. With no reply the box and
+// the two controls stand there, in view with no scroll; with replies the jump to them stands
+// there instead, and a press on it brings the discussion and those controls into view. At 390 px
+// none of them stands behind the card's "⋯" or the reading view's More.
+test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve, Request changes and the note box stand pinned at its foot @phone`, async ({
   page,
 }) => {
-  const seed = await seedLongApproval({ replies: 2 });
-  const pane = await openApproval(page, seed.askId);
-  await expect(documentVersion(pane, 2), "the document").toBeVisible();
-  const thread = pane.getByTestId(`thread-${seed.askId}`);
-  await expect(thread, "the replies").toBeAttached();
-  await expect(thread, "the replies stand below the screen").not.toBeInViewport();
-  const jump = pane.getByRole("button", { name: /replies, then the answer$/ }).first();
-  await expect(jump, "the jump to them at the pane's foot").toBeInViewport();
-  await jump.click();
-  await expect(thread, "the discussion comes into view").toBeInViewport();
-  for (const name of ["Approve", "Request changes"]) {
+  // A document of three thousand blocks, drawn at two widths.
+  test.slow();
+  const seed = await seedLongApproval({ replies: 0, steps: TALL_DOCUMENT_STEPS });
+  for (const width of inboxWidths([1440, 390])) {
+    const named = `the approval in the Inbox at ${width} px`;
+    const pane = await openApprovalAt(page, seed.askId, width);
+    await expectTallDocument(pane, named);
+    await expectKindOnce(pane, named);
+    const pinned = pane.locator("[data-ask-pinned-answer]").first();
+    await expect(pinned, `${named}: the answer pinned at the pane's foot`).toBeInViewport();
+    for (const name of APPROVAL_CONTROLS) {
+      await expect(
+        pinned.getByRole("button", { exact: true, name }),
+        `${named}: ${name} at the pane's foot`
+      ).toBeInViewport();
+    }
     await expect(
-      pane.getByRole("button", { exact: true, name }).first(),
-      `${name} comes into view with it`
+      pinned.locator("[data-ask-answer]").first(),
+      `${named}: the note box at the pane's foot`
     ).toBeInViewport();
+    if (width === 390) {
+      await expectNotBehindAMenu(page, named);
+      continue;
+    }
+    // It stays there while the document scrolls under it.
+    const before = (await pinned.boundingBox())?.y ?? 0;
+    await wheelInPane(page, 400);
+    await expect
+      .poll(
+        () => paneScroller(page).evaluate((scroller) => scroller.scrollTop),
+        `${named}: the document scrolls`
+      )
+      .toBeGreaterThan(0);
+    expect(
+      Math.abs(((await pinned.boundingBox())?.y ?? 0) - before),
+      `${named}: the answer keeps the pane's foot while the document scrolls`
+    ).toBeLessThanOrEqual(2);
   }
-  await expect(jump, "the jump goes once the discussion is on screen").toHaveCount(0);
+});
+
+test(`${APPROVAL_FOOT}: replies below the screen, the pane opens: the jump to them stands at its foot @phone`, async ({
+  page,
+}) => {
+  // The same document, drawn at two widths.
+  test.slow();
+  const seed = await seedLongApproval({ replies: 3, steps: TALL_DOCUMENT_STEPS });
+  for (const width of inboxWidths([1440, 390])) {
+    const named = `the approval in the Inbox at ${width} px`;
+    const pane = await openApprovalAt(page, seed.askId, width);
+    await expectTallDocument(pane, named);
+    await expectKindOnce(pane, named);
+    const thread = pane.getByTestId(`thread-${seed.askId}`);
+    await expect(thread, `${named}: the replies`).toBeAttached();
+    await expect(thread, `${named}: the replies stand below the screen`).not.toBeInViewport();
+    const jump = pane.getByRole("button", { name: /replies, then the answer$/ }).first();
+    await expect(jump, `${named}: the jump to them at the pane's foot`).toBeInViewport();
+    if (width === 390) await expectNotBehindAMenu(page, named);
+    await jump.click();
+    await expect(thread, `${named}: the discussion comes into view`).toBeInViewport();
+    for (const name of APPROVAL_CONTROLS) {
+      await expect(
+        pane.getByRole("button", { exact: true, name }).first(),
+        `${named}: ${name} comes into view with it`
+      ).toBeInViewport();
+    }
+    await expect(jump, `${named}: the jump goes once the discussion is on screen`).toHaveCount(0);
+  }
 });
 
 const TABS = "the approval pane's tabs";

@@ -1356,15 +1356,15 @@ test("an answered ask draws the answer in its own row, word for word", () => {
       paragraphs
     );
     expect(words?.textContent).toBe(paragraphs.join(""));
-    // The option the person chose is marked in the ask's own list, and the body adds what an
-    // option says beside its name.
+    // The option the person chose carries the record's tick in the ask's own list, and every
+    // option says what it means beside its name (c-fixes row 20).
     expect(
       [...view.container.querySelectorAll("[data-node-option]")].map((one) => [
         one.getAttribute("data-node-option"),
         one.textContent,
       ])
     ).toEqual([
-      ["chosen", "●1280 px — Where the rail fits."],
+      ["chosen", "✓1280 px — Where the rail fits."],
       ["", "○1024 px"],
     ]);
     // The row's own author is still the asker's, and the answerer's name is no row author.
@@ -2709,7 +2709,7 @@ test("an option's press keeps the focus, and only a waiting question's are in th
   const drawOptions = (waiting: boolean) =>
     render(
       <QueryClientProvider client={queryClient}>
-        <NodeOptions body={false} node={asked(waiting)} writer={writer} />
+        <NodeOptions node={asked(waiting)} writer={writer} />
       </QueryClientProvider>
     );
   const view = drawOptions(true);
@@ -2770,7 +2770,7 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
     return render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <NodeOptions body={false} node={asked} tabStops={tabStops} writer={answering} />
+          <NodeOptions node={asked} tabStops={tabStops} writer={answering} />
         </MemoryRouter>
       </QueryClientProvider>
     );

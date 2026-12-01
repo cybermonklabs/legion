@@ -30,6 +30,13 @@ import {
 } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import {
+  agentRowId,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 
 /** The agent that asks, as a Legion role's session asks. */
 export const asker = {
@@ -1531,27 +1538,37 @@ export async function seedRootWithLinks(): Promise<RootLinksSeed> {
   return { blocked: blocked.key, blocker: blocker.key, issueKey: root, underIt };
 }
 
-/** The steps of `seedLongApproval`'s spec: at 900 px tall its document runs past the screen, so
- *  what the pane draws after it starts below the screen. */
-const DRAIN_STEPS = Array.from(
-  { length: 40 },
-  (_, index) => `Step ${index + 1}: the queue drains one shard before the replica takes it.`
-).join("\n\n");
+/** The steps of `seedLongApproval`'s spec, one paragraph each, which the document draws on one
+ *  line: at 40 steps and a 900 px screen its document runs past the screen, so what the pane
+ *  draws after it starts below the screen. */
+function drainSteps(count: number): string {
+  return Array.from(
+    { length: count },
+    (_, index) => `Step ${index + 1}: the queue drains shard ${index + 1}.`
+  ).join("\n\n");
+}
+
+/** The steps of a spec whose document is drawn over 100,000 px tall at 1440 px, the length
+ *  PreviewSmoke read on a real request (106,972 px; Verification v29 row 18). The editor draws
+ *  a one-line paragraph about 40 px tall, so these steps leave room over that 100,000 px. */
+export const TALL_DOCUMENT_STEPS = 3000;
 
 /** An approval request of a long spec, shaped as INFRA-6366's (the design's 9.6 and 17.3): the
- *  spec approved at version 1 by the reader, then written again up to version `versions`, each
- *  version adding one line at its end, and one request of its latest version with `replies`
- *  replies under it. The pane's pinned foot reads it with replies and with none, and its version
- *  control at version 3. */
+ *  spec of `steps` drain steps approved at version 1 by the reader, then written again up to
+ *  version `versions`, each version adding one line at its end, and one request of its latest
+ *  version with `replies` replies under it. The pane's pinned foot reads it with replies and
+ *  with none, its version control at version 3, and row 18 at `TALL_DOCUMENT_STEPS`. */
 export async function seedLongApproval({
   replies = 0,
+  steps = 40,
   versions = 2,
 }: {
   replies?: number;
+  steps?: number;
   versions?: number;
 } = {}): Promise<OpenAskSeed & { specId: string }> {
   const issue = await newIssue("The queue's drain steps, one shard at a time", {
-    spec: `# Drain steps\n\n${DRAIN_STEPS}\n`,
+    spec: `# Drain steps\n\n${drainSteps(steps)}\n`,
   });
   await patchIssue(issue.key, { priority: 1 });
   const spec = issue.primary_artifact_id;
@@ -1603,4 +1620,91 @@ export async function seedIssueAndParent(): Promise<{
   const issue = await newIssue("The ledger's cutover night");
   expect((await getIssue(issue.key)).parent, `${issue.key} has no parent`).toBeNull();
   return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
+}
+
+/** A reply thread and an agent message thread in the reader's Inbox, which row 19 reads in the
+ *  Inbox's reading pane and in its reading view: a comment thread the reader wrote on an issue
+ *  and the session answered, and a one-off message the reader sent a live session that answered
+ *  it. Both are seeded through `e2e/inbox-threads.ts`, where every spec's thread rows are
+ *  seeded, so what a Reply row and an Agent row are is written once. */
+export interface ThreadRowsSeed {
+  /** The agent message thread: the `?item=` of its row, and the message the reader sent, which
+   *  is the first message its conversation holds. */
+  agent: { first: string; rowId: string };
+  issueKey: string;
+  /** The reply thread: the `?item=` of its row, and the comment the reader wrote, which is the
+   *  first message its thread holds. */
+  reply: { first: string; rowId: string };
+}
+
+export async function seedThreadRows(): Promise<ThreadRowsSeed> {
+  const issue = await newIssue("The mirror's nightly window over the ledger");
+  const root = "The mirror's window moved an hour later last night, and nobody said why.";
+  const threadId = await seedCommentThread(
+    issue.key,
+    root,
+    "The window moves back once the ledger's cap is read."
+  );
+  await setLiveSessions([THREAD_SESSION]);
+  const sent = "Take the mirror's window back to its old hour tonight.";
+  const messageId = await seedAgentThread({
+    body: sent,
+    replies: ["The window is back at 02:00 from tonight."],
+  });
+  return {
+    agent: { first: sent, rowId: agentRowId(messageId) },
+    issueKey: issue.key,
+    reply: { first: root, rowId: replyRowId(threadId) },
+  };
+}
+
+/** The three options of `seedAnsweredOptions`, each with a description of two sentences: row 20
+ *  reads every word of each description in the answered question's record. */
+export const DESCRIBED_OPTIONS = [
+  {
+    description:
+      "The limiter is configuration alone, so it ships this week. It refuses a normal call while a high one is still being served.",
+    label: "The limiter alone",
+  },
+  {
+    description:
+      "The weaker model serves the next call of a chain instead of refusing it. That move needs a change to the fork, written to be upstreamed.",
+    label: "The weaker-model move alone",
+  },
+  {
+    description:
+      "The limiter ships this week and the weaker-model move follows it. The two together cost two weeks of the fork's own work.",
+    label: "The limiter now, the move after it",
+  },
+] as const;
+
+/** An answered question whose three options each carry a description of two sentences
+ *  (`DESCRIBED_OPTIONS`): the reader picked the second, and row 20 reads the record it left.
+ *  Settled, it leaves the Inbox's questions and comes back to her as her Reply row
+ *  (`settledAsk`), whose body is the ask's own card, so row 20 opens it there at every width. */
+export async function seedAnsweredOptions(): Promise<
+  OpenAskSeed & { picked: string; rowId: string }
+> {
+  const issue = await newIssue("The gateway's limiter and its weaker-model move");
+  await patchIssue(issue.key, { priority: 1, status: "backlog" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      options: DESCRIBED_OPTIONS.map((option) => ({ ...option })),
+      question: "Which of the gateway's two moves ships first?",
+      urgency: "high",
+    },
+    asker
+  );
+  const picked = DESCRIBED_OPTIONS[1].label;
+  await settledAsk({ askId: ask.id, issueKey: issue.key }, (seed) =>
+    answerAsk(seed.askId, { expected_edited_at: null, selected: [picked] })
+  );
+  const read = (await getAsk(ask.id)).ask;
+  expect(
+    (read.options ?? []).map((option) => option.description),
+    "the server holds each option's description"
+  ).toEqual(DESCRIBED_OPTIONS.map((option) => option.description));
+  expect(read.answer?.selected, "the reader picked the second option").toEqual([picked]);
+  return { askId: ask.id, issueKey: issue.key, picked, rowId: `reply:${ask.id}` };
 }

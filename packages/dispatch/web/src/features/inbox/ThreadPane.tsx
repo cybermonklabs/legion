@@ -2,7 +2,7 @@
  * The Inbox's reading column for a Reply or an Agent row: one body per shape the thread comes
  * in, each marked `data-inbox-pane-body`.
  *
- * A thread that needs no document is drawn whole under its subject line (`ThreadBodyPane`); a
+ * A thread that needs no document is drawn whole under the frame's head (`ThreadBodyPane`); a
  * thread whose document the column can open is drawn in that document, at the block it belongs
  * to (`ThreadDocumentBody`) - the anchored comment thread below its block, a decision block's
  * ask in the block itself. A document that cannot be opened, and an anchor that cannot be
@@ -15,42 +15,12 @@ import type { ReactNode } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { textPrimaryOnCanvas } from "../../theme/classes";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
-import { PostPreview } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
-
-/** The subject line a thread body opens with: what the thread is about, in one line, drawn by
- *  the one renderer so it reads as the thread's root does - or the deleted line for a root its
- *  author deleted, whose subject the delete cleared - with the root's ` · edited` once its
- *  author edited it, on the line beside the clamped subject. */
-function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
-  const deleted = postDeletion(thread);
-  return (
-    <h2
-      className={`flex min-w-0 items-baseline gap-1 text-sm font-semibold ${textPrimaryOnCanvas}`}
-      data-inbox-thread-subject=""
-    >
-      <PostPreview
-        className="min-w-0"
-        deleted={deleted}
-        lines={1}
-        markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
-        surface="my-reply-subject"
-        tree={thread.subject_tree}
-      />
-      <EditedMark at={thread.edited_at} className="shrink-0" deleted={deleted} />
-    </h2>
-  );
-}
 
 /** Which of the column's four thread bodies this is, as the pane marks it. */
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
@@ -65,12 +35,18 @@ interface ThreadBodyProps {
   thread: MyReplyRow;
 }
 
-/** What a thread body is: the thread's subject line and the thread itself, marked as the
- *  column's own body. The document body draws this in its place where it falls back. */
+/** What a thread body is: the thread itself, marked as the column's own body. The document
+ *  body draws this in its place where it falls back.
+ *
+ *  No line stands over the thread: the bold subject line that used to open it drew the root's
+ *  own words, which the thread draws again as its first message, so a reader read the same
+ *  words twice (c-fixes row 19; PreviewSmoke's
+ *  dispatch://INFRA-1196/artifact/smoke-inbox-thread-card-no-kind-1440-png). What the thread
+ *  is about is the frame's head: its kind and the issue or session it belongs to (the design's
+ *  Part 2, 10.3 row 1). */
 function ThreadBodyContent({ body, fallback = false, quote, thread }: ThreadBodyProps): ReactNode {
   return (
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
-      <ThreadSubject thread={thread} />
       <ThreadBody openAtFirstUnread quote={quote} thread={thread} />
     </div>
   );

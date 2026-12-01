@@ -418,7 +418,7 @@ export function NodeRow({
             </p>
           ) : null}
           {node.options === undefined || oneLine ? null : (
-            <NodeOptions body={body} node={node} tabStops={tabStops} writer={writer} />
+            <NodeOptions node={node} tabStops={tabStops} writer={writer} />
           )}
           {node.answer === undefined || oneLine ? null : (
             <AskAnswer
@@ -892,12 +892,10 @@ export function RowMargin({
  * reference inside such an option reads as a link and is none: the press is the option's.
  */
 export function NodeOptions({
-  body,
   node,
   tabStops = false,
   writer,
 }: {
-  body: boolean;
   node: TreeNode;
   /** Whether the options keep their place in the tab order (`NodeRow`'s `tabStops`). */
   tabStops?: boolean;
@@ -915,8 +913,11 @@ export function NodeOptions({
         const picked = chosen.has(option.label);
         const words = (
           <>
+            {/* The answer's own pick carries the record's tick, as the ask card's record draws
+                it (`ask-body/AskOptionRow.tsx`); a pick the writer has not sent carries the
+                filled mark (c-fixes row 20). */}
             <span aria-hidden="true" className="w-3 shrink-0 text-center text-xs" {...pageChrome}>
-              {picked || picks.includes(option.label) ? "●" : "○"}
+              {picked ? "✓" : picks.includes(option.label) ? "●" : "○"}
             </span>
             <span className="min-w-0 break-words">
               <span {...authorText}>
@@ -928,7 +929,11 @@ export function NodeOptions({
                   variant="inline"
                 />
               </span>
-              {body && option.description !== undefined ? (
+              {/* Each option's description stands with it, whole, wherever the option is drawn:
+                  no field Parts 1 and 2 hold is dropped (R4; c-fixes row 20, where PreviewSmoke
+                  read a record whose options lost theirs,
+                  dispatch://INFRA-1196/artifact/smoke-answered-options-cut-1440-png). */}
+              {option.description === undefined ? null : (
                 <span className={`font-normal ${pageQuietText}`}>
                   <span {...pageChrome}> — </span>
                   <span {...authorText}>
@@ -941,7 +946,7 @@ export function NodeOptions({
                     />
                   </span>
                 </span>
-              ) : null}
+              )}
             </span>
           </>
         );

@@ -833,10 +833,21 @@ export function AskBody({
               {dot}
             </>
           )}
-          <span className={`shrink-0 font-semibold ${pageKindTag.question}`} {...marks?.pageChrome}>
-            {ASK_LINE_WORDS.kind}
-          </span>
-          {dot}
+          {/* The kind's word is the ask's own: an approval request's is "Approval requested",
+              which stands at the head of this line, so "question" never stands beside it
+              (c-fixes row 13; PreviewSmoke read "Approval requested · High · question" on
+              Dashboard, dispatch://INFRA-1196/artifact/smoke-dashboard-kind-twice-1440-png). */}
+          {isApproval ? null : (
+            <>
+              <span
+                className={`shrink-0 font-semibold ${pageKindTag.question}`}
+                {...marks?.pageChrome}
+              >
+                {ASK_LINE_WORDS.kind}
+              </span>
+              {dot}
+            </>
+          )}
         </>
       )}
       <span className="flex min-w-0 items-center gap-x-1.5 @max-[32rem]/ask-body:flex-wrap">

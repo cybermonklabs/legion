@@ -1992,38 +1992,42 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
   }
 });
 
-// The column's subject line prints the thread's root in one line: a root its author deleted has
-// no subject left and reads as the deleted line, an edited one carries ` · edited`, and one that
-// stands unedited carries neither.
-test("a thread's subject line reads as deleted for a deleted root and marks an edited one", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
-  const subject = async (overrides: Partial<MyReplyThreadRow>) => {
-    const { view } = renderThread(
-      threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, ...overrides })
-    );
+// The column opens on the thread's root, which is its first message: a root its author deleted
+// reads as the deleted line, an edited one carries ` · edited`, and one that stands unedited
+// carries neither. The bold subject line that drew those same words over the thread is gone
+// (c-fixes row 19), so the marks are read where the root is drawn.
+test("a thread's first message reads as deleted for a deleted root and marks an edited one", async () => {
+  const firstMessage = async (overrides: Partial<Comment>) => {
+    const listComments = spyOn(api, "listComments").mockResolvedValue([
+      { ...rootComment("comment-1", "CORE-1"), body: "The retry budget", ...overrides },
+    ]);
+    const { view } = renderThread(threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } }));
     try {
       const body = await paneBody();
-      return body.querySelector("[data-inbox-thread-subject]")?.textContent;
+      return await waitFor(() => {
+        const turn = body.querySelector("[data-inbox-thread-turn]");
+        if (turn === null) throw new Error("the column drew no message of the thread");
+        return turn.textContent ?? "";
+      });
     } finally {
       view.unmount();
+      listComments.mockRestore();
     }
   };
-  try {
-    expect(await subject({ edited_at: "2026-10-12T00:20:00Z" })).toBe("The retry budget · edited");
-    expect(await subject({})).toBe("The retry budget");
-    // The deleted root was edited first, so ` · edited` can be drawn, and only the column's own
-    // reading of the delete keeps it off.
-    const deleted = await subject({
-      deleted_at: "2026-10-12T00:40:00Z",
-      deleted_by: { id: "alice", kind: "user" },
-      edited_at: "2026-10-12T00:20:00Z",
-      subject: "",
-    });
-    expect(deleted).toContain("Deleted by alice");
-    expect(deleted).not.toContain("edited");
-  } finally {
-    listComments.mockRestore();
-  }
+  expect(await firstMessage({ edited_at: "2026-10-12T00:20:00Z" })).toContain("edited");
+  const plain = await firstMessage({});
+  expect(plain).toContain("The retry budget");
+  expect(plain).not.toContain("edited");
+  // The deleted root was edited first, so ` · edited` can be drawn, and only the column's own
+  // reading of the delete keeps it off.
+  const deleted = await firstMessage({
+    body: "",
+    deleted_at: "2026-10-12T00:40:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+    edited_at: "2026-10-12T00:20:00Z",
+  });
+  expect(deleted).toContain("Deleted by alice");
+  expect(deleted).not.toContain("edited");
 });
 
 test("an issue message conversation reads the issue's messages", async () => {

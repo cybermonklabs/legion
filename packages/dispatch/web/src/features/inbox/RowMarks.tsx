@@ -47,6 +47,28 @@ export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   );
 }
 
+/** The kind of a thread's card in the reading column, drawn as the ask card's head draws its
+ *  own (`AskFrameHead`'s `KindLabel`): the row's glyph in its square and the row's word,
+ *  "↩ Reply" or "✦ Agent message" (the design's Part 2, 10.3 row 1). The word is drawn, not
+ *  only labelled: a thread card carries no other word for what it is, which is the fault
+ *  PreviewSmoke read in the column (c-fixes row 19). */
+export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
+  return (
+    <span
+      className="inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9"
+      data-inbox-kind={type}
+    >
+      <span
+        aria-hidden="true"
+        className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
+      >
+        {TYPE_GLYPHS[type]}
+      </span>
+      {TYPE_LABELS[type]}
+    </span>
+  );
+}
+
 /** The owning issue's priority, as the coloured tag the board and the issue header use; a row
  *  whose issue has none, and every row with no issue at all, wears nothing. The tag draws the
  *  level the issue works at. A row has no room for the link the board and the issue page draw

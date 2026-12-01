@@ -64,7 +64,6 @@ export type DispatchReadingSurface =
   | "inbox-control-name"
   | "approval-ask-question"
   | "inbox-thread-turn"
-  | "my-reply-subject"
   | "inbox-thread-title"
   | "inbox-phone-reply"
   | "issue-decision"
@@ -827,13 +826,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "inbox-thread-turn",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/inbox/ThreadPane.tsx"],
-    reach: "/replies, a thread's subject line",
-    record: true,
-    rendered: true,
-    surface: "my-reply-subject",
   },
   // A thread row's title. The row's checkbox and its Dismiss name the row by the same subject,
   // in an `aria-label` that holds no markup, so they draw its plain-text projection.

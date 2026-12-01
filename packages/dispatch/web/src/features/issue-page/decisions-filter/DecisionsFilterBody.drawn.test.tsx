@@ -1458,7 +1458,7 @@ test("an answered ask draws the person's answer as stored, and no reading", asyn
     ])
   ).toEqual([
     ["", "○Works"],
-    ["chosen", "●Changes needed"],
+    ["chosen", "✓Changes needed"],
   ]);
   // Each paragraph of what they wrote, its doubled spaces included: the answer is drawn by the
   // row's reader (`RowText`), as a row's words are, so a paragraph is an element of the page and
@@ -1487,7 +1487,7 @@ test("an answered ask draws the person's answer as stored, and no reading", asyn
       "·",
       NODE_STATE_WORDS.ask.answered,
       "○",
-      "●",
+      "✓",
       CONTROL_LABELS.answer,
       IN_CONVERSATION,
       CONTROL_LABELS.keep_open,

@@ -16,11 +16,8 @@
  * starts and the session answers.
  */
 import { answerAsk, createAsk, createComment } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
 import {
   expectReadsReferences,
-  firstLineForms,
   READING_SESSION_ID,
   readingText,
   seedReadingWorld,
@@ -134,34 +131,7 @@ test("answers-reply: an Answers row's reply draws every form of a stored referen
   await expectReadsReferences(row.locator(RENDERED_BODY), world, "link");
 });
 
-// SLOW(>=2s): the reading world, a comment thread and its reply for each group of forms a first
-// line holds, and the Inbox drawn with each thread open in its reading column.
-test("my-reply-subject: a Reply thread's subject line draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  // Alice's root and the session's reply under it make the thread a Reply row of hers, and its
-  // subject line is the root's first line as the server cuts it: one thread for each group of
-  // forms a first line holds whole (`firstLineForms`).
-  const groups = firstLineForms(world);
-  const roots: string[] = [];
-  for (const forms of groups) {
-    const root = await createComment(world.host.key, { body: readingText(world, forms) });
-    await createComment(world.host.key, { body: "On it.", reply_to: root.id }, asReadingSession);
-    roots.push(root.id);
-  }
-
-  // `/replies` lands on the Inbox's Reply rows. The address is read parameter by parameter, since
-  // the reading column writes the row it selects into it the moment it opens (`?item=`). At this
-  // project's width the Inbox draws that column, which opens the selected thread under its
-  // subject line: a heading, not a control, so its references are links.
-  await page.goto("/replies");
-  await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
-  );
-  for (const [index, forms] of groups.entries()) {
-    await selectRow(page, replyRowId(roots[index] ?? ""));
-    const subject = inboxPane(page).locator("[data-inbox-thread-subject]");
-    await expectReadsReferences(subject, world, "link", forms);
-  }
-});
+// The Reply thread's subject line (`my-reply-subject`) is gone with the bold head that drew the
+// thread's first message a second time (c-fixes row 19), so this file holds no row for it: the
+// words of that root are read where the column draws them now, by
+// `reading-inbox-threads.e2e.ts`'s `inbox-thread-turn` row.

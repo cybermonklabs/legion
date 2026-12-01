@@ -21,6 +21,7 @@ import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { threadReferenceRoute } from "./list-row";
+import { ThreadKindLabel } from "./RowMarks";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -303,6 +304,11 @@ export function ThreadPaneHead({
   thread: MyReplyRow;
 }): ReactNode {
   const reference = threadReferenceRoute(thread);
+  // The card's kind, which the head draws first and the phone's strip carries over the card,
+  // where the card's kind stands below the split width (Verification v25): the head itself is
+  // in the reading view's More there, so the strip is where the reader sees it (c-fixes row
+  // 19; the design's Part 2, 10.3 row 1).
+  const kind = <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />;
   const page =
     questionDocument === undefined
       ? atBlock(thread.ref, sectionBlockId)
@@ -311,7 +317,8 @@ export function ThreadPaneHead({
           sectionBlockId ?? questionDocument.blockId
         );
   return (
-    <PaneHead>
+    <PaneHead mark={kind}>
+      {kind}
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
         thread={thread}

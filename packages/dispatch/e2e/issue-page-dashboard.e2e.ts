@@ -1033,7 +1033,6 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       DASHBOARD_WORDS.thread_link,
       PRESET_NAMES.verification,
       ASK_APPROVAL_WORDS.requested,
-      ASK_LINE_WORDS.kind,
       ASK_HAND_ON_WORDS.asked_of,
       ASK_FORM_WORDS.answer,
       DECISION_STATE_WORDS.waiting_review,
@@ -1061,12 +1060,14 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
         chrome: [...labels, DASHBOARD_WORDS.next_five, ...authorLine.chrome],
       });
 
-      // Every item: the questions below the first five add the urgency word and an option.
+      // Every item: the questions below the first five add the urgency word, an option, and the
+      // kind's word, which stands on a question's line alone - an approval request's line names
+      // its own kind, "Approval requested", and never "question" beside it (c-fixes row 13).
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
       await expectMarked(page, seed, `every item ${at}`, {
         author: [...values, seed.asks.byOption.option, ...authorLine.author],
-        chrome: [...labels, ASK_LINE_WORDS.urgency.high, ...authorLine.chrome],
+        chrome: [...labels, ASK_LINE_WORDS.kind, ASK_LINE_WORDS.urgency.high, ...authorLine.chrome],
       });
     }
   });

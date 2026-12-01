@@ -260,9 +260,7 @@ export function DecisionsRow({
               tabStops={false}
             />
           )}
-          {node.options === undefined ? null : (
-            <NodeOptions body={body} node={node} writer={writer} />
-          )}
+          {node.options === undefined ? null : <NodeOptions node={node} writer={writer} />}
           {node.answer === undefined ? null : (
             <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
           )}
