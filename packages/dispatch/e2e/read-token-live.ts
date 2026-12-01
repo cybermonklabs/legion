@@ -25,7 +25,7 @@
  *
  *  The broker's introspection answer for each of the two machine login tokens must be the one
  *  packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json holds for that kind, and the
- *  cut token's GET /api/v1/whoami must name the cut.
+ *  cut token's GET /api/v2/me must name the cut.
  *
  *  Run it from packages/dispatch once two stacks are up on this machine:
  *
@@ -542,12 +542,12 @@ async function main(): Promise<void> {
   const cutWhat = "machine login's read token with a cut";
   await introspects(cutWhat, brokerUrl, brokerDir, cut, "machine-login-with-a-cut");
   const cutPresents = heldToken(cut.token, cut.key);
-  const whoami = await present(cutPresents, "GET", "/api/v1/whoami");
-  const named = whoami.body.cut;
+  const me = await present(cutPresents, "GET", "/api/v2/me");
+  const named = me.body.cut;
   report(
-    `GET /api/v1/whoami [${cutWhat}]`,
-    whoami.status === 200 && named === goldenCut,
-    `${whoami.status} cut ${typeof named === "string" ? named : "none"}`,
+    `GET /api/v2/me [${cutWhat}]`,
+    me.status === 200 && named === goldenCut,
+    `${me.status} cut ${typeof named === "string" ? named : "none"}`,
     `200 cut ${goldenCut}`
   );
   // The token with a cut reads Dispatch as of its cut. The issue, made after the cut, is not

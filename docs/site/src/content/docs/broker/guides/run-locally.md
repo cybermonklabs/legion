@@ -573,21 +573,21 @@ there, and run the script in the second shell, which already holds the exports, 
 ```console
 $ <the variables that line prints> AGENT_SECRETS_URL=$AGENT_SECRETS_URL DEV_BROKER_DIR=$DEV_BROKER_DIR bun e2e/read-token-live.ts
 seeded EXAMPLE: issue EXAMPLE-1
-ok   GET /api/v1/issues/EXAMPLE-1 [read entry's token]: 200 - (want 200)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   GET /api/v2/issues/EXAMPLE-1 [read entry's token]: 200 - (want 200)
+ok   POST /api/v2/issues/EXAMPLE-1/comments [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /ws/live [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   GET /api/v1/issues/EXAMPLE-1 [example entry's read token]: 200 - (want 200)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   GET /api/v2/issues/EXAMPLE-1 [example entry's read token]: 200 - (want 200)
+ok   POST /api/v2/issues/EXAMPLE-1/comments [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
+ok   GET /api/v2/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
+ok   POST /api/v2/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
 ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
-ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
+ok   GET /api/v2/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
 ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
-ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
-ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
-ok   GET /api/v1/issues/EXAMPLE-1/references [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
+ok   GET /api/v2/me [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
+ok   GET /api/v2/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
+ok   GET /api/v2/issues/EXAMPLE-1/references [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
 ok   GET /ws/live [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
 ```
 
@@ -598,7 +598,7 @@ account entry's ordinary token, which may write `EXAMPLE`. It logs a machine in,
 this stack, and trades that machine login's token with `scope=read`, then with `scope=read` and
 the cut the golden answers name. It checks each answer of the broker's introspection against
 `packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, sends the first token a read
-and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
+and a `GET /ws/live`, and sends the cut token its `GET /api/v2/me`, the issue read, a read of
 the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script
 made the issue after the cut. The references hold no past answer. It prints one line for each
 request, with its status and its code, and exits 1
