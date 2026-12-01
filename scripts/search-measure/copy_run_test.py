@@ -186,7 +186,7 @@ class Runner:
             elif operation[:2] == ["get", WORKLOADS]:
                 assert operation[2:] == ["-l", f"kueue.x-k8s.io/job-uid={JOB_UID}", "-o", "json"], argv
                 items = (self.workload_lists.pop(0) if self.workload_lists else
-                         [{"status": {"clusterName": self.placed_cluster}}])
+                         [{"metadata": {"name": "example-workload"}, "status": {"clusterName": self.placed_cluster}}])
                 output = json.dumps({"items": items})
             elif operation[:2] == ["get", "job"]:
                 assert operation[2:] == ["example-copy-run-abcde", "--ignore-not-found", "-o", "json"], argv
@@ -681,6 +681,9 @@ class ManifestTest(CommandTest):
         self.runner.empty_pod_lists = 1
         self.runner.workload_lists = [[], [{"status": {}}]]
         self.runner.job_conditions = [{"type": "Suspended", "status": "True"}]
+        healthz = {"kind": "healthz", "build": "local", "commit": HEAD, "status": 200,
+                   "answered_commit": HEAD, "schema_version": 27}
+        self.runner.extra_records = [healthz]
         sleep = Mock()
         with patch.object(copy_frames, "follow", partial(copy_frames.follow, sleep=sleep)):
             self.assertEqual(self.invoke(spec()), 0, self.error)
@@ -693,6 +696,11 @@ class ManifestTest(CommandTest):
             ["get", WORKLOADS], ["get", "pods"], ["logs", "-f"],
         ])
         self.assertEqual(self.runner.kube[-1][:2], ["delete", "job"])
+        self.assertEqual([line for line in self.out if line.startswith("Worker:")],
+                         ["Worker: example-worker (Workload example-workload)"])
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["placement"], {"workload": "example-workload", "cluster": "example-worker"})
+        self.assertEqual(record["builds"]["local"]["healthz"], [healthz])
 
     def test_retries_two_failed_manager_workload_reads_then_finishes(self):
         self.runner.manager_reads[WORKLOADS] = [

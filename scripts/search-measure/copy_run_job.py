@@ -25,9 +25,9 @@ import time
 import zlib
 from collections import deque
 from contextlib import closing, contextmanager
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import copy_cache
 import copy_coverage
@@ -858,6 +858,34 @@ class CopyJob:
             time.sleep(0.05)
         return f"http://127.0.0.1:{int(port_file.read_text())}"
 
+    def healthz(self, build, url):
+        name, commit = build["name"], build["commit"]
+        target = urlsplit(url)
+        with self.stage("healthz", build=name):
+            try:
+                with closing(HTTPConnection(target.hostname, target.port, timeout=30)) as connection:
+                    connection.request("GET", "/healthz")
+                    with connection.getresponse() as response:
+                        status = response.status
+                        try:
+                            body = json.loads(response.read(65_536))
+                        except (OSError, HTTPException, ValueError, RecursionError):
+                            body = {}
+            except (OSError, HTTPException):
+                self.check()
+                raise JobError(f"{name} /healthz expected commit {commit}, but got no HTTP response") from None
+            if not isinstance(body, dict):
+                body = {}
+            claimed = body.get("commit")
+            # Keep only a commit SHA and a migration number from the response.
+            answered_commit = claimed if isinstance(claimed, str) and re.fullmatch(r"[0-9a-fA-F]{40}", claimed) else None
+            schema_version = body.get("schema_version")
+            self.emit("healthz", build=name, commit=commit, status=status, answered_commit=answered_commit,
+                      schema_version=schema_version if type(schema_version) is int else None)
+            if status != 200 or answered_commit != commit:
+                answered = answered_commit or ("null" if claimed is None else "an invalid commit")
+                raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})")
+
     def coverage(self, build, url, phase):
         with self.stage(f"coverage-{phase}", build=build["name"]):
             try:
@@ -959,6 +987,8 @@ class CopyJob:
                 url = self.boot(build, directory, tree, binary, log)
             self.coverage(build, url, "before")
             seconds = time.monotonic() - boot_at
+            # Boot returns when the port file exists. Coverage waits until Dispatch serves.
+            self.healthz(build, url)
             with self.stage("embedding-timestamp", build=name):
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)

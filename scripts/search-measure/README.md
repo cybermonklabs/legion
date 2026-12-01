@@ -253,6 +253,7 @@ It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
 It prints the count of each record kind, then the step and message of each error record.
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
+The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 
 ### Profile
 
@@ -429,7 +430,8 @@ Without either comparison, it prints the scores, including nDCG@10, for both mod
 Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
 
 The command prints the name of the JSON run record on `record_issue`.
-The record includes the Job manifest, estimate, builds, coverage, step times, script results, restore report, and resources.
+The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
+The record's `placement` gives the Workload name and the worker's cluster.
 The manifest in the record replaces each encoded set or file part with its SHA-256.
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.

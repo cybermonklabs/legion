@@ -219,10 +219,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        assert self.headers["Authorization"] == "Bearer " + os.environ["DISPATCH_AGENT_TOKEN"]
+        status = 200
         path = urlsplit(self.path).path
         assert os.environ["DISPATCH_SERVER_URL"].endswith(":" + os.environ["DISPATCH_PORT"])
-        if path.endswith("/coverage"):
+        bearer = None if path == "/healthz" else "Bearer " + os.environ["DISPATCH_AGENT_TOKEN"]
+        assert self.headers["Authorization"] == bearer
+        if path == "/healthz":
+            note("healthz")
+            status = int(os.environ.get("STUB_HEALTH_STATUS", "200"))
+            reply = {"commit": json.loads(os.environ["STUB_HEALTH_COMMIT"]),
+                     "schema_version": 27 if status == 200 else None,
+                     "detail": "private health detail"}
+        elif path.endswith("/coverage"):
             note("coverage")
             reply = {"identity": os.environ["STUB_IDENTITY"],
                      "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
@@ -237,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             note("item")
             reply = {"status": "todo", "title": "Seeded title"}
-        self.send_response(200)
+        self.send_response(status)
         self.end_headers()
         self.wfile.write(json.dumps(reply).encode())
 
@@ -280,6 +288,7 @@ class JobFixture(unittest.TestCase):
         return {"name": name, "commit": commit or self.commit, "identity": identity, "mark": mark,
                 "production_model": production, "sentinel_identity": "copy-run:forced:2" if mark else None,
                 "rows": {"STUB_NAME": name, "STUB_IDENTITY": identity, "STUB_EVENTS": str(self.events),
+                         "STUB_HEALTH_COMMIT": json.dumps(commit or self.commit),
                          "DISPATCH_DEV_SIGNIN": "1"}, "scripts": []}
 
     def job(self):
@@ -471,12 +480,17 @@ class ScoringJoinTest(JobFixture):
             (self.commit, "dispatch-seed"),
         ])
         self.assertEqual(self.events.read_text().splitlines(), [
-            "main:boot", "main:coverage", "main:full", "main:keywords", "main:script",
+            "main:boot", "main:coverage", "main:healthz", "main:full", "main:keywords", "main:script",
             "main:coverage", "main:stop", "clear",
-            "change:boot", "change:coverage", "change:full", "change:keywords", "change:script",
+            "change:boot", "change:coverage", "change:healthz", "change:full", "change:keywords", "change:script",
             "change:coverage", "change:pooled", "change:item", "change:stop", "clear",
         ])
         records = self.records()
+        self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+            {"kind": "healthz", "build": build["name"], "commit": build["commit"], "status": 200,
+             "answered_commit": build["commit"], "schema_version": 27}
+            for build in (main, change)
+        ])
         saved = [row for row in records if row["kind"] == "saved_run"]
         self.assertEqual([(row["build"], row["mode"]) for row in saved],
                          [(name, mode) for name in ("main", "change") for mode in ("full", "keywords_only")])
@@ -584,6 +598,38 @@ class OrderTest(JobFixture):
         self.assertIn("--set=identity=dev:later\n--set=forced=false", sql)
         self.assertLess(sql.index("DROP INDEX"), sql.index("UPDATE public.embeddings"))
         self.assertLess(sql.index("TRUNCATE public.search_coverage_counts"), sql.index("SELECT definition FROM"))
+
+    def test_healthz_refuses_a_missing_or_wrong_commit_or_failed_status(self):
+        self.plan["source"]["kind"] = "export"
+        for status, claimed, answered, detail in (
+            (200, None, None, "null"),
+            (200, self.other, self.other, self.other),
+            (503, self.commit, self.commit, self.commit),
+            (200, "https://user:secret@example.invalid", None, "an invalid commit"),
+        ):
+            with self.subTest(status=status, answer=detail):
+                self.output = io.StringIO()
+                self.writer = FrameWriter(self.output)
+                self.events.unlink(missing_ok=True)
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+                run.binaries[self.commit, "dispatch"] = self.server
+                build = self.build("main")
+                build["rows"].update(STUB_HEALTH_STATUS=str(status), STUB_HEALTH_COMMIT=json.dumps(claimed))
+                with self.assertRaises(job.JobError) as refusal:
+                    run.serve(1, build, None)
+                self.assertEqual(run.failed_step, "healthz")
+                self.assertEqual(str(refusal.exception),
+                                 f"main /healthz expected commit {self.commit}, answered {detail} (HTTP {status})")
+                records = self.records()
+                self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+                    {"kind": "healthz", "build": "main", "commit": self.commit, "status": status,
+                     "answered_commit": answered, "schema_version": 27 if status == 200 else None},
+                ])
+                self.assertEqual(self.events.read_text().splitlines(),
+                                 ["main:boot", "main:coverage", "main:healthz", "main:stop"])
+                self.assertNotIn("private health detail", json.dumps(records))
+                self.assertNotIn("secret", json.dumps(records))
 
     def test_a_copy_build_exiting_before_it_serves_frames_exit_status_but_not_its_log(self):
         self.plan["source"]["kind"] = "export"

@@ -669,7 +669,7 @@ def _last_stderr_line(stderr):
 
 
 def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None,
-            sleep=_sleep):
+            placed=lambda placement: None, sleep=_sleep):
     namespace = profile["namespace"]
     manager = ["kubectl", "--kubeconfig", manager_kubeconfig, "-n", namespace]
     payload = json.dumps(manifest)
@@ -721,10 +721,10 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                   if condition.get("type") in ("Failed", "FailureTarget") and condition.get("reason")]
         return failed[0] if failed else None
 
-    local_cluster = None
+    placement = None
 
     def job_placed():
-        nonlocal local_cluster
+        nonlocal placement
         output = read_manager("Workload", "get", "workloads.kueue.x-k8s.io", "-l",
                               f"kueue.x-k8s.io/job-uid={uid}", "-o", "json")
         for workload in json.loads(output)["items"]:
@@ -733,11 +733,15 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                 continue
             if cluster != profile["cluster"]:
                 raise Refused(f"Job {job} was placed on {cluster}, not the profile's worker {profile['cluster']}")
-            if local_cluster is None:
+            if placement is None:
                 local_cluster = _local_cluster(runner.run)
-            if cluster != local_cluster:
-                raise Refused(f"Job {job} was placed on {cluster}, not this pod's worker {local_cluster}")
-        return local_cluster is not None
+                if cluster != local_cluster:
+                    raise Refused(f"Job {job} was placed on {cluster}, not this pod's worker {local_cluster}")
+                name = workload["metadata"]["name"]
+                placement = {"workload": name, "cluster": cluster}
+                out(f"Worker: {cluster} (Workload {name})")
+                placed(placement)
+        return placement is not None
 
     try:
         if len(created) != 2:
@@ -970,13 +974,13 @@ def record_restore_time(spec, record, scratch, publish):
     _write_json(publish, spec["rates_issue"], "copy-run-times.json", value, scratch)
 
 
-def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths):
+def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, *, placement):
     builds = {build["name"]: {key: build[key] for key in (
         "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set")}
         for build in plan["builds"]}
     restore = [row["report"] for row in records if row["kind"] == "restore"]
     night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
-    record = {"version": 1, "job": job, "manifest": _record_manifest(manifest, job),
+    record = {"version": 1, "job": job, "placement": placement, "manifest": _record_manifest(manifest, job),
               "profile": profile_source, "source": spec["source"]["kind"], "estimate": asdict(estimate),
               "tool_commit": plan["tool_commit"], "main_commit": plan["main_commit"], "finished_at": quality_run._now(),
               "set": plan["set"], "gate": spec["gate"], "dry_run": spec["dry_run"], "builds": builds,
@@ -988,7 +992,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
         for build in plan["builds"] for script in build["scripts"]
         for name, entry in script.get("files", {}).items()
     ]
-    kinds = {"coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
+    kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
     for row in records:
@@ -1016,13 +1020,14 @@ def _answer_artifact(plan, path):
     return f"answers-{plan['run_id']}-{path.name}"
 
 
-def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, query_set, runner, publish, out):
+def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, query_set, runner, publish, out, *,
+                placement):
     with tempfile.TemporaryDirectory(prefix="copy-run-scoring-", dir=os.environ["TMPDIR"]) as directory:
         scratch = Path(directory)
         paths = rebuild_saved_runs(records, plan["builds"], query_set, scratch)
         items = write_seeded_items(records, scratch / "seeded-items.jsonl",
                                    seeded=query_set is not None and spec["source"]["kind"] == "seeded")
-        record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths)
+        record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, placement=placement)
         for (build, mode), path in paths.items():
             record["builds"][build].setdefault("answers", {})[mode] = _answer_artifact(plan, path)
         name = f"copy-run-{plan['run_id']}.json"
@@ -1190,10 +1195,16 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     manifest = build_manifest(profile, spec, plan, estimate, environment=environment, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
     jobs = []
+    placement = None
+
+    def remember_placement(observed):
+        nonlocal placement
+        placement = observed
+
     records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,
-                      out=out, started=jobs.append)
+                      out=out, started=jobs.append, placed=remember_placement)
     return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
-                       query_set, runner, publish, out)
+                       query_set, runner, publish, out, placement=placement)
 
 
 def main(argv=None, **options):
