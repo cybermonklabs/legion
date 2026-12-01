@@ -3670,10 +3670,12 @@ It differs from [`dispatch-user-turns.sh`](#dispatch-user-turnssh) in these ways
 
 - **It runs in an issue pod.**
   It needs no docker, tmux, mise or root.
-  It uses `go`, `bun`, `jq`, `curl`, `psql`, `tar` and `python3`.
-  Its cleanup ignores `SIGHUP` before it stops anything, as [`lib/teardown.sh`](lib/teardown.sh) does.
-  Each process it ends is first stopped with `SIGSTOP` ([`lib/process-tree.sh`](#libprocess-treesh)'s `stop_pid`), and gVisor hangs up an orphaned process group that holds a stopped member when another member exits, which every command an issue pod's bash tool runs is ([`lib/own-group.ts`](lib/own-group.ts)).
-  Without it, that hangup ended a run in the pod inside its cleanup, after its last check and before its verdict line, and left its `nats-server`, its database and its work directory behind.
+  It uses `go`, `bun`, `jq`, `curl`, `psql`, `tar`, `python3` and `perl`.
+  Each process the run stops leads a process group of its own: the script starts each service through [`lib/rig.sh`](#librigsh)'s `start_process`, and the driver starts each Oh My Pi through [`lib/own-group.ts`](#libown-groupts)'s `ownGroup`, which needs `perl`.
+  The cleanup stops each process with `SIGSTOP` before it ends it ([`lib/process-tree.sh`](#libprocess-treesh)'s `stop_pid`), and one check stops the main Oh My Pi so too.
+  gVisor hangs up an orphaned process group that holds a stopped member when another member exits, and the group of every command an issue pod's bash tool runs is orphaned, so a stop inside the caller's group would hang up the caller too.
+  In a group of its own, each stop reaches nothing of the caller's.
+  The cleanup also ignores `SIGHUP` before it stops anything, as [`lib/teardown.sh`](lib/teardown.sh) does, so a second signal does not cut it short.
 
 - **Oh My Pi runs in `--mode rpc`, as a Legion pane runs it, not as the TUI in tmux.**
   The command is `omp --extension <pi-envoy> --mode rpc`, with the plugin packed by [`lib/pack-plugin.sh`](#libpack-pluginsh) and unpacked as the worker image unpacks `/opt/legion/pi-envoy`.
@@ -7908,7 +7910,8 @@ measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a
 `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
 `dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
-`dispatch-session-settings.sh`'s `EXIT` trap ignores `HUP` once it starts, so a hangup that its own stops cause in an issue pod does not cut its cleanup or its verdict short ([its section](#dispatch-session-settingssh)).
+`dispatch-session-settings.sh` starts each process it stops in a process group of its own, so in an issue pod those stops hang up none of its callers ([its section](#dispatch-session-settingssh)).
+Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut its cleanup or its verdict short.
 
 Each item below names a function, then what it does.
 

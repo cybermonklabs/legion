@@ -24,8 +24,8 @@
 #
 # This script is setup and cleanup only. The checks are lib/dispatch-session-settings.ts's: each
 # prints `== <name>`, what it observed and `ok <name>`, and the first that fails ends the run
-# non-zero naming it. Run it from a checkout on a Linux host with go, bun, jq, curl, psql and
-# python3, no docker, tmux or root needed, as
+# non-zero naming it. Run it from a checkout on a Linux host with go, bun, jq, curl, psql, python3
+# and perl (the driver starts each Oh My Pi through it), no docker, tmux or root needed, as
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     ANTHROPIC_API_KEY=… OPENAI_API_KEY=… bash scripts/e2e/dispatch-session-settings.sh
@@ -146,12 +146,15 @@ stop_omp() {
 }
 
 # cleanup stops what the run started, drops its database, and prints its last line through
-# lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last statement. It
-# ignores SIGHUP first, as lib/teardown.sh does: stop_pid stops each process with SIGSTOP before it
-# ends it (lib/process-tree.sh), and gVisor hangs up an orphaned process group that holds a stopped
-# member when another member exits (lib/own-group.ts), which every command an issue pod's bash
-# tool runs is. Without it, that hangup ended the run inside this function, after its last check
-# and before its last line, and left its nats-server, its database and its work directory behind.
+# lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last statement.
+# stop_pid stops each process with SIGSTOP before it ends it (lib/process-tree.sh), and a check
+# stops the main Oh My Pi so too. gVisor hangs up an orphaned process group that holds a stopped
+# member when another member exits (lib/own-group.ts), and the group of every command an issue
+# pod's bash tool runs is orphaned. So each process the run stops leads a process group of its
+# own, whose stops reach nothing of the caller's: this script starts each service through
+# start_process (lib/rig.sh), and the driver each Oh My Pi through ownGroup (lib/own-group.ts).
+# The cleanup ignores SIGHUP first, as lib/teardown.sh does, so a second signal, a hangup, does
+# not cut it short.
 cleanup() {
   local status=$? pid start
   trap '' HUP
@@ -185,7 +188,7 @@ trap 'exit 143' TERM
 echo "== setup"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL with pgvector (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable) the run creates its own database in. This script starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
-for tool in go bun jq curl psql tar python3; do
+for tool in go bun jq curl psql tar python3 perl; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
@@ -258,10 +261,11 @@ tar xzf "$tarball" -C "$work/pi-envoy" --strip-components=1
 note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json") from this checkout"
 
 # ---- services ----------------------------------------------------------------------------------------
+# start_process (lib/rig.sh) appends to the service's log, so the nats-server's is emptied first: an
+# evidence directory an earlier run used would show that run's ready line and port.
 mkdir -p "$work/nats-store"
-"$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store" >"$evidence/logs/nats.log" 2>&1 &
-nats_pid=$!
-record_start "$nats_pid" || true
+: >"$evidence/logs/nats.log"
+start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 until_true 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://127.0.0.1:$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/logs/nats.log")"
 
@@ -305,15 +309,15 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- \
 until_true 120 "Dispatch to serve, with NATS" sh -c "curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'"
 
 # The broken provider's port: bound and never listened on, by a process of the run's own, so every
-# connection to it is refused for the whole run and nothing else can take it.
-python3 -c 'import socket, sys, time
+# connection to it is refused for the whole run and nothing else can take it. start_process sends
+# the process's output to its log, so it writes the port into the file it is given and closes that
+# file before it sleeps.
+start_process holder python3 -c 'import socket, sys, time
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1], flush=True)
-sys.stdout.close()
-time.sleep(1e9)' >"$work/broken-port" &
-holder_pid=$!
-record_start "$holder_pid" || true
+with open(sys.argv[1], "w") as port:
+    print(s.getsockname()[1], file=port)
+time.sleep(1e9)' "$work/broken-port"
 until_true 30 "the broken provider's port to be held" test -s "$work/broken-port"
 broken_port=$(cat "$work/broken-port")
 
