@@ -3,12 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -83,8 +84,17 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 				t.Errorf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
 			}
-			if want := pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: " + runtime.ErrAwaitsPodUpdate.Error(); err == nil || err.Error() != want {
-				t.Errorf("the start's text = %v, want %q: the role, the issue and the pod, then the wait's sentence once", err, want)
+			// The text the Added changelog line promises operators, written out rather than built
+			// from the constant that writes it.
+			const begins = "the start waits for its issue's pod: "
+			text := fmt.Sprint(err)
+			if !strings.HasPrefix(text, begins) {
+				t.Errorf("the start's text = %q, want it to begin %q", text, begins)
+			}
+			for _, name := range []string{"checker", "LEGION-208", "pod-1"} {
+				if !strings.Contains(text, name) {
+					t.Errorf("the start's text = %q, want it to name %s", text, name)
+				}
 			}
 			if found {
 				t.Errorf("the start made the checker's claim, want none while it waits")

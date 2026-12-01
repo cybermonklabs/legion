@@ -355,11 +355,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// by this launch's replacement of it (the Legion reviewer's point 10).
 	//
 	// A pod this launch would keep that was built before the deployment defined the launching role
-	// (lacksRole) has no launcher, Secret or volume of that role, so its bindings are not read for
-	// a replacement: replacing it would end every role in it and delete the issue's disk with
-	// whatever they did not push. An update round that is over still replaces it below, and
-	// otherwise the launch waits for the pod's round or its release (runtime.AwaitsPodUpdate).
-	lacksRole := !replace && len(lackedRoles(templateRoles(s), []claim.Role{spec.Role})) > 0
+	// (lacksRole, read off the pod's own spec: a pod this launch would keep is live) has no
+	// launcher, Secret or volume of that role, so its bindings are not read for a replacement:
+	// replacing it would end every role in it and delete the issue's disk with whatever they did
+	// not push. An update round that is over still replaces it below, and otherwise the launch
+	// waits for the pod's round or its release (runtime.AwaitsPodUpdate).
+	lacksRole := !replace && len(lackedRoles(builtRoles(pod.Spec), []claim.Role{spec.Role})) > 0
 	if !replace && !lacksRole {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
@@ -407,8 +408,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// names the pod as dispatchCredential's does, by the locator this launch's process in it
 		// would have had (runtime.AwaitsPodUpdate, an AwaitingPodRound too): the supervisor charges
 		// nothing and keeps that pod on the claim, and the daemon's update round reads the pod's
-		// drift through it for this role and opens over it. A launch of a role the template holds
-		// goes on as before.
+		// drift through it for this role and opens over it. A launch of a role the pod was built
+		// with goes on as before.
 		if lacksRole {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
 				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, spec.Role))

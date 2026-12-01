@@ -31,7 +31,8 @@ import (
 // hello's binding of a pod made outside a launch (bindCurrentPod) read the template's roles alone,
 // and a launcher's hello (LauncherResolver), the release of a kept volume (deleteIssueSecrets) and
 // the forget of a deleted Sandbox's credentials (forgetLauncherCredentials) read both
-// (sandboxRoles); the gh refresher reads the running pod's own --role list (builtRoles).
+// (sandboxRoles); the gh refresher, and the reads of a role the live pod lacks (lackedRoles), read
+// the running pod's own --role list (builtRoles).
 type podKind interface {
 	// roles are the launcher roles a pod of this kind is built with, each with a launcher token and
 	// role Secret of its own, given issue, the runtime's issue roles (Runtime.issueRoles): issue
@@ -425,10 +426,10 @@ func templateRoles(s *sandbox) []claim.Role {
 }
 
 // lackedRoles are the roles of roles that a pod built with the roles built lacks, each once, in
-// the order roles gives them. built is what templateRoles reads off a Sandbox's stored template,
-// or what builtRoles reads off a live pod's spec. A template no launcher of this layout wrote
-// names no role, and a pod built from it is judged by no role: it lacks none. rolesDrift,
-// PodLacksRole, relaunch's lacksRole and drift's read of each role's own facets read this.
+// the order roles gives them. built is what builtRoles reads off the live pod's spec, the one
+// source every caller reads. A pod of the layout before roleFlag names no role and is judged by no
+// role: it lacks none. rolesDrift, PodLacksRole, relaunch's lacksRole and drift's read of the
+// facets of each role read this.
 func lackedRoles(built, roles []claim.Role) []claim.Role {
 	if len(built) == 0 {
 		return nil

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  An operator's spawn (`legion claims spawn`) into an issue pod that carries no exchange identity,
-  under `dispatch_token_broker` with no `dispatch_token_transition_file`, answered 500 and dropped
-  its task: the claim waited for the pod's update round with no task, and its agent was sent
-  nothing. Such a spawn now answers 201 with the claim launching and its task kept. The launch is
-  tried again every minute, uncharged, and once a launch goes through, the agent is sent the task
-  at its ready.
-time: 2026-12-01T14:06:45Z
