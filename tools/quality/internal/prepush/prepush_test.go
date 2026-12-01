@@ -28,9 +28,9 @@ func runOptions(t *testing.T, co checkout, out string) Options {
 	return Options{
 		Repo: co.caller, Target: "main", Out: out, Jobs: 2, repository: "acme/repo",
 		GH: fakeGH(t, map[string]string{
-			"auth token": "person-token",
 			"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100": `[]`,
 			"repos/acme/repo/actions/variables?per_page=100":                     `{"total_count":0,"variables":[]}`,
+			"repos/acme/repo/releases/tags/legion-v1.0.0":                        `{"name":"legion-v1.0.0"}`,
 		}),
 		runnerBin: []string{},
 		overrides: map[string]run.LocalAction{"dorny/paths-filter": func(context.Context, run.ActionCall) (run.ActionEffect, error) {
@@ -113,7 +113,7 @@ func TestThereIsNoCIOnlyClass(t *testing.T) {
 // through the run's gh, the caller's own, read-only.
 func TestGitHubStateChecksRunLocally(t *testing.T) {
 	jobs := "  pr-title:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the title\n        run: |\n          jq -e '.quality_prepush.title_only and (.pull_request.title | test(\"^[a-z]+(\\\\(.+\\\\))?: \"))' \"$GITHUB_EVENT_PATH\"\n" +
-		"  priority:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Read the queue\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: test \"$(gh api 'repos/acme/repo/actions/variables?per_page=100')\" = '{\"total_count\":0,\"variables\":[]}'\n" +
+		"  priority:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Read the queue\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: test \"$(gh api repos/acme/repo/releases/tags/legion-v1.0.0)\" = '{\"name\":\"legion-v1.0.0\"}'\n" +
 		"      # prepush: check\n      - name: Write a label\n        run: gh api -X POST repos/acme/repo/labels -f name=x\n"
 	for _, tc := range []struct {
 		subject string

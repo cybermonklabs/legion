@@ -37,7 +37,7 @@ func recordKey(args []string, stdin []byte) string {
 func recordedGHMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	dir := os.Getenv(recordsEnv)
 	var in []byte
-	if f, ok := stdin.(*os.File); !ok || !isTerminalOrNull(f) {
+	if readsStdin(args) {
 		in, _ = io.ReadAll(stdin)
 	}
 	key := filepath.Join(dir, recordKey(args, in))

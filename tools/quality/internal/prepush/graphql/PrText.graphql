@@ -1,0 +1,64 @@
+query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $marker: String!,
+  $full: Boolean!, $commits: Boolean!, $commitsAfter: String, $history: Boolean!,
+  $historyAfter: String, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!,
+  $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      title @include(if: $full)
+      body @include(if: $full)
+      headRefName @include(if: $full)
+      baseRefName @include(if: $full)
+      createdAt @include(if: $full)
+      changedFiles @include(if: $full)
+      additions @include(if: $full)
+      deletions @include(if: $full)
+      baseRef {
+        compare(headRef: $head) @include(if: $commits) {
+          commits(first: 100, after: $commitsAfter) {
+            totalCount
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              oid
+              message
+              author { name email }
+              committedDate
+              committer { name email }
+              parents { totalCount }
+            }
+          }
+        }
+        target @include(if: $history) {
+          ... on Commit {
+            history(first: 100, after: $historyAfter, path: $marker) {
+              totalCount
+              pageInfo { hasNextPage endCursor }
+              nodes { oid }
+            }
+          }
+        }
+      }
+      comments(first: 100, after: $commentsAfter) @include(if: $comments) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { fullDatabaseId body authorAssociation author { __typename } }
+      }
+      reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { fullDatabaseId body authorAssociation author { __typename } }
+      }
+      reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          comments(first: 20) {
+            totalCount
+            pageInfo { hasNextPage endCursor }
+            nodes { fullDatabaseId body authorAssociation author { __typename } }
+          }
+        }
+      }
+    }
+  }
+}

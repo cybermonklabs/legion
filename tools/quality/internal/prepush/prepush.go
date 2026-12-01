@@ -248,25 +248,11 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	actions := LocalActions(cache, tree.Dir, &Artifacts{Dir: filepath.Join(inv, "artifacts")})
 	actions["dorny/paths-filter"] = pinnedPathsFilter(cache, selectRepo, checked.MergeBase)
 	maps.Copy(actions, o.overrides)
-	bin, err := stepShims(inv, o.GH != "")
+	bin, ghEnv, stopShims, err := startStepShims(ctx, inv, o.GH, repository, stderr)
 	if err != nil {
 		return run.CIResult{}, err
 	}
-	// A step reads GitHub through the caller's own gh, read-only, by the run's gh shim.
-	ghSock := ""
-	if o.GH != "" {
-		sockDir, socket, err := ghSocket()
-		if err != nil {
-			return run.CIResult{}, err
-		}
-		defer removeTree(sockDir, stderr)
-		ghSock = socket
-		stop, err := serveGH(ctx, ghSock, o.GH, os.Environ())
-		if err != nil {
-			return run.CIResult{}, err
-		}
-		defer stop()
-	}
+	defer stopShims()
 	var baseEnv []string
 	for _, k := range passed {
 		if v, ok := os.LookupEnv(k); ok {
@@ -278,8 +264,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin, gitx.RunTokenEnv+"="+token)
-	if ghSock != "" {
-		baseEnv = append(baseEnv, GHEnv+"="+ghSock)
+	if ghEnv != "" {
+		baseEnv = append(baseEnv, ghEnv)
 	}
 	// The steps' TMPDIR, and the run's own captures and scripts, are the run's, beside the tree.
 	tmp := filepath.Join(inv, "tmp")
@@ -504,28 +490,42 @@ func pinnedPathsFilter(cache fetch.Cache, selectRepo, base string) run.LocalActi
 	}
 }
 
-// stepShims is a directory holding this program as `docker` (DockerMain) and, when the run has a
-// gh to read GitHub through, as `gh` (GHMain), which a step finds first on its PATH. With none, a
-// step's gh is not found, so the step is incomplete.
-func stepShims(inv string, gh bool) (string, error) {
+// startStepShims makes the directory a step finds first on its PATH: this program as `docker`
+// (DockerMain) and, when the run has a gh, as `gh` (GHMain), whose calls the run answers through
+// gh, making only the reads repo's CI scripts make (parseGHCall). It returns the directory, the
+// environment entry that names the gh shim's socket (none with no gh: a step's gh is then not
+// found, and the step incomplete), and what stops the shims.
+func startStepShims(ctx context.Context, inv, gh, repo string, stderr io.Writer) (bin, env string, stop func(), err error) {
 	self, err := os.Executable()
 	if err != nil {
-		return "", err
+		return "", "", nil, err
 	}
-	bin := filepath.Join(inv, "bin")
+	bin = filepath.Join(inv, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
-		return "", err
+		return "", "", nil, err
 	}
 	names := []string{"docker"}
-	if gh {
+	if gh != "" {
 		names = append(names, "gh")
 	}
 	for _, name := range names {
 		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
-			return "", err
+			return "", "", nil, err
 		}
 	}
-	return bin, nil
+	if gh == "" {
+		return bin, "", func() {}, nil
+	}
+	dir, socket, err := ghSocket()
+	if err != nil {
+		return "", "", nil, err
+	}
+	serve, err := serveGH(ctx, socket, gh, os.Environ(), repo)
+	if err != nil {
+		removeTree(dir, stderr)
+		return "", "", nil, err
+	}
+	return bin, GHEnv + "=" + socket, func() { serve(); removeTree(dir, stderr) }, nil
 }
 
 // WriteJSON writes result to path whole: to a temporary file beside it, then renamed.
