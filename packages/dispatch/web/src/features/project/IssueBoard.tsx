@@ -415,14 +415,15 @@ export function IssueBoard({
   );
   const noIdentityFiltersExpanded = labels.length > 0;
   // The saved preference is the only owner of the panel's open state: the Board reads it when it
-  // mounts and when the signed-in identity resolves, never because the filter count moved.
-  // Arriving from another page, tab or project mounts a new board, so that read covers the
-  // filters the route brings. On a board that is up the count moves when the reader filters in
-  // it, and when Back or Forward crosses entries of the Issues tab. A re-read would close the
-  // panel the moment the last filter goes (clearing the search box), taking the control being
-  // typed in with it, or open or close it against the reader's choice on the others, while its
-  // trigger and chips already show every filter. So it stays as they left it until they close it
-  // or leave the project or its Issues tab.
+  // mounts, when the signed-in identity resolves and when another browser tab stores it, never
+  // because the filter count moved. Arriving from another page, another of the project's tabs or
+  // another project mounts a new board, so the read as it mounts covers the filters the route
+  // brings. On a board that is up the count moves when the reader filters in it, and when Back or
+  // Forward crosses entries of the Issues tab. A re-read as the count moves would close the panel
+  // the moment the last filter goes (clearing the search box), taking the control being typed in
+  // with it, or open or close it against the reader's choice on the others, while its trigger and
+  // chips already show every filter. So it stays as they left it until they close it, another
+  // browser tab of theirs opens or closes it, or they leave the project or its Issues tab.
   const [filtersExpanded, setFiltersExpanded] = useUserPreference(
     "project.issue-filters",
     (stored) => activeFilterCount > 0 && stored !== "collapsed",
