@@ -36,7 +36,7 @@ If all task steps have run, the conflict waits for the merger.
 If the daemon asks you to merge the base, merge it in the issue workspace and push.
 Do not record a handoff or complete your phase for the merge itself.
 If the daemon tells you to stop writing while a merge runs, do not write or complete at that head.
-Your turn, tool calls, jobs and session continue.
+Your turn, tool calls, jobs and session continue. The reviewer's session continues too, but before the daemon tells it the new head it starts the reviewer's process again in a clone at that head, and that ends the process and the jobs of its turn.
 When the daemon reports the new head, read what changed and continue at that head.
 For a merge of the base, `git show --remerge-diff <merge>` shows its resolution and `git diff --stat <merge>^1 <merge>` lists the files the base brought in.
 Rerun each check that the merge can affect and any check the merge was needed to run.
@@ -73,7 +73,7 @@ made before this turn, your own resumed ones or another role's, so read
 otherwise, or if you are not sure, run `jj -R "$LEGION_WORKSPACE" new @-`, which sets that change
 aside. Never `jj describe` or `jj split`
 the working-copy commit you found at the turn's start: it can hold another role's edits, which a
-`jj describe` would put under your trailers. Every role of an issue shares the workspace, so every
+`jj describe` would put under your trailers. Every role of an issue but the reviewer, which works in a clone of its own, shares the workspace, so every
 commit you push must be one you made in this turn.
 
 Where your role pushes, push the issue branch yourself, with the plain `jj` of your pane (`git`, like `gh`, acts as your role's App from `GH_CONFIG_DIR`; `<issue>` is your `LEGION_ISSUE`): `cd -- "$LEGION_WORKSPACE" && jj -R "$LEGION_WORKSPACE" bookmark set legion/<issue> -r @- && jj -R "$LEGION_WORKSPACE" git push --bookmark legion/<issue>`. Only work goes to the branch — code, red tests, a forward merge, and the empty commit that carries the pull request onto the commit you pushed (below) — and never a handoff, which is a record on the Dispatch issue (below). No commit message carries a line or keyword that stops GitHub's workflows, such as GitHub's bracket keywords (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`), which start no workflow wherever they stand: every head you push needs its checks, and a base that requires a check will not merge a head whose checks never ran. `jj git push` refuses a remote branch that moved because another role pushed: report the refusal to the architect with its output, and never force. A pushed commit is never rewritten: answer a wrong one with a follow-up commit or a line in the pull request body (`skill://legion-worker/references/conflicts-and-rewrites.md`, "A wrong pushed commit").

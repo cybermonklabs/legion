@@ -36,14 +36,15 @@ var _ = declareRoute(routeDecl{
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
 		"With no ?at=, results also carry legacy currency (current or older) where applicable. Use commit_stands, check_words_moved and retracted instead. " +
 		"A check CI proves is a before_merge check whose ci_check names a GitHub check run, with no run, a negative_control, and no recorded result. " +
-		"Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check does not read CI or produce a pull-request line. " +
-		"The check's ci {run, state, case, detail, line, commit, repo, result} describes the highest-numbered open subject or the sole merged subject. " +
+		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check on that read has no CI or pull-request line. " +
+		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read: state pass, fail, no_result or unread. case is a GitHub conclusion or not_completed, absent, no_head, read_failed or github_unreadable. " +
 		"detail names the case. line is the pull-request body line for the check. commit and repo identify the head, and result names the derived result for a pass or fail. " +
 		"A derived result is stored nowhere. It carries id ci-run:<check run id>, role ci, actor {kind: github_app, id: the App slug}, session \"\", verdict pass or fail, " +
 		"commit_sha of the head, created_at of the run's completion, observed with the conclusion, output title, summary and URL, the check's check_sha256, and no event_seq. " +
-		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. CI still reads the issue-wide heads. A derived result counts only if its head matches that commit. " +
-		"A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks.",
+		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. CI still reads the issue-wide heads, but ci answers only for the named commit. " +
+		"If Dispatch reads heads but none match, ci answers no_result with case not_derived_at, the named commit and no repo. Its detail lists the heads read. " +
+		"A derived result counts only if its head matches the named commit. A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks.",
 	Handler:   (*server).listCheckResults,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ".", WriteNote: "A read-only caller's read reads GitHub and stores nothing. A writer's read stores what it read from GitHub, as it always has: the pull request heads of a result's commit (pull_request_heads), with the branch commits (branch_commits) and the attribution events (events) that come with them. Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},

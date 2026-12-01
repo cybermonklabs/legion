@@ -85,6 +85,9 @@ const (
 	ciCaseAbsent          = "absent"
 	ciCaseNoHead          = "no_head"
 	ciCaseUnreadable      = "github_unreadable"
+	// ciCaseNotDerivedAt is the no_result answer when a named commit does not match any of
+	// the heads read for the check. A run at another head is no answer at that commit.
+	ciCaseNotDerivedAt = "not_derived_at"
 	// ciCaseReadFailed means a Dispatch read failed before it could read the check run.
 	// If Dispatch cannot order the merges (issueCIHeads or comparison.unordered), it reads no
 	// head because it cannot tell which pull request in scope merged last.
@@ -107,8 +110,9 @@ type ciRun struct {
 	appSlug     string
 }
 
-// deriveCIResults derives results at each CI check's subjects. Checks that share
-// a head share one GitHub read, and all those reads share one deadline.
+// deriveCIResults derives results at each CI check's selected heads. Checks that share a head
+// share one GitHub read, and all those reads share one deadline. ciAt selects the check's
+// top-level CI answer from its own heads.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []model.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
@@ -205,10 +209,32 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
-		p.check.CI = atHead[ciHeadKeyOf(p.heads[0].Repo, p.heads[0].HeadSHA)]
+		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
+}
+
+// ciAt selects the top-level CI answer from a check's non-empty list of heads and their reads.
+// With no named commit it returns the first head's read. Otherwise it returns the first
+// matching head's read, or not_derived_at with the named commit and a list of the heads read.
+func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
+	if at == noCommitNamed {
+		return atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
+	}
+	for _, head := range heads {
+		if head.HeadSHA == at {
+			return atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)]
+		}
+	}
+	derivedAt := make([]string, len(heads))
+	for index, head := range heads {
+		derivedAt[index] = fmt.Sprintf("at %s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+	}
+	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
+		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
+	ci.Commit = at
+	return ci
 }
 
 // ciHeadKey is one head a check CI proves is read at: the repository of its pull request, where
