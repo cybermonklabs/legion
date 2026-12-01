@@ -60,6 +60,7 @@ Dockerfile     quality-class=dockerfile
 *.cast         quality-class=media
 *.vtt          quality-class=media
 *.txt          quality-class=text
+*.env          quality-class=text
 *.tsv          quality-class=text
 *.csv          quality-class=text
 *.log          quality-class=text
