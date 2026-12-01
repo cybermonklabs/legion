@@ -421,7 +421,7 @@
     },
     {
       "script": "claude-backend-sandbox.sh",
-      "needs": "a real cluster (LEGION_E2E_RUNTIME_CONTEXT and a worker image by digest), a devbox daemon, a real Claude Code and Oh My Pi on a model route, and the smoke repository"
+      "needs": "a real cluster (LEGION_E2E_RUNTIME_CONTEXT and a worker image by digest), a devbox daemon, a real Claude Code and Oh My Pi on a model route, the smoke repository, and the login of the person who answers for the run (LEGION_E2E_OWNER, with no default) and the key of the project the run is for (LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT), which it writes as the labels owner and project on its bridge pod"
     },
     {
       "script": "claude-backend-tmux.sh",
@@ -529,11 +529,11 @@
     },
     {
       "script": "stage4a-sandbox-runtime.sh",
-      "needs": "a real cluster from the devbox: LEGION_E2E_PLATFORM, LEGION_E2E_POD_REACHABILITY and LEGION_E2E_MODEL_ROUTE, the daemon's restricted identity, and a worker image by digest"
+      "needs": "a real cluster from the devbox: LEGION_E2E_PLATFORM, LEGION_E2E_POD_REACHABILITY and LEGION_E2E_MODEL_ROUTE, the daemon's restricted identity, a worker image by digest, and the login of the person who answers for the run (LEGION_E2E_OWNER, with no default) and the key of the project the run is for (LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT), which it writes as the labels owner and project on its bridge pod"
     },
     {
       "script": "stage4b-sandbox-tree.sh",
-      "needs": "the production cluster from the devbox, against production Dispatch, the production Envoy listener and production NATS, with real agents in the smoke repository"
+      "needs": "the production cluster from the devbox, against production Dispatch, the production Envoy listener and production NATS, with real agents in the smoke repository, and the login of the person who answers for the run (LEGION_E2E_OWNER, with no default) and the key of the project the run is for (LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT), which it writes as the labels owner and project on its memory hog and reachability pods"
     },
     {
       "script": "step-models-check.sh",

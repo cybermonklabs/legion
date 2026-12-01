@@ -61,8 +61,9 @@
 # everything labelled with that exact project — never by label existence — and namespace-clean
 # compares the run's own objects with the snapshot taken before the run (lib/namespace-rig.sh), so
 # another system's objects cannot fail it. The bridge's own pod and Service (bridge mode only) are
-# torn down by lib/bridge-tunnel.sh before that comparison runs. Nothing outside `legion` is
-# touched.
+# torn down by lib/bridge-tunnel.sh before that comparison runs; the pod also carries the labels
+# owner and project (LEGION_E2E_OWNER and LEGION_E2E_LABEL_PROJECT, below). Nothing outside
+# `legion` is touched.
 #
 # Inputs: LEGION_E2E_RUNTIME_CONTEXT (required) and LEGION_E2E_RUNTIME_KUBECONFIG (default
 # ~/.kube/legion-daemon-production) name the restricted identity; LEGION_E2E_OPERATOR_CONTEXT
@@ -107,6 +108,15 @@
 # STAGE4A_EVIDENCE_DIR where the transcript, the harness's own output (harness.log) and the
 # runtime's log go (default a fresh /tmp directory, kept and printed).
 #
+# LEGION_E2E_OWNER (required, no default) is the login of the person who answers for the run, and
+# LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is required)
+# the key of the project the run is for: the labels owner and project of the bridge pod under
+# LEGION_E2E_POD_REACHABILITY=bridge, required in both modes. Each value is a lower-case letter
+# first, then only lower-case letters, digits, _ and -, at most 63 characters, and prerequisites
+# refuses a run that lacks either, or whose value breaks that rule, before the run reads or writes
+# the cluster. The project label's input is not LEGION_E2E_PROJECT: that is the name under which
+# this script hands the Go harness the run's own s4a- project label, which no operator sets.
+#
 # The secrets-* checks are optional and print CHECK <name>: SKIPPED-BLOCKED when
 # unconfigured: LEGION_E2E_AGENT_SECRETS_URL, LEGION_E2E_AGENT_SECRETS_AUTO_SHA256, and
 # LEGION_E2E_AGENT_SECRETS_ACCOUNT
@@ -145,6 +155,14 @@ image=${LEGION_E2E_IMAGE:-}
 pod_reachability=${LEGION_E2E_POD_REACHABILITY:-}
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 storage_class=${LEGION_E2E_STORAGE_CLASS:-}
+# The labels owner and project of the bridge pod (lib/bridge-tunnel.sh's label_owner and
+# label_project; see Inputs, above), checked in prerequisites.
+label_owner=${LEGION_E2E_OWNER:-}
+if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
+  label_project=$LEGION_E2E_LABEL_PROJECT label_project_input=LEGION_E2E_LABEL_PROJECT
+else
+  label_project=${LEGION_PROJECT:-} label_project_input=LEGION_PROJECT
+fi
 agent_secrets_url=${LEGION_E2E_AGENT_SECRETS_URL:-}
 agent_secrets_auto_sha=${LEGION_E2E_AGENT_SECRETS_AUTO_SHA256:-}
 agent_secrets_account=${LEGION_E2E_AGENT_SECRETS_ACCOUNT:-}
@@ -245,6 +263,17 @@ trap 'exit 143' TERM
 
 begin prerequisites
 for tool in go kubectl curl ss agent-secrets diff docker jq bun; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+# The labels owner and project of the bridge pod (Inputs, above): the owner has no default, and the
+# project is LEGION_PROJECT where LEGION_E2E_LABEL_PROJECT does not give it. A value is refused,
+# never rewritten, when it breaks the rule of a label value.
+label_shape='^[a-z][a-z0-9_-]{0,62}$'
+label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+[ -n "$label_owner" ] ||
+  fail "LEGION_E2E_OWNER is unset: name the login of the person who answers for the run, written as the label owner on the bridge pod; it is required in both modes and has no default"
+[[ $label_owner =~ $label_shape ]] || fail "LEGION_E2E_OWNER=$label_owner breaks the rule of a label value: $label_rule"
+[ -n "$label_project" ] ||
+  fail "LEGION_E2E_LABEL_PROJECT and LEGION_PROJECT are both unset or empty: one of the two names the key of the project the run is for, written as the label project on the bridge pod"
+[[ $label_project =~ $label_shape ]] || fail "$label_project_input=$label_project breaks the rule of a label value: $label_rule"
 [ -n "$runtime_context" ] || fail "LEGION_E2E_RUNTIME_CONTEXT is unset: the runtime must run as the Legion daemon's restricted identity, never the operator's"
 [ -r "$runtime_kubeconfig" ] || fail "the runtime kubeconfig $runtime_kubeconfig is not readable"
 case "$runtime_identity_kind" in

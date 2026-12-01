@@ -18,7 +18,8 @@
 # Every object bridge_start creates carries the run's legion.dev/project label (run_label, the
 # same one lib/namespace-rig.sh's teardown owns), and bridge_stop deletes them by their one exact
 # name, never by broader selection — consistent with namespace-rig's own rule that a shared
-# namespace's teardown only ever acts on the run's own objects.
+# namespace's teardown only ever acts on the run's own objects. The bridge pod also carries the
+# labels owner and project (label_owner and label_project, below), which nothing selects by.
 #
 # A dropped `kubectl port-forward` is not treated as a dead bridge: the watchdog restarts it, on a
 # new local port the kernel chooses (kubectl binds `:<control port>` and reports the port it
@@ -43,6 +44,12 @@
 #   bridge_priority_class  (optional) a PriorityClass the bridge pod runs at; unset, it has none
 #                and a higher-priority pod on a full node can preempt it (which the watchdog then
 #                reports by the pod's events)
+#   label_owner  the login of the person who answers for the run, the bridge pod's label owner
+#                beside run_label (the caller's LEGION_E2E_OWNER, which has no default)
+#   label_project  the key of the project the run is for, the bridge pod's label project beside
+#                it (the caller's LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT). The caller holds
+#                each of the two to the rule of a label value before it creates anything;
+#                bridge_start refuses to start a bridge while either is empty.
 # defines:
 #   kill_harness stops whatever the caller's run drives. Both of the watchdog's fatal paths go
 #                through bridge_down, which writes the reason and the bridge pod's (or node's) last
@@ -163,6 +170,10 @@ bridge_client_start() {
 # come up within its own bound. It never retries a failed step itself.
 bridge_start() {
   [ "$#" -gt 0 ] || fail "bridge_start needs at least one port to forward"
+  [ -n "${label_owner:-}" ] ||
+    fail "bridge_start needs label_owner, the bridge pod's label owner: the login of the person who answers for the run (LEGION_E2E_OWNER)"
+  [ -n "${label_project:-}" ] ||
+    fail "bridge_start needs label_project, the bridge pod's label project: the key of the project the run is for (LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT)"
   local port container_ports='' service_ports='' listed=''
   for port in "$@"; do
     container_ports+=$'\n'"        - {containerPort: $port}"
@@ -228,7 +239,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: $bridge_name
-  labels: {legion.dev/project: "$run_label", legion.dev/bridge: "$bridge_name"}
+  labels: {legion.dev/project: "$run_label", legion.dev/bridge: "$bridge_name", owner: "$label_owner", project: "$label_project"}
   annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false", karpenter.sh/do-not-disrupt: "true"}
 spec:
   restartPolicy: Never${bridge_priority_class:+

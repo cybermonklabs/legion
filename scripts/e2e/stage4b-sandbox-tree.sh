@@ -132,6 +132,14 @@
 #   (ensure_project, lib/workflow.sh), a proof-human write like every other, over the agents'
 #   bearer, naming the proof human's session as its actor and LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE
 #   as its default assignee.
+# - LEGION_E2E_OWNER (required, no default) is the login of the person who answers for the run, and
+#   LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is
+#   required) the key of the project the run is for: the labels owner and project of the run's two
+#   bare pods, the memory hog and the reachability pod. Each value is a lower-case letter first,
+#   then only lower-case letters, digits, _ and -, at most 63 characters, and prerequisites refuses
+#   a run that lacks either, or whose value breaks that rule, before the run reads or writes the
+#   cluster or Dispatch. The project label's input is not LEGION_E2E_PROJECT: that is the run's own
+#   scratch Dispatch project (above), an upper-case key whose lowercase is run_label.
 # - LEGION_E2E_POD_FILE, in a development run stopped at `deployment-pod-block` only, names a JSON
 #   file holding a deployment's own worker pod block (`runtime.kubernetes.pod`: service_account,
 #   env, volumes, volume_mounts), which the run's legion.yaml carries in place of the operator
@@ -210,6 +218,15 @@ pod_block=$work/pod-block.json
 project=${LEGION_E2E_PROJECT:-LEGSMOKE}
 run_label=${project,,}
 label_exact=$run_label
+# The labels owner and project of the run's two bare pods, the memory hog and the reachability pod
+# (see Inputs, above), checked in prerequisites. Neither is project or run_label: those are the
+# run's scratch Dispatch project and its token.
+label_owner=${LEGION_E2E_OWNER:-}
+if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
+  label_project=$LEGION_E2E_LABEL_PROJECT label_project_input=LEGION_E2E_LABEL_PROJECT
+else
+  label_project=${LEGION_PROJECT:-} label_project_input=LEGION_PROJECT
+fi
 repo=sjawhar/legion-smoke
 dispatch_base=${LEGION_E2E_DISPATCH_URL:-}
 # The proof human writes with the agents' bearer, so it names a session of its own: one that holds
@@ -2120,9 +2137,9 @@ start_pod_watch() {
 
 # start_memory_hog NODE is the pod watch's negative control: a pod the operator pins to a tree's
 # node, tolerating what the run's Sandbox pods tolerate once admitted (admitted_scheduling),
-# labelled as the run's control, with its own 64Mi limit, which it allocates past. Only its own
-# cgroup OOM-kills it, so no tree pod sees node pressure; pod_watch_verdict excludes it by its
-# label and requires that it was seen OOMKilled.
+# labelled as the run's control and with the run's owner and project, with its own 64Mi limit,
+# which it allocates past. Only its own cgroup OOM-kills it, so no tree pod sees node pressure;
+# pod_watch_verdict excludes it by its label and requires that it was seen OOMKilled.
 start_memory_hog() {
   local node=$1 hog=$work/memory-hog.yaml
   cat >"$hog" <<EOF
@@ -2130,7 +2147,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: legion-e2e4b-memory-hog-$$
-  labels: { legion.dev/project: $run_label, legion.dev/e2e-control: memory-hog }
+  labels: { legion.dev/project: $run_label, legion.dev/e2e-control: memory-hog, owner: "$label_owner", project: "$label_project" }
 spec:
   restartPolicy: Never
   nodeName: $node
@@ -3270,6 +3287,17 @@ note "$(jq --version) runs lib/stage4b-tools.jq"
 case "$image" in *@sha256:*) ;; *) fail "LEGION_E2E_IMAGE must be the worker image by digest (…@sha256:…), not '$image'" ;; esac
 [[ $project =~ ^[A-Z][A-Z0-9]{1,9}$ ]] ||
   fail "LEGION_E2E_PROJECT must be a Dispatch project key ([A-Z][A-Z0-9]{1,9}, projectKeyPattern in packages/envoy/internal/dispatch/api/server.go), not '$project'"
+# The labels owner and project of the memory hog and the reachability pod (Inputs, above): the
+# owner has no default, and the project is LEGION_PROJECT where LEGION_E2E_LABEL_PROJECT does not
+# give it. A value is refused, never rewritten, when it breaks the rule of a label value.
+label_shape='^[a-z][a-z0-9_-]{0,62}$'
+label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+[ -n "$label_owner" ] ||
+  fail "LEGION_E2E_OWNER is unset: name the login of the person who answers for the run, written as the label owner on the memory hog and the reachability pod; it is required and has no default"
+[[ $label_owner =~ $label_shape ]] || fail "LEGION_E2E_OWNER=$label_owner breaks the rule of a label value: $label_rule"
+[ -n "$label_project" ] ||
+  fail "LEGION_E2E_LABEL_PROJECT and LEGION_PROJECT are both unset or empty: one of the two names the key of the project the run is for, written as the label project on the memory hog and the reachability pod (LEGION_E2E_PROJECT is the run's Dispatch project, not this label)"
+[[ $label_project =~ $label_shape ]] || fail "$label_project_input=$label_project breaks the rule of a label value: $label_rule"
 case "$port_session_db" in
   '') fail "LEGION_E2E_SESSION_DB_PORT is unset: the run's scratch Postgres, which every pod of the run keeps its Oh My Pi session in (session_store postgres), listens on a port the devbox's security group admits from the Legion nodes, as the worker stream's is" ;;
   *[!0-9]*) fail "LEGION_E2E_SESSION_DB_PORT must be a port number, not '$port_session_db'" ;;
@@ -3487,14 +3515,15 @@ for subject in "notifications.dispatch.issue.>" "notifications.github.sjawhar.le
   note "production NATS $stream carries $subject: newest $(jq -c . <<<"$seen")"
 done
 # From a throwaway pod placed as the run's Sandbox pods are (run_node_selector, run_tolerations),
-# with the restricted pod shape: every service a Sandbox pod reaches.
+# with the restricted pod shape and the run's owner and project: every service a Sandbox pod
+# reaches.
 reach=$work/reach.yaml
 cat >"$reach" <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
   name: legion-e2e4b-reach-$$
-  labels: { legion.dev/project: $run_label, legion.dev/e2e-control: reach }
+  labels: { legion.dev/project: $run_label, legion.dev/e2e-control: reach, owner: "$label_owner", project: "$label_project" }
 spec:
   restartPolicy: Never
   runtimeClassName: gvisor
