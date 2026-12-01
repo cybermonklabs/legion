@@ -108,7 +108,7 @@ function DefinitionCard(props: { title: string; value: string; children: ReactNo
   );
 }
 
-/** The delivery measures for the page's window and facets: Sami's six KPI targets, then one
+/** The delivery measures for the page's window and facets: the six KPI targets, then one
  *  compact strip of the DORA headline numbers; every alternative definition and breakdown lives
  *  behind the "Definitions & alternatives" fold, so the timeline keeps the bulk of the page.
  *  `data` is undefined while the read is pending, when the cards show their frame. */

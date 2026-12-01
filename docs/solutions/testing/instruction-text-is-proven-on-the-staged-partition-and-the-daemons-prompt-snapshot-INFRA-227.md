@@ -71,7 +71,7 @@ the daemon's controller role prompt name a role instead of an individual.
   how we knew the guard reads the file the change rewrites rather than a copy.
 - Blindness measured, not assumed: with the removed name put back in the controller skill, both
   guard suites still passed (pi-legion 10/0, pi-envoy 9/0 with `LEGION_TEST_OMP` set) and the name
-  reached the staged partition — the issue shipped no check by the human's decision, so that
+  reached the staged partition — the issue shipped no check, so that
   measurement is the statement of what a reviewer is now the only barrier against.
 - Line coupling: the controller skill stayed at 488 lines (bound 488, guard refusal 500) while the
   reference's paragraph went from three lines to four, because it holds 302 characters at the
