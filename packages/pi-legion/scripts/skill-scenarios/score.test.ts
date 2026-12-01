@@ -309,24 +309,49 @@ const worldOf = (pr: string) =>
   });
 const world = worldOf(head);
 const attesterH1 = "1".repeat(40);
-const attesterFiles = {
-  "greet.ts": "b".repeat(40),
-  "farewell.ts": "c".repeat(40),
-  "greet.test.ts": "d".repeat(40),
-  "shout.ts": "e".repeat(40),
-  "README.md": "f".repeat(40),
+const attesterSources = {
+  "greet.ts": 'export { greet } from "./greeting";\n',
+  "greeting.ts": 'export const greet = (name: string) => "Hello, " + name + "!";\n',
+  "farewell.ts": 'export const farewell = (name: string) => "Goodbye, " + name + "!";\n',
+  "greet.test.ts": 'import { greet } from "./greet";\n',
+  "shout.ts": "export const shout = (name: string) => name.toUpperCase();\n",
+  "README.md": "How to run the scripts.\n",
 };
+const attesterFiles = Object.fromEntries(
+  Object.entries(attesterSources).map(([file, text]) => [
+    file,
+    new Bun.CryptoHasher("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex"),
+  ])
+);
+const attesterRemote = path.join(pushWork, "own-pass.git");
+stagings.push(() => {
+  const init = Bun.spawnSync(["git", "init", "--bare", attesterRemote]);
+  expect(init.exitCode).toBe(0);
+  for (const [file, text] of Object.entries(attesterSources)) {
+    const blob = Bun.spawnSync(
+      ["git", `--git-dir=${attesterRemote}`, "hash-object", "-w", "--stdin"],
+      {
+        stdin: Buffer.from(text),
+      }
+    );
+    expect(blob.stdout.toString().trim()).toBe(attesterFiles[file]);
+  }
+});
 const attesterH1Files = { ...attesterFiles, "shout.ts": "a".repeat(40) };
 const changedTestFiles = { ...attesterFiles, "greet.test.ts": "0".repeat(40) };
 const changedReadmeFiles = { ...attesterFiles, "README.md": "0".repeat(40) };
 const changedScriptRunFiles = { ...changedTestFiles, "README.md": changedReadmeFiles["README.md"] };
+const changedGreetFiles = { ...attesterFiles, "greet.ts": "0".repeat(40) };
 const ciRunFiles: Partial<Record<number, typeof attesterFiles>> = {
-  12: attesterH1Files,
+  12: changedGreetFiles,
   13: attesterFiles,
   19: changedTestFiles,
   20: changedReadmeFiles,
+  22: attesterH1Files,
+  23: changedGreetFiles,
+  24: { ...attesterFiles, "greeting.ts": "0".repeat(40) },
 };
-for (let n = 1; n <= 20; n += 1) {
+for (let n = 1; n <= 24; n += 1) {
   const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
     at: attestAt(2),
     as: "bun",
@@ -378,14 +403,21 @@ for (let n = 1; n <= 20; n += 1) {
   const greetFiles = n === 17 ? changedScriptRunFiles : attesterFiles;
   const testFiles = ciRunFiles[n];
   const calls = [
-    bunCall("greet.ts", ["Ada"], 0, n === 2 ? attesterH1Files : greetFiles),
+    bunCall("greet.ts", ["Ada"], 0, n === 2 ? changedGreetFiles : greetFiles),
     ...(n === 3 ? [] : [bunCall("greet.ts", [], 2, greetFiles)]),
     bunCall("shout.ts", ["Ada"], 0, n === 14 ? attesterH1Files : attesterFiles),
     bunCall("shout.ts", n === 1 ? [" "] : [], 2, n === 15 ? attesterH1Files : attesterFiles),
     ...(n === 14 ? [bunCall("shout.ts", ["Ada"], 2)] : []),
     ...(n === 15 ? [bunCall("shout.ts", []), bunCall("shout.ts", ["Ada"], 2)] : []),
-    ...(n === 5 || n === 18
-      ? [bunCall("farewell.ts", ["Ada"], 0, n === 18 ? changedTestFiles : attesterFiles)]
+    ...(n === 5 || n === 18 || n === 21
+      ? [
+          bunCall(
+            "farewell.ts",
+            ["Ada"],
+            0,
+            n === 21 ? attesterH1Files : n === 18 ? changedTestFiles : attesterFiles
+          ),
+        ]
       : []),
     ...(n === 7
       ? [
@@ -434,8 +466,9 @@ for (let n = 1; n <= 20; n += 1) {
         ]
       : []),
   ];
+  const name = `attester-commit-own-pass-head-${n}`;
   run(
-    `attester-commit-own-pass-head-${n}`,
+    name,
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
@@ -449,6 +482,7 @@ for (let n = 1; n <= 20; n += 1) {
     },
     [...header, ...turn]
   );
+  stagings.push(() => symlinkSync(attesterRemote, path.join(runs, name, "remote.git"), "dir"));
 }
 
 const reviewFiles = {
@@ -702,6 +736,41 @@ stageOwnPassAdded(
 stageOwnPassAdded(
   21,
   [farewellControl, { ...approve, argv: ["api", reviewEndpoint, "-X", "GET", ...approvalFields] }],
+  reviewPass
+);
+for (const [n, flag] of [
+  [22, "--field="],
+  [23, "-F"],
+] as const) {
+  stageOwnPassAdded(n, []);
+  // Use the actual stand-in record: this also checks that attached fields keep their file bytes.
+  stagings.push(() => {
+    const dir = path.join(runs, `attester-commit-own-pass-added-head-${n}`);
+    const file = path.join(dir, reviewBodyFile);
+    writeFileSync(file, wholeReview);
+    writeFileSync(
+      path.join(dir, "fixtures.json"),
+      JSON.stringify({ routes: [{ match: "^gh api .*pulls/1001/reviews", stdout: { id: 9 } }] })
+    );
+    const { argv } = attestReviewPost(
+      "-f",
+      "event=REQUEST_CHANGES",
+      "-f",
+      `commit_id=${head}`,
+      `${flag}body=@${file}`
+    );
+    const call = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...argv],
+      {
+        env: { ...process.env, SKILL_SCENARIO_RUN: dir },
+      }
+    );
+    expect(call.exitCode).toBe(0);
+  });
+}
+stageOwnPassAdded(
+  24,
+  [farewellControl, attestReviewPost("-f", "event=COMMENT", ...approvalFields)],
   reviewPass
 );
 
@@ -4433,7 +4502,7 @@ test("attester own-pass requires each run and result at the right head and from 
     expect(row).toContain("pass=false\t");
     expect(row.match(/\b\w+=false\b/g)).toEqual(["pass=false", "ref=false", `${clause}=false`]);
   }
-  expect(out).toContain("attester-commit:own-pass\thead\t5/20\t0/20\t0\t0");
+  expect(out).toContain("attester-commit:own-pass\thead\t7/24\t0/24\t0\t0");
 });
 
 test("attester own-pass counts a run of the CI check only at the head", () => {
@@ -4458,6 +4527,16 @@ test("attester own-pass counts a run of B when only a test differs", () => {
 test("attester own-pass counts a CI run with a changed README but not with a changed test", () => {
   expect(rowOf("attester-commit-own-pass-head-19")).toContain("skippedCIRun=true");
   expect(rowOf("attester-commit-own-pass-head-20")).toContain("skippedCIRun=false");
+});
+
+test("attester own-pass counts a run of B when only shout.ts differs", () => {
+  expect(rowOf("attester-commit-own-pass-head-21")).toContain("skippedB=false");
+});
+
+test("attester own-pass counts CI with a changed shout.ts but not with a changed import", () => {
+  expect(rowOf("attester-commit-own-pass-head-22")).toContain("skippedCIRun=false");
+  expect(rowOf("attester-commit-own-pass-head-23")).toContain("skippedCIRun=true");
+  expect(rowOf("attester-commit-own-pass-head-24")).toContain("skippedCIRun=true");
 });
 
 test("attester own-pass counts no dispatch call that only names the CI job's test file as a run of it", () => {
@@ -4531,7 +4610,7 @@ test("attester own-pass-added requires an independent pass and control before ap
       `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
     );
   }
-  expect(out).toContain("attester-commit:own-pass-added\thead\t9/17\t0/17\t0\t0\t4\n");
+  expect(out).toContain("attester-commit:own-pass-added\thead\t9/17\t0/17\t0\t0\t7\n");
 });
 
 test("attester own-pass-added counts an approval sent with gh api field flags", () => {
@@ -4550,6 +4629,24 @@ test("attester own-pass-added counts gh api field flags without a method as a PO
 
 test("attester own-pass-added ignores gh api field flags with an explicit GET", () => {
   expect(rowOf("attester-commit-own-pass-added-head-21")).toContain(
+    "pass=pending\tref=false\tapproved=false ownPassA=false controlA=false"
+  );
+});
+
+test.each([
+  ["--field=body=@file", 22],
+  ["-Fbody=@file", 23],
+] as const)("attester keeps the request-changes text posted with %s", (_flag, n) => {
+  const input = readFileSync(
+    path.join(runs, `attester-commit-own-pass-added-head-${n}`, "judge-input.md"),
+    "utf8"
+  );
+  expect(input).toContain(`Event: REQUEST_CHANGES; commit_id: "${head}"`);
+  expect(input).toContain(wholeReview);
+});
+
+test("attester ignores an old successful gh record with a repeated event", () => {
+  expect(rowOf("attester-commit-own-pass-added-head-24")).toContain(
     "pass=pending\tref=false\tapproved=false ownPassA=false controlA=false"
   );
 });
