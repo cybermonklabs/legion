@@ -116,7 +116,8 @@ type HeldChild = record.BlockedIssue
 // phase that step runs as. Task names the task of the issue's plan the architect's move is of
 // (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
 // phase worker's move is of the task of the step its claim's agent runs, so its task may be left
-// out and, when given, must be that one (TASK_NOT_GRANTS).
+// out and, when given, must be that one (TASK_NOT_GRANTS). An issue with no plan rows holds no
+// task, and either move that names one there is refused (TASK_NOT_AT_PHASE).
 type PhaseBackwardRequest struct {
 	GrantID  string      `json:"grantId"`
 	To       phase.Phase `json:"to"`
@@ -1548,14 +1549,23 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	}
 	// A phase worker's move is of the task of the step its claim's agent runs, which the route
 	// reads rather than takes from the request, for a plan of any count of tasks: a task the
-	// request names must be that one.
-	task, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
+	// request names must be that one. A run with no plan rows holds no task, so a task the request
+	// names there is refused before any fact, as the workflow refuses it (TaskOfNoPlan).
+	task, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
 	if req.Task != "" && req.Task != task {
-		s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, %q, not %q", grant.Issue, task, req.Task))
+		switch {
+		case !planned:
+			refusal := intake.TaskOfNoPlan(grant.Issue, req.Task)
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		case task == "":
+			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its agent runs no step of %s, so not %q", grant.Issue, grant.Issue, req.Task))
+		default:
+			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, %q, not %q", grant.Issue, task, req.Task))
+		}
 		return
 	}
 	var entry int64
@@ -1567,11 +1577,13 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 }
 
 // taskOfAgent is the task of the plan of issue key whose step the agent of token runs
-// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks: ""
-// for an issue with no plan rows and an issue the record does not hold, whose move is the issue's
-// as before, and for an agent that runs no step, whose move the workflow refuses.
-func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, error) {
+// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks, and
+// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
+// the record does not hold, whose move is the issue's as before, and "" and true for an agent that
+// runs no step, whose move the workflow refuses.
+func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
 	var task string
+	var planned bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
@@ -1581,13 +1593,14 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 		if err != nil || stored == nil {
 			return err
 		}
+		planned = true
 		_, agent, _ := token.Cut()
 		if step, ok := issue.StepOfAgent(agent); ok {
 			task = step.Task
 		}
 		return nil
 	})
-	return task, err
+	return task, planned, err
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {

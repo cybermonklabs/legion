@@ -152,10 +152,9 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 // it, and the log says that it waits, for agent k, which runs step 1 of x. x's step passes: in that
 // transaction y's step starts, for agent k, under k's claim. y's step passes: z starts.
 //
-// The fault it catches is one agent on two steps at one time (its control,
-// p5-agent-wait-key.patch: the key taken off y's step, so the plan gives it an agent of its own,
-// which starts at the first step beside x's, and the assertion of one start of the implementer
-// fails).
+// The fault it catches is one agent on two steps at one time (its control: the key taken off y's
+// step, so the plan gives it an agent of its own, which starts at the first step beside x's, and
+// the assertion of one start of the implementer fails).
 func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -210,9 +209,8 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 // w back to its first step, which waits for k with nothing of it started. m passes, and w's step
 // starts for k.
 //
-// The fault it catches is a rule that only the first start of a task obeys (its control,
-// p5-agent-wait-first-only.patch: the wait read only at a task's first start, startReady, so the
-// transition queues a second start of k).
+// The fault it catches is a rule that only the first start of a task obeys (its control: the wait
+// read only at a task's first start, startReady, so the transition queues a second start of k).
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("the next step", func(t *testing.T) {
@@ -537,8 +535,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 // The fault it catches is a move back that, once it has waited for its agent, starts as a step the
 // task reached going forward: told nothing of the report or the reason that sent the work back, and
 // its entry fence taking the completion of the entry before it at the head the record holds (its
-// control, p5-hand-on-reason.patch: the start after a wait for its agent that tells no start
-// reason).
+// control: the start after a wait for its agent that tells no start reason).
 func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

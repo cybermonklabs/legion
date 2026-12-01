@@ -1,5 +1,5 @@
 -- 20261130072042_waited_starts.up.sql — what the start of a step that waits for its agent keeps
--- for the start after the wait (dispatch://INFRA-4113).
+-- for the start after the wait.
 --
 -- A start of a step whose agent runs a step of another task of the issue starts nothing: the step
 -- waits for its agent (plan_tasks.step_wait, 20261130064330_step_wait), and once the agent is free
@@ -40,15 +40,18 @@
 -- 20261117034837 drops it), so it runs in each project's session of a rollback past that migration
 -- too.
 --
--- The release before this one names each column of plan_tasks in every statement it runs (its
--- record's PutPlan, CarryPlan and planTaskColumns) and names none of the four, so it boots and
--- writes a task with the columns in place, each at its default, and boots after the transaction
--- too. But it neither writes nor clears them, so a value written before the rollback would stand
--- beside a wait that release writes and be read by this release after a roll forward. With the
--- columns dropped and the row deleted, store.apply runs this file again at the roll forward, which
--- adds the columns again, with nothing kept on any task. What the way back costs: a step that waits
--- across the rollback and the roll forward starts after its wait with no phase its move left, no
--- report and no move back, as it starts under the release before.
+-- The release before this one is the release before 20261130064330_step_wait too, since the two
+-- migrations ship in one release, so a rollback to it runs both ways back, newest first: this
+-- one, then that of 20261130064330_step_wait. That release names each column of plan_tasks in
+-- every statement it runs (its record's PutPlan, CarryPlan and planTaskColumns) and names none of
+-- the four, nor any column 20261130064330 adds, so it boots and writes a task with the columns in
+-- place, each at its default, and boots after each transaction too. But it neither writes nor
+-- clears them, so a value written before the rollback would stand through every move that release
+-- makes and be read by this release after a roll forward. With the columns of both dropped and
+-- both rows deleted, store.apply runs both files again at the roll forward, which adds the columns
+-- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
+-- for its agent at the rollback reads under the release before as a running step whose start is
+-- due, and it starts with no phase its move left, no report and no move back.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,

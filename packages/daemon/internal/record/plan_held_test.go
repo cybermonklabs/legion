@@ -232,7 +232,7 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 // step. The store itself refuses a wait for the agent with no moment.
 //
 // The fault it catches is a freed agent that goes to a step other than the one that waited longest
-// for it (its control, p5-wait-order.patch: the read ordered by task id alone, which answers x).
+// for it (its control: the read ordered by task id alone, which answers x).
 func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

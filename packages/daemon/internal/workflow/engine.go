@@ -1262,13 +1262,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// the rest of this handler reads the copy of the issue read for that task, which stands in its
 	// own phase, and moves that task alone. A completion of the role's own claim that reaches no
 	// step of the plan is read on the plan's task that merges, whose step the refusals below judge;
-	// a keyed agent's claim that reaches none is of no step, and is refused NotCurrentPhase here.
+	// a keyed agent's claim that reaches none is of no step, and is refused NoStepOfPlan here.
 	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !ok {
-		return intake.Result{Refusal: intake.NotCurrentPhase(fact.Role, issue.Phase, issue.Key)}, nil
+		return intake.Result{Refusal: intake.NoStepOfPlan(fact.Role, issue.Key)}, nil
 	}
 	view := s.issue
 	issue = &view
@@ -2795,8 +2795,8 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 // read on the copy of the issue read for it, whatever the plan's count of tasks: the task it
 // names, else the task whose step the claim it names works, else the one held task of the run.
 // A decision that names no task while two or more are held is refused TASK_REQUIRED, and one that
-// names a task that does not stand held is refused TASK_NOT_AT_PHASE, each changing nothing. A
-// decision where no task stands held changes nothing.
+// names a task that does not stand held, as no task of a run with no plan rows does, is refused
+// TASK_NOT_AT_PHASE, each changing nothing. A decision where no task stands held changes nothing.
 func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.RetryOrEscalate) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3540,7 +3540,8 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // rows stands at accepting only in that phase (actScope). The sign-off is of the task it names or
 // the one task at accepting, read on the copy of the issue read for it, whatever the plan's count
 // of tasks; a call naming no task while two or more stand there is refused TASK_REQUIRED, and one
-// naming a task not at accepting is refused TASK_NOT_AT_PHASE, each changing nothing.
+// naming a task not at accepting, or any task of a run with no plan rows, is refused
+// TASK_NOT_AT_PHASE, each changing nothing.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {

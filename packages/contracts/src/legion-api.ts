@@ -3072,7 +3072,8 @@ export const LegionPhaseBackwardRequest = z.strictObject({
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
    * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
    * task that does not; a phase worker's move is of the task of its own step, and a task it names
-   * must be that one (`400 TASK_NOT_GRANTS`). */
+   * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
+   * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
 });
 

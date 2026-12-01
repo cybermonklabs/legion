@@ -26,18 +26,18 @@ const releaseBeforesTask = `insert into plan_tasks (issue, generation, task, pla
 const stepWaitStands = `select task || ' ' || state || ' at ' || running_kind || ' ' || position::text || ', pass ' || pass::text ||
 	', hold ' || quote_literal(hold_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
-// stepWaitWaits is what each step of LEGION-208 waits for, since when, and why it was started, as
-// text in task id order.
+// stepWaitWaits is what each step of LEGION-208 waits for, since when, and the reason its start
+// kept, as text in task id order.
 const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) || ' since ' || coalesce(step_wait_since::text, 'no moment') ||
 	', started for ' || quote_literal(start_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
 // 20261130064330 lets the step at a running task's place wait for its agent, since a moment, and
-// keeps why a move back started the step a task stands at. The database is one the release before
-// wrote, migrated through every version below this one (the newest of them
+// keeps the reason of a start of that step that waits for its agent. The database is one the
+// release before wrote, migrated through every version below this one (the newest of them
 // 20261129171703_task_held), with a plan written in that release's columns by plain SQL: step_wait
 // is unknown before the migration, which is what shows the fixture is the old shape. No release
 // before this one wrote a wait, so each task the migration finds, running, held and stopped alike,
-// keeps where it stands and reads no wait, no moment and no reason its step was started. A task as
+// keeps where it stands and reads no wait, no moment and no reason its start kept. A task as
 // the release before writes it (its record's PutPlan, which names none of the three columns) is
 // still written after the migration, and reads the same. The store refuses a wait of no kind this
 // release has, a wait with no moment, and a moment with no wait. The way back the migration's header
@@ -49,9 +49,8 @@ const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) 
 // drops.
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
-// of a task on a database the two releases share (its control, p5-wait-default.patch: start_reason
-// not null with no default, under which that write fails), and a way back that leaves a column
-// standing.
+// of a task on a database the two releases share (its control: start_reason not null with no
+// default, under which that write fails), and a way back that leaves a column standing.
 func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

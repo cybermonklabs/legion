@@ -58,15 +58,14 @@ func mustRefuse(t *testing.T, what string, result intake.Result, code, message s
 // tasks of two roles: a implements and b tests, of the agents implementer and tester; the tester's
 // pass makes b done (it does not merge), and the implementer's completion then moves a to its
 // review. A completion of an agent that runs no step of the issue, implementer-3, is refused
-// HANDOFF_NOT_CURRENT_PHASE and moves nothing.
+// HANDOFF_NOT_CURRENT_PHASE in words that say so (intake.NoStepOfPlan) and moves nothing.
 //
 // Each completion is at no phase entry: two tasks whose steps share a role share that role's
 // phases row, so in production the second start's entry would refuse the first agent's completion
 // (HANDOFF_STALE_ENTRY) until the row is keyed by the step.
 //
-// The fault it catches is a completion that moves the other task (its control,
-// p5-completion-first-task.patch: the completion moves the plan's first running task in task id
-// order, so implementer-2's completion moves a).
+// The fault it catches is a completion that moves the other task (its control: the completion
+// moves the plan's first running task in task id order, so implementer-2's completion moves a).
 func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks of one role", func(t *testing.T) {
@@ -89,7 +88,7 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 
 		mustRefuse(t, "a completion of an agent that runs no step", apply("nobody", completedBy(t, root.Key, claim.RoleImplementer, "implementer-3", "", "")),
-			"HANDOFF_NOT_CURRENT_PHASE", "the implementer does not run phase reviewing of LEGION-208; this completion changed nothing")
+			"HANDOFF_NOT_CURRENT_PHASE", "the implementer's agent runs no step of any task of the plan of LEGION-208, so the completion completes no phase; this completion changed nothing")
 	})
 
 	t.Run("two tasks of two roles", func(t *testing.T) {

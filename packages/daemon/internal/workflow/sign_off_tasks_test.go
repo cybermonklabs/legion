@@ -23,9 +23,8 @@ import (
 // TASK_NOT_AT_PHASE and moves nothing.
 //
 // The fault it catches is an owner's call that acts on whichever task the issue's own phase reads
-// (its control, p5-signoff-phase.patch: signOff acting on the issue's own phase, implementing while
-// c implements, so the call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not
-// TASK_REQUIRED).
+// (its control: signOff acting on the issue's own phase, implementing while c implements, so the
+// call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not TASK_REQUIRED).
 func TestASignOffNamesItsTask(t *testing.T) {
 	t.Parallel()
 	accepting := []string{"implementer", "acceptance:owner", "tester"}

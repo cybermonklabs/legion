@@ -18,10 +18,11 @@ const waitedStartsRelease = "the release whose start after a wait for its agent 
 // waitedStartColumns are the columns of plan_tasks 20261130072042 adds.
 var waitedStartColumns = []string{"step_wait_from", "start_report", "start_task", "start_moved_back"}
 
-// waitedStartsReleaseBeforesTask is the write of task $1 of LEGION-208's plan at generation 1 as the
-// release before this one makes it: its record's PutPlan names these columns of plan_tasks and no
-// other, and its SetStepWait then writes the wait of the task's step for its agent.
-var waitedStartsReleaseBeforesTask = []string{
+// waitedStartsTaskBelow is the write of task $1 of LEGION-208's plan at generation 1 in the columns
+// of plan_tasks below this migration: an insert in the columns the release before's PutPlan names
+// and no other, then the wait of the task's step for its agent (record's SetStepWait), which
+// 20261130064330_step_wait adds in this migration's own release.
+var waitedStartsTaskBelow = []string{
 	`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref,
 	owner_role, merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
 	values ('LEGION-208', 1, $1, 1, 'Build the gadget.', '{}', '', '', '', false, false, 'running', '', 'step', 1, 0, 0, 0, '{}', 0)`,
@@ -29,8 +30,8 @@ var waitedStartsReleaseBeforesTask = []string{
 }
 
 // waitedStartsStands is where each task of LEGION-208 stands, as text in task id order, by the
-// columns the release before reads: its state, its place, its pass, its step's wait and why a move
-// back started its step.
+// columns below this migration: its state, its place, its pass, its step's wait and the reason its
+// start kept.
 const waitedStartsStands = `select task || ' ' || state || ' at ' || running_kind || ' ' || position::text || ', pass ' || pass::text ||
 	', waits for ' || quote_literal(step_wait) || ', started for ' || quote_literal(start_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
@@ -43,25 +44,26 @@ const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_fro
 // found it waiting would have raised and told, so the start after the wait is that start: the phase
 // its move left (step_wait_from), what it tells of the step before and the pull request
 // (start_report), a task it tells as written (start_task) and whether its move was a move back
-// (start_moved_back). The database is one the release before wrote, migrated through every version
-// below this one (the newest of them 20261130064330_step_wait), with a plan written in that
-// release's columns by plain SQL, task a's step waiting for its agent: step_wait_from is unknown
-// before the migration, which is what shows the fixture is the old shape. No release before this
-// one kept a start, so each task the migration finds, waiting or not, keeps where it stands and its
-// wait, and reads no phase, no report, no task and no move back. A task as the release before writes
-// it (its record's PutPlan, which names none of the four columns, then its SetStepWait) is still
-// written after the migration, and reads the same. The way back the migration's header gives, run
-// after task a's start kept what a move back out of testing tells, drops the four columns and
-// deletes the version row, leaves each task where it stood with its wait, and the release before's
-// write of a task lands after it. Migrate then adds the columns again, with nothing kept on any
-// task. The way back runs again with no error, as each project's session of a rollback runs it:
-// where the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837
-// drops.
+// (start_moved_back). The database is migrated through every version below this one, the newest of
+// them 20261130064330_step_wait, which ships in this migration's own release, with a plan written
+// by plain SQL in the columns those versions hold, task a's step waiting for its agent:
+// step_wait_from is unknown before the migration, which is what shows the fixture is the shape
+// below it. No start kept anything before this migration, so each task the migration finds,
+// waiting or not, keeps where it stands and its wait, and reads no phase, no report, no task and no
+// move back. A task written in the columns below the migration (the release before's PutPlan, which
+// names none of the four columns, then a step wait) is still written after it, and reads the same.
+// The way back the migration's header gives, run alone after task a's start kept what a move back
+// out of testing tells, drops the four columns and deletes the version row, leaves each task where
+// it stood with its wait, and the same write of a task lands after it. Migrate then adds the
+// columns again, with nothing kept on any task. The way back runs again with no error, as each
+// project's session of a rollback runs it: where the columns are gone, and where plan_tasks is
+// gone, which the way back of 20261117034837 drops. A rollback of the release runs this way back
+// and then that of 20261130064330_step_wait, which drops the wait this test leaves standing
+// (TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk, internal/daemon, runs the two).
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
-// of a task on a database the two releases share (its control, p5-waited-default.patch:
-// start_report not null with no default, under which that write fails), and a way back that leaves
-// a column standing.
+// of a task on a database the two releases share (its control: start_report not null with no
+// default, under which that write fails), and a way back that leaves a column standing.
 func TestMigrationWaitedStarts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,8 +73,8 @@ func TestMigrationWaitedStarts(t *testing.T) {
 		_, err := st.Pool().Exec(ctx, sql, args...)
 		return err
 	}
-	releaseBeforeWrites := func(task string) error {
-		for _, statement := range waitedStartsReleaseBeforesTask {
+	writeBelow := func(task string) error {
+		for _, statement := range waitedStartsTaskBelow {
 			if err := exec(statement, task); err != nil {
 				return err
 			}
@@ -113,8 +115,8 @@ func TestMigrationWaitedStarts(t *testing.T) {
 	if got := rowsAsText(t, st, waitedStartsStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
-	if err := releaseBeforeWrites("d"); err != nil {
-		t.Fatalf("the release before's write of task d after the migration = %v, want it written: a database the two releases share takes the write of either", err)
+	if err := writeBelow("d"); err != nil {
+		t.Fatalf("the write of task d in the columns below the migration, after it = %v, want it written: a write that names none of the four columns still lands", err)
 	}
 	nothingKept := []string{
 		"a from '', report '', task '', moved back false",
@@ -148,8 +150,8 @@ func TestMigrationWaitedStarts(t *testing.T) {
 	if got := rowsAsText(t, st, waitedStartsStands); !slices.Equal(got, standsKept) {
 		t.Fatalf("the tasks after the way back stand %v, want %v, where they stood with their waits", got, standsKept)
 	}
-	if err := releaseBeforeWrites("e"); err != nil {
-		t.Fatalf("the release before's write of task e after the way back = %v, want it written", err)
+	if err := writeBelow("e"); err != nil {
+		t.Fatalf("the write of task e in the columns below the migration, after the way back = %v, want it written", err)
 	}
 
 	if _, err := st.Migrate(ctx); err != nil {

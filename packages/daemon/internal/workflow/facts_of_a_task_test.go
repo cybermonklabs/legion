@@ -68,9 +68,9 @@ type factOfB struct {
 // of a pull request, and a stop. A task joined (TaskJoined) is part P6's and has no row here.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its control, p5-fact-derived-phase.patch: the review's
-// handler reads the task that stands where the issue stands, a, so the review row's request for
-// changes on b's pull request returns a to its implementer).
+// rather than the task its fact names (its control: the review's handler reads the task that stands
+// where the issue stands, a, so the review row's request for changes on b's pull request returns a
+// to its implementer).
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {

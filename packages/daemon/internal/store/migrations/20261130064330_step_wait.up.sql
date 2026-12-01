@@ -1,5 +1,5 @@
 -- 20261130064330_step_wait.up.sql — what the step at a running task's place waits for, and since
--- when, and why a move back started the step a task stands at (dispatch://INFRA-4113).
+-- when, and the reason of a start of that step that waits for its agent.
 --
 -- plan_tasks.step_wait and plan_tasks.step_wait_since are what the step at a running task's place
 -- waits for before its start is delivered, and since when (record.PlanTask.StepWait and
@@ -10,10 +10,12 @@
 -- (record's AgentWaiter, by step_wait_since, then by task id). A move and a stop of the task end
 -- its wait (record's MoveTask and StopTask), and a carried plan keeps it (record's CarryPlan).
 --
--- plan_tasks.start_reason is why the step the task stands at was started, where a move back gave
--- it a reason (record.PlanTask.StartReason), so a step that starts after its wait for its agent is
--- told why; '' for every other start. A move of the task clears it, since it was of the place the
--- task left (record's MoveTask), and a carried plan keeps it.
+-- plan_tasks.start_reason is the reason of a start that waits for its agent: the reason the move
+-- back or the restart that began the start gave it (record.PlanTask.StartReason), which the start
+-- keeps with its wait (record's KeepWaitedStart), so the step that starts after its wait for its
+-- agent is told why. A start that waits for nothing keeps none and leaves it '', and so does a
+-- start that waits with no reason given. A move of the task clears it, since it was of the place
+-- the task left (record's MoveTask), and a carried plan keeps it.
 --
 -- Each task the upgrade finds keeps its row, with no wait, no moment and no start reason: no
 -- release before this one wrote a wait. It changes no outbox kind.
@@ -32,9 +34,9 @@
 -- writes a task with the columns in place, each at its default, and boots after the transaction too.
 -- With the columns dropped and the row deleted, store.apply runs this file again at the roll
 -- forward, which adds the columns again, with no wait on any task. What the way back costs is each
--- step's wait and each start's reason, which no release before this one writes: a step that waits
--- at the rollback reads under the release before as a running step whose start is due. Only a plan
--- of several tasks, which register_plan refuses, holds a step that waits.
+-- step's wait and the reason its start kept, which no release before this one writes: a step that
+-- waits at the rollback reads under the release before as a running step whose start is due. Only
+-- a plan of several tasks, which register_plan refuses, holds a step that waits.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_since, drop column if exists step_wait,

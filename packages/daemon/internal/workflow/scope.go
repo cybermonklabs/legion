@@ -509,12 +509,18 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 // task that stands at at. A named task that does not stand at at is refused (intake.TaskNotAtPhase),
 // and so is a call that names none while two or more tasks stand there (intake.TaskRequired). With
 // none there ok is false: the issue stands at another act, and each call refuses it with the
-// issue's own phase. A run with no plan rows is its issue, which stands at at only where its own
-// phase is at, whatever the call names.
+// issue's own phase. A run with no plan rows is its issue, which holds no task: a call that names
+// one is refused (intake.TaskOfNoPlan), and one that names none stands at at only where the issue's
+// own phase is at.
 func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil && issue.Phase == at, nil, err
+	switch {
+	case err != nil:
+		return TaskScope{}, false, nil, err
+	case stored == nil && task != "":
+		return TaskScope{}, false, intake.TaskOfNoPlan(issue.Key, task), nil
+	case stored == nil:
+		return noPlanScope(issue), issue.Phase == at, nil, nil
 	}
 	s, ok, refusal := actScopeWith(issue, stored, task, at)
 	return s, ok, refusal, nil
@@ -566,11 +572,17 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 // task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The owner's
 // move that names no task while none stands at accepting is read on the task that merges, whose
 // phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
-// issue.
+// issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused
+// (intake.TaskOfNoPlan).
 func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), nil, err
+	switch {
+	case err != nil:
+		return TaskScope{}, nil, err
+	case stored == nil && fact.Task != "":
+		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
+	case stored == nil:
+		return noPlanScope(issue), nil, nil
 	}
 	if fact.Requester == claim.RoleArchitect {
 		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
@@ -605,16 +617,18 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // that names no task while two or more tasks are held (intake.TaskRequired), unless by names the
 // agent of exactly one of them. With no task held or stopped the scope is the zero one, which
 // stands in no hold, and the decision changes nothing. A run with no plan rows is its issue where
-// that issue stands held.
+// that issue stands held, and holds no task, so a decision that names one is refused
+// (intake.TaskOfNoPlan).
 func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, by claim.Token) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
+	switch {
+	case err != nil:
 		return TaskScope{}, nil, err
-	}
-	if stored == nil {
-		if !standsHeld(issue) {
-			return TaskScope{}, nil, nil
-		}
+	case stored == nil && task != "":
+		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, task), nil
+	case stored == nil && !standsHeld(issue):
+		return TaskScope{}, nil, nil
+	case stored == nil:
 		return noPlanScope(issue), nil, nil
 	}
 	if task != "" {

@@ -30,9 +30,9 @@ import (
 // 20261128210914_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
 // decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
 // A task's hold is a column of its row (store migration 20261129171703_task_held), and so are the
-// wait of the step at its place and why the start of that step was given (store migration
-// 20261130064330_step_wait), and what else that start kept for after the wait (store migration
-// 20261130072042_waited_starts).
+// wait of the step at its place and the reason a start of that step that waits for its agent kept
+// (store migration 20261130064330_step_wait), and what else that start kept for after the wait
+// (store migration 20261130072042_waited_starts).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its

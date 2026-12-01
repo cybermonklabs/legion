@@ -98,6 +98,58 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 	}
 }
 
+// A completion of no task of its issue's plan completes no phase of it, and is refused
+// HANDOFF_NOT_CURRENT_PHASE before any fact, so nothing is recorded: the tester of LEGION-224 runs
+// no step of either task of its plan, a at tester-2's step and b at implementer-3's, no phases row
+// names its claim, and neither task merges, since no task needs the other, so no task of the plan
+// is the completion's (completingTask). The issue stands in testing, the tester's own phase, so the
+// refusal says that the tester's agent runs no step of any task, not that it runs no testing.
+//
+// The fault it catches is a completion of no task of the plan taken as the issue's own, as a run
+// with no plan rows is (its control: the route's refusal of a completion of no task removed, under
+// which the completion is applied naming no task).
+func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-224"
+	ctx, records := context.Background(), record.NewStore()
+	seedIssueAt(t, h, key, phase.Testing)
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range []struct {
+		id                string
+		implementer, test claim.Agent
+	}{{"a", "implementer-2", "tester-2"}, {"b", "implementer-3", "tester-3"}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", State: record.TaskWaiting})
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
+			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",
+		"the tester's agent runs no step of any task of the plan of "+key+", so the completion completes no phase; this completion changed nothing")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the tester's completion of no task applied %#v, want no fact", got)
+	}
+	if got := completionKeys(t, h, key); len(got) != 0 {
+		t.Fatalf("the completion keys of %s = %q, want none", key, got)
+	}
+}
+
 // The completion route tells the daemon's hook (Options.HandoffCompleted) the issue and the task
 // whose step completed, so the read of GitHub the hook queues judges that task's pull request:
 // with task a at its tester's step and task b at its implementer's, the tester's completion tells
@@ -301,8 +353,8 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 // the tester's phases row names as a's, is refused naming task a.
 //
 // The fault it catches is the done refusal read on the completing task's standing, which answers
-// that the issue is done while it runs (its control, ctl-p5s1/done-reads-the-task.patch: the route's
-// done refusal reading the task's standing again).
+// that the issue is done while it runs (its control: the route's done refusal reading the task's
+// standing again).
 func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-223"
@@ -359,8 +411,8 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 // refused in words that name awaiting_children.
 //
 // The fault it catches is a plan of one task read at its task's own phase, testing, so its key and
-// its phase checks leave the issue's (its control, ctl-p5s1/one-task.patch: the route reading the
-// task's phase with no rule of a plan of one task and none of a wait on children).
+// its phase checks leave the issue's (its control: the route reading the task's phase with no rule
+// of a plan of one task and none of a wait on children).
 func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-220"
@@ -437,8 +489,7 @@ func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 // before plans.
 //
 // The fault it catches is a refusal that tells one task's pass as the issue's, so the worker reading
-// it cannot say whose pass it was (its control, ctl-p5s1/refusal-no-task.patch: the task left out
-// of the refusal's words).
+// it cannot say whose pass it was (its control: the task left out of the refusal's words).
 func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const several, one, none = "LEGION-211", "LEGION-222", "LEGION-215"

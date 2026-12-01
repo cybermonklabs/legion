@@ -1476,7 +1476,7 @@ type BackwardMove struct {
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
 	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
 	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
-	// no plan rows.
+	// no plan rows, which holds no task: a move of it that names one is refused (TaskOfNoPlan).
 	Task string
 	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
 	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
@@ -1523,7 +1523,7 @@ const (
 // of a plan whose other tasks may run on (workflow's heldScope). A decision that names none is of
 // the one held task; with two or more held it is refused (TaskRequired), and a named task that is
 // not held is refused too (TaskNotAtPhase). Of a run with no plan rows it is the decision on the
-// issue's hold as before.
+// issue's hold as before, and a decision that names a task is refused (TaskOfNoPlan).
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
@@ -1568,7 +1568,7 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
 // TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
 // refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
-// sign-off as before.
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
 	Issue      string
 	By         claim.Token
@@ -2666,6 +2666,15 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
 }
 
+// TaskOfNoPlan is the 409 TASK_NOT_AT_PHASE refusal of a call on issue that names task where the
+// issue's run has no plan rows: such a run is the issue itself, which holds no task, so the task
+// stands at no act (workflow's actScope, backwardScope and heldScope, and api's phase worker move
+// back). A call that names no task acts on the issue. It changed nothing.
+func TaskOfNoPlan(issue, task string) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
+}
+
 // RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
 // architect's retry or escalation, the operator's restart — where the issue is held because task
 // was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
@@ -2757,6 +2766,18 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 // (api's handoffComplete), so a worker reads the same words from either.
 func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)}
+}
+
+// NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
+// whose plan holds no task the completion is of: role's agent runs no step of any task of it, and
+// neither a phases row naming the claim nor the task that merges gives it one. Two judges answer
+// it: the completion route before the fact (api's completingTask), and the workflow's handoff on
+// its own read (workflow's completionScope). The completion completes no phase, whatever phase
+// issue stands in, so the words say that rather than NotCurrentPhase's, which would name a phase
+// the role may well work.
+func NoStepOfPlan(role claim.Role, issue string) *Refusal {
+	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
+		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
 }
 
 // EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,

@@ -59,9 +59,9 @@ func agentStartsOf(t *testing.T, pool *pgxpool.Pool, key string, agent claim.Age
 // earlier phase. The "release of a held retro" row seeds that held-for-children parent and held
 // retro task directly so the fixture reaches Engine.StartHeldRetro with x running on k.
 //
-// The fault it catches is any start of a step that bypasses waitForAgent (its controls,
-// p5-every-start-restart.patch and p5-every-start-transition.patch: Engine.startAtFirstStep or
-// Engine.transition calling a copy of Engine.start without waitForAgent, failing its own row).
+// The fault it catches is any start of a step that bypasses waitForAgent (its controls:
+// Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start without waitForAgent,
+// failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
 	retro := record.TaskPlace{Kind: record.PlaceRetro}

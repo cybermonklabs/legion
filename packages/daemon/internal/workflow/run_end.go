@@ -133,9 +133,9 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
 // (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
 // next. An issue of a tree that lingers starts nothing, as no move does there, and neither does an
-// issue in awaiting_children, where no role works it (dispatch://INFRA-3320 R11): the return's
-// start of each step its wait holds waits for its agent then (ReturnFromChildren, Engine.start),
-// and the settle of that return hands the agent on.
+// issue in awaiting_children, where no role works it: the return's start of each step its wait
+// holds waits for its agent then (ReturnFromChildren, Engine.start), and the settle of that return
+// hands the agent on.
 func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
 	if len(keys) == 0 {
 		return nil

@@ -243,9 +243,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition: the task
 	// of the step its claim's agent runs, else of the step the latest phases row naming its claim
 	// runs, else the task that merges), and issue stands where it stands for that task from here
-	// on. A completion of no task of the plan completes no phase of it, and nothing is recorded.
+	// on. A completion of no task of the plan completes no phase of it, and nothing is recorded; its
+	// refusal says so (intake.NoStepOfPlan), since the phase the issue stands in may be the role's.
 	if position.noStep {
-		refusal := intake.NotCurrentPhase(grant.Role, issue.Phase, grant.Issue)
+		refusal := intake.NoStepOfPlan(grant.Role, grant.Issue)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}

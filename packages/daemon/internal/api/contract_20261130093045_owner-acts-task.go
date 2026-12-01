@@ -14,7 +14,10 @@ package api
 // request that names a task not standing at that act (or absent from the plan) is refused
 // `409 TASK_NOT_AT_PHASE` naming where it stands; each refusal records nothing. A phase worker's
 // `request_backward_move` acts on the task of the step its claim's agent runs, read from the
-// record, and a `task` it names must be that one (`400 TASK_NOT_GRANTS`).
+// record, and a `task` it names must be that one (`400 TASK_NOT_GRANTS`). An issue with no plan
+// rows holds no task: each of these requests that names a `task` there, a phase worker's
+// `request_backward_move` among them, is refused `409 TASK_NOT_AT_PHASE`, saying the issue has no
+// plan of tasks, and records nothing; one that names none acts on the issue as before.
 //
 // This entry also records the completion changes of the same part: a completion's event key on
 // `POST /legion/v1/handoff/complete` names the completing task, and the wording of
