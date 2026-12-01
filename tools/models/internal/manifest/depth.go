@@ -26,7 +26,9 @@ func ParseSeed(seed string) (uint64, error) {
 	return strconv.ParseUint(seed, base, 64)
 }
 
-var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault"}
+// tlcKinds are the bounds an exhaustive depth can override. `transpile` bounds the one
+// `quint compile --target=tlaplus` of an entry; the others bound one TLC run each.
+var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault", "transpile"}
 var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 
 // DefaultTLCTimeout applies when neither an override nor a timeout is set.
@@ -64,7 +66,9 @@ func tlcTimeout(bounds object, kind string) string {
 	return tlcDefault(bounds)
 }
 
-// tlcRun is one TLC run, with the bound it names for itself, if any.
+// tlcRun is one TLC run, with the bound it names for itself, if any. A run of the `transpile`
+// kind is not a check but the one `quint compile --target=tlaplus` of an entry, which the checks
+// of that entry share.
 type tlcRun struct{ kind, timeout string }
 
 func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
@@ -80,30 +84,48 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 		b := entryBounds(depth.obj("exhaustive"))
 		d.Exhaustive = &b
 	}
+	cfg := entryConfig(config)
 	var runs []tlcRun
+	// One transpile for each entry the unpatched checks read, and one for each fault, which
+	// patches a tree of its own.
+	var entries []QuintEntry
+	transpiles := 0
+	reads := func(p property) {
+		e := d.Exhaustive.Entry(cfg, "exhaustive", p.routing())
+		if !slices.ContainsFunc(entries, func(o QuintEntry) bool { return SameQuintEntry(e.Main, e.Module, o.Main, o.Module) }) {
+			entries = append(entries, e)
+		}
+	}
 	holds := false
 	for _, p := range props {
 		if !p.routing().ChecksStage("exhaustive") {
 			continue
 		}
-		decided := SimulationBacked(entryConfig(config), d, stages, p.routing()) && p.stage == "" && !p.temporal
+		decided := SimulationBacked(cfg, d, stages, p.routing()) && p.stage == "" && !p.temporal
 		switch {
 		case p.temporal:
 			runs = append(runs, tlcRun{"temporal", p.timeout})
+			reads(p)
 		case p.kind == "hold":
 			if !holds { // Every non-temporal hold shares one run, so it keeps its kind's bound.
 				holds = true
 				runs = append(runs, tlcRun{kind: "hold"})
+				reads(p)
 			}
 		case !decided:
 			runs = append(runs, tlcRun{p.kind, p.timeout})
+			reads(p)
 		}
 		for _, f := range faults {
 			if f.violates == p.name && f.stage != "simulate" &&
 				(!decided || f.stage == "exhaustive" || p.kind == "witness") {
 				runs = append(runs, tlcRun{"fault", f.timeout})
+				transpiles++
 			}
 		}
+	}
+	for range len(entries) + transpiles {
+		runs = append(runs, tlcRun{kind: "transpile"})
 	}
 	return runs
 }

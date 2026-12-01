@@ -89,6 +89,8 @@ func TestDepthFilterRemovesChecksAndFaultsFromDeepBudget(t *testing.T) {
 	f := newFixture(t)
 	f.prop(0)["depths"] = []string{"ci"}
 	f.depth("deep")["exhaustive"].(fields)["timeout"] = "200m"
+	// A 1s transpile keeps the total about the checks: one for the entry, one for the fault's tree.
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
 	delete(f.depth("deep"), "simulate")
 	// Only the witness remains at deep: one 200-minute run, not three.
 	f.valid(1)

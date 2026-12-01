@@ -16,27 +16,34 @@ import (
 )
 
 // Each stage logs a stamped line to stderr as it starts and ends, and the run keeps when each stage
-// and each check ran from the model's beginning, and a go test's build apart from its run: the
-// test binary's run begins at the start event go test prints once it has built it.
+// and each check ran from the model's beginning, each check's CPU time (its checkers' own, the
+// transpile's with the exhaustive check that ran it) and transpile time, and a go test's build
+// apart from its run: the test binary's run begins at the start event go test prints once it has
+// built it.
 func TestStagesAndChecksRecordWhenTheyRan(t *testing.T) {
 	stages := []string{"test", "simulate", "exhaustive", "go-tests"}
 	s, m := overlapFixture(t, 4, "1")
 	var stderr bytes.Buffer
 	s.Stderr = &stderr
 	took := map[string]time.Duration{"test": time.Second, "simulate": 2 * time.Second, "exhaustive": 3 * time.Second, "go-tests": 5 * time.Second}
-	const built = 4 * time.Second
+	const built, transpileCPU = 4 * time.Second, 200 * time.Millisecond
 	var began time.Time
 	synctest.Test(t, func(t *testing.T) {
 		began = time.Now()
 		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 			stage := stageOf(c)
 			if stage == "" {
-				return answer(c)
+				out := answer(c)
+				if isTranspile(c) {
+					out.CPU = new(transpileCPU)
+				}
+				return out
 			}
 			started := time.Now()
 			time.Sleep(took[stage])
 			out := answer(c)
-			out.Started, out.Elapsed = started, new(took[stage])
+			// Each checker used half its time on the CPU: the rest it waited.
+			out.Started, out.Elapsed, out.CPU = started, new(took[stage]), new(took[stage]/2)
 			if stage == "go-tests" {
 				var text strings.Builder
 				for line := range strings.Lines(out.Text) {
@@ -89,12 +96,26 @@ func TestStagesAndChecksRecordWhenTheyRan(t *testing.T) {
 		if want := (stage == "go-tests"); (timing.Go != nil) != want || want && *timing.Go != (report.GoTime{Build: built, Run: took[stage] - built}) {
 			t.Errorf("%s: go time %+v", timing.Label, timing.Go)
 		}
+		// The transpile's CPU belongs to the check that ran it, as its time does.
+		wantCPU := took[stage] / 2
+		if stage == "exhaustive" {
+			wantCPU += transpileCPU
+			if timing.Transpile == nil || *timing.Transpile != time.Millisecond {
+				t.Errorf("%s: transpile %v, want the transpile's 1ms", timing.Label, timing.Transpile)
+			}
+		} else if timing.Transpile != nil {
+			t.Errorf("%s: transpile %v, want none", timing.Label, *timing.Transpile)
+		}
+		if timing.CPU == nil || *timing.CPU != wantCPU {
+			t.Errorf("%s: cpu %v, want %v", timing.Label, timing.CPU, wantCPU)
+		}
 	}
 	s.results.Models = []selection.Model{selected(*m, stages...)}
 	summary := s.results.Summary()
 	for _, want := range []string{
 		"  - stage go-tests, +0.0s to +5.0s (5.0s wall)\n",
-		"  - go-tests (run=TestComp): 5.0s (build 4.0s, run 1.0s), +0.0s to +5.0s (5.0s wall)\n",
+		"  - go-tests (run=TestComp): 5.0s (cpu 2.5s; build 4.0s, run 1.0s), +0.0s to +5.0s (5.0s wall)\n",
+		"  - exhaustive (hold workers=1 heap=2G): 3.0s (cpu 1.7s; transpile 0.0s), +0.0s to +3.0s (3.0s wall)\n",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary holds no %q:\n%s", want, summary)
@@ -105,11 +126,18 @@ func TestStagesAndChecksRecordWhenTheyRan(t *testing.T) {
 func seconds(d time.Duration) string { return fmt.Sprintf("%.1f", d.Seconds()) }
 
 // goTime splits a go test's time at the start event, and gives nothing for a command that never
-// started or printed none, as a build the limit stopped does.
+// started, printed no start event (as a build the limit stopped), failed to build, or timed its
+// start outside the span the command was measured over.
 func TestGoTimeSplitsAtTheStartEvent(t *testing.T) {
 	started := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	elapsed := 10 * time.Second
 	start := `{"Time":"2026-12-01T09:00:07.5Z","Action":"start","Package":"example.com/checks"}` + "\n"
+	// go prints the package's start event after a failed build too, and then no binary runs.
+	buildFailed := `{"ImportPath":"example.com/checks [example.com/checks.test]","Action":"build-output","Output":"# example.com/checks\n"}` + "\n" +
+		`{"ImportPath":"example.com/checks [example.com/checks.test]","Action":"build-fail"}` + "\n" + start +
+		`{"Time":"2026-12-01T09:00:07.5Z","Action":"fail","Package":"example.com/checks","Elapsed":0,"FailedBuild":"example.com/checks [example.com/checks.test]"}` + "\n"
+	before := `{"Time":"2026-12-01T08:59:50Z","Action":"start","Package":"example.com/checks"}` + "\n"
+	after := `{"Time":"2026-12-01T09:00:30Z","Action":"start","Package":"example.com/checks"}` + "\n"
 	for _, tc := range []struct {
 		name string
 		out  checker.Output
@@ -118,6 +146,9 @@ func TestGoTimeSplitsAtTheStartEvent(t *testing.T) {
 		{"built then ran", checker.Output{Text: "go: downloading x\n" + start, Started: started, Elapsed: &elapsed}, &report.GoTime{Build: 7500 * time.Millisecond, Run: 2500 * time.Millisecond}},
 		{"stopped while it built", checker.Output{Text: "", Started: started, Elapsed: &elapsed}, nil},
 		{"never started", checker.Output{Text: start}, nil},
+		{"build failed", checker.Output{Text: buildFailed, Code: 1, Started: started, Elapsed: &elapsed}, nil},
+		{"start before the command", checker.Output{Text: before, Started: started, Elapsed: &elapsed}, nil},
+		{"start after the command ended", checker.Output{Text: after, Started: started, Elapsed: &elapsed}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := goTime(tc.out)

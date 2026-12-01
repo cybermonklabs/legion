@@ -131,8 +131,10 @@ func relative(value any) bool {
 	return ok && s != "" && !filepath.IsAbs(s) && !strings.ContainsAny(s, "\x00\n\r") && !slices.Contains(strings.Split(s, "/"), "..")
 }
 
-// resolve follows symlinks even when their target or a suffix does not yet exist.
-func resolve(path string, links int) (string, error) {
+// resolve follows symlinks even when their target or a suffix does not yet exist. Where visit is
+// not nil, it is called with each symlink the resolution follows, those in the parent directories
+// included.
+func resolve(path string, links int, visit func(string)) (string, error) {
 	if links > 255 {
 		return "", fmt.Errorf("too many symlinks resolving %s", path)
 	}
@@ -140,7 +142,7 @@ func resolve(path string, links int) (string, error) {
 	if parent == path {
 		return path, nil
 	}
-	base, err := resolve(parent, links)
+	base, err := resolve(parent, links, visit)
 	if err != nil {
 		return "", err
 	}
@@ -149,10 +151,13 @@ func resolve(path string, links int) (string, error) {
 	if err != nil {
 		return path, nil
 	}
+	if visit != nil {
+		visit(path)
+	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(base, target)
 	}
-	return resolve(target, links+1)
+	return resolve(target, links+1, visit)
 }
 
 func (v validator) recordPath(full string) {
@@ -173,7 +178,7 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	name := value.(string)
 	full := filepath.Join(parent, name)
 	v.recordPath(full)
-	resolved, err := resolve(full, 0)
+	resolved, err := resolve(full, 0, nil)
 	if err != nil {
 		return "", v.error(field, err.Error())
 	}

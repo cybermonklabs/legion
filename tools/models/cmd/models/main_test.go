@@ -450,12 +450,15 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 }
 
 // A path the manifest names may be a symlink within the repository, which validation and the scratch
-// copy follow, so a change to its target selects the model as a change to the link does.
+// copy follow, so a change to its target selects the model as a change to the link does. A chain of
+// links selects on every link it passes through: retargeting the middle one changes what the copy
+// reads.
 func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"path":"inputs/data","depth":"ci","use":"go-test-data"},
+		{"path":"inputs/chain","depth":"ci","use":"go-test-data"},
 		{"path":"linked/file.txt","depth":"ci","use":"go-test-data"}]`, 1)
 	root := runRepo(t, catalog)
-	for _, dir := range []string{"inputs", "shared/data"} {
+	for _, dir := range []string{"inputs", "shared/data", "shared/v1", "shared/v2"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -463,7 +466,10 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "shared/file.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for link, target := range map[string]string{"inputs/data": "../shared/data", "linked": "shared"} {
+	for link, target := range map[string]string{
+		"inputs/data": "../shared/data", "linked": "shared",
+		"inputs/chain": "../shared/current", "shared/current": "v1",
+	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -482,6 +488,10 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 		{"shared/data/new.txt", 1},
 		{"shared/file.txt", 1},
 		{"shared/other.txt", 0},
+		{"inputs/chain", 1},
+		{"shared/current", 1}, // The middle link: retargeting it reads another directory.
+		{"shared/v1/new.txt", 1},
+		{"shared/v2/new.txt", 0},
 	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)

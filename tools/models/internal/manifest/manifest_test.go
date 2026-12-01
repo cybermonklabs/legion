@@ -390,7 +390,8 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 
 func TestDeepBudgetIsPerModel(t *testing.T) {
 	f := newFixture(t)
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m"}
+	// Each model's budget also counts the one transpile of its entry, here 1ns of the total.
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m", "transpile": "1ns"}
 	var second fields
 	data, err := json.Marshal(f.model)
 	if err != nil {
@@ -402,7 +403,7 @@ func TestDeepBudgetIsPerModel(t *testing.T) {
 	second["id"] = "second"
 	f.add(second)
 	f.valid(2)
-	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m1ns"
+	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m"
 	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit (21000s)", "models[1] (second)")
 }
 
@@ -589,8 +590,8 @@ func TestTextListingShowsPerKindBounds(t *testing.T) {
 		name string
 		want fields
 	}{
-		{"ci", fields{"hold": "1800s", "violate": "1800s", "temporal": "1800s", "witness": "1800s", "fault": "1800s"}},
-		{"deep", fields{"hold": "2h", "violate": "1h", "temporal": "1h", "witness": "1h", "fault": "30s"}},
+		{"ci", fields{"hold": "1800s", "violate": "1800s", "temporal": "1800s", "witness": "1800s", "fault": "1800s", "transpile": "1800s"}},
+		{"deep", fields{"hold": "2h", "violate": "1h", "temporal": "1h", "witness": "1h", "fault": "30s", "transpile": "1h"}},
 	} {
 		got := depth(m, row.name)["exhaustive"].(fields)["timeouts"]
 		if !reflect.DeepEqual(got, row.want) {

@@ -23,6 +23,21 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
+// A checker's CPU time holds what its children used once it waited for them, and a checker that
+// waits on nothing but the clock uses next to none: the CPU time splits a check's time into work
+// and waiting.
+func TestCaptureMeasuresCPUTimeWithTheChildrenWaitedFor(t *testing.T) {
+	const busy = `i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done`
+	worked := Capture(t.Context(), Command{Args: []string{"sh", "-c", "sh -c '" + busy + "'; wait"}})
+	slept := Capture(t.Context(), Command{Args: []string{"sh", "-c", "sleep 0.5"}})
+	if worked.CPU == nil || slept.CPU == nil || *worked.CPU < 100*time.Millisecond || *slept.CPU > 100*time.Millisecond || *slept.Elapsed < 500*time.Millisecond {
+		t.Fatalf("worked: cpu %v of %v; slept: cpu %v of %v", worked.CPU, worked.Elapsed, slept.CPU, slept.Elapsed)
+	}
+	if missing := Capture(t.Context(), Command{Args: []string{filepath.Join(t.TempDir(), "not-a-checker")}}); missing.CPU != nil {
+		t.Fatalf("a checker that never started has CPU %v", *missing.CPU)
+	}
+}
+
 func TestCaptureStderrAndUTF8(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, stdout, stderr, problem string
@@ -44,8 +59,19 @@ func TestCaptureStderrAndUTF8(t *testing.T) {
 
 func TestCaptureTimeout(t *testing.T) {
 	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", "exec sleep 30"}, Timeout: 20 * time.Millisecond})
-	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() || !out.TimedOut() {
+	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() || !out.TimedOut() || out.Timeout != 20*time.Millisecond {
 		t.Fatalf("timeout: %+v", out)
+	}
+}
+
+// A command that its own timeout stopped is the one Capture records a timeout for: the problem
+// text decides nothing, so a checker that writes a timeout of its own is not one.
+func TestTimedOutReadsTheRecordedTimeout(t *testing.T) {
+	if (Output{Problem: TimedOutAfter(30 * time.Second), Code: -1}).TimedOut() {
+		t.Fatal("an output with no timeout of its own reads as timed out")
+	}
+	if !(Output{Problem: TimedOutAfter(time.Second), Timeout: time.Second, Code: -1}).TimedOut() {
+		t.Fatal("a recorded timeout does not read as one")
 	}
 }
 
@@ -78,7 +104,7 @@ func TestCaptureCancellationStopsLiveProcessGroup(t *testing.T) {
 	cancel()
 	select {
 	case out := <-result:
-		if out.Problem != "interrupted" || out.Elapsed == nil || out.TimedOut() {
+		if out.Problem != "interrupted" || out.Elapsed == nil || out.TimedOut() || out.Timeout != 0 {
 			t.Fatalf("cancellation: %+v", out)
 		}
 	case <-deadline.C:

@@ -33,16 +33,23 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
-		start := time.Now()
-		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
-		at := since(start)
+		type checked struct {
+			row report.Row
+			err error
+		}
+		result, used := measure(ctx, func(ctx context.Context) checked {
+			row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
+			return checked{row, err}
+		})
+		row, err := result.row, result.err
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		if err != nil {
 			return err
 		}
-		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed, at, row.Go)
+		used.Go = row.Go
+		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed, used)
 		for _, prop := range m.Properties {
 			if prop.GoTest == test.Name {
 				row.Property = prop.Name
@@ -151,7 +158,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	if match := literalRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
-		listing := capture(goArgs("test", "-list", pattern, pkg), 0, false)
+		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
 		if listing.Incomplete() || listing.Code != 0 {
 			return noresult(listing, "Go could not list selected tests", false)
 		}
@@ -161,7 +168,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			}
 		}
 	}
-	argv := goArgs("test", "-json", "-count=1", "-run", pattern)
+	argv := goTestCommand(test, "-json", "-run", pattern)
 	timeout := checker.Timeout
 	var corpus string
 	var before []string
@@ -226,37 +233,53 @@ func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
 	return env
 }
 
-// goCommand is a go command over a Go test entry, with its build tags. Each check builds in a tree
-// of its own, and without -trimpath go keys every compiled package of the tree on its directory
-// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
-// BuildGo compiled.
+// goCommand is a go command over a Go test entry, with its build tags.
 func goCommand(test manifest.GoTest, subcommand string, args ...string) []string {
-	argv := append([]string{"go", subcommand}, selection.GoTags(test.Tags)...)
-	if subcommand == "test" {
-		argv = append(argv, "-trimpath")
-	}
-	return append(argv, args...)
+	return append(append([]string{"go", subcommand}, selection.GoTags(test.Tags)...), args...)
+}
+
+// goTestCommand is the go test command line of an entry, built here for every caller, so a flag
+// added for one is in the other's build and both read the build cache entries the other filled.
+// Each caller adds what it does with the binary: -list to list its tests, -json and -run to run
+// them, -c and -o to compile it alone. Each check builds in a tree of its own, and without
+// -trimpath go keys every compiled package of the tree on its directory (cmd/go/internal/work
+// buildActionID), so no tree would reuse what another compiled, nor what BuildGo compiled.
+func goTestCommand(test manifest.GoTest, args ...string) []string {
+	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
 }
 
 // goTime splits a go test command's time at the start event it prints once the test binary is
 // built and linked and its run begins (cmd/go's runTestActor makes test2json's converter then):
-// before it go built, after it the binary ran. Nil when the command never started or printed no
-// start event, as when the limit stopped it while it still built.
+// before it go built, after it the binary ran. Nil where there is no run to report: the command
+// never started, printed no start event (as when the limit stopped it while it still built), or
+// failed to build, which go reports with a start event of its own that no binary follows. Nil
+// too for a start a clock step put outside the span the command was measured over.
 func goTime(out checker.Output) *report.GoTime {
 	if out.Started.IsZero() || out.Elapsed == nil {
 		return nil
 	}
+	var start time.Time
 	for line := range strings.Lines(out.Text) {
 		var event struct {
-			Action string
-			Time   time.Time
+			Action      string
+			Time        time.Time
+			FailedBuild string
 		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Action == "start" && !event.Time.IsZero() {
-			build := event.Time.Sub(out.Started)
-			return &report.GoTime{Build: build, Run: *out.Elapsed - build}
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		if event.Action == "build-fail" || event.FailedBuild != "" {
+			return nil
+		}
+		if start.IsZero() && event.Action == "start" && !event.Time.IsZero() {
+			start = event.Time
 		}
 	}
-	return nil
+	build := start.Sub(out.Started)
+	if start.IsZero() || build < 0 || build > *out.Elapsed {
+		return nil
+	}
+	return &report.GoTime{Build: build, Run: *out.Elapsed - build}
 }
 
 func corpusEntries(corpus string) ([]fs.DirEntry, error) {

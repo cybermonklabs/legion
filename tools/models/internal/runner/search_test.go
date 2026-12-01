@@ -31,6 +31,12 @@ const transpiled = "---- MODULE model ----\nEXTENDS Integers\n====\n"
 func isTranspile(c checker.Command) bool { return len(c.Args) > 1 && c.Args[1] == "compile" }
 func isTLC(c checker.Command) bool       { return slices.Contains(c.Args, "tlc2.TLC") }
 
+// timedOut is what Capture returns for a command its own timeout stopped: the problem it writes
+// and the timeout it records.
+func timedOut(c checker.Command) checker.Output {
+	return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Timeout: c.Timeout, Elapsed: new(c.Timeout)}
+}
+
 // tlcCheckOf reads back the operator a TLC run checks, as "<operator> == <body>".
 func tlcCheckOf(t *testing.T, c checker.Command) string {
 	t.Helper()

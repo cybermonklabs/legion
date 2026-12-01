@@ -156,6 +156,48 @@ func TestFaultOfAStageTheRunLeavesOutIsNotRun(t *testing.T) {
 	}
 }
 
+// A run whose --stage leaves the model no search still routes the faults of its searched
+// properties: a fault whose stage, or whose property's stage, the run leaves out is not part of
+// the run, and a fault no left-out stage names reports NOTRUN, so the run does not pass.
+func TestFaultsAreRoutedWhereNoSearchRuns(t *testing.T) {
+	s, m := searchFixture(t)
+	ci := m.Depths["ci"]
+	ci.Simulate = nil // A depth with TLC alone.
+	m.Depths["ci"] = ci
+	m.Properties = []manifest.Property{{Name: "live", Kind: "hold", Temporal: true}, {Name: "guard", Kind: "hold", Temporal: true}}
+	unstaged := faultPatch(t, s, "unstaged", "model/model.qnt", "baseline", "fault")
+	unstaged.Violates = "live"
+	staged := faultPatch(t, s, "staged", "model/model.qnt", "baseline", "other")
+	staged.Violates, staged.Stage = "guard", "exhaustive"
+	m.Faults = []manifest.Fault{unstaged, staged}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if c.Args[1] != "typecheck" {
+			t.Fatalf("a checker ran for a stage the run left out: %v", c.Args)
+		}
+		if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return checker.Output{}
+	}
+	s.runSearchForTest(t, *m, []string{"typecheck", "simulate"})
+	var rows []string
+	for _, row := range s.results.Rows {
+		rows = append(rows, strings.TrimSpace(row.Property+" "+row.Fault+" "+row.Stage+" "+row.Verdict.Status+" "+row.Verdict.Detail))
+	}
+	want := []string{
+		"typecheck PASS Quint checked types and effects",
+		"live  exhaustive NOTRUN temporal properties require exhaustive",
+		"guard  exhaustive NOTRUN temporal properties require exhaustive",
+		"live unstaged exhaustive NOTRUN fault requires exhaustive",
+	}
+	if !slices.Equal(rows, want) || s.results.ExitCode() != 3 {
+		t.Fatalf("exit=%d rows=%q, want exit 3 and %q", s.results.ExitCode(), rows, want)
+	}
+}
+
 func TestDeferredBaselineDoesNotDropSimulateOnlyFault(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "mutex", Kind: "hold"}}

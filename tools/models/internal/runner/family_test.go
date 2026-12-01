@@ -267,11 +267,17 @@ func TestFamilyReportsModelDeadlineInsteadOfFamilyTimeout(t *testing.T) {
 
 func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
 	t.Setenv("MODELS_JAVA", "1")
-	for _, p := range []manifest.Property{
-		{Name: "reached", Kind: "witness"},
-		{Name: "eventually", Kind: "hold", Temporal: true},
-		{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	for _, tc := range []struct {
+		property manifest.Property
+		exit     int
+	}{
+		{manifest.Property{Name: "reached", Kind: "witness"}, 1},
+		// A depth with no exhaustive bounds runs no check of a temporal property, so it reports
+		// NOTRUN, not a selected check that produced no result.
+		{manifest.Property{Name: "eventually", Kind: "hold", Temporal: true}, 3},
+		{manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"}, 1},
 	} {
+		p := tc.property
 		t.Run(p.Name, func(t *testing.T) {
 			s, m := searchFixture(t)
 			m.Inputs = []manifest.Input{{Family: "approved", Path: "shards/shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m"}}
@@ -290,7 +296,7 @@ func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
 				t.Errorf("started checker for an unselected family: %v", c.Args)
 				return checker.Output{Code: 1}
 			}
-			run(t, s.Runner, models, Options{Depth: "deep"}, 1)
+			run(t, s.Runner, models, Options{Depth: "deep"}, tc.exit)
 			if out := s.Stdout.(fmt.Stringer).String(); strings.Contains(out, "family approved") || strings.Contains(out, "family `approved`") {
 				t.Fatal(out)
 			}

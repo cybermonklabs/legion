@@ -95,29 +95,20 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 }
 
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
-// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds the transpile
-// it runs and its TLC run together, as one `quint verify` command bounded both.
-func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string) (checker.Output, string) {
+// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds its TLC run.
+// The transpile the entry's checks share has transpileBound, a bound of its own, so which check
+// reaches it first decides nothing; its time is charged to the check that ran it.
+func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	if q.tlc() {
-		limit, _ := time.ParseDuration(timeout)
-		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, limit)
+		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, shared)
+		addTranspile(ctx, transpile.Elapsed)
 		if err != nil {
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}
-		left := limit
-		if transpile.Elapsed != nil {
-			left -= *transpile.Elapsed
-		}
-		out := checker.Output{Code: -1}
-		if left > 0 {
-			out = q.runTLC(ctx, m, module, c.tlc, left)
-		}
-		if left <= 0 || out.TimedOut() {
-			out.Problem = checker.TimedOutAfter(limit)
-		}
+		out := q.runTLC(ctx, m, module, c.tlc, parseBound(timeout))
 		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
 		return out, ""
 	}
@@ -136,8 +127,18 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 
 func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own))
+	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.transpileBound())
 }
+
+func parseBound(timeout string) time.Duration {
+	bound, _ := time.ParseDuration(timeout) // The manifest validates every bound it holds.
+	return bound
+}
+
+// transpileBound is the bound of one entry's transpile: the `transpile` bound of the stage, which
+// defaults to the stage's timeout. It belongs to the entry, not to the check that happens to run
+// it, so the order the checks reach it in decides none of their verdicts.
+func (q *search) transpileBound() time.Duration { return parseBound(q.timeout("transpile", "")) }
 
 func (q *search) forProperty(p manifest.Property) *search {
 	entry := q.bounds.Entry(q.model.Quint, q.stage, p)
@@ -235,7 +236,9 @@ type searchStages struct {
 	simulatedDone         chan struct{}
 }
 
-// quintSearch prepares the stages, or returns nil when neither has a check to run.
+// quintSearch prepares the stages, or returns nil when the run selects no property of the model.
+// Where it selects properties but no stage searches them, the stages run no check and need no
+// scratch tree, but they still report each selected property and route each selected fault.
 func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth) (*searchStages, error) {
 	var props []manifest.Property
 	for _, p := range m.Properties {
@@ -263,18 +266,18 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 			return nil, err
 		}
 	}
-	if sim == nil && tlc == nil {
-		return nil, nil
-	}
-	tree, err := s.quintTree(ctx, m.Model, treeOptions{})
-	if err != nil {
-		return nil, err
-	}
 	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
 	if sim != nil {
 		sim.backed = backed
 	}
-	return &searchStages{model: m, props: props, sim: sim, tlc: tlc, tree: tree, simulatedDone: make(chan struct{}), backed: backed}, nil
+	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, simulatedDone: make(chan struct{}), backed: backed}
+	if sim == nil && tlc == nil {
+		return st, nil
+	}
+	if st.tree, err = s.quintTree(ctx, m.Model, treeOptions{}); err != nil {
+		return nil, err
+	}
+	return st, nil
 }
 
 // simulationDecides reports a check that a passing simulation may decide, so TLC waits for it.

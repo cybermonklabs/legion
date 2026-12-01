@@ -194,7 +194,9 @@ func TestSummaryWithoutFileFollowsResults(t *testing.T) {
 	r, m, stdout := leanFixture(t)
 	m.Stages = []string{"build"}
 	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+0\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+0\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
+	// The shape, not the numbers: a loaded runner can start the stage a second or more in, and
+	// the controlled-clock tests check the offsets themselves.
+	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
 	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !summary.MatchString(stdout.String()) {
 		t.Fatal(stdout)
 	}
@@ -274,7 +276,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-json", "-count=1", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
+			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}

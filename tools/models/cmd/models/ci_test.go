@@ -86,7 +86,8 @@ esac
 }
 
 func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
-	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s"}`, 1)
+	// The deadline counts the entry's transpile and the fault tree's, 10s each, with the checks.
+	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s","transpile":"10s"}`, 1)
 	catalog = strings.Replace(catalog, `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"reached","kind":"witness"}`, 1)
 	catalog = strings.Replace(catalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
 	root := ciRepo(t, catalog)
@@ -121,7 +122,7 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	pod := template["spec"].(object)
 	container := pod["containers"].([]any)[0].(object)
 	if job["apiVersion"] != "batch/v1" || job["kind"] != "Job" || job["metadata"].(object)["generateName"] != "model-lock-" ||
-		spec["activeDeadlineSeconds"] != 2001.0 || pod["activeDeadlineSeconds"] != 2001.0 || pod["automountServiceAccountToken"] != false ||
+		spec["activeDeadlineSeconds"] != 2021.0 || pod["activeDeadlineSeconds"] != 2021.0 || pod["automountServiceAccountToken"] != false ||
 		pod["serviceAccountName"] != nil || pod["nodeSelector"].(object)["pool"] != "build" || pod["runtimeClassName"] != "gvisor" ||
 		template["metadata"].(object)["labels"].(object)["purpose"] != "verify" || container["image"] != buildjob.Image ||
 		!slices.Equal(container["args"].([]any), []any{sha, "lock", "ci"}) || container["env"].([]any)[0].(object)["value"] != "1" {

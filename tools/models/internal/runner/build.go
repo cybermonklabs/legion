@@ -14,10 +14,12 @@ import (
 )
 
 // BuildGo builds the test binary of each Go test of the models as run builds it - in a scratch tree
-// of the model, in that tree's environment, with the entry's tags and -trimpath - and starts it
-// running no test (-run '^$'), so a build cache it fills holds what run's go test then reads. A
-// package two entries share, under the same tags, is built once. A fuzz build is left out: -fuzz
-// instruments the build, so its objects are cache entries of their own.
+// of the model, in that tree's environment, with the entry's tags and -trimpath - and writes it to a
+// scratch path, running nothing (go test -c -o), so a build cache it fills holds what run's go test
+// then reads. Nothing of the package runs: a TestMain or an initializer that needs what only run
+// gives it cannot fail the build. A package two entries share, under the same tags, is built once.
+// A fuzz build is left out: -fuzz instruments the build, so its objects are cache entries of their
+// own.
 func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 	if r.Capture == nil {
 		r.Capture = checker.Capture
@@ -55,7 +57,9 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 	}
 	defer os.RemoveAll(tree)
 	pkg := selection.GoPackage(test.Package)
-	out := s.Capture(ctx, checker.Command{Args: goCommand(test, "test", "-count=1", "-run", "^$", pkg), Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "")})
+	binary := filepath.Join(s.work, "build-go.test")
+	defer os.Remove(binary)
+	out := s.Capture(ctx, checker.Command{Args: goTestCommand(test, "-c", "-o", binary, pkg), Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "")})
 	if out.Problem != "" {
 		return fmt.Errorf("go test: %s", out.Problem)
 	}

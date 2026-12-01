@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
@@ -17,19 +16,25 @@ func unfinishedRows(rows []report.Row) bool {
 	return len(rows) == 0 || slices.ContainsFunc(rows, func(row report.Row) bool { return row.Verdict.Status == verdict.NoResult })
 }
 
-// runCheckPool collects results in declaration order, not completion order, each with the span it
-// ran in, from the moment the pool started it to its return.
+// runCheckPool collects results in declaration order, not completion order, each with what it
+// used: the span it ran in, from the moment the pool started it to its return, and its meter.
 // A model deadline still runs and collects every task, which records its rows. An interrupt
 // starts nothing after it, and collection stops at the first result it left unfinished, so the
 // stage records only the checks that finished before it, in order.
-func runCheckPool[T any](ctx context.Context, jobs, workers, tasks int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Span)) {
+func runCheckPool[T any](ctx context.Context, jobs, workers, tasks int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
+	runCheckPoolInOrder(ctx, jobs, workers, tasks, nil, run, unfinished, collect)
+}
+
+// runCheckPoolInOrder is runCheckPool that starts the tasks in the order order gives, every
+// index once, or in declaration order where order is nil; it still collects in declaration order.
+func runCheckPoolInOrder[T any](ctx context.Context, jobs, workers, tasks int, order []int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
 	if tasks == 0 {
 		return
 	}
 	type result struct {
 		index int
 		value T
-		at    report.Span
+		used  report.Usage
 	}
 	parallel := faultConcurrency(jobs, workers, tasks)
 	results := make(chan result, parallel)
@@ -42,9 +47,11 @@ func runCheckPool[T any](ctx context.Context, jobs, workers, tasks int, run func
 				if i >= tasks {
 					return
 				}
-				start := time.Now()
-				value := run(ctx, i)
-				results <- result{i, value, since(start)}
+				if order != nil {
+					i = order[i]
+				}
+				value, used := measure(ctx, func(ctx context.Context) T { return run(ctx, i) })
+				results <- result{i, value, used}
 			}
 		})
 	}
@@ -61,7 +68,7 @@ func runCheckPool[T any](ctx context.Context, jobs, workers, tasks int, run func
 				stopped = true
 				break
 			}
-			collect(printIndex, done.value, done.at)
+			collect(printIndex, done.value, done.used)
 			delete(pending, printIndex)
 			printIndex++
 		}

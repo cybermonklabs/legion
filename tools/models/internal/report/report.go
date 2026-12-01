@@ -77,12 +77,21 @@ func (r Row) measurements() string {
 // Span is when a stage or a check ran on the wall clock. A zero span was not measured.
 type Span struct{ Start, End time.Time }
 
-// Timing is one check's checker time, when it ran, and for a go test its build and test run.
+// Usage is what one check used beside its checker time: when it ran; the CPU time of the checker
+// processes it started (user and system, each process with the children it waited for); the part
+// of its time an exhaustive check spent transpiling its entry to TLA+; and for a go test its build
+// and test run. A nil field was not measured.
+type Usage struct {
+	At             Span
+	CPU, Transpile *time.Duration
+	Go             *GoTime
+}
+
+// Timing is one check's checker time and what it used.
 type Timing struct {
 	Label   string
 	Elapsed time.Duration
-	At      Span
-	Go      *GoTime
+	Usage
 }
 
 // Stage is when one of a model's stages ran, from its start to its end.
@@ -120,7 +129,7 @@ func (r *Run) Record(stdout io.Writer, row Row) {
 }
 
 // Time records a check that ran a checker; a check with no elapsed time ran none.
-func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, at Span, goTime *GoTime) {
+func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, used Usage) {
 	if elapsed == nil {
 		return
 	}
@@ -130,7 +139,7 @@ func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, at Span,
 	if r.Timings == nil {
 		r.Timings = map[string][]Timing{}
 	}
-	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed, at, goTime})
+	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed, used})
 }
 
 func DecidingStages(p manifest.Property) []string {
@@ -289,7 +298,8 @@ func (r Run) events(yield func(event) bool) {
 		if bad {
 			label, action = "FAIL", "fail"
 		}
-		seconds := fmt.Sprintf("%.3f", r.total(model.ID).Seconds())
+		elapsed, _, _ := r.total(model.ID)
+		seconds := fmt.Sprintf("%.3f", elapsed.Seconds())
 		if !yield(pkg.output(fmt.Sprintf("%s\t%s\t%ss\n", label, pkg.Package, seconds), bad)) || !yield(pkg.end(action, seconds)) {
 			return
 		}
@@ -322,12 +332,32 @@ func (r Run) Write(path string) (err error) {
 	return buf.Flush()
 }
 
-func (r Run) total(model string) time.Duration {
-	var total time.Duration
+func (r Run) total(model string) (elapsed, cpu time.Duration, measured bool) {
 	for _, check := range r.Timings[model] {
-		total += check.Elapsed
+		elapsed += check.Elapsed
+		if check.CPU != nil {
+			cpu, measured = cpu+*check.CPU, true
+		}
 	}
-	return total
+	return elapsed, cpu, measured
+}
+
+// usage gives a check's CPU, transpile and go test times, or nothing when none was measured.
+func usage(check Timing) string {
+	var parts []string
+	if check.CPU != nil {
+		parts = append(parts, fmt.Sprintf("cpu %.1fs", check.CPU.Seconds()))
+	}
+	if check.Transpile != nil {
+		parts = append(parts, fmt.Sprintf("transpile %.1fs", check.Transpile.Seconds()))
+	}
+	if check.Go != nil {
+		parts = append(parts, fmt.Sprintf("build %.1fs, run %.1fs", check.Go.Build.Seconds(), check.Go.Run.Seconds()))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
 }
 
 // when gives a span from the model's beginning, or nothing when either was not measured.
@@ -346,7 +376,11 @@ func (r Run) Summary() string {
 	for _, model := range r.Models {
 		checks, wall := r.Timings[model.ID], r.WallTimes[model.ID]
 		if len(checks) > 0 || wall.Limit != "" {
-			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, r.total(model.ID).Seconds())
+			elapsed, cpu, measured := r.total(model.ID)
+			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, elapsed.Seconds())
+			if measured {
+				fmt.Fprintf(&out, ", %.1fs checker CPU", cpu.Seconds())
+			}
 			if wall.Limit != "" {
 				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
 				if wall.OverLimit {
@@ -359,11 +393,7 @@ func (r Run) Summary() string {
 				fmt.Fprintf(&out, "  - stage %s%s\n", stage.Name, r.when(model.ID, stage.At))
 			}
 			for _, check := range checks {
-				fmt.Fprintf(&out, "  - %s: %.1fs", check.Label, check.Elapsed.Seconds())
-				if check.Go != nil {
-					fmt.Fprintf(&out, " (build %.1fs, run %.1fs)", check.Go.Build.Seconds(), check.Go.Run.Seconds())
-				}
-				fmt.Fprintf(&out, "%s\n", r.when(model.ID, check.At))
+				fmt.Fprintf(&out, "  - %s: %.1fs%s%s\n", check.Label, check.Elapsed.Seconds(), usage(check), r.when(model.ID, check.At))
 			}
 		}
 		for _, prop := range model.Properties {

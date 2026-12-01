@@ -66,9 +66,12 @@ func TestTemporalModuleRunsAndFaultsAreInDeepBudget(t *testing.T) {
 	}
 	f.fault()["violates"] = "live"
 	f.depth("deep")["exhaustive"].(fields)["timeout"] = "117m"
+	// A 1s transpile keeps the total about the checks: one for the safety entry, one for the live
+	// entry and one for the fault's patched tree.
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
 	// One combined hold, one temporal check, its fault and a witness:
 	// simulation's different entry cannot decide any of these TLC searches.
-	f.refused("depths.deep", "28080s")
+	f.refused("depths.deep", "28083s")
 }
 
 func TestTraceEntryBudgetSparesOnlyMatchingEntry(t *testing.T) {
@@ -78,10 +81,12 @@ func TestTraceEntryBudgetSparesOnlyMatchingEntry(t *testing.T) {
 	sim["module"], sim["trace_module"] = "wide", "fixture"
 	ex := f.depth("deep")["exhaustive"].(fields)
 	ex["timeout"] = "117m"
+	// A 1s transpile keeps the total about the checks: one for the entry, one for the fault's tree.
+	ex["timeouts"] = fields{"transpile": "1s"}
 	// A hold batch and its fault remain; the witness uses fixture in both stages.
 	f.valid(1)
 	sim["trace_module"] = "wide"
 	// Make the trace module valid, but different from TLC.
 	f.write(fixtureMain, fixtureSource+"\nmodule wide { invariant mutex = true val bothEntered = false }\n")
-	f.refused("depths.deep", "21060s")
+	f.refused("depths.deep", "21062s")
 }
