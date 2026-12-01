@@ -35,13 +35,12 @@ const DefaultTLCTimeout = "1800s"
 const deepMinutes = 350
 
 type modelFacts struct {
-	dir, kind                  string
-	config                     object
-	fuzz, deepFuzz             int
-	props                      []property
-	faults                     []fault
-	temporal, exhaustiveFaults []string
-	familyTimeout              big.Int
+	dir, kind      string
+	config         object
+	fuzz, deepFuzz int
+	props          []property
+	faults         []fault
+	familyTimeout  big.Int
 }
 
 func duration(value any) time.Duration {
@@ -63,16 +62,6 @@ func tlcTimeout(bounds object, kind string) string {
 		return overrides.text(kind)
 	}
 	return tlcDefault(bounds)
-}
-
-func tlcOnlyFaultTargets(props []property) set {
-	targets := make(set)
-	for _, p := range props {
-		if p.temporal || p.kind == "witness" {
-			targets[p.name] = true
-		}
-	}
-	return targets
 }
 
 // tlcRun is one TLC run, with the bound it names for itself, if any.
