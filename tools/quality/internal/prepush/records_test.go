@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The parity and timing runs read GitHub on a machine that has a gh, and replay what they read
@@ -20,6 +22,9 @@ import (
 const (
 	recordsEnv  = "QUALITY_PARITY_RECORDS"
 	recordGHEnv = "QUALITY_PARITY_RECORD_GH"
+	// recordsLogEnv, when set, names a file each answered call appends its arguments to, one JSON
+	// line each, in order: the reads the devbox times live for the same push.
+	recordsLogEnv = "QUALITY_PARITY_RECORDS_LOG"
 )
 
 // recordKey names the records of one gh call: its arguments and its standard input.
@@ -36,6 +41,13 @@ func recordedGHMain(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 		in, _ = io.ReadAll(stdin)
 	}
 	key := filepath.Join(dir, recordKey(args, in))
+	if path := os.Getenv(recordsLogEnv); path != "" {
+		if f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
+			line, _ := json.Marshal(map[string]any{"args": args, "stdin": string(in), "at": time.Now().UTC().Format(time.RFC3339Nano)})
+			f.Write(append(line, '\n'))
+			f.Close()
+		}
+	}
 	if real := os.Getenv(recordGHEnv); real != "" {
 		cmd := exec.Command(real, args...)
 		cmd.Stdin = bytes.NewReader(in)
@@ -107,6 +119,17 @@ func TestRecordedGHAnswersAsTheRecordedOne(t *testing.T) {
 	}
 	if _, code := call(false, "api", "repos/acme/repo/missing"); code != 1 {
 		t.Fatalf("the replayed failing call exited %d, want 1", code)
+	}
+	// Each call a replay answers is listed, in order, in the calls log, for the devbox to time
+	// the same reads live.
+	callLog := filepath.Join(t.TempDir(), "calls.jsonl")
+	for _, args := range [][]string{{"api", "repos/acme/repo/actions/variables?per_page=100"}, {"api", "repos/acme/repo/missing"}} {
+		cmd := exec.Command(gh, args...)
+		cmd.Env = append(os.Environ(), recordsEnv+"="+records, recordsLogEnv+"="+callLog)
+		_ = cmd.Run()
+	}
+	if raw, err := os.ReadFile(callLog); err != nil || strings.Count(string(raw), "\n") != 2 || !strings.Contains(strings.SplitN(string(raw), "\n", 2)[0], "variables") {
+		t.Fatalf("the calls log holds %q, %v", raw, err)
 	}
 	cmd := exec.Command(gh, "api", "repos/acme/repo/never")
 	cmd.Env = append(os.Environ(), recordsEnv+"="+records)
