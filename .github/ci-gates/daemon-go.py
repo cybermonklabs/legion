@@ -27,11 +27,10 @@ DAEMON_FILE = job_file("daemon-go")
 # The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
 # pulls in a step of its own; the reads below cite both.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
-# The forced-order steps of plain leg 2, one per nats-server of DAEMON_FORCED_ORDER_SERVERS, each
-# over DAEMON_FORCED_ORDER_PKGS.
+# The forced-order steps of plain leg 2, one per nats-server key of DAEMON_FORCED_ORDER_PKGS, each
+# over that key's packages.
 DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
-    DAEMON_PLAIN_LEGS_JOB, dict.fromkeys(DAEMON_FORCED_ORDER_SERVERS, DAEMON_FORCED_ORDER_PKGS), DAEMON,
-    of="of the daemon ", workflow=DAEMON_FILE)
+    DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE)
 GATE = gate("daemon_go_tests", "daemon-go", runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),

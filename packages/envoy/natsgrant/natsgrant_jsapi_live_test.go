@@ -4,8 +4,7 @@ package natsgrant_test
 
 // The rows of this file aim a server's own answer - a republish, a direct get's answer, a push
 // consumer's delivery or heartbeat, a pull's status and an ack's reply - at the JetStream API
-// ($JS.API.), each on nats-server 2.15.1 and on 2.15.3 (apiReachServers). Their 2.15.1 half and
-// testnats.VMHubImage go when the VM hub is removed, and with them the reaches branches here.
+// ($JS.API.), each on nats-server 2.15.1 and on 2.15.3 (apiReachServers).
 
 import (
 	"context"
@@ -57,17 +56,17 @@ func logged(t *testing.T, ctr interface {
 }, what string) {
 	t.Helper()
 	var text string
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	if !testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
 		logs, err := ctr.Logs(context.Background())
 		require.NoError(t, err, "read the server's log")
 		read, err := io.ReadAll(logs)
 		_ = logs.Close()
 		require.NoError(t, err, "read the server's log")
-		if text = string(read); strings.Contains(text, what) {
-			return
-		}
+		text = string(read)
+		return strings.Contains(text, what)
+	}) {
+		t.Fatalf("the server logged no line holding %q within 10s; its log:\n%s", what, text)
 	}
-	t.Fatalf("the server logged no line holding %q within 10s; its log:\n%s", what, text)
 }
 
 // The update of a bucket's stream can change its subjects and set a republish, and a republish to
@@ -281,7 +280,8 @@ func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
 	require.NoError(t, err)
 	interests, err := listenerJS.KeyValue(bus.InterestBucket)
 	require.NoError(t, err)
-	for key, value := range map[string][]byte{"dg-update": update("SCRATCH_DG"), "dg-control": update("SCRATCH_DG_CONTROL"), "dg-empty": nil} {
+	controlUpdate := update("SCRATCH_DG_CONTROL")
+	for key, value := range map[string][]byte{"dg-update": update("SCRATCH_DG"), "dg-control": controlUpdate, "dg-empty": nil} {
 		_, err := interests.Put(key, value)
 		require.NoError(t, err)
 	}
@@ -312,7 +312,7 @@ func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
 		require.NoError(t, listenerConn.Flush())
 		answer, err := answers.NextMsg(10 * time.Second)
 		require.NoError(t, err, "Listener's direct get answered on %s reached no subscriber within 10s", plain)
-		require.Equal(t, string(update("SCRATCH_DG_CONTROL")), string(answer.Data), "the direct get's answer on %s", plain)
+		require.Equal(t, string(controlUpdate), string(answer.Data), "the direct get's answer on %s", plain)
 		require.Equal(t, untouched+"; "+untouched, control(), "SCRATCH_DG_CONTROL and SCRATCH_DG_GONE after Listener's direct gets refused at the publish")
 	} else {
 		const changed = "present, max_msgs 7, 1 messages; gone"

@@ -273,9 +273,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // availability only - no message of any project crosses it - and was accepted for day one until
 // the hub that renders this set ran nats-server 2.15.3. That is met: nats-server 2.15.3, which the
 // clustered hub runs, refuses every publish whose reply is under $JS., and the clustered hub is the
-// only hub the deployment renders this set on, so no deployed edge has the reach. The row runs on
-// both servers and keeps its 2.15.1 half until the VM hub is removed. The two routes that would
-// change a stream's configuration are both held off:
+// only hub the deployment renders this set on, so no deployed edge has the reach. The two routes
+// that would change a stream's configuration are both held off:
 //   - A republish carries the stored value to its destination with that value as its body, and a
 //     destination under $JS.API. is a request of the account's: on nats-server 2.15.1 an empty
 //     value republished to a stream delete deletes the stream, and a non-empty one is refused as

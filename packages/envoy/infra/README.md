@@ -4464,13 +4464,13 @@ closes the connection as "Stale Connection" when one more PING would exceed `pin
 queue group 40 to 80 s after it hangs: after 2 to 3 intervals if it sent nothing in the interval
 before, after 3 to 4 if it sent data up to the hang. Under nats-server's defaults (`ping_interval`
 2 minutes, `ping_max` 2: `const.go:120-123`) it is 4 to 8 minutes. `core/nats_ping_live_test.go`
-measures it on `testnats.HubImage` (nats-server 2.15.3), with the control that under the defaults
-the hung replica keeps its
-place and clients are refused. The ping is the hub's backstop for a replica that stops reading its
-connection, because its process froze or its node lost its network. The auth service must give
-the auth service a liveness probe that restarts a replica whose process stops answering, which acts
-in seconds. A liveness probe does nothing when a replica's node loses its network: then only these
-lines act, in 40 to 80 s. The lines do not catch a replica whose request handler deadlocks while its
+measures it on `testnats.HubImage` (nats-server 2.15.3), with the control that under the
+defaults the hung replica keeps its place and clients are refused. The ping is the hub's
+backstop for a replica that stops reading its connection, because its process froze or
+its node lost its network. The auth service must give the auth service a liveness probe
+that restarts a replica whose process stops answering, which acts in seconds. A liveness
+probe does nothing when a replica's node loses its network: then only these lines act, in
+40 to 80 s. The lines do not catch a replica whose request handler deadlocks while its
 process runs, since nats.go answers a PING from its read loop (nats.go v1.55.0 `processPing`,
 called at `nats.go:4278`, from `parser.go:324`). Neither the ping nor the pod's readiness takes such a replica out of the queue
 group: a queue subscriber leaves the group only when the service itself unsubscribes or closes its
@@ -4985,9 +4985,9 @@ What the lists do not hold back:
   and nats-server 2.15.3 refuses the create of a push consumer delivering under `$JS.API.`
   (`TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt`). No Envoy client
   subscribes a `$JS.API.` subject, and the edge's own grant subscribes none.
-- nats-server 2.15.1 admits a subscription to `notifications.envoy.deliver.>` under the allow
-  entry `notifications.envoy.deliver.*`, and delivers it a subject two tokens past the prefix. No
-  Envoy program publishes such a subject: a relay subject names its session by one token.
+- nats-server (2.15.1 and 2.15.3) admits a subscription to `notifications.envoy.deliver.>` under the
+  allow entry `notifications.envoy.deliver.*`, and delivers it a subject two tokens past the prefix.
+  No Envoy program publishes such a subject: a relay subject names its session by one token.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
 - Its key-value calls write every record of the seven listener buckets: interests, roles,

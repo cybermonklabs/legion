@@ -430,11 +430,11 @@ which restore go-envoy-race. The script took nats-server's tree from
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
-2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its zips
-before the save: the end command of .github/scripts/go-cache-working-set.sh does it for
-go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
-go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and runs
-no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
+2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
+zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
+for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
+go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
+runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
 module cache; its save holds only its own darwin build cache directory, so the zips it deletes
 are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
 again, as it downloads a module the entry never held.

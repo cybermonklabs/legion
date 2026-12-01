@@ -752,10 +752,9 @@ first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (de
 It needs `bun`, `curl`, `jq`, `go` and `nats-server`
 (`go install github.com/nats-io/nats-server/v2@v2.15.1`, the version `packages/envoy/go.mod`
 pins: the listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
-authentication: the two
-hook payloads are written by the script, and that the field arrives at all rests on Claude Code's
-documentation. Claude Code is not installed in an issue pod's image, though it runs there from
-`bunx --package @anthropic-ai/claude-code@<version> claude`, as
+authentication: the two hook payloads are written by the script, and that the field arrives
+at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
+image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
 `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
 
 ```bash

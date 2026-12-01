@@ -82,8 +82,9 @@ func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 // TestThePrivateTasksHealthCheckPasses (found by the tester of #4118 at ca09cdf594): beside
 // privateProjects the start script binds monitoring to 127.0.0.1, and aws:NatsService's container
 // health check, `wget -qO- http://localhost:8222/healthz`, must still pass in the task. On the hub's
-// image (nats:2.15.1-alpine) busybox wget takes ::1 for localhost when the loopback has IPv6, the
-// Linux default, and finds nothing listening there, so ECS would take the container for unhealthy.
+// image (nats:2.15.3-alpine, and nats:2.15.1-alpine before it) busybox wget takes ::1 for localhost
+// when the loopback has IPv6, the Linux default, and finds nothing listening there, so ECS would
+// take the container for unhealthy.
 func TestThePrivateTasksHealthCheckPasses(t *testing.T) {
 	a := privateOnly()
 	command, config := taskHealthCheck(t, a)

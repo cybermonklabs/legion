@@ -26,10 +26,10 @@
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
 #   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and 2.10.29 are
-#                    the other hooked versions. A version
-#                    testdata/hooked has no directory for is refused, so a module that moves to a
-#                    new nats-server fails here until its hooks are ported, and so is an empty one,
+#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and
+#                    2.10.29 are the other hooked versions. A version testdata/hooked
+#                    has no directory for is refused, so a module that moves to a new
+#                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
 #   -drop <point>    removes the hook calls naming that point, exactly, from the patched copy
 #                    before the build, so the point is never reached: the control that a test

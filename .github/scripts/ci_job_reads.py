@@ -916,10 +916,10 @@ ENVOY_FORCED_ORDER_PKGS = {
     "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/"],
 }
-# The daemon steps, each over DAEMON_FORCED_ORDER_PKGS: one on the linked version and one on
-# 2.15.3, which the clustered hub runs; the daemon refuses 2.10.29 (natsversion.Refusal).
-DAEMON_FORCED_ORDER_SERVERS = ("", "2.15.3")
-DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
+# The daemon steps, one per nats-server key of DAEMON_FORCED_ORDER_PKGS, each over that key's
+# packages: one on the linked version and one on 2.15.3, which the clustered hub runs; the daemon
+# refuses 2.10.29 (natsversion.Refusal).
+DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
 # The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
