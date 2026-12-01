@@ -13,6 +13,8 @@ import {
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
+import { expectStillOnBody, scrollOffsets } from "./frames";
+import { onBody } from "./keyboard-issue";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -109,6 +111,74 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   const first = card.getByRole("radio", { name: "Ship", exact: true });
   await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
+
+// The change form takes the focus as its thread lands only while the reader has not moved it
+// since the press, so a focus on the page's body then says only that a control went, not who took
+// it. Here the reader moves to another row's Change answer while the thread is loading, and that
+// answer is then changed through the API with no act of theirs: its row reads "Changed since" and
+// loses its Change answer, and the focus falls to the body, where the form opening leaves it,
+// scrolling nothing. A form that took any focus on the body for one the press left there would
+// pull the reader into its options.
+// SLOW(>=2s): Two answered asks seeded through the server, a cold load of the Answers page, and a
+// thread read held open across a change of the other answer, which the page reads through its
+// live feed.
+test("a change form whose thread lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answers" });
+  const opened = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  const other = await createAsk(issue.key, { options: shipOrHold, question: "Hold it?" }, session);
+  await answerAsk(other.id, { expected_edited_at: null, selected: ["Hold"] });
+  await answerAsk(opened.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v1/asks/${opened.id}(?:[?#]|$)`, "u"),
+    { method: "GET" }
+  );
+  await page.goto("/answers");
+  const openedRow = page.locator(`[data-answer-row="${opened.id}"]`);
+  const otherRows = page.locator(`[data-answer-row="${other.id}"]`);
+  await expect(openedRow).toContainText("Ship it?");
+  await expect(otherRows).toHaveCount(1);
+  await expect(otherRows).toContainText("Hold it?");
+  const change = openedRow.getByRole("button", { name: "Change answer", exact: true });
+  const otherChange = otherRows.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${opened.id}"]`);
+  await change.focus();
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  // The thread read is out, and the reader moves to the other row's Change answer.
+  const read = await held;
+  await expect(card.getByRole("status", { name: "Loading the ask" })).toBeVisible();
+  await otherChange.focus();
+  await expect(otherChange).toBeFocused();
+
+  // That answer changes with no act of the reader's: its row reads as history and its Change
+  // answer goes, which drops the focus to the body.
+  const { ask: current } = await getAsk(other.id);
+  await answerAsk(other.id, {
+    expected_answer_at: current.answer?.at,
+    expected_edited_at: current.edited_at,
+    selected: ["Ship"],
+  });
+  const replaced = otherRows.filter({ hasText: "Changed since" });
+  await expect(replaced, "the live update drew no replaced row").toHaveCount(1);
+  await expect(replaced.getByRole("button", { name: "Change answer" })).toHaveCount(0);
+  await expect
+    .poll(() => onBody(page), "the Change answer went and the focus did not fall to the body")
+    .toBe(true);
+  const offsets = await scrollOffsets(page);
+  const before = await offsets();
+
+  await read.continue();
+  // The form is drawn, which is when it decides whether to take the focus.
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expectStillOnBody(page, offsets, before, "the change form opened");
+  await expect(card.getByRole("radio", { name: "Ship", exact: true })).not.toBeFocused();
 });
 
 // SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same
