@@ -464,3 +464,28 @@ func TestOverlayMakesAnUnmatchedToolSetupAPreparation(t *testing.T) {
 		t.Fatalf("the unmatched setup-go is counted unclassified: %v", unclassified)
 	}
 }
+
+// In a tree recorded before the markers, a transport step no marked step matches (an
+// actions/cache step today's definitions no longer hold) is out of scope as transport, as every
+// transport step is, not an unclassified step.
+func TestOverlayMakesAnUnmatchedTransportOutOfScope(t *testing.T) {
+	marked := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
+	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  build:\n    needs: changes\n    runs-on: x\n    steps:\n      - name: Cache the previous build\n        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809\n        with:\n          path: x\n          key: k\n"
+	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked})
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var unclassified []string
+	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := findStep(plan.Steps, ".github/workflows/ci.yaml", "build", "Cache the previous build")
+	if s == nil || s.Marker.Class != run.ClassOutOfScope || s.Marker.Reason != "transport" || slices.Contains(unclassified, s.Identity) {
+		t.Fatalf("the unmatched cache step is %+v, unclassified %v", s, unclassified)
+	}
+}

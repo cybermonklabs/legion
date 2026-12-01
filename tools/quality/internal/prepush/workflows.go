@@ -56,6 +56,7 @@ var remoteActions = map[string]remoteKind{
 	"actions/attest-build-provenance":   remoteTransport,
 	"actions/upload-artifact":           remotePrepare,
 	"actions/download-artifact":         remotePrepare,
+	"actions/cache":                     remoteTransport,
 	"actions/setup-go":                  remoteSetup,
 	"actions/setup-node":                remoteSetup,
 	"oven-sh/setup-bun":                 remoteSetup,
