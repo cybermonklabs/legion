@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A comment list read at a past time (`as_of`), an issue's or a document's, now gives one `ETag`
+  for one body, on `/api/v1` and on `/api/v2`. Dispatch made the `ETag` from the answer before it
+  took out the members that the answer leaves out at that time, such as the text of the block a
+  reply names. So the `ETag` changed when only such a member changed, and a reader that sent it
+  back in `If-None-Match` got the same body again with `200`, not `304`. An issue's event log at
+  a past time now makes its `ETag` from the bytes it sends too; its answers did not change.
+
+  The spec-form read (`GET /api/v1/artifacts/{id}/spec-form` and
+  `GET /api/v2/artifacts/{id}/spec-form`) now answers a `version` above 2147483647
+  `400 INVALID_QUERY` on both versions. It answered `500`.
+time: 2026-12-01T05:00:00Z
+custom:
+    Issue: infra-6278-cut-etag-spec-form-bound

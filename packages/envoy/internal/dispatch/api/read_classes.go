@@ -286,13 +286,13 @@ const asOfVersionAtACut = "At a cut the route answers a version the document had
 // asOfCommentListAtACut is what both comment lists answer at a cut (answerCommentList,
 // writePastListAnswer).
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
-	"The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
+	"The answer goes out under an ETag over the cut and the bytes it sends. " + asOfDeletedCommentAtACut
 
 // asOfCommentListV2AtACut is what both /api/v2 comment lists answer at a cut (answerCommentPageV2,
 // writePastListAnswer): a page of what /api/v1's comment lists answer at a cut
 // (asOfCommentListAtACut).
 const asOfCommentListV2AtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut, " +
-	"paged by limit and offset as now. The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
+	"paged by limit and offset as now. The answer goes out under an ETag over the cut and the bytes it sends. " + asOfDeletedCommentAtACut
 
 // asOfThreadPageAtACut is what the three issue thread lists (GET /api/v1/issues/{key}/asks,
 // /comments and /messages) say of ?order=activity at a cut: a page of threads is answered at the

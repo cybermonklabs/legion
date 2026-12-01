@@ -16,12 +16,13 @@ type specFormQuery struct {
 	Version int `query:"version"`
 }
 
-// specFormV2Query is GET /api/v2/artifacts/{id}/spec-form's query: the version to read, which the
-// decoder holds to the bounds of GET /api/v1/artifacts/{id}/spec-form's version, 1 to
-// maxApprovalVersion (400 INVALID_QUERY). Nil where the query leaves it out, which reads the latest
-// settled version.
+// specFormV2Query is GET /api/v2/artifacts/{id}/spec-form's query: the version to read, a version
+// number a document can have, 1 to maxIntegerColumn, the largest version the store holds. The
+// decoder holds it to those bounds (400 INVALID_QUERY), which GET
+// /api/v1/artifacts/{id}/spec-form holds its version to as well. Nil where the query leaves it
+// out, which reads the latest settled version.
 type specFormV2Query struct {
-	Version *int `query:"version" min:"1" max:"9999999999"`
+	Version *int `query:"version" min:"1" max:"2147483647"`
 }
 
 // specFormReadText is what both versions' descriptions of the read say after the version it reads.
@@ -43,7 +44,7 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var version *int
-	number, present, valid := parseQueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
+	number, present, valid := parseQueryInt(r.URL.Query(), "version", 1, maxIntegerColumn)
 	if present && !valid {
 		writeError(w, r, apicode.InvalidQuery, "version must be a whole number of 1 or more")
 		return
