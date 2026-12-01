@@ -628,7 +628,6 @@ function eventHead(event: DispatchEvent): string | undefined {
     }
     case "artifact.human_edited":
       return textHead(humanEditHead(event.payload));
-    // A delete and a restore name the document, as the payload carries it.
     case "artifact.removed":
     case "artifact.restored":
       return textHead(event.payload.artifact.name);

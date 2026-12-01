@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
+import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
-import { refreshQueries } from "./query-refresh";
+import { ownQuery, refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 type WayBackType = "artifact.renamed" | "artifact.removed" | "artifact.restored";
@@ -112,4 +113,35 @@ test("a project document's correction, delete and restore refresh its list, its 
     expect(keys).toContain(JSON.stringify(["artifact-ref"]));
     expect(keys).toContain(JSON.stringify(["doc-summary", "CORE"]));
   }
+});
+
+// A reference to a project's document read while the document was deleted holds no summary: the
+// read answered `410 ARTIFACT_DELETED`. Its restore reaches that read, as a creation reaches a
+// read that found nothing, so the reference shows the document's name again; a read of another
+// project's document stands. A failed read is marked stale already, so the row watches the
+// refresh reach each read through an owner (`ownQuery`), which is told of each one.
+test("a project document's restore refreshes a reference summary read while it was deleted", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deleted = ["doc-summary", "CORE", "launch-notes"];
+  const otherProject = ["doc-summary", "OPS", "launch-notes"];
+  const reached: string[] = [];
+  const owners = [deleted, otherProject].map((queryKey) =>
+    ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
+  );
+  for (const queryKey of [deleted, otherProject]) {
+    await queryClient
+      .fetchQuery({
+        queryFn: () =>
+          Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" })),
+        queryKey,
+      })
+      .catch(() => undefined);
+  }
+  refreshQueries(
+    queryClient,
+    eventRefreshTargets(wayBackEvent("artifact.restored", null), "alice")
+  );
+  expect(reached).toEqual([JSON.stringify(deleted)]);
+  for (const owner of owners) owner.stop();
+  queryClient.clear();
 });

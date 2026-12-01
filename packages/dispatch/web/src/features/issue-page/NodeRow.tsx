@@ -1268,9 +1268,9 @@ export function NodeEdges({
  * its time, in the deleted line's italic, as a link to the post does (`RefLink`), the actor named
  * as the row names it (`DeletedLine`), where the published name holds it as no registry knows
  * it, so such a chip reads nothing; and a post its author edited by its words cut to the chip's
- * length, then ` · edited` (`EditedMark`), drawn after the cut, so no cut takes the mark
- * (deleted-post R2 and R3). A document's chip names a document its delete marked by the same
- * deleted line, in place of the page's word for a document, so a link to it says who deleted it.
+ * length, then ` · edited` (`EditedMark`), drawn after the cut, so no cut takes the mark. A
+ * document's chip names a document its delete marked by the same deleted line, in place of the
+ * page's word for a document, so a link to it says who deleted it.
  */
 function Chip({
   chip,

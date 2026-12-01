@@ -848,7 +848,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The title correction is this change's own row: a document's title is what every
 		// reader sees it by, so the person whose credential it is corrects one.
 		"PATCH /api/v1/artifacts/{id}",
-		// DELETE /api/v1/artifacts/{id} dropped the person scope under R6 of dispatch://INFRA-6650/spec: any credential that may write the owner deletes.
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",

@@ -27,9 +27,9 @@ import (
 // A document's node is addressed by its ref_key. The test first reads which of three builds the
 // previous build is (previousDocumentRemoval), and holds each order to what that build leaves. A
 // build before the deleted mark removes a document of an issue that nobody wrote in, and that
-// removal deletes the row. Such a build from before document nodes (#5491), such as the newest
-// release CI's dispatch-two-builds job pairs this tree with, writes no document node and states
-// none gone. Such a build from #5491 on writes a document's node in the transaction that makes its
+// removal deletes the row. Such a build from before document nodes, such as the newest release
+// CI's dispatch-two-builds job pairs this tree with, writes no document node and states none gone.
+// Such a build from document nodes on writes a document's node in the transaction that makes its
 // row and states it gone in the one that removes it. This build's delete keeps the row and marks
 // it deleted, and states nothing of the node (api's deleteArtifactAs), and so does the delete of a
 // build of the deleted mark, such as this tree built as the previous build in the merge group's
@@ -78,11 +78,11 @@ import (
 // before it did: the node then reads gone behind the row the delete marked. Each order beside a
 // build that writes no node has its control too. The third order's is the tick's object pass
 // taken out of docs' ReconcileBlockIndex: the census then names the row gone for as long as the
-// test waits after the previous build stopped. The first's is this file run in main's tree before
-// #5491, where that tree's removal states nothing gone and the census prints no orphaned field, so
-// it fails at its first census. The second's is the gone step taken out of this build's create
-// (api's storeArtifact): the node then keeps the removed row's live statement, and the census
-// names the new row gone.
+// test waits after the previous build stopped. The first's is this file run in a tree from before
+// document nodes, where that tree's removal states nothing gone and the census prints no orphaned
+// field, so it fails at its first census. The second's is the gone step taken out of this build's
+// create (api's storeArtifact): the node then keeps the removed row's live statement, and the
+// census names the new row gone.
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)
@@ -224,11 +224,11 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 type documentRemoval string
 
 const (
-	// removalWritesNoNode is a build before document nodes (#5491): it removes the row and leaves
-	// no node.
+	// removalWritesNoNode is a build before document nodes: it removes the row and leaves no
+	// node.
 	removalWritesNoNode documentRemoval = "removes the row and states no node"
-	// removalStatesNodeGone is a build from #5491 until the deleted mark: it removes the row and
-	// states its node gone.
+	// removalStatesNodeGone is a build from document nodes until the deleted mark: it removes the
+	// row and states its node gone.
 	removalStatesNodeGone documentRemoval = "removes the row and states its node gone"
 	// deleteKeepsTheRow is a build of the deleted mark, as this one is: it keeps the row, marks it
 	// deleted and states nothing of its node.
@@ -239,14 +239,15 @@ const (
 // of a document nobody wrote in leaves. It makes a document of issue through that build and reads
 // the node at its address, then deletes the document through that build and reads the node and
 // the row: a build from before document nodes leaves no node either time and no row, one from
-// #5491 until the deleted mark leaves the node live, then gone, and no row, and one of the deleted
-// mark leaves the node live both times and the row marked deleted. Any other answer is none of the
-// three, and fails the test. Each read follows its write at once. This build's block-index tick,
-// which writes the node of a row that has none and states gone a node no row stands behind, runs
-// at most once a period (docs.BlockIndexReconcileInterval), and one that ran while the document
-// stood would leave a build that writes no node reading a live node at one read or both: none of
-// the three, so such a tick fails the test rather than passing an order under the wrong build's
-// rule. Whichever build it is, the census names nothing of the document by the time this answers.
+// document nodes until the deleted mark leaves the node live, then gone, and no row, and one of
+// the deleted mark leaves the node live both times and the row marked deleted. Any other answer
+// is none of the three, and fails the test. Each read follows its write at once. This build's
+// block-index tick, which writes the node of a row that has none and states gone a node no row
+// stands behind, runs at most once a period (docs.BlockIndexReconcileInterval), and one that ran
+// while the document stood would leave a build that writes no node reading a live node at one
+// read or both: none of the three, so such a tick fails the test rather than passing an order
+// under the wrong build's rule. Whichever build it is, the census names nothing of the document
+// by the time this answers.
 func previousDocumentRemoval(t *testing.T, builds *twoBuilds, issue string) documentRemoval {
 	t.Helper()
 	probe := makeUntouchedDocument(t, builds.previous(), issue, "Which build the previous build is.md")

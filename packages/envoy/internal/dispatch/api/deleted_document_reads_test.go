@@ -614,15 +614,15 @@ func answerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 
 // TestADeletedDocumentAnswersEachRouteOfTheTable drives every route of deletedDocumentAnswers
 // through the handler for a deleted document of an issue and one of a project, at /api/v1 and
-// /api/v2 alike, as the route table of dispatch://INFRA-6655's plan classes it: each answer410
-// route answers 410 ARTIFACT_DELETED naming who deleted the document, when, and the restore; each
-// answerLive route answers as it did for the live document, its status and every id it named; each
-// answerListed route leaves the document out, where it listed it before. The routes that read an
-// issue's decisions are driven against its decisions.md marked deleted, since the delete refuses a
-// document that plays a role. A read by filename is refused as one by slug is. The ask
-// transitions are sent to the document's block ask, which its delete withdrew. The delete
-// and the restore themselves (answerDelete, answerRestore) are the writes the walk makes, which
-// artifact_removal_test.go holds to their own answers.
+// /api/v2 alike: each answer410 route answers 410 ARTIFACT_DELETED naming who deleted the
+// document, when, and the restore; each answerLive route answers as it did for the live
+// document, its status and every id it named; each answerListed route leaves the document out,
+// where it listed it before. The routes that read an issue's decisions are driven against its
+// decisions.md marked deleted, since the delete refuses a document that plays a role. A read by
+// filename is refused as one by slug is. The ask transitions are sent to the document's block
+// ask, which its delete withdrew. The delete and the restore themselves (answerDelete,
+// answerRestore) are the writes the walk makes, which artifact_removal_test.go holds to their own
+// answers.
 func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	t.Parallel()
 	for route, answer := range deletedDocumentAnswers {

@@ -477,10 +477,11 @@ function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["
 // A link to a block is titled by the block's text, from its graph read, which an event that can
 // change the block fetches again. An edit that deletes the block makes the read answer 404: the
 // link drops the title it showed and reads as a freshly loaded page's link (no title, so its
-// short form). A gone block of a comment or message has the link read the post, whose mark says
-// whether its author deleted it; these posts stand. A pinned reference to the removed block
-// answers 200 with the pin's `removed` state and keeps the pinned text; any other failure keeps
-// the title it last read.
+// short form). A delete of the block's document makes it answer 410 `ARTIFACT_DELETED`, pinned or
+// not, and the link reads the same. A gone block of a comment or message has the link read the
+// post, whose mark says whether its author deleted it; these posts stand. A pinned reference to
+// the removed block answers 200 with the pin's `removed` state and keeps the pinned text; any
+// other failure keeps the title it last read.
 test.each([
   [
     "a comment block deleted by its author",
@@ -498,6 +499,12 @@ test.each([
     "a spec block deleted by a document edit",
     { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
     new ApiError(404, { code: "NOT_FOUND", error: "no block" }),
+    undefined,
+  ],
+  [
+    "a spec block whose document a delete marked",
+    { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
+    new ApiError(410, { code: "ARTIFACT_DELETED", error: "document deleted" }),
     undefined,
   ],
   [
@@ -565,6 +572,50 @@ test.each([
     }
   }
 );
+
+// A page loaded after a delete of a block's document reads the block as gone from its first
+// read, which answers 410 `ARTIFACT_DELETED` for any block of that document, pinned or not: no
+// title, and missing, as a block an edit deleted reads. The post of a comment's block is read
+// only on a 404, so its link reads no post.
+test.each([
+  [
+    "a block of a project document",
+    { block: { id: "b2" }, kind: "document", project: "CORE", slug: "runbook-md" } as const,
+  ],
+  [
+    "a pinned block of an issue's spec",
+    { block: { id: "b2", pin: "1" }, key: "CORE-1", kind: "spec" } as const,
+  ],
+  [
+    "a block of a comment on a project document",
+    {
+      block: { id: "b3" },
+      item: { id: "c-2", kind: "comment" },
+      kind: "document",
+      project: "CORE",
+      slug: "runbook-md",
+    } as const,
+  ],
+] as const)("a link to %s whose read answers 410 reads as a gone block", async (_case, route) => {
+  const reads = spyReads();
+  reads.getReferences.mockRejectedValue(
+    new ApiError(410, { code: "ARTIFACT_DELETED", error: "document deleted" })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+  try {
+    await waitFor(() => expect(hook.result.current.missing).toBe(true));
+    expect(hook.result.current.title).toBeUndefined();
+    expect(hook.result.current.deleted).toBeNull();
+    expect(reads.getComment).not.toHaveBeenCalled();
+    expect(reads.getMessage).not.toHaveBeenCalled();
+  } finally {
+    hook.unmount();
+  }
+});
 
 // A reference to a post, or to a block of one, answers the post's marks beside its text: the
 // time its author edited it, and its deletion. A block of a post that stands reads its node

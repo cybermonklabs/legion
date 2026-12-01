@@ -3,6 +3,7 @@ import {
   type CommentDeliveryEventPayload,
   DELETED_POST_DELIVERY_ERROR,
   type IssueEventPayload,
+  isEventType,
   type MessageDeliveryEventPayload,
 } from "@legion/contracts";
 import type { DispatchEvent } from "../../api/types";
@@ -101,6 +102,14 @@ function deliveryReceipt(
 }
 
 function describe(event: DispatchEvent): string | SentencePart[] {
+  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
+  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
+  // reads as its type, as the server wrote it; the switch below answers every type this build
+  // knows, and `never` holds it to the union.
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return `Event recorded: ${type}`;
+  }
   switch (event.type) {
     case "project.created":
       return `Project created: ${event.payload.name}`;

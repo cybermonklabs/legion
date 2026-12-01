@@ -714,3 +714,25 @@ test.each([
     line,
   ]);
 });
+
+// The issue's history reads its events with no check of the type, so an event a later build of
+// Dispatch added reaches its line too. It reads as its type, as the server wrote it, in parts a
+// pinned event spreads after its actor (`IssuePins`).
+test("an event of a type this build does not know reads as its type", () => {
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-11-02T09:15:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
+    project: "CORE",
+    seq: 12,
+    type: "artifact.archived",
+  } as unknown as DispatchEvent;
+  expect([{ actor: event.actor }, " ", ...eventDescription(event)]).toEqual([
+    { actor: event.actor },
+    " ",
+    "Event recorded: artifact.archived",
+  ]);
+});

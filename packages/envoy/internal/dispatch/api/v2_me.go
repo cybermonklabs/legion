@@ -36,8 +36,8 @@ var (
 
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
 // not declare: a kind that is none of the kinds, the 404s of its target, by kind, which must
-// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7), and the 410 of a document its delete marked (requireArtifactV2).
+// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it, and the 410 of
+// a document its delete marked (requireArtifactV2).
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,

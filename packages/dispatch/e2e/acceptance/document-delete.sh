@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # Drives the delete and the restore of a document end to end against a running server, as an
-# agent and a person meet them (dispatch://INFRA-6655): `DELETE /api/v1/artifacts/{id}` and
-# `DELETE /api/v2/artifacts/{id}`, `POST /api/v1/artifacts/{id}/restores` and its /api/v2 row,
-# `dispatch artifact-delete` and `dispatch artifact-restore`, and what every other route answers
-# for a document that is deleted. It has two sections, each the rows of one check of the issue's
-# verification.md:
+# agent and a person meet them: `DELETE /api/v1/artifacts/{id}` and `DELETE /api/v2/artifacts/{id}`,
+# `POST /api/v1/artifacts/{id}/restores` and its /api/v2 row, `dispatch artifact-delete` and
+# `dispatch artifact-restore`, and what every other route answers for a document that is deleted.
+# It has two sections, each the rows of one check:
 #
 #   (none)  c-delete: who may delete and restore (any credential that may write the document's
 #           owner, recorded as the session the credential proves, the session a body's actor
 #           names, or the person whose own credential names no actor; not a read-only token, not
 #           a token that does not cover a private project), what is refused (the issue's primary
 #           document and a role document, 409 ARTIFACT_NOT_DELETABLE), the answer of every route of
-#           the design's route table (410 ARTIFACT_DELETED naming who and when, or the route's live
+#           the route table (410 ARTIFACT_DELETED naming who and when, or the route's live
 #           answer), the lists with and without include_deleted=true, the issue read, the keyword
 #           and the meaning search, a read at a past time, the reference targets, the events, an upload
 #           under the deleted name, a second delete and a second restore, and the restore by the
@@ -46,7 +45,7 @@
 # section to run, space-separated, by the names the `rows` lists at the end of this file give them;
 # unset, every row runs.
 #
-# Each row runs in a subshell with a fixture of its own, verification.md's tree: a project of its
+# Each row runs in a subshell with a fixture of its own, its tree: a project of its
 # own, a root issue labelled legion, a child under it that holds the row's documents, and the
 # root's role holders, published as the project's Legion daemon publishes them, naming
 # ses-architect its architect. The writer is the session ses-other, which holds no role: the
@@ -369,7 +368,7 @@ make_issue() {
   pass "$row" "created $made in $project"
 }
 
-# tree: the row's tree, verification.md's: its own project, a root issue labelled legion, a child
+# tree: the row's tree: its own project, a root issue labelled legion, a child
 # under it that holds the row's documents, and the root's role holders naming ses-architect its
 # architect, which marks the project a Legion project. Sets project, root and key (the child).
 tree() {
@@ -657,7 +656,7 @@ gone_whole() {
 
 # --- the walk of the route table -------------------------------------------------------------------
 
-# A walk sends every route of the design's route table that is keyed by a document, or that writes
+# A walk sends every route that is keyed by a document, or that writes
 # or reads a document its request names, for one document. Walked over a live twin of the document
 # (walking=live) it is part of the fixture: each request reaches its route and is answered as a live
 # document is, which shows the request the deleted document is then sent is one the route takes.
@@ -707,7 +706,7 @@ latest_of() {
     fail "$row" "read the latest version of $1" "no version: $(body)"
 }
 
-# walk ID SLUG NAME OWNER BLOCK: the routes of sections 3.1 to 3.3 of the design for the document ID
+# walk ID SLUG NAME OWNER BLOCK: the routes keyed by a document, for the document ID
 # (slug SLUG, file name NAME) of OWNER, whose block BLOCK is an ask block. A live twin's latest
 # version is read as its walk starts; a deleted document's, before the delete (walk_fixture).
 walk() {
@@ -787,7 +786,7 @@ walk() {
     "$(jq -cn --arg n "renamed-again-$name" '{name: $n}')"
 }
 
-# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION: the routes of section 3.5 of the design that are
+# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION: the routes that are
 # keyed by something else and reach the document ID of issue KEY: a suggestion's accept and reject
 # (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword of its ask ASK
 # (of block BLOCK), the reader's own marks of it, and the reference reads of its text and blocks.
@@ -832,7 +831,7 @@ suggest() {
   pass "$row" "suggested a change to $2 ($suggestion)"
 }
 
-# The reads the design calls Live: they answer for the deleted document as they answered before the
+# The live reads: they answer for the deleted document as they answered before the
 # delete. snapshot keeps what one answers, and same_as_before compares the answer after the delete
 # with it: its status, and the ids it holds (uuids anywhere in the body, so a list and a page
 # compare alike), all of them (same) or each of those read before (kept, for an event log, which
@@ -1474,7 +1473,7 @@ row_meaning_search() {
 }
 
 # route-table: DELETE /api/v1/artifacts/{id} deletes the document of c-delete, and a project's
-# document, and the walk reads every route of the design's route table for both.
+# document, and the walk reads every route of the route table for both.
 row_route_table() { walk_row v1; }
 
 # second-delete: a second delete of a deleted document answers 204, at both versions and by the

@@ -112,9 +112,9 @@ import (
 //     dropped and built again). Both sides change the index, each in its own rolled-back
 //     transaction, because a side with no Setup runs just after the other side's rollback and
 //     reads slower whatever index it reads, so a pair with a Setup on one side alone measures the
-//     Setup, not the index: under such pairs the after median of a bounded pair this test once
-//     ran on the probe fixture reached 94% to 98% of its bound in several rounds at --scale 1, and
-//     with a Setup on each side it was 0.095 ms above the before median, inside main's own spread.
+//     Setup, not the index: under such pairs the after median of a bounded pair on the probe
+//     fixture reached 94% to 98% of its bound in several rounds at --scale 1, and with a Setup on
+//     each side it was 0.095 ms above the before median, inside main's own spread.
 //   - heldByABlock's probe of block_refs is a strict pair on the probe fixture (writeProbeFixture):
 //     the in read of an issue that 1,000 documents mention, each in its own row and in two of its
 //     blocks, the text the same on both sides, the before side under main's index and the after

@@ -503,9 +503,10 @@ export interface ReferenceData {
    *  for any other reference. */
   readonly roleKnown: boolean;
   /** Whether Dispatch answered that the target does not exist: the read of the record behind the
-   *  reference answered 404 (a project with no architecture among them), or the read that lists
-   *  it came back without it - an issue's artifacts with neither the slug nor, for a document, the
-   *  name an artifact reference writes (`artifactAtAddress`), missing while the names read is out,
+   *  reference answered 404 (a project with no architecture among them), a block's read answered
+   *  410 because a delete marked its document, or the read that lists it came back without it -
+   *  an issue's artifacts with neither the slug nor, for a document, the name an artifact
+   *  reference writes (`artifactAtAddress`), missing while the names read is out,
    *  after it fails and when it answers the address gone, and not missing only once it answers the
    *  document with the mark of a delete (`documentDeletion`), a project's architecture without the
    *  component, Dispatch's record of sessions without the session (one the registry lists, and
@@ -721,20 +722,23 @@ export function useReferenceData(
   const block = useReferenceQuery(
     blockReference === undefined ? undefined : blockQuery(blockReference)
   );
-  // The answer that the block is gone: 404 `NOT_FOUND`, the code of every missing block, whatever
-  // took it.
-  const blockGone =
+  // The answers that the block is gone: 404 `NOT_FOUND`, the code of every missing block, whatever
+  // took it, and 410 `ARTIFACT_DELETED`, the answer for every block of a document a delete
+  // marked, pinned or not.
+  const blockNotFound =
     block?.error instanceof ApiError &&
     block.error.status === 404 &&
     block.error.code === "NOT_FOUND";
+  const blockOfDeletedDocument = isArtifactDeleted(block?.error);
+  const blockGone = blockNotFound || blockOfDeletedDocument;
   // A delete clears every block its post held, so a block of a deleted comment or message is gone
   // and its read carries no mark. The post's own read carries it (`deleted_at`, `deleted_by`), and
   // that mark, not the refusal, says whether the post is deleted: a post that stands, or one that
   // cannot be read, leaves the block merely gone. The post is read only on that 404, so a block
   // whose read answers still reads its node alone, and never for a part of an ask, which no
-  // delete marks.
+  // delete marks, nor for a block of a deleted document, whose 410 no post's mark decides.
   const goneBlockPost =
-    blockGone && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
+    blockNotFound && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
   const message =
     record?.kind === "message"
       ? record
@@ -819,11 +823,12 @@ export function useReferenceData(
   const ask = useReferenceQuery(askId === undefined ? undefined : askQuery(askId));
   const comment = useReferenceQuery(commentId === undefined ? undefined : commentQuery(commentId));
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
-  // edit deletes its block would go on showing text its document or item no longer holds. The
-  // read answers 404 `NOT_FOUND` for that block (`blockGone`), and the link and card then read as
-  // a freshly loaded page reads the same link. A pinned reference to a removed block answers 200
-  // with the pin's `removed` state and keeps its pinned text; any other failure (a dropped
-  // connection, a 5xx) leaves the last data shown.
+  // edit deletes its block, or a delete marks its document, would go on showing text its document
+  // or item no longer holds. The read answers 404 `NOT_FOUND` for the one block and 410
+  // `ARTIFACT_DELETED` for every block of the deleted document (`blockGone`), and the link and card
+  // then read as a freshly loaded page reads the same link. A pinned reference to a removed block
+  // answers 200 with the pin's `removed` state and keeps its pinned text; any other failure (a
+  // dropped connection, a 5xx) leaves the last data shown.
   const blockData = blockGone ? undefined : block?.data;
   const componentRoute = route?.kind === "component" ? route : undefined;
   const architecture = useReferenceQuery(
@@ -902,10 +907,12 @@ export function useReferenceData(
   // A block a delete took with its comment or message is no missing target: the post stands,
   // marked deleted, so the link stays and its card says the post was deleted (deleted-post R3).
   // A gone block of a post is missing only once the post's own read has answered with no delete
-  // - until then it is not yet known missing - and any other gone block is missing at once.
+  // - until then it is not yet known missing - and any other gone block, a block of a deleted
+  // document among them, is missing at once.
   const blockMissing =
-    answeredNotFound(block?.error) &&
-    (goneBlockPost === undefined || (post !== undefined && blockDeletion === null));
+    blockOfDeletedDocument ||
+    (answeredNotFound(block?.error) &&
+      (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
   return {
     issue: issue?.data,
     artifact,

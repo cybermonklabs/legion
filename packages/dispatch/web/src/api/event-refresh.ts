@@ -1247,8 +1247,9 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   ];
   // A reference to the document shows its name, kind and latest version. A correction moves the
   // name it shows, and a delete and a restore whether it shows the document or its delete. A new
-  // document can be the one a reference that found nothing named (no data to test), so it
-  // refreshes those too.
+  // document can be the one a reference that found nothing named, and a restored one the one a
+  // reference read while it was deleted named (a 410, with no data to test either way), so those
+  // two refresh such a reference too.
   if (
     event.type === "artifact.version" ||
     event.type === "artifact.created" ||
@@ -1256,11 +1257,11 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     event.type === "artifact.removed" ||
     event.type === "artifact.restored"
   ) {
-    const created = event.type === "artifact.created";
+    const appears = event.type === "artifact.created" || event.type === "artifact.restored";
     targets.push({
       queryKey: ["doc-summary", event.project],
       when: (data) =>
-        (created && data === undefined) ||
+        (appears && data === undefined) ||
         (data as DocumentReferenceSummary | undefined)?.id === id,
     });
   }

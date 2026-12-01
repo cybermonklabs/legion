@@ -292,8 +292,8 @@ type searchSplitSQL struct{ ranked, rankFree string }
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
 // The document arm's where clause as main wrote it and as the head writes it: the head's arm
-// leaves out a document its delete marked (dispatch://INFRA-6655), the one clause by which the
-// head's keyword legs differ from main's frozen legs. Each appears once in the legs.
+// leaves out a document its delete marked, the one clause by which the head's keyword legs differ
+// from main's frozen legs. Each appears once in the legs.
 const (
 	searchSplitMainDocumentWhere = "where a.kind = 'doc' and v.search @@ q.tsq"
 	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq"

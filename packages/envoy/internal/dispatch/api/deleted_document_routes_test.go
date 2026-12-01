@@ -9,8 +9,8 @@ import (
 )
 
 // deletedDocumentAnswer is what one route answers for a deleted document of an issue or a
-// project, as the route table of dispatch://INFRA-6655's plan classes it. Its zero value is no
-// class, so an entry of deletedDocumentAnswers always names one of the five.
+// project. Its zero value is no class, so an entry of deletedDocumentAnswers always names one of
+// the five.
 type deletedDocumentAnswer int
 
 const (
@@ -177,20 +177,17 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v2/issues/{key}/asks":     answer410,
 }
 
-// documentReachingRoutes is every route of the plan's sections 3.4, 3.5 and 5.1 whose pattern
-// names no document, by its id or its slug, though its answer reaches one: the lists and the
-// uploads of an issue's and a project's documents, the issue reads that list them, a suggestion's
-// settlement, the decision reads and a decision's state, a reader's mark of a document, the
-// reference reads, an issue's comment, ask and check lists, the search and related reads, an
-// ask's transitions and its reword, and an issue's comment and ask creates, whose anchor can name
-// a document. The walk takes each of them as it takes a route keyedByADocument.
+// documentReachingRoutes is every route whose pattern names no document, by its id or its slug,
+// though its answer reaches one: the lists and the uploads of an issue's and a project's
+// documents, the issue reads that list them, a suggestion's settlement, the decision reads and a
+// decision's state, a reader's mark of a document, the reference reads, an issue's comment, ask
+// and check lists, the search and related reads, an ask's transitions and its reword, and an
+// issue's comment and ask creates, whose anchor can name a document. The walk takes each of them
+// as it takes a route keyedByADocument.
 //
-// The plan names some rows that are no route of the table at this head, and they are left out:
-// GET /api/v1/issues/{key}/checks and GET /api/v2/issues/{key}/results (an issue's checks are GET
-// /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks), and GET /ws/doc/{room},
-// which server.go mounts beside the table rather than in it. So are the row that names every other
-// route keyed by a comment, and the duplicate reads, which are the near-copy gate an issue create
-// runs (duplicateGate) and no route of their own.
+// GET /ws/doc/{room}, which server.go mounts beside the table rather than in it, is left out, and
+// so are the duplicate reads, which are the near-copy gate an issue create runs (duplicateGate)
+// and no route of their own.
 var documentReachingRoutes = []string{
 	"GET /api/v1/issues/{key}/artifacts",
 	"GET /api/v2/issues/{key}/artifacts",

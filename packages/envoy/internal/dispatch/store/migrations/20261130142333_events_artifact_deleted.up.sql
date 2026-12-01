@@ -25,7 +25,7 @@
 -- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
 -- events two times, as the build of events_artifact_renamed, an index of the same key over one
 -- type, did: that plain build took 1.0 s on the pod over a copy of production's event log whose
--- table and indexes were 1,459 MB (2026-11-20).
+-- table and indexes were 1,459 MB.
 --
 -- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
 -- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is
