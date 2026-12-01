@@ -13,7 +13,7 @@ The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's one task:
 
 ```markdown
-:::plan_task{#a steps="implementer reviewer"}
+:::plan_task{#a steps="implementer reviewer" size="2h"}
 What the task must deliver. What the steps after the first need to know, since no planner step
 writes it for them. For every step, `acceptance:owner` included where the task has it, the agent
 the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a
@@ -28,6 +28,9 @@ Legion does in its place.
 
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
+
+- Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
+  A change of `size` alone changes no task.
 
 - This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
