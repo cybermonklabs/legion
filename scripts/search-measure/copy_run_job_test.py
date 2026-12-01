@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
-from copy_run import Refused, encode_run_plan, load_profile, load_spec
+from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
 from quality_dispatch import read_seeded_items
 from quality_run import read_saved_run, write_saved_run
 
@@ -624,6 +624,22 @@ class ScriptTest(JobFixture):
                        "DISPATCH_BENCH_DATABASE_URL": run.database,
                        "DISPATCH_SIGNING_KEY": run.signing_key, "COPY_RUN_URL": url,
                        "COPY_RUN_TOKEN_FILE": str(run.token_file), "STUB_NAME": None}})
+
+    def test_a_script_file_size_or_sha256_mismatch_names_the_variable(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        data = b"test input\n"
+        parts = environment_parts(gzip.compress(data), job.file_part_prefix(0))
+        env = {part["name"]: part["value"] for part in parts}
+        entry = {"index": 0, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for reason, changed in (("size", {"size": len(data) + 1}), ("sha256", {"sha256": "0" * 64})):
+            with self.subTest(reason=reason), patch.dict(os.environ, env), patch.object(run, "command") as command:
+                script = {"path": "measure.py", "args": [], "files": {"EXAMPLE_QUERIES": entry | changed}}
+                with self.assertRaisesRegex(job.JobError, f"Script file EXAMPLE_QUERIES: {reason} mismatch"):
+                    run.run_script(script, self.build("main"), run.work, self.tool, self.server,
+                                   "http://127.0.0.1:12345")
+                command.assert_not_called()
+                self.assertFalse((run.work / "files").exists())
 
     def test_a_head_script_can_read_main_without_building_it(self):
         for args in ([], ["{main_tree}"]):

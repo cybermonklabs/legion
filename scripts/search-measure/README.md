@@ -328,12 +328,23 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
-Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
+Each `scripts` entry requires a repository-relative `path`.
+Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
 A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
 The Job checks the binary's SHA-256 digest against `.github/ci-tools.yaml` before installing it.
 Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
+
+`files` maps environment variable names to local file paths, for example `{"DISPATCH_SEARCH_QUERIES": "/tmp/queries.txt"}`.
+Relative paths start from the directory where you run the command.
+Names must match `[A-Z][A-Z0-9_]*`. They cannot name credentials or variables the Job provides.
+Each path must name a readable regular file of at most 262,144 bytes.
+Together, the encoded set and file parts must fit in 1,000,000 characters of environment values.
+The Job sets each variable to the staged file's path for that script only.
+
+Do not include anything more private than the set's query texts. Every submitter in `builds` can read the Job spec that carries these files.
+The Job frames the script's stdout and stderr as usual. Do not print the file's contents.
 
 To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
 
@@ -418,7 +429,8 @@ Saved answers go to the set's issue. They carry identifiers and ranks, not item 
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds, coverage, step times, script results, restore report, and resources.
-The manifest in the record replaces each encoded query chunk with its SHA-256.
+The manifest in the record replaces each encoded set or file part with its SHA-256.
+For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.
 Without both inventories, the list of unexpected objects is `null`, not empty.
 Only an export restore writes a version of `copy-run-times.json` on `rates_issue`.

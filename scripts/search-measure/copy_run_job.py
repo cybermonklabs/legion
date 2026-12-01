@@ -8,11 +8,13 @@ A seeded Job that does not call a model service runs as build-no-identity.
 import base64
 import gzip
 import hashlib
+import io
 import json
 import os
 import platform
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +22,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zlib
 from collections import deque
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPSConnection
@@ -45,6 +48,15 @@ PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
 PG_PORT = 55432
 GATEWAY_FILE = Path("/run/copy-run-gateway/token")
 SET_PART = "DISPATCH_EVAL_SET_PART_"
+FILE_PART = "DISPATCH_EVAL_FILE_"
+SCRIPT_FILE_LIMIT = 262_144
+SCRIPT_FILE_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+INHERITED_JOB_ENV = ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME")
+SCRIPT_ENV_ROWS = frozenset((*INHERITED_JOB_ENV, *"""
+    HOME TMPDIR GOCACHE GOPATH GOTOOLCHAIN DATABASE_URL FIXTURE_DATABASE_URL
+    DISPATCH_BENCH_DATABASE_URL DISPATCH_SIGNING_KEY COPY_RUN_URL COPY_RUN_TOKEN_FILE
+    DISPATCH_TOKEN_FILE
+""".split()))
 PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
 # Every submitter in builds can read these frames. Only frame the runner's query ID and failure label.
@@ -353,12 +365,55 @@ def stop_child(process):
             process.wait()
 
 
-def set_file(destination, env):
-    parts = {name[len(SET_PART):]: value for name, value in env.items() if name.startswith(SET_PART)}
+def environment_data(env, prefix, label):
+    parts = {name[len(prefix):]: value for name, value in env.items() if name.startswith(prefix)}
     if not parts or set(parts) != {str(n) for n in range(len(parts))}:
-        raise JobError("Set parts must be numbered consecutively from zero")
-    destination.write_bytes(base64.b64decode("".join(parts[str(n)] for n in range(len(parts))), validate=True))
+        raise JobError(f"{label} parts must be numbered consecutively from zero")
+    return base64.b64decode("".join(parts[str(n)] for n in range(len(parts))), validate=True)
+
+
+def set_file(destination, env):
+    destination.write_bytes(environment_data(env, SET_PART, "Set"))
     return destination
+
+
+def file_part_prefix(index):
+    return f"{FILE_PART}{index}_PART_"
+
+
+def script_file(folder, name, entry, env):
+    if not SCRIPT_FILE_NAME.fullmatch(name):
+        raise JobError("Invalid script file variable name")
+    size = entry["size"]
+    if type(size) is not int or not 0 <= size <= SCRIPT_FILE_LIMIT:
+        raise JobError(f"Script file {name}: invalid planned size")
+    try:
+        packed = environment_data(env, file_part_prefix(entry["index"]), f"Script file {name}")
+        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+            data = stream.read(size + 1)
+    except (ValueError, EOFError, OSError, zlib.error):
+        raise JobError(f"Script file {name}: invalid encoded data") from None
+    if len(data) != size:
+        raise JobError(f"Script file {name}: size mismatch")
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise JobError(f"Script file {name}: sha256 mismatch")
+    path = folder / name
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(data)
+    return str(path)
+
+
+@contextmanager
+def staged_script_files(directory, files):
+    if not files:
+        yield {}
+        return
+    folder = directory / "files"
+    folder.mkdir(mode=0o700)
+    try:
+        yield {name: script_file(folder, name, entry, os.environ) for name, entry in files.items()}
+    finally:
+        shutil.rmtree(folder)
 
 
 def expand_placeholders(value, values):
@@ -506,8 +561,7 @@ class CopyJob:
         self.bearer, self.signing_key = secrets.token_hex(32), secrets.token_hex(32)
         self.token_file = self.work / "bearer"
         self.token_file.write_text(self.bearer + "\n", encoding="ascii")
-        self.env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME")
-                    if key in os.environ}
+        self.env = {key: os.environ[key] for key in INHERITED_JOB_ENV if key in os.environ}
         self.env.update(HOME=str(tool_tree.parent / "home"), TMPDIR=str(self.work),
                         GOCACHE=str(scratch / "go-cache"), GOPATH=str(scratch / "go"), GOTOOLCHAIN="auto")
         self.log = self.work / "commands.log"
@@ -853,16 +907,15 @@ class CopyJob:
             if interpreter:
                 args.insert(0, interpreter)
         script_log = directory / "script.log"
-        status = None
-        try:
-            with script_log.open("wb") as stream:
-                status, _ = self.command(args, cwd=tree, env=env, output=stream, check=False)
-        finally:
-            # A run that ends while the script runs (the gateway token writer's stop, the
-            # deadline) still frames what the script printed: its reads are the evidence of that
-            # end. An exit status of null means the Job stopped the script.
-            self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
-                      exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
+        with staged_script_files(directory, script.get("files", {})) as inputs:
+            status = None
+            try:
+                with script_log.open("wb") as stream:
+                    status, _ = self.command(args, cwd=tree, env=env | inputs, output=stream, check=False)
+            finally:
+                # If the Job stopped the script, report a null exit status and the output so far.
+                self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
+                          exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
 
     def seeded_items(self, set_path, runs, url):
         if not self.seeded:

@@ -10,6 +10,7 @@ import math
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,8 @@ import copy_frames
 import copy_rates
 import quality_judge
 import quality_run
-from copy_run_job import SET_PART, TABLES
+from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_FILE_NAME, SET_PART, TABLES,
+                          file_part_prefix)
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
@@ -41,6 +43,7 @@ TREE = HERE.parents[1]
 NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
+ENVIRONMENT_LIMIT = 1_000_000
 JOB_ROWS = frozenset("""
     DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_PORT DISPATCH_LISTEN_HOST DISPATCH_LISTEN_FD
     DISPATCH_SERVER_URL HOME DISPATCH_NATS_DISABLED DISPATCH_IDENTITY
@@ -167,6 +170,15 @@ def _check_commit(value, field):
         raise Refused(f"{field}: expected main, head or a 40-hex SHA")
 
 
+def _validate_row_name(key, field, *, allow_token_files=False):
+    if key in JOB_ROWS:
+        raise Refused(f"{field}: {key} is owned by the Job")
+    if allow_token_files and key in TOKEN_FILES:
+        return
+    if key in CREDENTIAL_ROWS or key.endswith(CREDENTIAL_SUFFIXES):
+        raise Refused(f"{field}: {key} names a credential")
+
+
 def _validate_rows(rows, name, source):
     if not isinstance(rows, dict):
         raise Refused(f"{name}.rows: expected an object")
@@ -174,19 +186,53 @@ def _validate_rows(rows, name, source):
         _string(value, f"{name}.{key}", empty=True)
         if not key or "=" in key or "\0" in key:
             raise Refused(f"{name}: invalid environment row name")
-        if key in JOB_ROWS:
-            raise Refused(f"{name}: {key} is owned by the Job")
-        if key in TOKEN_FILES:
-            if value != TOKEN_FILES[key]:
-                raise Refused(f"{name}: {key} must be {TOKEN_FILES[key]}")
-        elif key in CREDENTIAL_ROWS or key.endswith(CREDENTIAL_SUFFIXES):
-            raise Refused(f"{name}: {key} names a credential")
+        _validate_row_name(key, name, allow_token_files=True)
+        if key in TOKEN_FILES and value != TOKEN_FILES[key]:
+            raise Refused(f"{name}: {key} must be {TOKEN_FILES[key]}")
     kind = copy_rates.embedder_kind(rows)
     dev = rows.get("DISPATCH_DEV_EMBEDDER", "").strip() == "1"
     if kind == "bedrock":
         raise Refused(f"{name}: Bedrock is not supported (DISPATCH_EMBEDDER is unset or bedrock)")
     if dev and source == "export":
         raise Refused(f"{name}: DISPATCH_DEV_EMBEDDER is not allowed on a copy")
+
+
+def _read_script_file(path, field):
+    _string(path, field)
+    not_regular = f"{field}: expected a readable regular file"
+    too_large = f"{field}: file exceeds {SCRIPT_FILE_LIMIT:,} bytes"
+    try:
+        # Opening nonblocking lets us check the opened file type without waiting on a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused(not_regular)
+            if info.st_size > SCRIPT_FILE_LIMIT:
+                raise Refused(too_large)
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read(SCRIPT_FILE_LIMIT + 1)
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeError):
+        raise Refused(not_regular) from None
+    if len(data) > SCRIPT_FILE_LIMIT:
+        raise Refused(too_large)
+    return gzip.compress(data, mtime=0), len(data), hashlib.sha256(data).hexdigest()
+
+
+def _validate_script_files(files, field):
+    if not isinstance(files, dict):
+        raise Refused(f"{field}: expected an object")
+    result = {}
+    for key, path in files.items():
+        if not SCRIPT_FILE_NAME.fullmatch(key):
+            raise Refused(f"{field}: {key!r} is not a valid environment variable name")
+        _validate_row_name(key, field)
+        if key in SCRIPT_ENV_ROWS:
+            raise Refused(f"{field}: {key} is set by the Job for scripts")
+        result[key] = _read_script_file(path, f"{field}.{key}")
+    return result
 
 
 def _validate_build(build, source):
@@ -204,7 +250,7 @@ def _validate_build(build, source):
         raise Refused(f"{name}.scripts: expected an array")
     scripts = []
     for script in build["scripts"]:
-        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server"))
+        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server", "files"))
         script = {"args": [], "starts_server": False, **script}
         path = script["path"]
         _string(path, f"{name}.script.path")
@@ -215,6 +261,8 @@ def _validate_build(build, source):
             raise Refused(f"{name}.script.starts_server: expected a boolean")
         if script["starts_server"] and build["rows"].get("DISPATCH_DEV_SIGNIN", "").strip() == "1":
             raise Refused(f"{name}: {path} starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
+        if "files" in script:
+            script["files"] = _validate_script_files(script["files"], f"{name}: {path}.files")
         scripts.append(script)
     return build | {"scripts": scripts}
 
@@ -497,15 +545,32 @@ def strip_set(query_set, *, seeded):
     return gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
 
 
-def set_environment(data):
-    if data is None:
-        return []
+def environment_parts(data, prefix=SET_PART):
     packed = base64.b64encode(data).decode("ascii")
-    return [{"name": f"{SET_PART}{index}", "value": packed[start:start + SET_PART_SIZE]}
+    return [{"name": f"{prefix}{index}", "value": packed[start:start + SET_PART_SIZE]}
             for index, start in enumerate(range(0, len(packed), SET_PART_SIZE))]
 
 
-def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script, title):
+def pack_script_files(builds, environment):
+    plan_builds = []
+    index = 0
+    for build in builds:
+        scripts = []
+        for script in build["scripts"]:
+            files = {}
+            for name, (packed, size, digest) in script.get("files", {}).items():
+                environment.extend(environment_parts(packed, file_part_prefix(index)))
+                files[name] = {"index": index, "size": size, "sha256": digest}
+                index += 1
+            scripts.append(script | {"files": files} if files else script)
+        plan_builds.append(build | {"scripts": scripts})
+    return plan_builds
+
+
+def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, title):
+    total = sum(len(row["value"]) for row in environment)
+    if total > ENVIRONMENT_LIMIT:
+        raise Refused(f"Job environment values total {total:,} characters. The limit is {ENVIRONMENT_LIMIT:,}.")
     export = spec["source"]["kind"] == "export"
     account = service_account(profile, spec)
     gateway = _uses_gateway(spec)
@@ -544,7 +609,7 @@ def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script
         "name": CONTAINER, "image": profile["image"],
         # Kubernetes consumes the first dollar of each pair, leaving shell expansion to bash.
         "command": ["/bin/bash", "-c", entry_script.replace("$", "$$"), CONTAINER],
-        "args": [argument], "env": set_environment(set_data), "volumeMounts": mounts,
+        "args": [argument], "env": environment, "volumeMounts": mounts,
         "resources": {"requests": {"cpu": "8" if export else "4", "memory": request_mem},
                       "limits": {"cpu": "16" if export else "8", "memory": limit_mem}},
     }
@@ -855,7 +920,7 @@ def _record_manifest(manifest, job):
     kept["metadata"]["name"] = job
     for container in kept["spec"]["template"]["spec"]["containers"]:
         for variable in container["env"]:
-            if variable["name"].startswith(SET_PART):
+            if variable["name"].startswith((SET_PART, FILE_PART)):
                 variable["value"] = "sha256:" + hashlib.sha256(variable["value"].encode()).hexdigest()
     return kept
 
@@ -894,6 +959,12 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
               "set": plan["set"], "gate": spec["gate"], "dry_run": spec["dry_run"], "builds": builds,
               "restore": restore, "export_night": night,
               "bucket": bucket_report(records, plan["profile"]["export_prefix"])}
+    record["script_files"] = [
+        {"build": build["name"], "script": script["path"], "variable": name,
+         "size": entry["size"], "sha256": entry["sha256"]}
+        for build in plan["builds"] for script in build["scripts"]
+        for name, entry in script.get("files", {}).items()
+    ]
     kinds = {"coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
@@ -1085,14 +1156,15 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     if not session:
         raise Refused("set --session, PI_SESSION_ID or DISPATCH_SESSION_ID before starting a Job")
     query_set = select_set(spec, builds, main, read_dispatch)
-    set_data = None
+    environment = []
     if query_set is not None:
         spec["set"]["version"] = query_set.version
-        set_data = strip_set(query_set, seeded=spec["source"]["kind"] == "seeded")
-    plan = build_run_plan(profile, spec, builds, estimate, tool_commit=tool, main_commit=main,
+        environment = environment_parts(strip_set(query_set, seeded=spec["source"]["kind"] == "seeded"))
+    plan = build_run_plan(profile, spec, pack_script_files(builds, environment), estimate,
+                          tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")
-    manifest = build_manifest(profile, spec, plan, estimate, set_data=set_data, entry_script=entry,
+    manifest = build_manifest(profile, spec, plan, estimate, environment=environment, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
     jobs = []
     records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,

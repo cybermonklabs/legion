@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 import copy_frames
 import copy_run
+import copy_run_job as job
 import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
@@ -263,7 +264,8 @@ def pod(manifest):
 
 
 def manifest_set(manifest):
-    return base64.b64decode("".join(part["value"] for part in container(manifest)["env"]))
+    return base64.b64decode("".join(part["value"] for part in container(manifest)["env"]
+                                    if part["name"].startswith(job.SET_PART)))
 
 
 class CommandTest(unittest.TestCase):
@@ -477,6 +479,73 @@ class ManifestTest(CommandTest):
             self.assertLessEqual(len(part["value"]), 100_000)
         self.assertEqual(json.loads(gzip.decompress(manifest_set(manifest)).splitlines()[1])["text"], text)
 
+    def test_script_files_reach_only_the_named_script_and_the_record_keeps_metadata(self):
+        data = random.Random(42).randbytes(262_144)
+        query_file = self.directory / "queries.txt"
+        query_file.write_bytes(data)
+        empty = self.directory / "empty.txt"
+        empty.touch()
+        variable = "DISPATCH_SEARCH_QUERIES"
+        path = "measure.py"
+        manifest = self.manifest(spec(builds=[build(scripts=[
+            {"path": path, "files": {variable: str(query_file), "EMPTY": str(empty)}},
+            {"path": path},
+        ])]))
+        command = container(manifest)
+        plan = copy_run.decode_run_plan(command["args"][0])
+        environment = {row["name"]: row["value"] for row in command["env"]}
+        self.assertEqual(len(environment), 5)
+        self.assertTrue(all(len(value) <= 100_000 for value in environment.values()))
+        self.assertNotIn(str(query_file), json.dumps(plan))
+
+        tree = self.directory / "tree"
+        tree.mkdir()
+        (tree / path).write_text(
+            'import os\nfrom pathlib import Path\n'
+            'out = Path(os.environ["TMPDIR"]) / "build-1"\n'
+            'assert not any(k.startswith("DISPATCH_EVAL_FILE_") for k in os.environ)\n'
+            f'if "{variable}" in os.environ:\n'
+            f'    queries = Path(os.environ["{variable}"])\n'
+            f'    assert queries == out / "files" / "{variable}"\n'
+            '    assert (queries.stat().st_mode & 0o777) == 0o600\n'
+            '    assert Path(os.environ["EMPTY"]).read_bytes() == b""\n'
+            '    data = queries.read_bytes()\n'
+            '    (out / "read-back").write_bytes(data)\n'
+            '    print(len(data))\n'
+            'else:\n'
+            '    assert "EMPTY" not in os.environ\n'
+            '    assert not (out / "files").exists()\n'
+            '    print("no file variables")\n', encoding="utf-8")
+        frames = io.StringIO()
+        writer = copy_frames.FrameWriter(frames)
+        run = job.CopyJob(plan, writer, self.directory, tool_tree=tree)
+        self.addCleanup(run.close)
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        build_dir = run.work / "build-1"
+        build_dir.mkdir()
+        [plan_build] = plan["builds"]
+        with patch.dict(os.environ, environment):
+            for script in plan_build["scripts"]:
+                run.run_script(script, plan_build, build_dir, tree, tree / "dispatch", "http://127.0.0.1:12345")
+        self.assertEqual((build_dir / "read-back").read_bytes(), data)
+        writer.end()
+        records = copy_frames.read_frames(frames.getvalue().splitlines())
+        self.assertEqual([(row["exit_status"], row["output"]) for row in records],
+                         [(0, "262144\n"), (0, "no file variables\n")])
+
+        [raw] = [value for _, name, value in self.uploads if name.startswith("copy-run-")]
+        record = json.loads(raw)
+        metadata = {"build": "local", "script": path}
+        self.assertEqual(record["script_files"], [
+            metadata | {"variable": variable, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+            metadata | {"variable": "EMPTY", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()},
+        ])
+        self.assertEqual({row["name"]: row["value"] for row in container(record["manifest"])["env"]},
+                         {name: "sha256:" + hashlib.sha256(value.encode()).hexdigest()
+                          for name, value in environment.items()})
+        for value in environment.values():
+            self.assertNotIn(value.encode(), raw)
+
     def test_the_run_plan_argument_rebuilds_the_plan_the_command_made(self):
         request = spec(builds=[build(commit="main", rows=DEV | {"FUTURE_FLAG": "${env.EXAMPLE}"})])
         make_plan = copy_run.build_run_plan
@@ -682,6 +751,69 @@ class RefusalTest(CommandTest):
             with self.subTest(port=port):
                 cache = {"mode": "cache", "upstreams": [f"https://example.invalid:{port}/models"]}
                 self.refused(spec(cache=cache), "cache.upstreams: expected an HTTP(S) URL")
+
+    def test_script_file_variable_names_are_checked_before_kubectl(self):
+        path = self.directory / "queries.txt"
+        path.touch()
+        script = "scripts/measure.sh"
+        for name, reason in (("lower", "not a valid environment variable name"),
+                             ("9NAME", "not a valid environment variable name"),
+                             ("NAME-WITH-DASH", "not a valid environment variable name"),
+                             ("DISPATCH_PORT", "owned by the Job"),
+                             ("NATS_NKEY_SEED", "names a credential"),
+                             ("DISPATCH_CHAT_TOKEN_FILE", "names a credential"),
+                             ("FUTURE_PASSWORD", "names a credential"),
+                             ("PATH", "set by the Job for scripts"),
+                             ("DISPATCH_BENCH_DATABASE_URL", "set by the Job for scripts")):
+            with self.subTest(name=name):
+                request = spec(builds=[build(scripts=[{"path": script, "files": {name: str(path)}}])])
+                self.refused(request, reason)
+                for text in ("local", script, name):
+                    self.assertIn(text, self.error)
+
+    def test_script_files_must_name_readable_regular_files_at_most_262144_bytes(self):
+        script = {"path": "scripts/measure.sh"}
+        field = "local: scripts/measure.sh.files"
+        self.refused(spec(builds=[build(scripts=[script | {"files": []}])]), f"{field}: expected an object")
+        large = self.directory / "large.txt"
+        large.write_bytes(b"x" * 262_145)
+        pipe = self.directory / "pipe"
+        os.mkfifo(pipe)
+        paths = ((None, "expected a nonempty string"), ("", "expected a nonempty string"),
+                 ("bad\0path", "expected a nonempty string"),
+                 (self.directory, "expected a readable regular file"),
+                 (self.directory / "missing", "expected a readable regular file"),
+                 (pipe, "expected a readable regular file"), (large, "file exceeds 262,144 bytes"))
+        for path, reason in paths:
+            with self.subTest(path=path):
+                files = {"QUERIES": str(path) if isinstance(path, Path) else path}
+                self.refused(spec(builds=[build(scripts=[script | {"files": files}])]), f"{field}.QUERIES: {reason}")
+        with patch("copy_run.os.open", side_effect=PermissionError):
+            request = spec(builds=[build(scripts=[script | {"files": {"QUERIES": str(large)}}])])
+            self.refused(request, f"{field}.QUERIES: expected a readable regular file")
+
+    def test_the_combined_environment_limit_is_checked_before_kubectl(self):
+        random_bytes = random.Random(42)
+        file_data = random_bytes.randbytes(262_144)
+        path = self.directory / "queries.txt"
+        path.write_bytes(file_data)
+        file_chars = len(base64.b64encode(gzip.compress(file_data, mtime=0)))
+        query_text = base64.b64encode(random_bytes.randbytes(240_000)).decode("ascii")
+        query = quality_set_test.agent(text=query_text, context=quality_set_test.context(), **{"class": "exact"})
+        query_set = quality_set_test.data(query, meta=quality_set_test.header(2))
+        stripped = quality_set_test.json_lines(
+            {"meta": {"version": 2}},
+            {key: query[key] for key in ("id", "text", "filters")} | {"pool": list(query["pool"])},
+        )
+        set_chars = len(base64.b64encode(gzip.compress(stripped, mtime=0)))
+        for count, use_set in ((3, False), (2, True)):
+            with self.subTest(use_set=use_set):
+                files = {f"QUERIES{i}": str(path) for i in range(count)}
+                query_spec = {"issue": "ACME-2", "version": 2} if use_set else None
+                request = spec(builds=[build(scripts=[{"path": "scripts/measure.sh", "files": files}])], set=query_spec)
+                total = file_chars * count + (set_chars if use_set else 0)
+                self.refused(request, f"Job environment values total {total:,} characters. The limit is 1,000,000.",
+                             client=Dispatch(query_set))
 
     def test_a_named_script_its_builds_tree_lacks_is_refused_before_any_job(self):
         path = "scripts/search-measure/not-on-main.sh"
