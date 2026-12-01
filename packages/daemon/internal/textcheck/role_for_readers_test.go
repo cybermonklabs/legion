@@ -43,8 +43,9 @@ type roleForReader struct {
 // value to a caller that calls it (internal/daemon's wiring of api.Options.RoleFor). Five of them
 // have a guard of their own for admitted, the phase RoleFor answers the architect for: noticeFor
 // writes the notice of the move out of admitted with no role (R2), Engine.leftItsPhase records no
-// worker's completion while the issue stands at admitted, the completion route's entryFence answers
-// a completion at admitted as one of a phase its role does not work, the stalled-tree notice's
+// worker's completion while the issue stands at admitted, the completion's entry fence
+// (intake.EntryFence, which the completion route and the workflow's handoff both ask) answers a
+// completion at admitted as one of a phase its role does not work, the stalled-tree notice's
 // reason tells an issue at admitted as standing in a phase no role works, the words it wrote before
 // RoleFor named the architect there, and the first boot's list of the members it brings back
 // (record's membersBack) leaves out a member at admitted, whose first phase is the admission line's
@@ -90,10 +91,10 @@ type roleForReader struct {
 var roleForReaders = map[roleForSite]roleForReader{
 	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                                  {calls: 1, test: "TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:                       {calls: 1, test: "TestAWaitByDesignIsNeverToldAsAStall"},
-	{file: "internal/api/handoff.go", fn: "entryFence"}:                                {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/daemon/daemon.go", fn: "serve"}:                                   {calls: 1, test: "TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:                 {calls: 1, test: "TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"},
 	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}:                {calls: 1, test: "TestOnlyAPhaseWorkerHoldsAMembersPhase"},
+	{file: "internal/intake/facts.go", fn: "EntryFence"}:                               {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/phase/phase.go", fn: "Of"}:                                        {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},

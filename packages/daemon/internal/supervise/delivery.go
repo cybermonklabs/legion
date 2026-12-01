@@ -124,7 +124,7 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (api/handoff.go). Zero for a task of no entry: an operator's own, every start of no entry
+	// (intake.EntryFence). Zero for a task of no entry: an operator's own, every start of no entry
 	// (record.SuperviseRequest.Entry, which lists them), and every task queued before the daemon
 	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
 	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
