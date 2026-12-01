@@ -26,7 +26,8 @@
 // the real claim supervision and its worker stream, the real openWorkflow, the real JetStream
 // consumers, the real merge-state reads and the real outbox lanes — the lane that runs the second
 // read (record.ConflictConfirm), the one that publishes the merge forward's messages
-// (record.RoleMessage) among them. Facts enter as in production: GitHub envelopes on the
+// (record.MergeForwardMessage) and the one that publishes CI settlements (record.RoleMessage)
+// among them. Facts enter as in production: GitHub envelopes on the
 // ENVOY_NOTIFICATIONS stream for the push onto the base, the merger's push and its synchronize,
 // CI's settlement and the merge; the daemon's own HTTP routes for each role's registration,
 // readiness, grants, the architect's sign-off and the implementer's completion of retro; and the

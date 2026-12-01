@@ -1,8 +1,8 @@
 //go:build e2e
 
-// Three roles of one issue tree run real Oh My Pi processes. Send each a task and read the
-// request the model receives. Check its role guidance and whether the child's architect can
-// address the root's architect. scripts/e2e/role-prompt-rule.sh builds this driver with `-tags e2e`.
+// Three roles of one issue tree run real Oh My Pi processes. Check each process's prompt file
+// for its own guidance. Send each role a task and check its address in the model request.
+// scripts/e2e/role-prompt-rule.sh builds this driver with `-tags e2e`.
 //
 // Where this proof reads the prompt, and why it reads it there. It reads the prompt from what the
 // process itself was started with: the Oh My Pi process's own command line, /proc/<pid>/cmdline,
@@ -139,9 +139,9 @@ type launchedPrompt struct {
 	prompt string
 }
 
-// TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive reads the model input of three
-// Oh My Pi processes. Each holds its own role guidance and address. The child architect's
-// address names the architect of the root.
+// TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive checks each process's prompt file
+// for its role guidance and address. Its model request must carry that address. The child
+// architect's address names the architect of the root.
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
