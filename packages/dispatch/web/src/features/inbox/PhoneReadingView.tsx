@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/classes";
+import { canvasText, card } from "../../theme/shell-classes";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
@@ -112,8 +112,6 @@ export function PhoneReadingView({
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  // More is open for one row, and the strip hidden for one row: another row closes the one and
-  // shows the other.
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);

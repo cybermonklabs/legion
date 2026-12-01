@@ -31,7 +31,10 @@ type Publisher interface {
 // SummaryScheduled names the record each decision was made on by its revision, the record the
 // store's copy held a row of (cachedRecord), and precedes any resulting publication; only
 // SummaryPassEnded witnesses that the whole pass, including verification and publication,
-// finished. Callbacks must not block. WithSummaryObserver opts a store in.
+// finished, and with it the loop's work after the pass: the held gauge is set and the loop's
+// timer armed for its next pass, if it has one. So a test that moves the loop's clock once
+// SummaryPassEnded has come moves it past a timer already armed, never beside a loop still
+// arming it. Callbacks must not block. WithSummaryObserver opts a store in.
 type SummaryObserver interface {
 	SummaryScheduled(key string, revision uint64, reason string)
 	SummaryPassEnded()
@@ -71,17 +74,18 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 	}
 	wake := store.attachSummary()
 	go store.keepExpiry(ctx)
-	start := time.Now()
+	clk := store.clock
+	start := clk.Now()
 	z := newSummarizer(store, debounce)
 	z.observer = store.summaryObserver
 	backlog := &backlogHeld{gauge: held}
 	go func() {
 		// armed is the k of the instant start + k*tick the timer is set for, 0 while it is stopped.
 		armed := int64(1)
-		timer := time.NewTimer(tick)
+		timer := clk.NewTimer(tick)
 		arm := func(k int64) {
 			armed = k
-			timer.Reset(time.Until(start.Add(time.Duration(k) * tick)))
+			timer.ResetAt(start.Add(time.Duration(k) * tick))
 		}
 		for {
 			select {
@@ -90,16 +94,24 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				store.detachSummary()
 				return
 			case <-wake:
-				if k := int64(time.Since(start)/tick) + 1; armed == 0 || k < armed {
+				if k := int64(clk.Now().Sub(start)/tick) + 1; armed == 0 || k < armed {
 					arm(k)
 				}
-			case <-timer.C:
-				passed := armed
+			case <-timer.C():
+				// passed is the k of the instant the pass stands at: the one the timer was set
+				// for, or the last one the clock has reached when the timer fired past it, as an
+				// arm for an instant the clock had already reached fires, so the instant the pass
+				// arms next is after the one it ran at.
+				now := clk.Now()
+				passed := max(armed, int64(now.Sub(start)/tick))
 				armed = 0
-				count, next, ok := z.pass(pub, logger, time.Now().UnixMilli())
+				count, next, ok := z.pass(pub, logger, now.UnixMilli())
 				backlog.observe(count, logger)
 				if ok {
-					arm(max(passed+1, gridIndexAtOrAfter(start, tick, next)))
+					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
+				}
+				if z.observer != nil {
+					z.observer.SummaryPassEnded()
 				}
 			}
 		}
@@ -146,10 +158,9 @@ func (s *Store) keepExpiry(ctx context.Context) {
 	}
 }
 
-// gridIndexAtOrAfter returns the least k for which start + k*tick is at or after the wall-clock
+// gridIndexAtOrAfter returns the least k for which start + k*tick is at or after the clock
 // millisecond at, which it places on the monotonic clock by its distance from now.
-func gridIndexAtOrAfter(start time.Time, tick time.Duration, at int64) int64 {
-	now := time.Now()
+func gridIndexAtOrAfter(now, start time.Time, tick time.Duration, at int64) int64 {
 	since := now.Add(time.Duration(at-now.UnixMilli()) * time.Millisecond).Sub(start)
 	k := int64(since / tick)
 	if time.Duration(k)*tick < since {
@@ -413,10 +424,6 @@ type summarizer struct {
 	// owedReads holds the read requests filing owed (oweReadLocked) and the pass has not written
 	// yet: the pass writes them once it has let mu go (askOwedReads).
 	owedReads []owedRead
-	// verifyTimeout and verifyMaxAsks are verify.go's verifyTimeout and verifyMaxAsks, which a
-	// test shortens.
-	verifyTimeout time.Duration
-	verifyMaxAsks int
 }
 
 // heldMark is what a held line was owed for (oweHeldLocked): the record's snapshot (State.Hash)
@@ -436,15 +443,13 @@ type owedLine struct {
 
 func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 	return &summarizer{
-		store:         store,
-		debounce:      debounce,
-		queue:         deadlineQueue{index: map[string]int{}},
-		held:          map[string]struct{}{},
-		heldLogged:    map[string]heldMark{},
-		verifying:     map[string]verifyWait{},
-		reads:         map[string]readAsk{},
-		verifyTimeout: verifyTimeout,
-		verifyMaxAsks: verifyMaxAsks,
+		store:      store,
+		debounce:   debounce,
+		queue:      deadlineQueue{index: map[string]int{}},
+		held:       map[string]struct{}{},
+		heldLogged: map[string]heldMark{},
+		verifying:  map[string]verifyWait{},
+		reads:      map[string]readAsk{},
 	}
 }
 
@@ -458,9 +463,6 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 // back (verdictHeld) and, when the queue or a verify wait is not empty, the earliest millisecond it
 // has to run again.
 func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
-	if z.observer != nil {
-		defer z.observer.SummaryPassEnded()
-	}
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {
@@ -472,7 +474,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	}
 	var waits []string
 	for key, wait := range z.verifying {
-		if _, changed := keys[key]; changed || wait.due(now, z.verifyTimeout) {
+		if _, changed := keys[key]; changed || wait.due(now) {
 			waits = append(waits, key)
 		}
 	}
@@ -520,7 +522,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		next, ok = z.queue.entries[0].at, true
 	}
 	for _, wait := range z.verifying {
-		if at := wait.dueAt(z.verifyTimeout); !ok || at < next {
+		if at := wait.dueAt(); !ok || at < next {
 			next, ok = at, true
 		}
 	}
