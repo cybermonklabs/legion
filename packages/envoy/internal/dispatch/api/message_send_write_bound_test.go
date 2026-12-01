@@ -25,10 +25,11 @@ import (
 // owner lock past the bound, is answered 201 with the message and its delivery attempt still
 // pending, which the delivery sweep sends once it is owed (storedMessageSendCut). A 503 there
 // would tell its caller to make the write again, and an unkeyed caller that did would store the
-// message twice. A write the bound ends before anything of it committed is refused 503
-// DOC_SERVICE_UNAVAILABLE as before: a Retry of a message's delivery and of a comment mention's,
-// each of which opens its attempt under the issue's owner lock (recordPendingMessageDelivery,
-// deliverResolvedCommentMention), leave the database as it was.
+// message twice. A Retry of a message's delivery or of a comment mention's follows the same rule:
+// ended before its attempt commits (recordPendingMessageDelivery, claimCommentDeliveryAttempt),
+// it is refused 503 DOC_SERVICE_UNAVAILABLE with the database unchanged; ended after its attempt
+// committed and was sent (completeMessageDelivery, completeCommentDelivery), it is answered 201
+// with the attempt as stored, still pending, which the delivery sweep sends once it is owed.
 //
 // In each row another transaction holds the issue's owner lock past the bound, and the request
 // is marked as begun the bound less left ago (markedSince), so it queues on the lock with that
@@ -156,6 +157,131 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 				"target": "session:s1", "delivery": "steer",
 			}, "alice"))
 	})
+
+	t.Run("retryMessageDelivery: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
+		t.Parallel()
+		var armed atomic.Bool
+		sending := make(chan struct{}, 1)
+		locked, lock := heldUntilReleased(t)
+		listener, sent := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(true, false) {
+				sending <- struct{}{}
+				<-locked
+			}
+			return false
+		})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		issue := createTestIssue(t, handler, "SEND", "A message Retry whose settle the bound ends")
+		message := createIssueMessage(t, handler, issue, send, "alice")
+		retries := routeServed(t, served, "POST /api/v1/messages/{id}/deliveries", markedSince(docs.WriteRequestBound-left))
+		awaitNoSettlementOwed(t, database)
+		awaitBackgroundWrites(t, served)
+
+		armed.Store(true)
+		responses := make(chan *httptest.ResponseRecorder, 1)
+		marking := time.Now()
+		serveInBackground(t, retries, newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), responses)
+		testwait.Until(t, "the message Retry's send to reach the listener once its attempt committed", func() (struct{}, bool) {
+			select {
+			case early := <-responses:
+				t.Fatalf("the message Retry was answered %d %s before its send reached the listener", early.Code, early.Body.String())
+			case <-sending:
+				return struct{}{}, true
+			default:
+			}
+			return struct{}{}, false
+		})
+		holder := holdIssueOwnerLock(t, database, issue)
+		lock()
+
+		response := answerWhileTheLockIsHeld(t, database, "the message Retry's settle", responses, marking, left)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
+		}
+		attempt := decodeBody[model.MessageDelivery](t, response)
+		if attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != "pending" {
+			t.Errorf("the message Retry answered %+v, want message %s attempt 2 pending", attempt, message.ID)
+		}
+		stored, err := loadMessageDelivery(context.Background(), database.Pool, message.ID, 2)
+		if err != nil {
+			t.Fatalf("read stored message attempt 2: %v", err)
+		}
+		if stored.State != "pending" || stored.Attempt != attempt.Attempt || stored.Delivery != attempt.Delivery {
+			t.Errorf("stored attempt 2 is %+v, answered %+v", stored, attempt)
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let go of %s's owner lock: %v", issue, err)
+		}
+		if want := []string{"s1", "s1"}; !slices.Equal(sent.targets(), want) {
+			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", sent.targets(), want)
+		}
+		requireIssueMessageAttempts(t, database, issue, []string{message.ID + " 1 sent", message.ID + " 2 pending"})
+	})
+
+	t.Run("retryCommentMention: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
+		t.Parallel()
+		var armed atomic.Bool
+		sending := make(chan struct{}, 1)
+		locked, lock := heldUntilReleased(t)
+		listener, sent := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(true, false) {
+				sending <- struct{}{}
+				<-locked
+			}
+			return false
+		})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		issue := createTestIssue(t, handler, "SEND", "A mention Retry whose settle the bound ends")
+		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
+			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+		}))
+		settledCommentDeliveries(t, database, comment.ID)
+		retries := routeServed(t, served, "POST /api/v1/comments/{id}/deliveries", markedSince(docs.WriteRequestBound-left))
+		awaitNoSettlementOwed(t, database)
+		awaitBackgroundWrites(t, served)
+
+		armed.Store(true)
+		responses := make(chan *httptest.ResponseRecorder, 1)
+		marking := time.Now()
+		serveInBackground(t, retries, newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+			"target": "session:s1", "delivery": "steer",
+		}, "alice"), responses)
+		testwait.Until(t, "the mention Retry's send to reach the listener once its attempt committed", func() (struct{}, bool) {
+			select {
+			case early := <-responses:
+				t.Fatalf("the mention Retry was answered %d %s before its send reached the listener", early.Code, early.Body.String())
+			case <-sending:
+				return struct{}{}, true
+			default:
+			}
+			return struct{}{}, false
+		})
+		holder := holdIssueOwnerLock(t, database, issue)
+		lock()
+
+		response := answerWhileTheLockIsHeld(t, database, "the comment mention Retry's settle", responses, marking, left)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the mention Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
+		}
+		attempt := decodeBody[model.CommentDelivery](t, response)
+		if attempt.CommentID != comment.ID || attempt.Target != "session:s1" || attempt.Attempt != 2 || attempt.State != "pending" {
+			t.Errorf("the mention Retry answered %+v, want comment %s target session:s1 attempt 2 pending", attempt, comment.ID)
+		}
+		stored, err := loadCommentDelivery(context.Background(), database.Pool, comment.ID, "session:s1", 2)
+		if err != nil {
+			t.Fatalf("read stored comment attempt 2: %v", err)
+		}
+		if stored.State != "pending" || stored.Attempt != attempt.Attempt || stored.Delivery != attempt.Delivery {
+			t.Errorf("stored attempt 2 is %+v, answered %+v", stored, attempt)
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let go of %s's owner lock: %v", issue, err)
+		}
+		if want := []string{"s1", "s1"}; !slices.Equal(sent.targets(), want) {
+			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", sent.targets(), want)
+		}
+		requireIssueCommentAttempts(t, database, issue, []string{comment.ID + " session:s1 1 sent", comment.ID + " session:s1 2 pending"})
+	})
 }
 
 // serveInBackground serves request on handler from a goroutine of its own, on a context of the
@@ -223,6 +349,13 @@ func requireStoredWithItsAttemptPending(
 // delivery attempt is pending.
 func requireOneMessageWithAttemptPending(t *testing.T, database *store.Store, issue, id string) {
 	t.Helper()
+	requireIssueMessageAttempts(t, database, issue, []string{id + " 1 pending"})
+}
+
+// requireIssueMessageAttempts fails t unless issue holds exactly the listed message-and-attempt
+// rows ("<message id> <attempt> <state>").
+func requireIssueMessageAttempts(t *testing.T, database *store.Store, issue string, want []string) {
+	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select m.id::text || ' ' || coalesce(d.attempt::text || ' ' || d.state, 'no attempt')
 		from messages m left join message_deliveries d on d.message_id = m.id
@@ -235,8 +368,29 @@ func requireOneMessageWithAttemptPending(t *testing.T, database *store.Store, is
 	if err != nil {
 		t.Fatalf("read %s's messages: %v", issue, err)
 	}
-	if want := []string{id + " 1 pending"}; !slices.Equal(stored, want) {
-		t.Errorf("%s stores the messages and attempts %q, want %q: one message, its one attempt pending", issue, stored, want)
+	if !slices.Equal(stored, want) {
+		t.Errorf("%s stores the messages and attempts %q, want %q", issue, stored, want)
+	}
+}
+
+// requireIssueCommentAttempts fails t unless issue holds exactly the listed comment-and-attempt
+// rows ("<comment id> <target> <attempt> <state>").
+func requireIssueCommentAttempts(t *testing.T, database *store.Store, issue string, want []string) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.id::text || ' ' || coalesce(d.target || ' ' || d.attempt::text || ' ' || d.state, 'no attempt')
+		from comments c left join comment_deliveries d on d.comment_id = c.id
+		where c.issue_key = $1 order by c.id, d.target, d.attempt
+	`, issue)
+	if err != nil {
+		t.Fatalf("read %s's comment attempts: %v", issue, err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read %s's comment attempts: %v", issue, err)
+	}
+	if !slices.Equal(stored, want) {
+		t.Errorf("%s stores the comments and attempts %q, want %q", issue, stored, want)
 	}
 }
 

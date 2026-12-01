@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,10 +52,15 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // retryMessageDelivery opens or resumes a delivery attempt of the targeted message the path's {id}
 // names, in mode delivery, for actor, once the route has read its body and resolved who acts: the
 // work of POST /api/v1/messages/{id}/deliveries and POST /api/v2/messages/{id}/deliveries. It
-// answers 201 the attempt as it settled, or the refusal. A bound of the server's that ends its
-// wait for the issue's owner lock ends it before its attempt commits (recordPendingMessageDelivery),
-// so it is refused 503 DOC_SERVICE_UNAVAILABLE as any write that bound ends is, with nothing of it
-// stored, unlike a stored message whose send such a bound ends (storedMessageSendCut).
+// answers 201 the attempt as it settled, or the refusal. A bound of the server's that ends the
+// Retry before its attempt commits (recordPendingMessageDelivery) refuses it 503
+// DOC_SERVICE_UNAVAILABLE with nothing of it stored. A bound of the server's that ends a step
+// after the attempt committed - renewing or re-holding its claim, awaiting a role holder, or
+// waiting for the owner lock in completeMessageDelivery - answers 201 with the attempt as the
+// store holds it, still pending, and logs one WARN line naming the message and the attempt and
+// nothing of the error, as storedMessageSendCut does; the delivery sweep (delivery_sweep.go,
+// resumeOwedDeliveries, owedMessageAttempt) sends that pending attempt once its claim lapses
+// within contracts.DeliveryDuplicateWindow.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
@@ -76,8 +82,20 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	// call, a cut connection must not strand it, and one a process death strands the delivery
 	// sweep resumes. It carries the urgency of the attempt it resumes, and none on an attempt it
 	// opens: a Retry asks for none.
-	attempt, err := s.deliverMessage(context.WithoutCancel(r.Context()), message, delivery, actor, nil)
+	sending := context.WithoutCancel(r.Context())
+	attempt, err := s.deliverMessage(sending, message, delivery, actor, nil)
 	if err != nil {
+		if attemptNumber, ok := s.committedAttemptCut(r.Context(), err); ok {
+			stored, loadErr := loadMessageDelivery(sending, s.deps.Store.Pool, message.ID, attemptNumber)
+			if loadErr != nil {
+				s.writeHandlerError(w, r, loadErr)
+				return
+			}
+			slog.Warn("dispatch: a bound of the server's ended a message delivery retry after its attempt committed; the delivery sweep sends its attempt",
+				"message", message.ID, "attempt", stored.Attempt)
+			WriteJSON(w, http.StatusCreated, stored)
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -905,12 +923,12 @@ func (s *server) deliverMessageResuming(
 		},
 	)
 	if err != nil {
-		return model.MessageDelivery{}, err
+		return model.MessageDelivery{}, afterAttemptCommitted(pending.attempt, err)
 	}
 	if held && outcome.roleNotKept {
 		waiting, ok, err := s.awaitRoleHolder(ctx, message, pending)
 		if err != nil {
-			return model.MessageDelivery{}, err
+			return model.MessageDelivery{}, afterAttemptCommitted(pending.attempt, err)
 		}
 		if ok {
 			return waiting, nil
@@ -925,13 +943,14 @@ func (s *server) deliverMessageResuming(
 		// stands and appends whatever receipt that row still owes.
 		pending, held, err = s.holdMessageDeliveryClaim(ctx, message, pending, pending)
 		if err != nil {
-			return model.MessageDelivery{}, err
+			return model.MessageDelivery{}, afterAttemptCommitted(pending.attempt, err)
 		}
 		if held {
 			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
 		}
 	}
-	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
+	settled, err := s.completeMessageDelivery(ctx, message, actor, pending, outcome)
+	return settled, afterAttemptCommitted(pending.attempt, err)
 }
 
 // renewMessageDeliveryClaim prepares one more try of an attempt this sender holds, after a try a
@@ -1535,6 +1554,14 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		}
 	}
 	return delivery, nil
+}
+
+func loadMessageDelivery(ctx context.Context, q queryer, messageID string, attemptNumber int) (model.MessageDelivery, error) {
+	return scanMessageDelivery(q.QueryRow(ctx, `
+		select `+messageDeliveryColumns+`
+		from message_deliveries
+		where message_id = $1 and attempt = $2
+	`, messageID, attemptNumber))
 }
 
 // loadMessageDeliveries reads every delivery attempt of the given messages in one query, keyed

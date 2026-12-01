@@ -540,3 +540,38 @@ func settleDeliveryAttempt[T any](
 	s.publish(ctx, event)
 	return attempt, nil
 }
+
+// deliveryCommittedError wraps an error met after a delivery attempt committed
+// (deliverMessageResuming, deliverResolvedCommentMention), carrying that attempt's number so a
+// Retry whose bound ends a later step - the settle's wait for the owner lock among them - can
+// read back and answer with the stored attempt instead of refusing 503. Unwrap exposes the
+// underlying error to errors.Is and errors.As (cutByABound, writeHandlerError), so every other
+// caller sees the error it wraps unchanged.
+type deliveryCommittedError struct {
+	attempt int
+	err     error
+}
+
+func (e *deliveryCommittedError) Error() string { return e.err.Error() }
+func (e *deliveryCommittedError) Unwrap() error { return e.err }
+
+// afterAttemptCommitted wraps err in a deliveryCommittedError for attempt, answering nil when
+// err is nil.
+func afterAttemptCommitted(attempt int, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &deliveryCommittedError{attempt: attempt, err: err}
+}
+
+// committedAttemptCut reports whether err ended a Retry after its attempt committed by a bound of
+// the server's (cutByABound), answering that attempt's number when it did. A bound that ended the
+// Retry before its attempt committed carries no deliveryCommittedError and answers false, so the
+// caller refuses 503 with nothing stored.
+func (s *server) committedAttemptCut(call context.Context, err error) (int, bool) {
+	var committed *deliveryCommittedError
+	if !errors.As(err, &committed) || !s.cutByABound(call, err) {
+		return 0, false
+	}
+	return committed.attempt, true
+}

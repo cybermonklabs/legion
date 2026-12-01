@@ -41,7 +41,9 @@ body: |-
   before its send, whose send one of those bounds ends while its caller waits, is answered `201`
   with the message and its delivery attempt still pending, which the delivery sweep sends once it
   is owed, rather than a `503` that would have its caller store it again; a Retry of a delivery
-  the bound ends stores nothing and is still answered `503`. A status change whose last comment,
+  ended before its attempt commits stores nothing and is still answered `503`, while one ended
+  after its attempt commits is answered `201` with the stored attempt still pending, which the
+  delivery sweep sends once it is owed. A status change whose last comment,
   or a keyed call's recovery mark, one of those bounds ends after every step committed is
   answered `200` with what the steps stored and `unwritten` naming what it did not write
   (`comment`, `recovery_mark`), and a repeat under the same key writes both. The web page ends a

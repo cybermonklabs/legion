@@ -840,7 +840,7 @@ func (s *server) deliverResolvedCommentMention(
 	target, resolveError := s.mentionResolutionFor(ctx, target, claimed.pending)
 	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
 	if err != nil {
-		return model.CommentDelivery{}, nil, err
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	// The statement that recorded the resolution is scoped to this sender's claim, and it is the
 	// last word on that claim before the copy rule; the re-check of the claim after the copy rule
@@ -854,7 +854,7 @@ func (s *server) deliverResolvedCommentMention(
 	// to wait for.
 	if !mine {
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
-		return settled, nil, err
+		return settled, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	frame, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
@@ -869,7 +869,7 @@ func (s *server) deliverResolvedCommentMention(
 		},
 	})
 	if err != nil {
-		return model.CommentDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, fmt.Errorf("encode comment mention delivery frame: %w", err))
 	}
 	// The key is the mention's: its target and the mode the comment recorded on it, never the
 	// mode of this attempt (model.CommentMentionIdempotencyKey), so a second frame of this
@@ -930,17 +930,17 @@ func (s *server) deliverResolvedCommentMention(
 			return renewed, err
 		})
 		if err != nil {
-			return model.CommentDelivery{}, nil, err
+			return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 		}
 	}
 	if claimErr != nil {
-		return model.CommentDelivery{}, nil, claimErr
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, claimErr)
 	}
 	if !mine {
 		// The re-check after the copy rule found the claim no longer this sender's, and no try was
 		// made on it: the settle reads the row as it stands, as the arm above does.
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
-		return settled, nil, err
+		return settled, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	if orderErr != nil {
 		// Nothing was sent, and whether the session must take an earlier event first is not
@@ -956,12 +956,12 @@ func (s *server) deliverResolvedCommentMention(
 	if outcome.roleNotKept {
 		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
 		if err != nil || released {
-			return waiting, nil, err
+			return waiting, nil, afterAttemptCommitted(claimed.attempt, err)
 		}
 	}
 	settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, outcome)
 	if err != nil {
-		return model.CommentDelivery{}, nil, err
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	if err := s.supersedeOvertakenAttempts(ctx, stored, settled, actor); err != nil {
 		// The attempt stays pending, claim-free and sent by nobody: a later attempt of its mention
@@ -1299,10 +1299,16 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // retryCommentMention opens a new delivery attempt of one mention of the comment the path's {id}
 // names, in the mode input asks, for actor, once the route has read its body and resolved who
 // acts: the work of POST /api/v1/comments/{id}/deliveries and POST /api/v2/comments/{id}/deliveries.
-// It answers the attempt as it settled, or the refusal. A bound of the server's that ends its wait
-// for the issue's owner lock ends it before its attempt commits, so it is refused 503
-// DOC_SERVICE_UNAVAILABLE as any write that bound ends is, with nothing of it stored, unlike a
-// stored message whose send such a bound ends (storedMessageSendCut).
+// It answers 201 the attempt as it settled, or the refusal. A bound of the server's that ends the
+// Retry before its attempt commits (claimCommentDeliveryAttempt) refuses it 503
+// DOC_SERVICE_UNAVAILABLE with nothing of it stored. A bound of the server's that ends a step
+// after the attempt committed - recording its resolution, re-holding its claim, awaiting a role
+// holder, or waiting for the owner lock in completeCommentDelivery - answers 201 with the attempt
+// as the store holds it, still pending, and logs one WARN line naming the comment and the attempt
+// and nothing of the error, as storedMessageSendCut does; the delivery sweep (delivery_sweep.go,
+// resumeOwedDeliveries, owedCommentAttempt / model.OwedMentionAttemptSQL) sends that pending
+// attempt once its claim lapses within model.MentionSweepWindow, or settles it superseded if a
+// later attempt delivers the comment first.
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
@@ -1374,10 +1380,22 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	// The send outlives the request's connection, as createStoredMessage's does: the attempt is
 	// committed before the listener call, a cut connection must not strand it, and one a process
 	// death strands the delivery sweep resumes.
+	sending := context.WithoutCancel(r.Context())
 	attempt, held, err := s.deliverResolvedCommentMention(
-		context.WithoutCancel(r.Context()), comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
+		sending, comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
 	)
 	if err != nil {
+		if attemptNumber, ok := s.committedAttemptCut(r.Context(), err); ok {
+			stored, loadErr := loadCommentDelivery(sending, s.deps.Store.Pool, comment.ID, target, attemptNumber)
+			if loadErr != nil {
+				s.writeHandlerError(w, r, loadErr)
+				return
+			}
+			slog.Warn("dispatch: a bound of the server's ended a comment mention retry after its attempt committed; the delivery sweep sends its attempt",
+				"comment", comment.ID, "attempt", stored.Attempt)
+			WriteJSON(w, http.StatusCreated, stored)
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}

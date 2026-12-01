@@ -442,8 +442,9 @@ func (s *server) endOfCall(call context.Context, err error) callEnd {
 // (errWriteLimitFull), or the shutdown, the keyed run's limit or the call's write-request bound, as
 // endedWithACancelledContext reads them. The request's own end is no such bound. A call whose
 // write committed before that work began is answered with what it stored when such a bound ends
-// the work: a stored message whose send it ended (createStoredMessage, sendHeldMessageOn), and a
-// status change whose finish it ended (statusChangeRun.answer).
+// the work: a stored message whose send it ended (createStoredMessage, sendHeldMessageOn), a Retry
+// whose attempt committed before it ended (retryMessageDelivery, retryCommentMention), and a status
+// change whose finish it ended (statusChangeRun.answer).
 func (s *server) cutByABound(call context.Context, err error) bool {
 	if errors.Is(err, errWriteLimitFull) {
 		return true
