@@ -9,10 +9,13 @@ body: |-
   `contracts.GoingErrorAnswerStopped`) and `GOING_ERROR_ANSWER_SUPERSEDED` (`ANSWER_SUPERSEDED`,
   `contracts.GoingErrorAnswerSuperseded`), the codes of a run its author stopped and of one a
   newer question of the same person replaced. It declares `GOING_ERROR_SERVER_BUSY` (`SERVER_BUSY`,
-  `contracts.GoingErrorServerBusy`) too, the code of a run Dispatch was too busy to answer, with no
-  model call made (it waited out its window for a model-call slot, or Dispatch could not fit a model
-  call into the time left), leaving `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` for a model call whose reply
-  did not come, and `GOING_ERROR_SERVER_RESTARTED` also names a run whose server died under it,
+  `contracts.GoingErrorServerBusy`) too, the code of a run that ended with no model call waiting on
+  its reply, Dispatch too busy to finish its answer (its window ended while it waited for a
+  model-call slot or on the pacer, a read ran out of time, or the window was spent before its next
+  model call; or the pacer, or a 429 the model service answered that agentloop did not or could not
+  wait out, left its call no time), leaving
+  `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` for a run whose window ended while a model call waited on its
+  reply, and `GOING_ERROR_SERVER_RESTARTED` also names a run whose server died under it,
   which a reader or the sweep ends once it is past its window. `schemas/dispatch-openapi.json` gives
   `POST /api/v1/going/requests/{id}/cancel` an optional body, `{reason}`, `stopped` or
   `superseded`. `GOING_EVENT_REPLACE` voids the answer the frames before it carried, where the

@@ -583,25 +583,35 @@ func structuredOutputRefusal(detail string) bool {
 
 // faultCode is the error code a run's ending carries, or empty for a run that answered or spent
 // its call budget, which ends through the filter. Each ending the reader is told one code for is
-// said here, once, for an operator: the run stopped by its caller, the run's time running out,
-// the service's refusal and every other way a call failed. A context its caller cancelled is a
-// stop, logged at info with the code its cause names (stoppedCode); only the context past its
-// deadline or the run's own window (agentloop.FaultTime) while a model call is out ends
-// ANSWER_DID_NOT_ARRIVE, because the model did not reply. A pacer refusal (ErrQuotaPastDeadline),
-// and any other time fault with no model call out, ends SERVER_BUSY, because no model call was
-// made. What is logged carries no credential and none of the question's words: the detail of a
+// said here, once, for an operator: the run stopped by its caller, the run's window ending, the
+// service's refusal and every other way a call failed. A context its caller cancelled is a stop,
+// logged at info with the code its cause names (stoppedCode). A window that ended - the context
+// past its deadline, or the run's own window (agentloop.FaultTime) - ends the run with the code of
+// what the run waited on as it ended: ANSWER_DID_NOT_ARRIVE where a model call waited on its reply
+// (callOut), because the model did not reply, and SERVER_BUSY where none did, because Dispatch was
+// too busy to finish the answer: the run waited on the pacer or on a tool, or its window was
+// spent before its next model call. A pacer that cannot fit a model call into the time left
+// (ErrQuotaPastDeadline) ends that call as a provider error, which ends the run SERVER_BUSY too,
+// and so does a 429 the model service answered that agentloop did not or could not wait out: its
+// Retry-After lay past the window, or it answered agentloop's one retry. Either way the model's
+// capacity could not fit the call into the time left, and no model call waits on a reply.
+// What is logged carries no credential and none of the question's words: the detail of a
 // time or provider fault names the call and what the service answered, and the fault of a reply
 // is logged without its detail, which quotes the model's own words.
 func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentloop.Result, runErr error) string {
 	switch code, stopped := stoppedCode(ctx); {
 	case runErr != nil && stopped:
 		return run.stopped(code)
-	case runErr != nil && isDeadline(ctx, runErr):
-		if !run.callOut.Load() || run.paceFailed.Load() {
-			slog.Warn("going: the run had no time left to make a model call", "error", runErr)
+	case runErr != nil && isDeadline(ctx, runErr), runErr == nil && result.Fault == agentloop.FaultTime:
+		cause := result.Detail
+		if runErr != nil {
+			cause = runErr.Error()
+		}
+		if !run.callOut.Load() {
+			slog.Warn("going: the run's window ended with no model call waiting on its reply", "cause", cause)
 			return contracts.GoingErrorServerBusy
 		}
-		slog.Warn("going: the run ran out of time with no answer", "error", runErr)
+		slog.Warn("going: the run's window ended while a model call waited on its reply", "cause", cause)
 		return contracts.GoingErrorAnswerDidNotArrive
 	case runErr != nil:
 		slog.Warn("going: the answer call could not be made", "error", runErr)
@@ -610,24 +620,22 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 	switch result.Fault {
 	case "", agentloop.FaultCalls:
 		return ""
-	case agentloop.FaultTime:
-		if !run.callOut.Load() || run.paceFailed.Load() {
-			slog.Warn("going: the run had no time left to make a model call", "detail", result.Detail)
-			return contracts.GoingErrorServerBusy
-		}
-		slog.Warn("going: the run ran out of time with no answer", "detail", result.Detail)
-		return contracts.GoingErrorAnswerDidNotArrive
 	case agentloop.FaultProviderError:
-		if run.paceFailed.Load() {
-			// The quota could not pace a call inside what was left of the window
-			// (ErrQuotaPastDeadline), so no model call was made.
+		switch {
+		case run.paceFailed.Load():
+			// The pacer could not fit the call into what was left of the window
+			// (ErrQuotaPastDeadline), so the call was never sent and no model call waits on
+			// a reply.
 			slog.Warn("going: the quota could not pace a call inside what was left of the window", "detail", result.Detail)
+			return contracts.GoingErrorServerBusy
+		case result.Status == http.StatusTooManyRequests:
+			// A 429 agentloop did not or could not wait out, after its own line of each 429
+			// attempt (agentloop's modelTransport.rateLimited).
+			slog.Warn("going: the model service answered 429, which the run could not wait out", "detail", result.Detail)
 			return contracts.GoingErrorServerBusy
 		}
 		// The reader is told ANSWER_FAILED and no more than that, so this is the one place
-		// the run's refusal is said: an operator whose deployment answers 401 reads it here,
-		// and one whose deployment answers 429 reads it here after agentloop's own line of
-		// each 429 attempt (agentloop's modelTransport.rateLimited).
+		// the run's refusal is said: an operator whose deployment answers 401 reads it here.
 		slog.Warn("going: the model service refused the run", "status", result.Status, "detail", result.Detail)
 		return contracts.GoingErrorAnswerFailed
 	default:
@@ -641,9 +649,10 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 // agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
 // attempt the service is sent (Pacer.Paced). Each attempt is charged the estimate of what it
 // sends: the system prompt, the question and its items, the tool definitions, and the tool
-// output so far. A deployment that names no quota is not paced; either way the wrapper records
-// that an HTTP attempt cleared pacing and credential read (callOut), so faultCode tells a time
-// fault while a model call is out from one before any call was made.
+// output so far. A deployment that names no quota is not paced; either way the wrapper sets
+// callOut once an HTTP attempt has cleared the pacer and read its credential, as the attempt is
+// sent, so faultCode tells a window that ended while a model call waited on its reply from one
+// that ended while the run waited on anything else.
 func (a *Answerer) paced(run *answerRun) agentloop.Model {
 	model := a.model
 	token := model.Endpoint.Token
@@ -714,12 +723,19 @@ type answerRun struct {
 	// quota.
 	prompt    int
 	toolChars atomic.Int64
-	// paceFailed says the quota refused to pace an attempt, which ends the call as a provider
-	// error and the run as SERVER_BUSY, with no model call made.
+	// paceFailed says the pacer did not let an attempt of the model call in flight go out
+	// (charge): it could not fit the attempt into the time left, which ends the call, never sent,
+	// as a provider error, or the window ended while it held the attempt. Either way the run ends
+	// SERVER_BUSY (faultCode).
 	paceFailed atomic.Bool
-	// callOut says a model call's HTTP attempt cleared pacing and credential read and has not
-	// yet ended in a tool call or step: a time fault while it is true is ANSWER_DID_NOT_ARRIVE,
-	// and one while it is false is SERVER_BUSY, since no model call was waiting on a reply.
+	// callOut says a model call waits on its reply: an HTTP attempt of it cleared the pacer and
+	// read its credential (paced), and the call has not yet ended in a tool call (toolBegins) or a
+	// step (OnStep). attempt clears it as each answer call begins, and charge where the pacer
+	// refuses an attempt. A window that ends while it is set ends the run ANSWER_DID_NOT_ARRIVE,
+	// and one that ends while it is clear ends it SERVER_BUSY (faultCode). It stays set while
+	// agentloop waits to make a call again after a 429 or another outage status, a wait agentloop
+	// tells its caller nothing of; agentloop enters that wait only where the run's deadline lies
+	// past the wait's end (its waitable), so the window never ends a run there, and only a stop does.
 	callOut atomic.Bool
 	// pacer is the answerer's pacer, nil where the deployment names no quota, and drawn the
 	// tokens it drew for the HTTP attempts of the model call in flight, which that call is
@@ -1940,8 +1956,9 @@ func writeItem(out *strings.Builder, hit Hit, body string) {
 }
 
 // readFaultCode names what a failed store read ends the run with, and whether that is a stop: the
-// run was stopped (stoppedCode), it ran out of time with no model call out (SERVER_BUSY), or the
-// store failed. One look at ctx decides both, so the code and the stop always agree.
+// run was stopped (stoppedCode); its window ended while the read, a search or a read tool's,
+// ran, with no model call waiting on a reply, which ends it SERVER_BUSY; or the store failed. One
+// look at ctx decides both, so the code and the stop always agree.
 func readFaultCode(ctx context.Context, err error) (string, bool) {
 	if code, stopped := stoppedCode(ctx); stopped {
 		return code, true
@@ -1954,9 +1971,10 @@ func readFaultCode(ctx context.Context, err error) (string, bool) {
 
 // isDeadline reports whether err is this run running out of time: its context passed its
 // deadline, or a call could not be made inside the time the run had left (ErrQuotaPastDeadline,
-// which wraps context.DeadlineExceeded). faultCode maps a time fault while a model call is out to
-// ANSWER_DID_NOT_ARRIVE, and a pacer refusal or any time fault with no model call out to
-// SERVER_BUSY. A context its caller cancelled is a stop (stoppedCode), not this.
+// which wraps context.DeadlineExceeded). faultCode ends a run whose window ended with
+// ANSWER_DID_NOT_ARRIVE where a model call waited on its reply, and with SERVER_BUSY where none
+// did; readFaultCode ends a run whose read ran out of time with SERVER_BUSY. A context its caller
+// cancelled is a stop (stoppedCode), not this.
 func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 }

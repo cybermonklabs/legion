@@ -43,14 +43,12 @@ const RUN_FAILURES: Readonly<Record<string, string>> = {
  *  starts. */
 const FULL_ANSWER_STEP = "Ask for the full answer.";
 
-/** Why a short answer ended with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`: Dispatch made a model call
- *  and its reply did not come inside the run's window, as long as four model calls of a
- *  background run may take (spec R16), which only a model service that does not reply reaches.
- *  A run that made no model call never ends so, whatever its time: one that got no model-call
- *  slot in its window, got one too late to leave its call enough of the window, or whose call the
- *  quota's pacer could not fit into the time left ends with `GOING_ERROR_SERVER_BUSY`; and a run
- *  whose server died ends with `GOING_ERROR_SERVER_RESTARTED`. The card says it in words of its
- *  own: a run's `MODEL_CALL_TIME` words say that one model call passed its own time. */
+/** Why a short answer ended with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`: the run's window, as long as
+ *  four model calls of a background run may take (spec R16), ended while a model call waited on
+ *  its reply, which only a model service that does not reply reaches. A run whose window ended
+ *  while no model call waited on a reply ends with `GOING_ERROR_SERVER_BUSY`, whatever its time;
+ *  and a run whose server died ends with `GOING_ERROR_SERVER_RESTARTED`. The card says it in words
+ *  of its own: a run's `MODEL_CALL_TIME` words say that one model call passed its own time. */
 const NO_REPLY_WORDS = "The model did not reply.";
 
 /** The sentence of a short answer its server ended as it shut down
@@ -58,11 +56,13 @@ const NO_REPLY_WORDS = "The model did not reply.";
  *  server that runs, so it offers no full answer. */
 const RESTARTED_WORDS = "Dispatch restarted while it answered. Ask again.";
 
-/** The sentence of a short answer Dispatch was too busy to give (`GOING_ERROR_SERVER_BUSY`): it
- *  asked the model nothing, as it got no model-call slot in its window, got one too late to leave
- *  its call enough of the window, or the quota's pacer could not fit its call into the time left;
- *  asking again answers it once Dispatch has room for the call, so it offers no full answer. */
-const BUSY_WORDS = "Dispatch was too busy to answer. Ask again.";
+/** The sentence of a short answer that ended with no model call waiting on its reply
+ *  (`GOING_ERROR_SERVER_BUSY`): its window ended while it waited for a model-call slot or on the
+ *  quota's pacer, a read the model asked for ran out of time, or its window was spent before its
+ *  next model call; or the quota's pacer, or a 429 the model service answered that agentloop did
+ *  not or could not wait out, left its call no time. Dispatch was too busy to finish the answer,
+ *  and asking again answers it once Dispatch has room, so it offers no full answer. */
+const BUSY_WORDS = "Dispatch was too busy to finish this answer. Ask again.";
 
 /** The sentence of a short answer a newer question of the same person replaced
  *  (`GOING_ERROR_ANSWER_SUPERSEDED`): the newer question is the one being answered, so it offers
@@ -71,8 +71,8 @@ const SUPERSEDED_WORDS = "A newer question replaced this answer.";
 
 /** The failures of the short answer the card says in its own sentence, rather than a run's
  *  (`endWords`), by the code its `error` frame carries: the model that did not reply, with the
- *  full answer as its step, and the server that restarted, the server too busy to answer and the
- *  newer question, with none. */
+ *  full answer as its step, and the server that restarted, the server too busy to finish the
+ *  answer and the newer question, with none. */
 const CARD_FAILURES: Readonly<Record<string, string>> = {
   [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: `${NO_REPLY_WORDS} ${FULL_ANSWER_STEP}`,
   [GOING_ERROR_ANSWER_SUPERSEDED]: SUPERSEDED_WORDS,
@@ -96,7 +96,7 @@ const STOP_LOST_WORDS = "Your stop did not reach Dispatch, so this answer may go
  * where the model did not reply, then its one next step, the full answer. A code this page does
  * not know, one a later Dispatch added, is said in words too, never as the code. A Dispatch with
  * no answering model says the one sentence of state 13 and offers no step, as a run does; an
- * answer its server ended as it shut down, or was too busy to give, says to ask again, and one a
+ * answer its server ended as it shut down, or was too busy to finish, says to ask again, and one a
  * newer question replaced says so, each with no step.
  */
 function errorText(code: string): string {

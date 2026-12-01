@@ -1284,10 +1284,11 @@ func requireTheShortAnswersBounds(t *testing.T) {
 		// fill its slots, and one question more then waits for a slot. Every window is 3 s from
 		// its POST, so the one posted last waits past the fillers' own windows: a filler gives
 		// its slot back at its ends_at, and without a holder that keeps its slot past that the
-		// waiting question takes the freed slot and ends ANSWER_DID_NOT_ARRIVE. So once every
-		// filler holds a slot, the test holds their going_requests rows for update until the
-		// waiting question has ended: each filler's ending write waits for that lock, as a slow
-		// write would, and its run keeps its slot.
+		// waiting question takes the freed slot with time left in its window and makes its
+		// model call, so it ends as that call does and not SERVER_BUSY. So once every filler
+		// holds a slot, the test holds their going_requests rows for update until the waiting
+		// question has ended: each filler's ending write waits for that lock, as a slow write
+		// would, and its run keeps its slot.
 		const window = 3 * time.Second
 		env := modelEnv(t, fake)
 		env["DISPATCH_GOING_RUN_WINDOW"] = window.String()

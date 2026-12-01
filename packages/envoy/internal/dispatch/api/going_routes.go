@@ -346,13 +346,16 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
 // newer one of theirs takes its turn, which ends it with ANSWER_SUPERSEDED as its author's cancel
 // ends it with ANSWER_STOPPED; it asks a model only in one of the server's slots, which it waits
-// for within its window and ends with SERVER_BUSY (no model call made) where the window ends first
-// or where a slot comes too late for the pacer to fit a model call into the time left; its window
-// is goingQuickTime, past which a model call still out ends ANSWER_DID_NOT_ARRIVE; and the
-// server's shutdown ends it with SERVER_RESTARTED (endGoingRunsAtShutdown), as a reader or the
-// sweep does once a run's server died under it. Each of the three stops - the newer question, the
-// cancel and the shutdown - stores the run's ending first and then cancels the run with a cause
-// naming that ending (going.Stop), so the answer stops at once and logs the stop as a stop.
+// for within its window; its window is goingQuickTime, whose end ends it with
+// ANSWER_DID_NOT_ARRIVE where a model call waits on its reply then, and with SERVER_BUSY where
+// none does: it waited for a slot or on the pacer, a read ran out of time, or the window was spent
+// before its next model call; a call the model's capacity cannot fit into the time left - the
+// pacer cannot, or the model service answered a 429 that agentloop did not or could not wait
+// out - ends it with SERVER_BUSY too; and the server's shutdown ends it with SERVER_RESTARTED
+// (endGoingRunsAtShutdown), as a reader or the sweep does once a run's server died under it. Each
+// of the three stops - the newer question, the cancel and the shutdown - stores the run's ending
+// first and then cancels the run with a cause naming that ending (going.Stop), so the answer stops
+// at once and logs the stop as a stop.
 //
 // Words the fast tier answers - an issue's key, or a hit's own title or name (goingNamedHit) -
 // are answered with that hit and ask no model at all: not the decider, not the answer (R2).
@@ -412,8 +415,8 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 	release, slotted := s.quick.slot(answering)
 	if !slotted {
 		// Its window ended while it waited for a slot, or a cancel ended it: a run whose window
-		// ended first asked the model nothing, since every slot was another answer's, and ends
-		// with SERVER_BUSY, Dispatch too busy to answer it.
+		// ended first had no model call waiting on a reply, since every slot was another
+		// answer's, and ends with SERVER_BUSY, Dispatch too busy to finish its answer.
 		if running.Err() == nil {
 			if _, err := s.endGoingRun(storing, request.ID, going.Fault(contracts.GoingErrorServerBusy)); err != nil {
 				slog.Warn("dispatch going: end a run that waited out its window for a slot", "request", request.ID, "error", err)
@@ -660,8 +663,8 @@ func holdGoingV2Frame(held []goingEvent, frame goingEvent) []goingEvent {
 // (endGoingRun settles which one): the run's own writes end with that grace, so its server died.
 // That is how a stream ends when the pod that took the POST is gone: nothing else would ever store
 // that run's ending until the sweep ran. Inside that grace the reader leaves the ending to the run,
-// which stores ANSWER_DID_NOT_ARRIVE (a model call still out) or SERVER_BUSY (no slot or no time
-// left to pace a model call) at its ends_at. A run given a post that has since been deleted is
+// which stores ANSWER_DID_NOT_ARRIVE (a model call waiting on its reply) or SERVER_BUSY (no model
+// call waiting on a reply) at its ends_at. A run given a post that has since been deleted is
 // written goingWithdrawal's frame and nothing else.
 //
 // The server's shutdown ends the stream at its next wait with nothing more written

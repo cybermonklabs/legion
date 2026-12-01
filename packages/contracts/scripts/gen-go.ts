@@ -559,12 +559,14 @@ const GoingEventRoster = ${JSON.stringify(GOING_EVENT_ROSTER)}
 const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
-// The codes an error frame carries: a model call was made and its reply did not come inside the
-// window, the deployment has no text model configured, the model service refused or failed, a post
-// the run was given was deleted after it, every such post was deleted by a delete call of the run
+// The codes an error frame carries: the run's window ended while a model call waited on its reply,
+// the deployment has no text model configured, the model service refused or failed, a post the
+// run was given was deleted after it, every such post was deleted by a delete call of the run
 // itself, the server shut down while the run answered or died under it, its author stopped it, a
-// newer question of its person replaced it, and the run waited out its window for a model-call
-// slot or Dispatch could not fit a model call into the time left (no call made). Generated from
+// newer question of its person replaced it, and the run ended with no model call waiting on its
+// reply, Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a
+// 429 the model service answered that agentloop did not or could not wait out, left the call no
+// time. Generated from
 // GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED,
 // GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN, GOING_ERROR_SERVER_RESTARTED,
 // GOING_ERROR_ANSWER_STOPPED, GOING_ERROR_ANSWER_SUPERSEDED and GOING_ERROR_SERVER_BUSY in
@@ -613,10 +615,10 @@ const GoingWordsMax = ${GOING_WORDS_MAX}
 
 // GoingRunWindow is how long one run may take, measured from the POST that started it: the time
 // GoingModelCallMax model calls of a background run may take (going/agent's modelCallTime each),
-// which no card a person waits on meets: past it a run whose model call got no reply ends
-// ANSWER_DID_NOT_ARRIVE, and one that waited out its window for a slot or could not fit a model
-// call into the time left (no call made) ends SERVER_BUSY. A Dispatch server's
-// DISPATCH_GOING_RUN_WINDOW sets another.
+// which no card a person waits on meets: its end ends a run ANSWER_DID_NOT_ARRIVE where a model
+// call waits on its reply, and SERVER_BUSY where none does: the run waits for a slot or on the
+// pacer, a read runs out of time, or the window is spent before the next model call. A Dispatch
+// server's DISPATCH_GOING_RUN_WINDOW sets another.
 // GoingRequestTTL is how long a run's rows are kept, so a reader that reconnects still finds its
 // answer. Generated from GOING_RUN_MS and GOING_REQUEST_TTL_MS in packages/contracts so the
 // server's windows and the page's account of them cannot drift apart.

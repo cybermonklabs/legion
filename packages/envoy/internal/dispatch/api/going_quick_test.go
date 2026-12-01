@@ -110,10 +110,11 @@ func (rig goingRoutesRig) terminal(t *testing.T, run string) ([]string, string) 
 // each person, a newer one ending the one before; 32 at once in the server, the 33rd waiting, its
 // Jev call too, until one is answered; a stream past 4 MiB fails the answer; an answer whose model
 // never replies fails at the run's window (goingQuickTime) with ANSWER_DID_NOT_ARRIVE, shortened
-// here to 3 s, which every write of the record and the run itself read; a run that gets no slot
-// within that window, or gets one too late for the pacer to fit a model call into the time left,
-// ends SERVER_BUSY, its model asked nothing; and an answer longer than 30 s, a loop of two calls
-// of 18 s, completes inside the run's own 20 minutes, which bound the whole loop of its model calls.
+// here to 3 s, which every write of the record and the run itself read; a run whose window ends
+// while it waits for a slot ends SERVER_BUSY, its model asked nothing, though a model would take
+// its call, and one whose slot frees with time left makes its call; and an answer longer than
+// 30 s, a loop of two calls of 18 s, completes inside the run's own 20 minutes, which bound the
+// whole loop of its model calls.
 func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 	t.Parallel()
 	t.Run("one in flight for each person", func(t *testing.T) {
@@ -229,63 +230,64 @@ func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 		}
 	})
 
-	t.Run("a run whose slot comes too late for the pacer to fit a call ends SERVER_BUSY", func(t *testing.T) {
-		const window = 5 * time.Second
-		frozen := time.Now()
-		model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: "The first run's answer."}})
-		answerer, err := going.NewAnswerer(going.AnswererConfig{
-			Model: agentloop.Model{
-				Endpoint: agentloop.Endpoint{
-					Kind:    agentloop.OpenAIChat,
-					BaseURL: model.URL + "/openai/v1",
-					Token:   func(context.Context) (string, error) { return goingModelBearer, nil },
+	// A paced answerer with share left asks a model that holds its reply, while the test holds
+	// every slot of the server and frees one: once the run's window has ended, or with time left.
+	// Where the window ends first the run asked the model nothing and ends SERVER_BUSY; without
+	// the hold its call would go out at once and end ANSWER_DID_NOT_ARRIVE, as it does where the
+	// slot frees with time left.
+	for _, c := range []struct {
+		name   string
+		inTime bool
+		want   string
+		calls  int
+	}{
+		{name: "a run whose slot frees only once its window has ended ends SERVER_BUSY, its model asked nothing", want: contracts.GoingErrorServerBusy},
+		{name: "a run whose slot frees with time left makes its call and ends ANSWER_DID_NOT_ARRIVE", inTime: true, want: contracts.GoingErrorAnswerDidNotArrive, calls: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const window = 3 * time.Second
+			model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
+			answerer, err := going.NewAnswerer(going.AnswererConfig{
+				Model: agentloop.Model{
+					Endpoint: agentloop.Endpoint{
+						Kind:    agentloop.OpenAIChat,
+						BaseURL: model.URL + "/openai/v1",
+						Token:   func(context.Context) (string, error) { return goingModelBearer, nil },
+					},
+					ID: "going-test-deployment",
 				},
-				ID: "going-test-deployment",
-			},
-			TokensPerMinute: 1,
-			Now:             func() time.Time { return frozen },
-		})
-		if err != nil {
-			t.Fatalf("build the paced answerer: %v", err)
-		}
-		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer, goingRunWindow: window})
-		rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
-		// Spend the pacer's share on a first run so the next call needs a minute's wait, past the
-		// time left after the late slot opens.
-		if names, code := rig.terminal(t, askRun(t, rig, "bob", map[string]any{"words": "first question"})); code != "" {
-			t.Fatalf("the first run ended %v (%s), want it answered", names, code)
-		}
-		before := model.Calls()
-		if before != 1 {
-			t.Fatalf("first run served %d model calls, want 1", before)
-		}
-		// Hold every slot, then free one after a short wait so the second run acquires a slot
-		// inside its window but with too little time left for the pacer to fit a call.
-		var releaseOne func()
-		for i := range goingQuickSlots {
-			release, _ := served.quick.slot(context.Background())
-			once := sync.OnceFunc(release)
-			t.Cleanup(once)
-			if i == 0 {
-				releaseOne = once
+				// A share far past what one call is estimated at, so the pacer lets it go out at
+				// once.
+				TokensPerMinute: 300_000,
+			})
+			if err != nil {
+				t.Fatalf("build the paced answerer: %v", err)
 			}
-		}
-		asked := time.Now()
-		run := askRun(t, rig, "alice", map[string]any{"words": "asked of a busy server whose slot opens late"})
-		time.Sleep(200 * time.Millisecond)
-		releaseOne()
-		names, code := rig.terminal(t, run)
-		took := time.Since(asked)
-		if !strings.Contains(code, contracts.GoingErrorServerBusy) {
-			t.Fatalf("a run whose slot opened with too little window left ended %v (%s), want %s", names, code, contracts.GoingErrorServerBusy)
-		}
-		if took >= window-time.Second {
-			t.Errorf("the run ended after %s (window %s), want it to end promptly once its slot opened rather than waiting out the window", took, window)
-		}
-		if got := model.Calls() - before; got != 0 {
-			t.Errorf("the model was asked %d calls for the late-slot run, want 0", got)
-		}
-	})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer, goingRunWindow: window})
+			rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+			var releaseOne func()
+			for i := range goingQuickSlots {
+				release, _ := served.quick.slot(context.Background())
+				once := sync.OnceFunc(release)
+				t.Cleanup(once)
+				if i == 0 {
+					releaseOne = once
+				}
+			}
+			run := askRun(t, rig, "alice", map[string]any{"words": "asked of a busy server"})
+			if c.inTime {
+				releaseOne()
+			}
+			names, code := rig.terminal(t, run)
+			releaseOne()
+			if !strings.Contains(code, c.want) {
+				t.Fatalf("the run ended %v (%s), want %s", names, code, c.want)
+			}
+			if got := model.Calls(); got != c.calls {
+				t.Errorf("the model was asked %d calls, want %d", got, c.calls)
+			}
+		})
+	}
 
 	t.Run("a short answer longer than 30 s completes", func(t *testing.T) {
 		// Each call streams for 18 s, two pauses of 9 s between its frames: the search call ends

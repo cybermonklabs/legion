@@ -19,10 +19,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"frame can also be %s, %s, %s or %s. Its position is the Last-Event-ID "+
 			"header: the stream answers the frames after that sequence, so a reader that drops rereads nothing. Any "+
 			"pod serves it, since the frames are rows: a run whose server died, past its ends_at with no ending "+
-			"stored, is ended by the reader itself, with the error %s. A run whose model did not reply within its "+
-			"ends_at ends with the error %s, and one that waited all of that window for one of the server's "+
-			"model-call slots with the error %s. Once a comment or an issue message whose text the run gave its model "+
-			"is deleted, every read of the stream gives none of the run's frames and only the error %s, under the id "+
+			"stored, is ended by the reader itself, with the error %s. A run whose window ends while a model call "+
+			"waits on its reply ends with the error %s, and one whose window ends while no model call waits on a "+
+			"reply, such as one that waited all of it for one of the server's model-call slots, or whose call the "+
+			"model's capacity could not fit into the time left (the quota's pacer, or a 429 the model service "+
+			"answered that the run could not wait out), with the error %s, Dispatch too busy to finish it. Once a "+
+			"comment or an issue message whose text the run gave its model is deleted, every read of the stream "+
+			"gives none of the run's frames and only the error %s, under the id "+
 			"of the run's ending, and nothing to a reader that already holds that id. One process serves at most %d "+
 			"streams of one run and %d of one person's runs, and refuses the next 429 %s. A run the record does not "+
 			"hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 %s, so an id "+

@@ -88,8 +88,8 @@ export const GOING_EVENT_BLOCK = "block";
  *  Generated into Go as `contracts.GoingEventRoster`. */
 export const GOING_EVENT_ROSTER = "roster";
 
-/** The error code of a run where a model call was made and its reply did not come inside
- *  `GOING_RUN_MS`. Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
+/** The error code of a run whose window (`GOING_RUN_MS`) ended while a model call waited on its
+ *  reply: the model did not reply. Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
 export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
 
 /** The error code of a deployment with no text model configured, which is the one failure the
@@ -139,10 +139,12 @@ export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
  *  ends at once. Generated into Go as `contracts.GoingErrorAnswerSuperseded`. */
 export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
 
-/** The error code of a run Dispatch was too busy to answer, with no model call made: it waited
- *  out its window for one of the server's model-call slots, or Dispatch could not fit a model
- *  call into the time left (including a pacer refusal or a late slot leaving too little of the
- *  window). The person asks again once Dispatch has capacity. Generated into Go as
+/** The error code of a run that ended with no model call waiting on its reply, so Dispatch was
+ *  too busy to finish its answer: its window ended while the run waited for one of the server's
+ *  model-call slots, a read the model asked for ran out of time, or the window was spent before
+ *  the run's next model call; or the model's capacity could not fit a call into the time left -
+ *  the quota's pacer could not, or the model service answered a 429 that agentloop did not or
+ *  could not wait out. The person asks again once Dispatch has capacity. Generated into Go as
  *  `contracts.GoingErrorServerBusy`. */
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 
@@ -178,13 +180,12 @@ export const GOING_WORDS_MAX = 2000;
 /** How long one run may take, measured from the POST that started it: 20 minutes, the time four
  *  model calls of a background run may take (`GOING_MODEL_CALL_MAX` calls of the five minutes
  *  `packages/envoy/going/agent` gives one model call), so no call the background agent's own
- *  bound of one call would let finish is cut. No card a person waits on meets it: past it the
- *  stream ends with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` only where a model call was made and its
- *  reply did not come, or with `GOING_ERROR_SERVER_BUSY` where the run waited out its window for
- *  a model-call slot or Dispatch could not fit a model call into the time left (no call made). It
- *  is the run record's `ends_at`, by which a reader or the server's sweep ends a run whose pod
- *  died, with `GOING_ERROR_SERVER_RESTARTED`. A server's `DISPATCH_GOING_RUN_WINDOW` sets
- *  another. Generated into Go as `contracts.GoingRunWindow`. */
+ *  bound of one call would let finish is cut. No card a person waits on meets it: its end ends
+ *  the stream with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and
+ *  with `GOING_ERROR_SERVER_BUSY` where none does. It is the run record's `ends_at`, by which a
+ *  reader or the server's sweep ends a run whose pod died, with `GOING_ERROR_SERVER_RESTARTED`. A
+ *  server's `DISPATCH_GOING_RUN_WINDOW` sets another. Generated into Go as
+ *  `contracts.GoingRunWindow`. */
 export const GOING_RUN_MS = 1_200_000;
 
 /** How long a run's rows are kept, so a reader that reconnects still finds its answer and a

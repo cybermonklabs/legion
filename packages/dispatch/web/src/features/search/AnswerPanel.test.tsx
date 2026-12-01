@@ -969,11 +969,13 @@ test("a failed short answer says why in words with its next step, and never its 
   }
 });
 
-// A short answer Dispatch was too busy to give (`GOING_ERROR_SERVER_BUSY`) asked the model nothing:
-// it got no model-call slot in its window, got one too late to leave its call enough of the
-// window, or the quota's pacer could not fit its call into the time left. The card says Dispatch
-// was too busy and to ask again, with no full-answer step, and never the code.
-test("an answer Dispatch was too busy to give says so and to ask again, with no full-answer step", async () => {
+// A short answer that ended with no model call waiting on its reply (`GOING_ERROR_SERVER_BUSY`):
+// its window ended while it waited for a model-call slot or on the quota's pacer, a read the model
+// asked for ran out of time, or its window was spent before its next model call; or the quota's
+// pacer, or a 429 the model service answered that agentloop did not or could not wait out, left
+// its call no time. The card says Dispatch was too busy to finish the answer and to ask again,
+// with no full-answer step, and never the code.
+test("an answer Dispatch was too busy to finish says so and to ask again, with no full-answer step", async () => {
   const user = userOnFakeClock();
   const bar = renderBar();
   try {
@@ -983,7 +985,7 @@ test("an answer Dispatch was too busy to give says so and to ask again, with no 
     send(streams[0], { data: { code: GOING_ERROR_SERVER_BUSY }, event: "error" });
     await waitFor(() =>
       expect(screen.getByTestId("going-answer-error").textContent).toBe(
-        "Dispatch was too busy to answer. Ask again."
+        "Dispatch was too busy to finish this answer. Ask again."
       )
     );
     const card = screen.getByTestId("going-answer");

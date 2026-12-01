@@ -11,9 +11,9 @@ import (
 )
 
 // ErrQuotaPastDeadline is a model call a Pacer cannot pace inside the time its context has left.
-// It wraps context.DeadlineExceeded because the wait would run past the context's deadline: a
-// short answer ends SERVER_BUSY with no model call made (Answerer.faultCode), and the agent's
-// step waits and is made again (going/agent).
+// It wraps context.DeadlineExceeded because the wait would run past the context's deadline: the
+// call is never sent, so a short answer ends SERVER_BUSY, no model call waiting on a reply
+// (Answerer.faultCode), and the agent's step waits and is made again (going/agent).
 var ErrQuotaPastDeadline = fmt.Errorf("going: the quota cannot pace this call inside the time left: %w", context.DeadlineExceeded)
 
 // Pacer paces one process's model calls to its share of the chat deployment's tokens a minute

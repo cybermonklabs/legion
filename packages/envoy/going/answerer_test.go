@@ -2758,10 +2758,11 @@ func TestRunTellsTheModelACallFailedInTheResultsOwnText(t *testing.T) {
 }
 
 // TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers: a model that holds its response open past
-// the caller's deadline ends the run with the issue's one deadline code, and the run takes the
-// time its caller gave it: the model's call is sent under the caller's own deadline, with no
-// shorter bound of the run's or of the client's put on it, and the run is still waiting once the
-// model holds the call. The caller's deadline lies inside the run's own window
+// the caller's deadline ends the run with ANSWER_DID_NOT_ARRIVE, the code of a window that ends
+// while the model call waits on its reply, and the run takes the time its caller gave it: the
+// model's call is sent under the caller's own deadline, with no shorter bound of the run's or of
+// the client's put on it, and the run is still waiting once the model holds the call. The
+// caller's deadline lies inside the run's own window
 // (contracts.GoingRunWindow), which the run puts on the context (Answerer.Run), so a run that
 // keeps it sends the call with exactly that deadline.
 // The test ends the deadline itself once the model holds the call (endableDeadline), so no clock
@@ -2817,78 +2818,247 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	}
 }
 
-// TestRunTimeFaultsTellModelNoReplyFromServerBusy: a time fault ends ANSWER_DID_NOT_ARRIVE only
-// where a model call was made and its reply did not come; where the pacer cannot fit the first
-// call into the time left, or the context passed its deadline before any call went out, no model
-// call is made and the run ends SERVER_BUSY.
-func TestRunTimeFaultsTellModelNoReplyFromServerBusy(t *testing.T) {
-	t.Run("model held the call past its deadline", func(t *testing.T) {
-		model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
-		answerer := testAnswerer(t, model, going.AnswererConfig{})
-		stream := &answerStream{}
-		ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
-		ran := make(chan error, 1)
-		go func() {
-			ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
-		}()
-		testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
-		ctx.end()
-		if err := testwait.Receive(t, "the run to end once its deadline passed", ran); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
-			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
-		}
-		if got := model.Calls(); got != 1 {
-			t.Errorf("model served %d calls, want 1", got)
-		}
-	})
-
-	t.Run("pacer cannot fit the first call into the time left", func(t *testing.T) {
-		frozen := time.Now()
-		model := goingtest.NewModel(t, answer("The first run's answer."))
-		answerer := testAnswerer(t, model, going.AnswererConfig{
-			TokensPerMinute: 1,
-			Now:             func() time.Time { return frozen },
-		})
-		// Spend the pacer's share on a prior run so the next run's first call cannot fit in 10 s.
+// TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn: what a run waits on as its window ends names
+// the code it ends with. A model call waiting on its reply ends it ANSWER_DID_NOT_ARRIVE; every
+// other wait ends it SERVER_BUSY: the pacer, which cannot fit the call into the time left; a read
+// the model asked for, which holds past the window; the time before the run's second model call;
+// and a window that passed before any model call. A 429 the model service answered that agentloop
+// did not or could not wait out - its Retry-After lies past the window, or it answered the one
+// retry - ends the run SERVER_BUSY too, as the pacer's refusal does. Each row but the last has a
+// control that has the time its row lacks, where the run answers; the two 429 rows share one. A
+// row whose ending waits on something ends the window itself once the run waits there
+// (endableDeadline), so no clock decides the verdict.
+func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
+	const (
+		words      = "who owns the broadcast order"
+		chartWords = "Show a chart of the DEMO project's issues by status."
+		noCount    = "DEMO issues by status come from the progress counts."
+		counts     = "DEMO has 3 issues in progress and 2 done."
+	)
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	chartReply := func(answer string) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer, Block: chart}, Chunk: 5}
+	}
+	readCall := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	progress := map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+		return going.Read{Tables: map[string][]map[string]any{"statuses": {
+			{"status": "in_progress", "count": 3},
+			{"status": "done", "count": 2},
+		}}}, nil
+	}}
+	// A quota of 1 token a minute on a clock that stands still: a call estimated past the share is
+	// made at once while the share is unspent, and the next waits a minute, which a window of 20 s
+	// cannot hold.
+	frozen := time.Now()
+	paced := going.AnswererConfig{TokensPerMinute: 1, Now: func() time.Time { return frozen }}
+	spendShare := func(t *testing.T, r *windowRun) {
 		prior := &answerStream{}
-		if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", prior), prior.emit); err != nil {
+		if err := r.answerer.Run(t.Context(), testReads().request(words, prior), prior.emit); err != nil {
 			t.Fatalf("prior Run: %v", err)
 		}
 		prior.ended(t)
-		before := model.Calls()
+	}
+	for _, c := range []struct {
+		name    string
+		words   string
+		replies []goingtest.Reply
+		config  going.AnswererConfig
+		// ready readies the run before it begins: what its ending waits on, and the wait that ends
+		// its window once the run waits there (windowRun.end).
+		ready func(t *testing.T, r *windowRun)
+		// want is the error frame's code, empty for a run that answers; calls is the model calls
+		// the run makes.
+		want  string
+		calls int
+	}{
+		{
+			name:    "the model holds its reply as the window ends",
+			replies: []goingtest.Reply{{Silent: true}},
+			ready: func(t *testing.T, r *windowRun) {
+				r.end = func() {
+					testwait.Eventually(t, "the model to take the run's call", func() bool { return r.model.Calls() == 1 })
+					r.window.end()
+				}
+			},
+			want:  contracts.GoingErrorAnswerDidNotArrive,
+			calls: 1,
+		},
+		{
+			name:    "control: the model replies in time",
+			replies: []goingtest.Reply{answer("Nobody owns the broadcast order yet.")},
+			calls:   1,
+		},
+		{
+			name:    "the pacer cannot fit the call into the time left",
+			replies: []goingtest.Reply{answer("The first run's answer.")},
+			config:  paced,
+			ready:   spendShare,
+			want:    contracts.GoingErrorServerBusy,
+		},
+		{
+			name:    "control: the pacer has share left",
+			replies: []goingtest.Reply{answer("The first run's answer.")},
+			config:  paced,
+			calls:   1,
+		},
+		{
+			name:    "a read the model asked for holds past the window",
+			words:   chartWords,
+			replies: []goingtest.Reply{readCall, chartReply(counts)},
+			ready: func(t *testing.T, r *windowRun) {
+				begun := make(chan struct{})
+				r.request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(ctx context.Context, _ json.RawMessage) (going.Read, error) {
+					close(begun)
+					<-ctx.Done()
+					return going.Read{}, ctx.Err()
+				}}
+				r.end = func() {
+					testwait.Receive(t, "the read to begin", begun)
+					r.window.end()
+				}
+			},
+			want:  contracts.GoingErrorServerBusy,
+			calls: 1,
+		},
+		{
+			name:    "control: the read answers in time",
+			words:   chartWords,
+			replies: []goingtest.Reply{readCall, chartReply(counts)},
+			ready:   func(_ *testing.T, r *windowRun) { r.request.Reads = progress },
+			calls:   2,
+		},
+		{
+			// The check refuses the first reply, which gives no count beside a chart whose read
+			// the run has not made, and voids the words that streamed with a replace frame before
+			// the run asks again: the window ends at that frame.
+			name:    "the window ends before the run's second model call",
+			words:   chartWords,
+			replies: []goingtest.Reply{chartReply(noCount), readCall, chartReply(counts)},
+			ready: func(_ *testing.T, r *windowRun) {
+				r.request.Reads = progress
+				emit := r.emit
+				r.emit = func(event going.Event) error {
+					if event.Name == contracts.GoingEventReplace {
+						r.window.end()
+					}
+					return emit(event)
+				}
+			},
+			want:  contracts.GoingErrorServerBusy,
+			calls: 1,
+		},
+		{
+			name:    "control: the second model call has time left",
+			words:   chartWords,
+			replies: []goingtest.Reply{chartReply(noCount), readCall, chartReply(counts)},
+			ready:   func(_ *testing.T, r *windowRun) { r.request.Reads = progress },
+			calls:   3,
+		},
+		{
+			// agentloop waits out no Retry-After past what the window has left, so it hands the
+			// 429 back at once.
+			name:    "a 429 whose Retry-After lies past the window",
+			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests}, answer("Nobody owns the broadcast order yet.")},
+			ready:   func(t *testing.T, _ *windowRun) { retryAfter(t, "600") },
+			want:    contracts.GoingErrorServerBusy,
+			calls:   1,
+		},
+		{
+			// The first 429's Retry-After of a second fits the window, so agentloop waits it out
+			// and makes its one retry, which the service answers 429 again.
+			name: "a 429 that answers the retry after a Retry-After that fit the window",
+			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests}, {Status: http.StatusTooManyRequests},
+				answer("Nobody owns the broadcast order yet.")},
+			ready: func(t *testing.T, _ *windowRun) { retryAfter(t, "1") },
+			want:  contracts.GoingErrorServerBusy,
+			calls: 2,
+		},
+		{
+			name:    "control: the retry after a Retry-After that fits the window answers",
+			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests}, answer("Nobody owns the broadcast order yet.")},
+			ready:   func(t *testing.T, _ *windowRun) { retryAfter(t, "1") },
+			calls:   2,
+		},
+		{
+			name:    "the window passed before any model call",
+			replies: []goingtest.Reply{answer("Unreachable.")},
+			ready: func(t *testing.T, r *windowRun) {
+				r.window = newEndableDeadline(t, time.Now().Add(-time.Second))
+				r.window.end()
+			},
+			want: contracts.GoingErrorServerBusy,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := goingtest.NewModel(t, c.replies...)
+			stream := &answerStream{}
+			r := &windowRun{
+				model:    model,
+				answerer: testAnswerer(t, model, c.config),
+				request:  testReads().request(cmp.Or(c.words, words), stream),
+				window:   newEndableDeadline(t, time.Now().Add(20*time.Second)),
+				emit:     stream.emit,
+			}
+			if c.ready != nil {
+				c.ready(t, r)
+			}
+			before := model.Calls()
+			ran := make(chan error, 1)
+			go func() { ran <- r.answerer.Run(r.window, r.request, r.emit) }()
+			if r.end != nil {
+				r.end()
+			}
+			if err := testwait.Receive(t, "the run to end", ran); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if c.want == "" {
+				stream.ended(t)
+			} else if got := stream.code(t); got != c.want {
+				t.Errorf("error code = %s, want %s", got, c.want)
+			}
+			if got := model.Calls() - before; got != c.calls {
+				t.Errorf("model served %d calls for the run, want %d", got, c.calls)
+			}
+		})
+	}
+}
 
-		stream := &answerStream{}
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		if err := answerer.Run(ctx, testReads().request("who owns the broadcast order now", stream), stream.emit); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if got := stream.code(t); got != contracts.GoingErrorServerBusy {
-			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorServerBusy)
-		}
-		if got := model.Calls() - before; got != 0 {
-			t.Errorf("model served %d calls for the refused run, want 0", got)
-		}
-	})
+// windowRun is one run of TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn, which its row readies.
+type windowRun struct {
+	model    *goingtest.Model
+	answerer *going.Answerer
+	request  going.Request
+	window   *endableDeadline
+	// emit is what the run emits its frames through: the stream's own, unless the row ends the
+	// window at a frame.
+	emit func(going.Event) error
+	// end waits for what the row ends the window at, then ends it; nil leaves the run to finish.
+	end func()
+}
 
-	t.Run("deadline passed before any model call", func(t *testing.T) {
-		model := goingtest.NewModel(t, answer("Unreachable."))
-		answerer := testAnswerer(t, model, going.AnswererConfig{})
-		stream := &answerStream{}
-		ctx := newEndableDeadline(t, time.Now().Add(-time.Second))
-		ctx.end()
-		if err := answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if got := stream.code(t); got != contracts.GoingErrorServerBusy {
-			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorServerBusy)
-		}
-		if got := model.Calls(); got != 0 {
-			t.Errorf("model served %d calls, want 0", got)
-		}
-	})
+// retryAfter puts a Retry-After of wait seconds on each 429 the model answers, which goingtest's
+// status reply names none of, for the test's length. The model loop sends its calls over
+// http.DefaultTransport (agentloop's newModelTransport), and no test of this package runs in
+// parallel with another.
+func retryAfter(t *testing.T, wait string) {
+	base := http.DefaultTransport
+	http.DefaultTransport = retryAfterTransport{base: base, wait: wait}
+	t.Cleanup(func() { http.DefaultTransport = base })
+}
+
+// retryAfterTransport is base with a Retry-After of wait on each 429 it hands back.
+type retryAfterTransport struct {
+	base http.RoundTripper
+	wait string
+}
+
+func (r retryAfterTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := r.base.RoundTrip(request)
+	if err == nil && response.StatusCode == http.StatusTooManyRequests {
+		response.Header.Set("Retry-After", r.wait)
+	}
+	return response, err
 }
 
 // TestRunEndsAStoppedRunWithItsStopsCode: a run whose caller cancels its context while the model
@@ -2948,6 +3118,12 @@ type endableDeadline struct {
 	at   time.Time
 	done chan struct{}
 	once sync.Once
+	// mu guards ended and after, the functions AfterFunc has yet to run, by the key the stop
+	// AfterFunc answers deletes each by; next is the key of the next.
+	mu    sync.Mutex
+	ended bool
+	after map[int]func()
+	next  int
 }
 
 func newEndableDeadline(t *testing.T, at time.Time) *endableDeadline {
@@ -2969,7 +3145,48 @@ func (d *endableDeadline) Err() error {
 	}
 }
 
-func (d *endableDeadline) end() { d.once.Do(func() { close(d.done) }) }
+// AfterFunc runs f as end ends the deadline, on end's own goroutine, or at once on a goroutine of
+// its own where end already has. The context package asks a parent for this method, so a context
+// made from this one is ended within end, before end returns, rather than by a goroutine of the
+// context package's own some moment later: a run whose window the test ends between two of its
+// steps finds it ended at the next. stop keeps f from running, and reports whether it did.
+func (d *endableDeadline) AfterFunc(f func()) (stop func() bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ended {
+		go f()
+		return func() bool { return false }
+	}
+	if d.after == nil {
+		d.after = make(map[int]func())
+	}
+	key := d.next
+	d.next++
+	d.after[key] = f
+	return func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		_, waiting := d.after[key]
+		delete(d.after, key)
+		return waiting
+	}
+}
+
+// end ends the deadline: Done is closed first, so each function AfterFunc arranged reads the
+// context ended, and then each runs.
+func (d *endableDeadline) end() {
+	d.once.Do(func() {
+		close(d.done)
+		d.mu.Lock()
+		d.ended = true
+		after := d.after
+		d.after = nil
+		d.mu.Unlock()
+		for _, f := range after {
+			f()
+		}
+	})
+}
 
 // deadlineTransport records the deadline each model call's request is sent under, read where the
 // HTTP client sends it, after every bound the run and the client put on their caller's context.
@@ -2997,45 +3214,6 @@ func (d *deadlineTransport) sent() ([]time.Time, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.deadlines), d.unbounded
-}
-
-// TestRunEndsServerBusyWhenTheQuotaCannotPaceTheCall: a call estimated past a minute's whole
-// share is made at once while the share is unspent, and a quota of 1 token a minute paces calls
-// rather than refusing them all; a quota that cannot pace the next call inside the time left
-// ends that run SERVER_BUSY, and no call is made: the quota is taken before the request goes out.
-// The time left is the 10 s the caller's context gives the second run, as a server's window of a
-// run puts its deadline on the run's context; the run's own window is far longer than any wait
-// the quota asks. The clock stands still, so the second run finds the first run's token still
-// spent.
-func TestRunEndsServerBusyWhenTheQuotaCannotPaceTheCall(t *testing.T) {
-	frozen := time.Now()
-	model := goingtest.NewModel(t, answer("The first run's answer."))
-	answerer := testAnswerer(t, model, going.AnswererConfig{
-		TokensPerMinute: 1,
-		Now:             func() time.Time { return frozen },
-	})
-
-	first := &answerStream{}
-	if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", first), first.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	first.ended(t)
-	if got := model.Calls(); got != 1 {
-		t.Fatalf("model served %d calls, want the first run's one: a call past the share is paced, not refused", got)
-	}
-
-	second := &answerStream{}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := answerer.Run(ctx, testReads().request("who owns the broadcast order now", second), second.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if got := second.code(t); got != contracts.GoingErrorServerBusy {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorServerBusy)
-	}
-	if got := model.Calls(); got != 1 {
-		t.Errorf("model served %d calls, want the first run's one alone: the quota could pace no second call within the 10 s its caller left it", got)
-	}
 }
 
 // TestARunsEstimateCountsTheToolsItSends: what the quota charges a run's model call before it is
