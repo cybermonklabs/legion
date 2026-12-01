@@ -1,10 +1,10 @@
 // Package exchange decides what a verified subject token entitles its holder to write in
 // Dispatch: the claims a minted Dispatch access token carries — the session that is writing, the
 // person it acts for or the service it is, and its list of projects, either the one its
-// operator's entry names, the whole list a job's entry names, the one a restricted member's
-// machine login asked for, the ones a trade acting as its person asked for, none at all for a
-// token that only reads, or the one whose results a CI run writes with a token of a result entry
-// — and, beside them, the principal the session name belongs to.
+// operator's entry names, the whole list a job's entry names, the ones a trade acting as its
+// person asked for (a restricted member's machine login and Dispatch sign-in among them), none
+// at all for a token that only reads, or the one whose results a CI run writes with a token of a
+// result entry — and, beside them, the principal the session name belongs to.
 //
 // It is the policy half of the RFC 8693 token exchange and nothing else. It verifies no token,
 // reads no configuration, takes no clock and makes no call: it is handed entries someone else
@@ -436,11 +436,11 @@ type Claims struct {
 	// ProjectScopePublic, the latter a job entry's alone.
 	Scope ProjectScope
 	// Projects is the token's list of projects, sorted, each once: the entry's one project for a
-	// ProjectScopeNamed token (none for an account entry naming none) and a restricted member's
-	// machine login's one project, for a ProjectScopePerson token the projects its trade asked
-	// for, nil for none, the result entry's one project for a ProjectScopeResults token, whose
-	// results alone it writes, for a job entry's token its entry's whole list whatever the trade
-	// asked for (one project under ProjectScopeNamed, the private projects under
+	// ProjectScopeNamed token (none for an account entry naming none), for a ProjectScopePerson
+	// token the projects its trade asked for (a restricted member's machine login and Dispatch
+	// sign-in among them), nil for none, the result entry's one project for a ProjectScopeResults
+	// token, whose results alone it writes, for a job entry's token its entry's whole list
+	// whatever the trade asked for (one project under ProjectScopeNamed, the private projects under
 	// ProjectScopePublic, nil for none), and nil for a ProjectScopeNone token, which names no
 	// project. The slice is this Claims' own.
 	Projects []string

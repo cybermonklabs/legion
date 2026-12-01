@@ -1318,8 +1318,8 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	// The message names the URL the unique index refused, read from the violation's detail
-	// (takenExternalLink), not every URL the patch named.
+	// The message names the URL the insert skipped (on conflict (url) do nothing ... returning
+	// url), not every URL the patch named.
 	want := raced + " is already linked from another issue"
 	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)

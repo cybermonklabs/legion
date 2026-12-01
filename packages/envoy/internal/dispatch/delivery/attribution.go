@@ -374,9 +374,9 @@ const attributionCandidateBound = 25
 // a link stored under the new name credits one Dispatch stored under the old name. The
 // comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower serves; under row
 // security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
-// through that index, and applies issue_external_links' policy, and both this arm and the
-// citations' term (attributionCitedHeld) read the links it answers by their URL, through
-// issue_external_links_url, under row security (plan D6, group G).
+// through that index, and applies issue_external_links' policy, and each source reads the links it
+// answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
+// The citations' term compares the same spellings the same way (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
 // repository (attributionCitedHeld, which the enclosing statement defines before this), as the
@@ -425,11 +425,11 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 // arm reads only its own two arrays: the statements over stored rows join the term to the batch
 // by the pull request (attributionRowTerms), and the statement of one pull request reads the
 // term's one row. An arm that joined the term itself read every row of it for each pull request,
-// a cost that grew with the batch times the issues the term held. For each cited URL,
-// dispatch_issue_links_at_url looks up its spellings as the owner through
-// issue_external_links_url_lower under issue_external_links' policy, and the join on l.url =
-// found.url reads the matching links by equality through issue_external_links_url under row
-// security (plan D6, group G).
+// a cost that grew with the batch times the issues the term held. The links of each citation are
+// looked up by dispatch_issue_links_at_url, as the owner, through issue_external_links_url_lower,
+// over every spelling of its URL, and read by their URL under row security
+// (issue_external_links_url), as the link source's are: under row security no index serves
+// lower(l.url) in the statement itself.
 func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (

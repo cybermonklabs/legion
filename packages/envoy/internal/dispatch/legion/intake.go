@@ -285,17 +285,18 @@ type Intake struct {
 
 // formDurable is one of the intake's two durables, the public form's or the private form's, and
 // what the intake counts of the subscription it delivers on now. calling and waiting are guarded by
-// Intake.mu, and a take-over of the durable starts both again (takenOver).
+// Intake.mu, and each subscription of the durable starts both again (subscribing).
 type formDurable struct {
 	durable *delivery.HeldDurable
 	// calling is each project for which a message of a store its cursor drops, delivered on this
 	// durable, has queued a call for the owed read on the project's runner of this durable
-	// (callRead), until that call has run, so a burst of such messages queues one call. A take-over
-	// empties it: the delivery before the take-over dropped each call that still waited when it
-	// stopped (delivery.HeldDurable.Queue).
+	// (callRead), until that call has run, so a burst of such messages queues one call. Each
+	// subscription of the durable starts it empty (subscribing): the subscription before dropped
+	// each call that still waited when it stopped (delivery.HeldDurable.Queue).
 	calling map[string]bool
 	// waiting counts the messages that wait on each project's runner of this durable, for the
-	// subscription the durable delivers on now (waitingCounts).
+	// subscription the durable delivers on now (waitingCounts). Each subscription of the durable
+	// starts it again (subscribing).
 	waiting waitingCounts
 }
 
@@ -319,9 +320,10 @@ type reportKey struct {
 func NewIntake(publicClient, privateClient *bus.Client, pool *store.Pool, leases Leases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
 	in.public.durable = delivery.NewHeldDurable(publicClient, leases.public, consumerConfig, in.messageKey, in.deliver,
-		func() { in.takenOver(in.public) })
+		func() { in.subscribing(in.public) }, func() { in.takenOver(in.public) })
 	in.private.durable = delivery.NewHeldDurable(privateClient, leases.private, privateConsumerConfig, in.messageKey, in.deliver,
-		func() { in.takenOver(in.private) }, delivery.WithRefusalWait(func() time.Time { return in.now() }))
+		func() { in.subscribing(in.private) }, func() { in.takenOver(in.private) },
+		delivery.WithRefusalWait(func() time.Time { return in.now() }))
 	return in
 }
 
@@ -493,20 +495,27 @@ func (in *Intake) durableOfForm(private bool) *formDurable {
 	return in.public
 }
 
-// takenOver is the take-over callback of on's durable (delivery.NewHeldDurable): once a take-over
-// has bound the durable, its first creation included, it empties the durable's projects whose call
-// for the owed read is queued (calling), since the delivery before the take-over dropped each call
-// that still waited when it stopped, starts the durable's counts of the messages that wait on each
-// runner again at 0 (waiting), since that delivery handed back each message that still waited, and
-// queues queueStartingPoints for on's projects on the durable's settingsKey runner. The other
-// durable's calls and counts are its own subscription's, which this take-over did not stop. The
-// callback runs on the durable's run loop, which waits for it, so it only queues the settings read
-// and does not make it.
-func (in *Intake) takenOver(on *formDurable) {
+// subscribing is the callback of on's durable for each subscription a take-over makes
+// (delivery.NewHeldDurable), which runs before the server can deliver that subscription a message.
+// It empties the durable's projects whose call for the owed read is queued (calling), since the
+// subscription before dropped each call that still waited when it stopped, and starts the
+// durable's counts of the messages that wait on each runner again at 0 (waiting), since that
+// subscription handed back each message that still waited. The other durable's calls and counts
+// are its own subscription's, which this take-over did not stop. So each message the new
+// subscription delivers is counted under the counts deliver counts it down in (finished), a
+// message it delivers before the take-over's callback (takenOver) included.
+func (in *Intake) subscribing(on *formDurable) {
 	in.mu.Lock()
+	defer in.mu.Unlock()
 	clear(on.calling)
 	on.waiting = newWaitingCounts()
-	in.mu.Unlock()
+}
+
+// takenOver is the take-over callback of on's durable (delivery.NewHeldDurable): once a take-over
+// has bound the durable, its first creation included, it queues queueStartingPoints for on's
+// projects on the durable's settingsKey runner. The callback runs on the durable's run loop, which
+// waits for it, so it only queues the settings read and does not make it.
+func (in *Intake) takenOver(on *formDurable) {
 	on.durable.Queue(settingsKey, func(ctx context.Context) { in.queueStartingPoints(ctx, on) })
 }
 

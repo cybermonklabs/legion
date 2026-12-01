@@ -165,11 +165,13 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
-	// Scope events to this issue first through events_issue_key_seq_key (issue_key = $1 is
-	// leakproof under row security) before filtering on actor jsonb fields. Under row security
-	// actor->>'id' is not leakproof, so a single query mixing issue_key with actor->>'kind' =
-	// 'session' can plan an unkeyed scan of events_session_actor_created_at_idx across every
-	// session event in the log, and last_human can scan events_pkey backward past other issues.
+	// issue_events reads the issue's events once, by issue_key = $1 through
+	// events_issue_key_seq_key: text equality is leakproof, so the index keeps that condition
+	// under row security. The actor's fields are filtered on that term and never on events itself:
+	// actor->>'id' is not leakproof, so a statement that sets issue_key beside actor->>'kind' =
+	// 'session' on events can plan an unkeyed scan of events_session_actor_created_at_idx, over
+	// every session's events in the log, and last_human can walk events_pkey backward past the
+	// events of other issues.
 	if err := tx.QueryRow(ctx, `
 		with issue_events as materialized (
 			select id, actor, type from events

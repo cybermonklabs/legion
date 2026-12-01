@@ -55,7 +55,7 @@ const READY = { waitForReady: true } as const;
  *  member the login's approver is (`approverUnreachable`,
  *  packages/envoy/internal/cipher/oauth/exchange.go), as through a restart of Dispatch. */
 const APPROVER_UNREACHABLE =
-  "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.";
+  "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again.";
 
 /** What the broker does with one trade. */
 type Answer =

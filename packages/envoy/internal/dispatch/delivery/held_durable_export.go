@@ -18,8 +18,8 @@ import (
 // (legion.Intake) delivers from its own durable under that durable's own hold and consumer lease,
 // exactly as the two intakes here deliver from theirs, so that of every envoy-dispatch process one
 // delivers from it at a time. Its owner names the durable's config, how a message is keyed, how
-// one is handled, and what runs once a take-over has bound the durable; Run, Queue and Stop are
-// what it does with them.
+// one is handled, what runs as each subscription is made, and what runs once a take-over has bound
+// the durable; Run, Queue and Stop are what it does with them.
 type HeldDurable struct {
 	heldDurable
 }
@@ -38,22 +38,26 @@ type HeldMessage struct {
 // NewHeldDurable builds the delivery from config's durable on natsClient, a client the owner opens
 // for it alone (a bus.Client holds one JetStream subscription), taking the durable's hold and
 // consumer lease on leases (ReserveDurableLeases), keying each message by key and handing it to
-// handle on that key's goroutine. bound, when not nil, runs once each take-over has bound the
-// durable, on the run loop: its first creation, and every take-over after it by this process. It
-// should only queue work (Queue), since the run loop waits for it. The durable is timed by
-// production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names the
-// durable's whole config, its ack wait included, so the tuning's messageTimeout and maxAckPending,
-// which only the two intakes here read, play no part. options change how it meets a refusal of
-// its grant (WithRefusalWait); with none it is the held durable the two intakes here are.
+// handle on that key's goroutine. subscribing, when not nil, runs as each take-over subscribes, on
+// the run loop, before the server can deliver that subscription a message: the owner starts again
+// there what it keeps for one subscription. bound, when not nil, runs once each take-over has
+// bound the durable, on the run loop: its first creation, and every take-over after it by this
+// process. The subscription may have been delivered messages by then, so bound starts nothing
+// again. It should only queue work (Queue), since the run loop waits for it. The durable is timed
+// by production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names
+// the durable's whole config, its ack wait included, so the tuning's messageTimeout and
+// maxAckPending, which only the two intakes here read, play no part. options change how it meets
+// a refusal of its grant (WithRefusalWait); with none it is the held durable the two intakes here
+// are.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
-	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), bound func(),
+	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
 	options ...HeldDurableOption,
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
 	held := &HeldDurable{heldDurable: newHeldDurable(newIntakeTuning(), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
-	held.bound = bound
+	held.subscribing, held.bound = subscribing, bound
 	for _, option := range options {
 		option(&held.heldDurable)
 	}

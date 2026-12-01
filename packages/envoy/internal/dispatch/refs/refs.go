@@ -572,9 +572,9 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 	return merged
 }
 
-// resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
-// row the reading transaction has queued and not written yet (Pending), which a new issue's
-// spec writing its own key bare names.
+// resolveIssueTargets is which of keys names an issue the caller may see: one whose row is stored
+// and readable under q, and one whose row the reading transaction has queued and not written yet
+// (Pending), which a new issue's spec writing its own key bare names.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
 	found := map[string]struct{}{}
 	if len(keys) == 0 {
@@ -598,6 +598,27 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
 		return struct{}{}, pending.PendingIssue(key)
 	})
+	return found, nil
+}
+
+// resolveIssueExistenceAsOwner is which of keys names an issue that exists, read as the table
+// owner (store.AsOwnerIn) so a bare issue key resolves identically on request transactions and on
+// re-index paths (ReindexOwed, RebuildAll), matching the dispatch:// form. Only Reader.Issues
+// calls it to decide whether to store derived reference rows; CountedChanges reads through
+// resolveIssueTargets under the request role, and refs' read policy hides any row whose far end
+// the viewer cannot see, so nothing of a hidden issue reaches the writer's answer or later reads.
+func resolveIssueExistenceAsOwner(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
+	if len(keys) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	var found map[string]struct{}
+	if err := store.AsOwnerIn(ctx, q, func(ownerQ store.Queryer) error {
+		var err error
+		found, err = resolveIssueTargets(ctx, ownerQ, keys)
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	return found, nil
 }
 

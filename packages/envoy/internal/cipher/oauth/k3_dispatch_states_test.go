@@ -133,7 +133,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 					}
 				}
 				if err == nil {
-					_, err = p.projectAccess(ctx, trade.tokenType, session)
+					_, err = p.projectAccess(ctx, session)
 				}
 				got := minted
 				if err != nil {

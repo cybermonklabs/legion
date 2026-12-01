@@ -6,7 +6,9 @@ import { rm } from "node:fs/promises";
 import { createProject } from "./api";
 import { harnessVariables, stacksVariable, stackValue } from "./harness-ports";
 import { startHarness } from "./harness-start";
-import { dropDatabase, sqlAt } from "./psql";
+import { watchLiveSockets } from "./live-socket-watch";
+import { dropDatabase, sql, sqlAt } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser, signIn } from "./users";
 
@@ -57,6 +59,45 @@ test("the owner adds a person and a non-owner reads the same access list", async
     await expect(readOnly.getByRole("region", { name: "Personal tokens" })).toHaveCount(0);
   } finally {
     await bob.close();
+  }
+});
+
+// SLOW(>=2s): The owner and limited member open separate pages and the member waits for a live update.
+test("a limited member's open projects list shows a project when its owner adds them", async ({
+  browser,
+  page,
+}) => {
+  test.skip(
+    Boolean(process.env.PLAYWRIGHT_BASE_URL),
+    "needs the local database to seed membership"
+  );
+  await createProject(project, { login: "alice" });
+  await sql(
+    `insert into people (email, member_kind) values (${sqlLiteral(newcomer)}, 'restricted')`
+  );
+
+  await page.goto(`${projectPath}/access`);
+  const people = page.getByRole("region", { name: "People on the access list" });
+  await people.getByRole("textbox", { name: "Add a person" }).fill(newcomer);
+
+  const member = await asUser(browser, newcomer);
+  try {
+    const reader = await member.newPage();
+    const sockets = watchLiveSockets(reader);
+    await reader.goto("/settings");
+    const projects = reader.getByRole("table", { name: "Projects", exact: true });
+    const entry = projects.getByRole("cell", { name: project.name, exact: true });
+    await expect(
+      projects.getByRole("cell", { name: "No projects yet.", exact: true })
+    ).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await expect.poll(() => sockets.received).toContain("events_start");
+
+    await people.getByRole("button", { name: "Add person", exact: true }).click();
+    await expect(people.getByText(newcomer, { exact: true })).toBeVisible();
+    await expect(entry).toBeVisible();
+  } finally {
+    await member.close();
   }
 });
 
