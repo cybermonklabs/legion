@@ -1566,9 +1566,9 @@ test("a chip, a published name and a row's link name a child issue by its whole 
     ]);
     const links = rowReferences(nodeOf(root, citing.id)?.text ?? "", knownIssueKeys(names));
     expect(
-      links.map((link) => rowReferenceWords(link, names, statuses, reads.issue.key)),
+      links.map((link) => rowReferenceWords(link, { names, statuses }, reads.issue.key)),
       title
-    ).toEqual([{ key: "CORE-2", status: "in_progress", words: name }]);
+    ).toEqual([{ key: "CORE-2", status: "in_progress", title: name }]);
   }
 });
 
@@ -2275,9 +2275,13 @@ test("a chip naming an edited comment, message or block of one carries its words
     const [link] = rowReferences(`see ${ref}`, [], naming.ambiguous);
     if (link === undefined) throw new Error("the text holds one reference");
     expect(
-      rowReferenceWords(link, namesOf(reads), naming.statuses, undefined, naming.edited).words,
+      rowReferenceWords(
+        link,
+        { edited: naming.edited, names: namesOf(reads), statuses: naming.statuses },
+        undefined
+      ),
       kind
-    ).toBe("Hold it. · edited");
+    ).toEqual({ key: undefined, words: "Hold it. · edited" });
   }
 });
 

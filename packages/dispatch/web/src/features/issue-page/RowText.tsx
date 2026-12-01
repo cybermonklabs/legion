@@ -29,6 +29,7 @@ import { CONTROL_LABELS } from "./page-words";
 import {
   knownIssueKeys,
   linkRowReferences,
+  type RowReferenceNaming,
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
@@ -167,26 +168,15 @@ function ParsedText({
   );
 }
 
-/** What a row draws the references of its words by (`useRowNames`). */
-interface RowNames {
-  readonly ambiguous: ReadonlySet<string>;
+/** What a row draws the references of its words by (`useRowNames`): what it names them by, which
+ *  its link pass reads whole (`linkRowReferences`), and what it draws beside them. */
+interface RowNames extends RowReferenceNaming {
   /** The references among `names` whose post its author deleted, which a row draws in the
    *  deleted line's italic (`KnownReferences.deleted`). */
   readonly deleted: ReadonlySet<string>;
   /** The words each reference is drawn in, as one key, which changes only where one of them
    *  does. */
   readonly drawn: string;
-  /** The references whose post its author edited, which a row marks ` · edited` after the cut
-   *  (`KnownReferences.edited`). */
-  readonly edited: ReadonlySet<string>;
-  /** The keys the page's batched read named an issue for: a row links one where it stands bare. */
-  readonly issues: readonly string[];
-  /** The name each reference is drawn by, an issue's title apart from its key, and a block's
-   *  first block of words, which a chip in place names it by (`rowReferenceWords`). */
-  readonly names: ReadonlyMap<string, string>;
-  /** Each issue's status, whose mark a row draws before its key: the page's batched read's, or
-   *  the issue's own read's where the page read none (`ReferenceName.status`). */
-  readonly statuses: ReadonlyMap<string, string>;
   /** The reads of the references the page reads no name for, which draw nothing. */
   readonly reads: ReactNode;
 }
@@ -255,15 +245,20 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () =>
       found
         .map((one) => {
-          const drawn = rowReferenceWords(one, names, statuses, issue, edited);
+          const drawn = rowReferenceWords(one, { edited, names, statuses }, issue);
           return drawn.key === undefined
             ? ` ${drawn.words}`
-            : `${drawn.key} ${drawn.status} ${drawn.words}`;
+            : `${drawn.key} ${drawn.status} ${drawn.title}`;
         })
         .join("\n"),
     [edited, found, issue, names, statuses]
   );
-  return { ambiguous, deleted, drawn, edited, issues, names, reads, statuses };
+  // One value for as long as every field holds, so the row's link pass runs again only when one
+  // of them changes.
+  return useMemo(
+    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses }),
+    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses]
+  );
 }
 
 /** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
@@ -551,10 +546,7 @@ function DrawnText({
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
   const issue = source?.issue;
-  const { ambiguous, deleted, drawn, edited, issues, names, reads, statuses } = useRowNames(
-    words,
-    issue
-  );
+  const rowNames = useRowNames(words, issue);
   // After every paint of the reading, and again when the references take their names. The
   // row's pass takes its links out of the tab order as it makes them; a view with tab stops
   // puts them back.
@@ -564,7 +556,7 @@ function DrawnText({
     dropDirectiveLines(element);
     // A link whose words carry a mark is drawn as one anchor (decision 407).
     joinSplitLinks(element);
-    linkRowReferences(element, names, statuses, issues, issue, ambiguous, edited);
+    linkRowReferences(element, rowNames, issue);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
@@ -572,7 +564,7 @@ function DrawnText({
         anchor.setAttribute(ROW_CHIP, "");
       }
       // A deleted post's line is in the deleted line's italic, as a link to it is (`RefLink`).
-      if (deleted.has(reference)) {
+      if (rowNames.deleted.has(reference)) {
         anchor.classList.add("italic");
         anchor.setAttribute(POST_DELETED, "");
       } else if (anchor.hasAttribute(POST_DELETED)) {
@@ -581,16 +573,16 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [ambiguous, deleted, edited, issue, issues, names, statuses, tabStops]);
+  }, [issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
-  useRedrawn(drawn, onRedrawn);
+  useRedrawn(rowNames.drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
     // biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, which this follows.
     <div className="min-w-0 break-words" onClick={follow} ref={box} {...authorText}>
-      {reads}
+      {rowNames.reads}
       <TextAskCard.Provider value={undefined}>
         {/* The body's own link pass is held to the references of `referenceText`: none, so it
             reads no target, and the row's pass links what the words cite (`linkRowReferences`).

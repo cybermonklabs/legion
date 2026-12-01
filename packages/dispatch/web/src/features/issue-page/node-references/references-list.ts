@@ -349,7 +349,7 @@ function namedWords(
     if ((known.names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
       written += unnamedWords(one.route);
     } else {
-      written += plainReferenceWords(one, known.names, issue, known.edited);
+      written += plainReferenceWords(one, known, issue);
     }
     at = one.end;
   }

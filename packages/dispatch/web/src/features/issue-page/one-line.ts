@@ -372,7 +372,7 @@ export function referenceStandIns({
         held += ownStandIns(words.slice(at, one.start));
         // Each word of the name a token as long as the word, with the name's own spaces between
         // them, so a cut falls between two of its words and inside none.
-        held += plainReferenceWords(one, known, issue, edited)
+        held += plainReferenceWords(one, { edited, names: known }, issue)
           .split(" ")
           .map((word) =>
             names.length < STAND_INS ? tokenOf(word).repeat(word.length) : ownStandIns(word)
