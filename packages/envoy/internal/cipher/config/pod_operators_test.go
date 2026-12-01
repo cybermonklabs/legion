@@ -219,6 +219,24 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			names: []string{"the BROKER_NATS_SERVICES entry " + strconv.Quote("daemon/-/*="+adaAccount) + " names it"},
 		},
 		{
+			name: "a BROKER_NATS_SERVICES jsread entry and stepdown entry name it",
+			env: func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
+				e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+				e["BROKER_NATS_SEED_FILE"] = natsUser
+				e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
+				e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
+				e["BROKER_NATS_SERVICES"] = "jsread/-/*=" + adaAccount + " stepdown/-/*=" + adaAccount
+				return e
+			},
+			reachable: func(cfg Config) (string, bool) {
+				return "the NATS auth service runs, and BROKER_NATS_SERVICES names " + adaAccount + " in a jsread entry and a stepdown entry",
+					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "jsread/-/*="+adaAccount+" stepdown/-/*="+adaAccount && cfg.ServiceLogins[adaAccount] == adaLoginService
+			},
+			names: []string{"the BROKER_NATS_SERVICES entries " + strconv.Quote("jsread/-/*="+adaAccount) + " and " + strconv.Quote("stepdown/-/*="+adaAccount) + " name it"},
+		},
+		{
 			name: "a BROKER_API_ACCOUNTS entry names it",
 			env: func() map[string]string {
 				e := withK8sIssuer()

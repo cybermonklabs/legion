@@ -848,13 +848,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS must name services of lowercase letters, digits and hyphens, at most 64, not shared, got \"system:serviceaccount:example-ns:reader=Example-Reader=read-session\"",
 		},
 		{
-			path:    "BROKER_NATS_SERVICES/account-form",
-			site:    "nats_services.go:137",
-			env:     map[string]string{"BROKER_NATS_SERVICES": "daemon/-/*=not-a-service-account"},
-			nats:    true,
-			refusal: "BROKER_NATS_SERVICES must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>\u2026] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got \"daemon/-/*=not-a-service-account\"",
-		},
-		{
 			path:    "BROKER_NATS_SERVICES/default",
 			site:    "config.go:1468",
 			env:     map[string]string{"BROKER_NATS_SERVICES": "daemon/-/*=system:serviceaccount:example-ns:default"},

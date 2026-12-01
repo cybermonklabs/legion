@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -207,7 +209,97 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+}
+
+// The leader step-down service's entries are of their own kind, stepdown, each with no machine id
+// and the whole grant (natsgrant.StepDown). The operator's step-down command may run under more
+// than one account, so a deployment may list more than one stepdown entry, each its own account,
+// of either form, and each is named stepdown/<account>, as a server's connection listing reports
+// it.
+func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
+	const (
+		worker        = "system:serviceaccount:example-ns:example-stepdown"
+		other         = "system:serviceaccount:example-other-ns:example-stepdown"
+		googleAccount = "example-stepdown@example-project.iam.gserviceaccount.com"
+	)
+	first, second, third := "stepdown/-/*="+worker, "stepdown/-/*="+other, "stepdown/-/*=google:"+googleAccount
+	services, err := ParseNATSServices(first + " " + second + " " + third)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSStepDown, Account: identity.Account{Kind: kubernetes.Kind, Address: worker}, AllProjects: true, Text: first},
+		{Kind: NATSStepDown, Account: identity.Account{Kind: kubernetes.Kind, Address: other}, AllProjects: true, Text: second},
+		{Kind: NATSStepDown, Account: identity.Account{Kind: google.Kind, Address: googleAccount}, AllProjects: true, Text: third},
+	}, services)
+	for index, account := range []string{worker, other, googleAccount} {
+		require.Equal(t, "stepdown/"+account, services[index].Name())
+	}
+}
+
+// A stepdown entry is refused at the broker's start, naming the entry, when it names a machine id,
+// which the service's grant does not take, or holds the service to anything narrower than every
+// project: its exchange projects (-), which its grant cannot be held to, since it holds the leader
+// step-down of the notification stream, which serves every project, or a list of projects, which
+// only an edge listener's entry writes.
+func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-stepdown"
+	for raw, why := range map[string]string{
+		"stepdown/host-a/*=" + account: "names a machine id, which a stepdown's grant does not take",
+		"stepdown/-/-=" + account:      "holds the leader step-down service to its exchange projects, which its grant cannot be held to",
+		"stepdown/-/ACME=" + account:   "must be <kind>/<machine id or ->/<* or ->=<account> entries",
+	} {
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// One account may be named in a jsread entry and in a stepdown entry, as a deployment names each
+// account its Legion pods run under in both, in either order: a client asks for the stepdown entry
+// with the CONNECT user stepdown (natscred.StepDownUser) and for the other with the user service
+// (natscred.ServiceUser), so each connection asks for one entry. Each entry is read with its own
+// kind, and User answers the user that asks for it.
+func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-legion"
+	jsread, stepdown := "jsread/-/*="+account, "stepdown/-/*="+account
+	clusterAccount := identity.Account{Kind: kubernetes.Kind, Address: account}
+	jsreadEntry := NATSService{Kind: NATSJSRead, Account: clusterAccount, AllProjects: true, Text: jsread}
+	stepdownEntry := NATSService{Kind: NATSStepDown, Account: clusterAccount, AllProjects: true, Text: stepdown}
+	for raw, want := range map[string][]NATSService{
+		jsread + " " + stepdown: {jsreadEntry, stepdownEntry},
+		stepdown + " " + jsread: {stepdownEntry, jsreadEntry},
+	} {
+		services, err := ParseNATSServices(raw)
+		require.NoError(t, err, "ParseNATSServices(%q)", raw)
+		require.Equal(t, want, services, "ParseNATSServices(%q)", raw)
+	}
+	require.Equal(t, natscred.ServiceUser, jsreadEntry.User())
+	require.Equal(t, natscred.StepDownUser, stepdownEntry.User())
+}
+
+// An account is named once for each CONNECT user: two stepdown entries of one account, asked for
+// by the user stepdown, or two entries of one account of other kinds, a jsread and a daemon entry,
+// both asked for by the user service, are refused at the broker's start, naming both entries and
+// the user that asks for both, since the auth service could not tell which of the two a
+// connection asks for. An entry of the other user's kind listed between them changes nothing.
+func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUser(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-legion"
+	jsread, stepdown, daemon := "jsread/-/*="+account, "stepdown/-/*="+account, "daemon/-/*="+account
+	for name, row := range map[string]struct {
+		entries             []string
+		first, second, user string
+	}{
+		"two stepdown entries":                                {[]string{stepdown, stepdown}, stepdown, stepdown, natscred.StepDownUser},
+		"a jsread and a daemon entry":                         {[]string{jsread, daemon}, jsread, daemon, natscred.ServiceUser},
+		"a second stepdown entry beside a jsread entry":       {[]string{stepdown, jsread, stepdown}, stepdown, stepdown, natscred.StepDownUser},
+		"a daemon entry beside a jsread and a stepdown entry": {[]string{jsread, stepdown, daemon}, jsread, daemon, natscred.ServiceUser},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseNATSServices(strings.Join(row.entries, " "))
+			require.ErrorContains(t, err, fmt.Sprintf("names the account %s in both %s and %s", account, strconv.Quote(row.first), strconv.Quote(row.second)))
+			require.ErrorContains(t, err, "one account connects as one service for each CONNECT user, and both entries are asked for by the user "+strconv.Quote(row.user))
+		})
+	}
 }
 
 // An edge listener's entry that gives it every project (*) or its exchange's projects (-) is
