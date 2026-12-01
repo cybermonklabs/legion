@@ -530,11 +530,12 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// The decision form is read inside a live session, which on this broker lasts one
 		// second, and the session cookie leaves the browser's jar with it. So the row waits for
 		// an attempt whose sign-in set its cookie and whose page, read with it, offered the form,
-		// rather than holding the sign-in and the read to that second: an attempt a loaded
-		// machine slows past it signs in again on a browser of its own. Each attempt spends the
-		// address's bucket (DefaultAccountLimit), so an answer of 429 reads as not yet: a refused
-		// request spends nothing, and a broker whose sign-in sets no cookie fails the wait with
-		// that reading rather than with the bucket's refusal.
+		// rather than holding the sign-in and the read to that second. Two answers read as not
+		// yet: a 302 to sign in, which says the second passed before the read, so the next
+		// attempt signs in again on a browser of its own; and a 429 of the address's bucket
+		// (DefaultAccountLimit), since a refused request spends nothing. Every other answer fails
+		// the row at once, as a page read in a live session does: a status other than 200, and a
+		// 200 served with no session cookie or with no decision form.
 		var cookie string
 		reading := approvalWaitRateLimited
 		var form url.Values
@@ -557,15 +558,24 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			}
 			cookie = b.Cookie(t, sessionCookieName)
 			page := b.Get(t, path)
-			if page.Status == http.StatusTooManyRequests {
+			switch page.Status {
+			case http.StatusTooManyRequests:
 				return reading, false
-			}
-			form = nil
-			if page.Status == http.StatusOK {
+			case http.StatusFound:
+				form = nil // The session expired before the page read.
+			case http.StatusOK:
+				if cookie == "" {
+					t.Fatalf("GET %s = 200, but the page was served with no session cookie:\n%s", path, page.Body)
+				}
 				form = ciphertest.DecisionForm(t, page.Body, recordB)
+				if form == nil {
+					t.Fatalf("GET %s = 200, but the page offers no decision form:\n%s", path, page.Body)
+				}
+			default:
+				t.Fatalf("GET %s = %d, want the page:\n%s", path, page.Status, page.Body)
 			}
 			reading = fmt.Sprintf("session cookie present=%t, page status=%d, decision form present=%t", cookie != "", page.Status, form != nil)
-			return reading, cookie != "" && page.Status == http.StatusOK && form != nil
+			return reading, page.Status == http.StatusOK
 		})
 		old := &http.Cookie{Name: sessionCookieName, Value: cookie}
 		// The session's one-second absolute expiry is this broker's own setting, in a process of

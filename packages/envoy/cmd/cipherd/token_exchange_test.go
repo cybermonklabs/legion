@@ -351,6 +351,35 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 			renewalReading = body
 			return body, live
 		})
+
+		// The wait retries a renewed token that introspects inactive, where a single
+		// introspection failed the row at once on a renewal that had already ended. So every
+		// token the renewal broker stored is held to the lifetime it was started with, as the
+		// first token is above: a broker that minted any renewal already ended, or with another
+		// lifetime, fails the row although a later renewal introspects live.
+		rows, err := connectToBroker(t, renewalDB).Query(t.Context(), `select request_id, extract(epoch from expires_at - (request->>'requestedAt')::timestamptz)::float8
+			from oauth_access_tokens`)
+		if err != nil {
+			t.Fatalf("read the stored access-token lifetimes: %v", err)
+		}
+		defer rows.Close()
+		tokens = 0
+		for rows.Next() {
+			var requestID string
+			if err := rows.Scan(&requestID, &stamped); err != nil {
+				t.Fatalf("read a stored access-token lifetime: %v", err)
+			}
+			tokens++
+			if lifetime := time.Duration(stamped * float64(time.Second)); lifetime.Truncate(time.Second) != shortAccessSeconds*time.Second {
+				t.Errorf("the access token for request %s was stamped to live %s from its request; want the %ds access-token lifetime this broker was started with", requestID, lifetime, shortAccessSeconds)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the stored access-token lifetimes: %v", err)
+		}
+		if tokens < 2 {
+			t.Fatalf("the broker stored %d access tokens, want at least two (the first token and at least one renewal)", tokens)
+		}
 	})
 
 	// The pod of the other listed account below is registered for the name it asks for, so what
