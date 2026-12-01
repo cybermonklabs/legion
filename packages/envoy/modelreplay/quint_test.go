@@ -10,6 +10,7 @@ import (
 )
 
 func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
+	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
 	root, err := repoRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +39,7 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 }
 
 func TestQuintRunReplaysCounter(t *testing.T) {
+	t.Parallel()
 	traces := Quint(t).Run(t, RunOptions{
 		Main: "packages/envoy/modelreplay/testdata/counter.qnt",
 		Seed: "0x1234", Traces: 2, Samples: 2, Steps: 4,
