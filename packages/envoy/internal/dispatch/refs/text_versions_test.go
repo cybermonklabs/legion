@@ -1123,6 +1123,12 @@ func TestTheBackfillMarksEveryOwnerTheArmWouldTakeForTheNewSet(t *testing.T) {
 	ctx := context.Background()
 	items := newOwedWindowFixture(t, windowStates)
 	documents := newOwedDocumentFixture(t, documentWindowStates)
+	// The fixtures write no fillers of their own: the counts below take them in the first state,
+	// which the arm takes, as the plan tests write them.
+	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+		items.writeFillers(t, kind, windowStates[0])
+	}
+	documents.writeFillers(t, documentWindowStates[0])
 	for _, set := range []textVersionSet{{itemblocks.TextTwo, 1536}, {itemblocks.TextOne, 1024}} {
 		name := fmt.Sprintf("the set at text version %d and %d dimensions", set.version.Number(), set.dimension)
 
