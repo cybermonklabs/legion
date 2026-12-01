@@ -8,8 +8,7 @@
 # (dispatch://INFRA-1085), so its gate pins that whole line while the lane table still names
 # the package, which is what keeps it out of the unit legs. The job envoy-go-race itself only
 # restates its legs' result, so each citation names envoy-go-race-legs (ENVOY_RACE_FILE).
-# The forced-order steps of the last leg, one per nats-server key of ENVOY_FORCED_ORDER_PKGS, each
-# over that key's packages.
+# The forced-order steps of the last leg.
 ENVOY_FORCED_ORDER_RUNS, ENVOY_FORCED_ORDER_READS = forced_order_steps(
     ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_PKGS, ENVOY, workflow=ENVOY_RACE_FILE)
 GATE = gate("envoy_go_race", "envoy-go-race",

@@ -27,8 +27,7 @@ DAEMON_FILE = job_file("daemon-go")
 # The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
 # pulls in a step of its own; the reads below cite both.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
-# The forced-order steps of plain leg 2, one per nats-server key of DAEMON_FORCED_ORDER_PKGS, each
-# over that key's packages.
+# The forced-order steps of plain leg 2.
 DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
     DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE)
 GATE = gate("daemon_go_tests", "daemon-go", runs=[
