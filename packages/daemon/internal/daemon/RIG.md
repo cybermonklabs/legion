@@ -18,7 +18,7 @@ Each file's header says what it holds.
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
 | Envoy | the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built, with production's 5-minute session age (`rigSessionAge`) and its own NATS user | `testenvoy.PinnedBinary`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
-| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records the frames each side sends | `r.relay` (`rigRelay`) |
+| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
@@ -193,7 +193,7 @@ The smoke prints both pins, in `listener.txt` and in its first step's note, and 
 
 ## The seams the rig carries
 
-The rig carries each seam that two or more checks of dispatch://INFRA-3353's pieces use, and a step of the smoke runs each one.
+The rig carries each seam that two or more checks of dispatch://INFRA-3353's pieces use, and a step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below).
 The smoke's steps, in order:
 
 1. `the-listener-is-the-pinned-release-with-productions-session-age`
@@ -220,13 +220,13 @@ The smoke's steps, in order:
 
 | Seam | Call | Steps |
 | --- | --- | --- |
-| The pinned listener's build check | `testenvoy.PinnedBinary(t)`, which `startRig` calls, and `testenvoy.CheckPinned(path)`, over the pins `PinnedImage`, `PinnedRevision`, `PinnedRelease`, `PinnedGrantsRevision`, `PinnedGrantsRelease`, `PinnedBuild` and `PinnedListenerEnv` | 1 |
-| The listener | `testenvoy.Start(t, binary, natsURL, testenvoy.Options{MachineID, NATSSeedFile, SessionAge})`; `r.listener.BaseURL()`, `Token()`, `TokenFile(t)`, `Output()`, `Stop(t)` | 1, 2 |
+| The pinned listener's build check | `testenvoy.PinnedBinary(t)`, which `startRig` calls, and `testenvoy.CheckPinned(path)`, which step 1 calls again, each reading the binary's Go build information against `PinnedRevision`; beside them the pins `PinnedImage`, `PinnedRelease`, `PinnedGrantsRevision`, `PinnedGrantsRelease` and `PinnedListenerEnv`, and `PinnedBuild`, which states the build `lib/live-rig.sh` runs and which no code reads | 1 |
+| The listener | `testenvoy.Start(t, binary, natsURL, testenvoy.Options{MachineID, NATSSeedFile, SessionAge})`; `r.listener.BaseURL()`, `Token()` and `TokenFile(t)`, which steps 1 and 2 read; `Output()`, which `listener_test.go` reads; and `Stop(t)`, which no step runs: the rig carries it for the checks after this piece | 1, 2 |
 | The nats-server with production's grants | `readRigGrants`, `startRigNATS`; `r.nats.connections()`, `r.nats.userOf(c)`, `r.nats.storedOn(subject)`, where a wildcard subject reads every subject it matches | 1, 3, 5, 6, 9; the grants control |
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
-| A role's notices | `r.roleNotices(token, kind)` and `r.controllerNotices(kind)`, each stored message read with `noticeIn`; each fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held. `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted: it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted. The listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
+| A role's notices | `r.roleNotices(token, kind)` and `r.controllerNotices(kind)`, each stored message read with `noticeIn` and kept with the notice (`data`); each fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.runtime.current(token)` and `r.runtime.launchesOf(token)`, each launch with its `spec`, its `pane` and `running()`; every secret of a spec written as a launch file (`rigSecretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
 | The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: the rig's launch runs the controller in window `controller`, from `<state>/controller` | 9 |
@@ -261,7 +261,7 @@ https://github.com/cybermonklabs/legion/pull/4175 at `f92389986351269fdb4f0ce3f8
 
 - `--leave-out listener` sets `LEGION_E2E_RIG_LEAVE_OUT=listener`.
   `startRig` starts no listener, notes that, and points the front and the rig's own reads of the listener at a socket it holds and never accepts on, so every call through the front runs out its own deadline with no answer.
-  The run fails at step 2, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after it still runs.
+  The run fails at step 1, printing `FAIL the-listener-is-the-pinned-release-with-productions-session-age at listener-health`, and at step 2, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after them still runs.
 
 - `--leave-out grants` sets `live_rig_render_grants=no`.
   `pinned-listener` writes no `grants.json`, and the run names its path to the driver in `LEGION_E2E_RIG_GRANTS` all the same.

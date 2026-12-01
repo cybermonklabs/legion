@@ -138,7 +138,7 @@ host.describe("live_rig_model", () => {
   });
 });
 
-/** A git command in DIR's own environment (versionControlEnvironment), which throws on failure. */
+/** A git command in HOME's own environment (versionControlEnvironment(home)), which throws on failure. */
 function git(home: string, args: readonly string[], input?: string): string {
   const result = Bun.spawnSync(["git", ...args], {
     env: {

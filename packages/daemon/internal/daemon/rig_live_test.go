@@ -46,6 +46,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -478,13 +479,15 @@ func (r *rig) boot() {
 // restartDaemon stops the daemon and starts it again on the same API port, whose socket the rig
 // holds throughout (apiSocket); the runtime, its panes and the relay stay, as a daemon restart
 // leaves a pod's processes, and each shim's redial reaches the new daemon's worker stream through
-// the relay, which the boot hands the stream's new address (overrides). It answers when the old
-// daemon stopped and when the new one answered /healthz.
+// the relay, which the boot hands the stream's new address (overrides). The new daemon's reads
+// fail the running step, as the old one's did (step). It answers when the old daemon stopped and
+// when the new one answered /healthz.
 func (r *rig) restartDaemon() (stopped, serving time.Time) {
 	r.t.Helper()
 	r.d.stop()
 	stopped = time.Now()
 	r.boot()
+	r.d.t = r.t
 	return stopped, time.Now()
 }
 
@@ -624,7 +627,7 @@ func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 		if !ok || notice.kind != kind {
 			continue
 		}
-		notice.at, notice.seq = stored.at, stored.seq
+		notice.at, notice.seq, notice.data = stored.at, stored.seq, stored.data
 		notices = append(notices, notice)
 	}
 	return notices
@@ -639,21 +642,71 @@ func (r *rig) controllerNotices(kind string) []rigNotice {
 	return r.roleNotices(claim.ControllerToken(r.project), kind)
 }
 
+// heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds
+// no claim of it: the controller's claim is the daemon's own, made at its keeper's first launch.
+func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
+	for _, held := range r.d.claims() {
+		if held.Token == token {
+			return held, true
+		}
+	}
+	return api.OperatorClaim{}, false
+}
+
+// ---- what the run left running ------------------------------------------------------------------
+
+// markedProcesses is what the run's teardown reads, marked_processes over the run's mark: each
+// process of the run still alive, by its pid, with its start time, the clock ticks /proc/<pid>/stat
+// gives (process-tree.sh's proc_start, as startTicks reads it). It is run through bash from this
+// driver with the driver's own environment, so it fails the step where the driver runs outside the
+// script, which marks the run.
+func (r *rig) markedProcesses() map[int]uint64 {
+	r.t.Helper()
+	run := os.Getenv(rigRunEnv)
+	if run == "" {
+		r.fails("run-mark", "%s is unset, so the run's processes carry no mark: scripts/e2e/lib/live-rig.sh sets it, and this driver runs under it", rigRunEnv)
+	}
+	library := filepath.Join(proofCheckoutRoot(r.t), "scripts", "e2e", "lib", "process-tree.sh")
+	read := exec.Command("bash", "-c", `. "$1" && marked_processes "$LEGION_E2E_RUN"`, "marked-processes", library)
+	var stderr strings.Builder
+	read.Stderr = &stderr
+	out, err := read.Output()
+	if err != nil {
+		r.fails("marked-processes", "marked_processes %s: %v\n%s", run, err, stderr.String())
+	}
+	marked := map[int]uint64{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		pid, pidErr := strconv.Atoi(fields[0])
+		start, startErr := strconv.ParseUint(fields[1], 10, 64)
+		if pidErr != nil || startErr != nil {
+			r.fails("marked-processes", "marked_processes printed %q, which is no `PID START`", line)
+		}
+		marked[pid] = start
+	}
+	return marked
+}
+
 // ---- how a step runs and fails ------------------------------------------------------------------
 
 // step runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
-// with the rig's reads failing that subtest rather than the whole run. A step that fails prints
-// `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails), which a script's
-// negative control reads back; the next step runs.
+// with the rig's reads failing that subtest rather than the whole run: the step's test is every
+// handle's a step reads through (the rig's own, the runtime's, the daemon's and the nats-server's),
+// since a FailNow of the top-level test from inside a subtest ends the whole run. A step that fails
+// prints `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails), which a
+// script's negative control reads back; the next step runs.
 func (r *rig) step(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
 		r.t, r.failedAt = t, ""
-		r.runtime.t = t
+		r.runtime.t, r.d.t, r.nats.t = t, t, t
 		started := time.Now()
 		defer func() {
 			r.t = parent
-			r.runtime.t = parent
+			r.runtime.t, r.d.t, r.nats.t = parent, parent, parent
 			if t.Failed() {
 				at := r.failedAt
 				if at == "" {

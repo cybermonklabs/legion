@@ -29,7 +29,6 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -52,8 +51,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // rigGrantsEnv names the JSON file scripts/e2e/lib/live-rig-grants.go wrote (rigGrants), and
@@ -143,8 +144,8 @@ type rigNATS struct {
 	dir    string
 	grants rigGrants
 
-	host              string
-	port, monitorPort int
+	host        string
+	monitorPort int
 	// url is what a session and the daemon dial; dispatchURL is the same server with Dispatch's
 	// user and password in it, since the Dispatch a test runs (scratchDispatch) takes no seed of
 	// its own (its environment drops every NATS_ variable).
@@ -161,8 +162,7 @@ type rigNATS struct {
 	cmd    *exec.Cmd
 	exited chan struct{}
 
-	admin *nats.Conn
-	js    jetstream.JetStream
+	js jetstream.JetStream
 }
 
 // startRigNATS writes the server's configuration and starts it, at a loopback address of its own,
@@ -192,27 +192,27 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 // configuration is the server's file: listen and monitor addresses, JetStream, and the users. Both
 // ports are -1, the kernel's own pick, which start reads back from the server's log.
 func (n *rigNATS) configuration() string {
-	user := func(comment, key string, grant natsGrant) string {
-		body, err := marshalNoEscape(map[string]any{"nkey": key, "permissions": grant})
+	user := func(comment string, entry map[string]any) string {
+		body, err := marshalNoEscape(entry)
 		if err != nil {
 			n.t.Fatalf("encode the %s user: %v", comment, err)
 		}
 		return "    # " + comment + "\n    " + body + "\n"
 	}
-	dispatch, err := marshalNoEscape(map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch})
-	if err != nil {
-		n.t.Fatalf("encode the Dispatch user: %v", err)
+	nkey := func(key string, grant natsGrant) map[string]any {
+		return map[string]any{"nkey": key, "permissions": grant}
 	}
 	var b strings.Builder
 	b.WriteString("# Written by packages/daemon/internal/daemon/rig_nats_live_test.go.\n")
 	fmt.Fprintf(&b, "server_name: legion-rig\nlisten: %s\nhttp: %s\n", net.JoinHostPort(n.host, "-1"), net.JoinHostPort(n.host, "-1"))
 	fmt.Fprintf(&b, "jetstream {\n  store_dir: %q\n}\n", filepath.Join(n.dir, "store"))
 	b.WriteString("authorization {\n  users = [\n")
-	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, n.listenerPublic, n.grants.Listener))
-	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", n.daemonPublic, daemonGrant()))
-	b.WriteString("    # Dispatch's user: core.DispatchPermissions(" + n.grants.Machine + ") at " + n.grants.Revision + "\n    " + dispatch + "\n")
-	b.WriteString(user("the rig's own reads, which no process under test is handed", n.adminPublic, everything))
-	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", n.sessionPublic, n.grants.Sessions))
+	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
+	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", nkey(n.daemonPublic, daemonGrant())))
+	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
+		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
+	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
+	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
 	fmt.Fprintf(&b, "no_auth_user: %q\n", n.sessionPublic)
 	return b.String()
@@ -238,9 +238,10 @@ var (
 )
 
 // start runs the server and returns once it says it is ready, and once the harness has connected
-// to it as its own user. The server's process inherits the test process's environment, so it
-// carries the run's mark (LEGION_E2E_RUN) when the script set one, and the run's teardown names it
-// among the run's processes.
+// to it as its own user. Its output goes to its log and to a buffer of this start's own, which the
+// ready line and the ports are read from. The server's process inherits the test process's
+// environment, so it carries the run's mark (LEGION_E2E_RUN) when the script set one, and the
+// run's teardown names it among the run's processes.
 func (n *rigNATS) start() {
 	t := n.t
 	t.Helper()
@@ -250,15 +251,10 @@ func (n *rigNATS) start() {
 	if err != nil {
 		t.Fatalf("open the nats-server's log %s: %v", n.log, err)
 	}
-	// A log the evidence directory already holds keeps its lines; the ports are read from this
-	// start's alone.
-	from, err := logFile.Seek(0, io.SeekEnd)
-	if err != nil {
-		logFile.Close()
-		t.Fatal(err)
-	}
+	output := &testlog.Buffer{}
 	cmd := exec.Command(n.binary, "-c", config)
-	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.Stdout = io.MultiWriter(logFile, output)
+	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
 		t.Fatalf("start %s: %v", n.binary, err)
@@ -270,25 +266,26 @@ func (n *rigNATS) start() {
 		close(exited)
 	}()
 	n.cmd, n.exited = cmd, exited
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		text := readFrom(t, n.log, from)
-		if strings.Contains(text, "Server is ready") {
-			n.port = portIn(t, natsClientPort, text, n.log)
-			n.monitorPort = portIn(t, natsMonitorPort, text, n.log)
-			break
-		}
+	gone := false
+	ready := testwait.Holds(60*time.Second, 100*time.Millisecond, func() bool {
 		select {
 		case <-exited:
-			t.Fatalf("the nats-server exited at startup; its log %s:\n%s", n.log, text)
+			gone = true
+			return true
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the nats-server was not ready within 60s; its log %s:\n%s", n.log, text)
-		}
-		time.Sleep(100 * time.Millisecond)
+		return strings.Contains(output.String(), "Server is ready")
+	})
+	text := output.String()
+	switch {
+	case gone && !strings.Contains(text, "Server is ready"):
+		t.Fatalf("the nats-server exited at startup; its log %s:\n%s", n.log, text)
+	case !ready:
+		t.Fatalf("the nats-server was not ready within 60s; its log %s:\n%s", n.log, text)
 	}
-	address := net.JoinHostPort(n.host, strconv.Itoa(n.port))
+	port := portIn(t, natsClientPort, text, n.log)
+	n.monitorPort = portIn(t, natsMonitorPort, text, n.log)
+	address := net.JoinHostPort(n.host, strconv.Itoa(port))
 	n.url = "nats://" + address
 	n.dispatchURL = "nats://dispatch:" + url.QueryEscape(n.dispatchPassword) + "@" + address
 	admin, err := natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
@@ -297,11 +294,9 @@ func (n *rigNATS) start() {
 		t.Fatalf("connect the rig's harness user: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	js, err := jetstream.New(admin)
-	if err != nil {
+	if n.js, err = jetstream.New(admin); err != nil {
 		t.Fatalf("open JetStream as the harness: %v", err)
 	}
-	n.admin, n.js = admin, js
 }
 
 // end ends the server and waits for it: an interrupt, and a kill after 15 s. A server that has
@@ -376,7 +371,9 @@ func (n *rigNATS) userOf(c rigConnz) string {
 
 // storedOn is every message the listener's stream (ENVOY_NOTIFICATIONS) holds on subject, oldest
 // first, with the moment the stream stored each: the harness's own ordered consumer, which reads
-// and leaves nothing behind.
+// and leaves nothing behind. Each Fetch of an ordered consumer makes a consumer on the server,
+// which the next Fetch replaces, so the last one is let go 30 s after its read rather than at the
+// library's 5 minutes: a step that polls a role does not pile consumers on the stream.
 func (n *rigNATS) storedOn(subject string) []storedMessage {
 	n.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -399,6 +396,7 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 	}
 	consumer, err := stream.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{
 		FilterSubjects: []string{subject}, DeliverPolicy: jetstream.DeliverAllPolicy,
+		InactiveThreshold: 30 * time.Second,
 	})
 	if err != nil {
 		n.t.Fatalf("read %s: %v", subject, err)
@@ -430,27 +428,6 @@ type storedMessage struct {
 	at   time.Time
 	seq  uint64
 	data []byte
-}
-
-// readFrom is path's contents after offset from.
-func readFrom(t *testing.T, path string, from int64) string {
-	t.Helper()
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	defer file.Close()
-	if _, err := file.Seek(from, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	var b strings.Builder
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 1<<20)
-	for scanner.Scan() {
-		b.WriteString(scanner.Text())
-		b.WriteByte('\n')
-	}
-	return b.String()
 }
 
 // portIn is the port pattern reads out of the server's log text, failing the test, with the log,

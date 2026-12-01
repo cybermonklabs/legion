@@ -96,10 +96,6 @@ live_rig_repository=https://github.com/cybermonklabs/legion.git
 # this file.
 live_rig_render_grants=yes
 
-# The run's own state, global because the EXIT trap and the checks after proof read it.
-live_rig_status=0
-live_rig_proof_failed=''
-
 # live_rig_model MODEL prints the model a run of a proof that asks for MODEL takes, `standin` or
 # `gateway`, and refuses with exit 2, the reason on stderr, a MODEL the inputs cannot give: a
 # gateway run that names no base URL (LEGION_E2E_MODEL_BASE_URL, else ANTHROPIC_BASE_URL) or no
@@ -152,9 +148,10 @@ live_rig_fetch_source() {
 # (a worktree of REPO), and prints that source. git's own output goes to stderr. A fetch from the
 # checkout names its git directory by path, so git runs upload-pack there, which only reads it; the
 # fetch asks protocol v2, whose upload-pack hands over a commit that no ref names, which a caller's
-# protocol.version=0 would refuse. No credential helper runs and no prompt is shown, since the
-# public repository needs none, and REPO runs no background gc or maintenance after the fetch, so no
-# process of the run outlives it.
+# protocol.version=0 would refuse. Each commit fetched is kept under a ref of REPO's own
+# (refs/live-rig/<sha>), so a later fetch offers it and is sent only what it lacks. No credential
+# helper runs and no prompt is shown, since the public repository needs none, and REPO runs no
+# background gc or maintenance after the fetch, so no process of the run outlives it.
 live_rig_fetch() {
   local repo=$1 root=$2 sha=$3 dir=$4 source from
   source=$(live_rig_fetch_source "$root" "$sha")
@@ -163,7 +160,7 @@ live_rig_fetch() {
     from=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || return 1
   fi
   GIT_TERMINAL_PROMPT=0 git -C "$repo" -c credential.helper= -c protocol.version=2 -c gc.auto=0 \
-    -c maintenance.auto=false fetch --quiet --depth 1 --no-tags "$from" "$sha" >&2 || return 1
+    -c maintenance.auto=false fetch --quiet --depth 1 --no-tags "$from" "+$sha:refs/live-rig/$sha" >&2 || return 1
   git -C "$repo" worktree add --quiet --detach "$dir" "$sha" >&2 || return 1
   printf '%s\n' "$source"
 }
@@ -209,7 +206,7 @@ live_rig_cleanup() {
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name tool nats_bin db_host choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers
-  local line waited release revision image grants_release grants_revision
+  local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
@@ -322,9 +319,10 @@ live_rig_proof() {
     fail "could not read the status of the tree of $revision"
   [ -z "$changed" ] ||
     fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
+  ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
   (cd "$work/listener-src/packages/envoy" &&
-    env -u GOWORK CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision" \
-      -o "$work/envoy-listener" ./cmd/listener) >>"$evidence/listener-build.log" 2>&1 ||
+    env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
+    >>"$evidence/listener-build.log" 2>&1 ||
     fail "the listener at $revision did not build; see $evidence/listener-build.log"
   build_info=$(go version -m "$work/envoy-listener" |
     awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||
@@ -337,7 +335,7 @@ live_rig_proof() {
     printf 'listener fetched from: %s\n' "$listener_from"
     printf 'grants: %s %s\n' "$grants_release" "$grants_revision"
     printf 'grants fetched from: %s\n' "$grants_from"
-    printf 'build: CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=%s" -o envoy-listener ./cmd/listener\n' "$revision"
+    printf 'build: CGO_ENABLED=0 go build -ldflags "%s" -o envoy-listener ./cmd/listener\n' "$ldflags"
     printf 'binary: %s\n' "$build_info"
   } >"$evidence/listener.txt"
   if [ "$live_rig_render_grants" = no ]; then

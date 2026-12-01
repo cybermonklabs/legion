@@ -8,15 +8,15 @@
 // One implementer claim, seeded mid-launch with a task a model answers in one turn; the project's
 // controller, which the daemon launches through the rig's runtime itself (`controller: daemon`);
 // and the scratch Dispatch. No step waits for the claim to be ready before the one that reads
-// it, so a run that leaves the listener out (rigLeaveOutEnv) fails where a session cannot
-// register, at the-session-registers-and-holds-its-role's registration, and every step after it
-// still runs.
+// it, so a run that leaves the listener out (rigLeaveOutEnv) fails at the listener's health
+// (the-listener-is-the-pinned-release-with-productions-session-age's listener-health) and where a
+// session cannot register (the-session-registers-and-holds-its-role's registration), and every step
+// after them still runs.
 package daemon
 
 import (
 	"bytes"
 	"context"
-	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,17 +91,8 @@ func (r *rig) smokeListener() {
 		r.fails("listener-health", "the listener's /healthz reads %v, want healthy with session_max_age %s", health, rigSessionAge)
 	}
 	binary := os.Getenv(testenvoy.PinnedListenerEnv)
-	info, err := buildinfo.ReadFile(binary)
-	if err != nil {
-		r.fails("pinned-build", "read the build information of %s: %v", binary, err)
-	}
-	settings := map[string]string{}
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
-	}
-	if settings["vcs.revision"] != testenvoy.PinnedRevision || settings["vcs.modified"] != "false" {
-		r.fails("pinned-build", "%s was built from vcs.revision %q with vcs.modified %q, want %s with false",
-			binary, settings["vcs.revision"], settings["vcs.modified"], testenvoy.PinnedRevision)
+	if err := testenvoy.CheckPinned(binary); err != nil {
+		r.fails("pinned-build", "%v", err)
 	}
 	build := "legion@" + testenvoy.PinnedRevision
 	var names []string
@@ -225,7 +216,7 @@ func (r *rig) smokeUsers(token claim.Token) {
 	}
 	version, err := exec.Command(r.nats.binary, "--version").CombinedOutput()
 	if err != nil {
-		r.fails("members-grant", "%s --version: %v\n%s", r.nats.binary, err, version)
+		r.fails("nats-version", "%s --version: %v\n%s", r.nats.binary, err, version)
 	}
 	r.note("nats-server --version: %s", strings.TrimSpace(string(version)))
 }
@@ -299,7 +290,7 @@ func (r *rig) smokeReady(token claim.Token) {
 	}
 	version, err := exec.Command(r.omp, "--version").Output()
 	if err != nil {
-		r.fails("model", "read the Oh My Pi version of %s: %v", r.omp, err)
+		r.fails("omp-version", "read the Oh My Pi version of %s: %v", r.omp, err)
 	}
 	r.note("%s is %s in session %s; its launch (generation %d, pid %d) ran %s worker-shim", token, held.State, held.Session,
 		launch.spec.Generation, launch.pane.pid, launch.pane.cmd.Args[0])
@@ -353,11 +344,7 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	if len(ours) != 1 || ours[0].claim != string(token) {
 		r.fails("stored-notice", "the listener stored %d rig-smoke notices with reason %s for %s's holder, want one naming the claim: %+v", len(ours), marker, token, ours)
 	}
-	for _, stored := range r.storedFor(held.Session) {
-		if stored.seq == ours[0].seq {
-			writeProofFile(r.t, filepath.Join(r.evidence, "stored-role-message.json"), string(stored.data))
-		}
-	}
+	writeProofFile(r.t, filepath.Join(r.evidence, "stored-role-message.json"), string(ours[0].data))
 	r.note("the listener stored it once for session %s, at sequence %d at %s: kind %s, claim %s, reason %s",
 		held.Session, ours[0].seq, clockAt(ours[0].at), ours[0].kind, ours[0].claim, ours[0].reason)
 }
@@ -500,17 +487,13 @@ func (r *rig) smokeController(token claim.Token) {
 	}) {
 		r.fails("tick-notice", "the listener stored no %s notice for %s's holder %s within 5m", record.TickNotice, token, holder)
 	}
-	events := map[uint64]string{}
-	for _, stored := range r.storedFor(holder) {
-		events[stored.seq] = rigEventID(stored.data)
-	}
-	first := events[ticks[0].seq]
+	first := rigEventID(ticks[0].data)
 	if first == "" {
 		r.fails("tick-notice", "the first stored tick (sequence %d) names no event id", ticks[0].seq)
 	}
 	copies := 0
 	for _, tick := range ticks {
-		if events[tick.seq] == first {
+		if rigEventID(tick.data) == first {
 			copies++
 		}
 	}
@@ -614,52 +597,6 @@ func (r *rig) smokeKilledGroup(token claim.Token) {
 }
 
 // ---- the smoke's reads --------------------------------------------------------------------------
-
-// heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds
-// no claim of it: the controller's claim is the daemon's own, made at its keeper's first launch.
-func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
-	for _, held := range r.d.claims() {
-		if held.Token == token {
-			return held, true
-		}
-	}
-	return api.OperatorClaim{}, false
-}
-
-// markedProcesses is what the run's teardown reads, marked_processes over the run's mark: each
-// process of the run still alive, by its pid, with its start time, the clock ticks /proc/<pid>/stat
-// gives (process-tree.sh's proc_start, as startTicks reads it). It is run through bash from this
-// driver with the driver's own environment, so it fails the step where the driver runs outside the
-// script, which marks the run.
-func (r *rig) markedProcesses() map[int]uint64 {
-	r.t.Helper()
-	run := os.Getenv(rigRunEnv)
-	if run == "" {
-		r.fails("run-mark", "%s is unset, so the run's processes carry no mark: scripts/e2e/lib/live-rig.sh sets it, and this driver runs under it", rigRunEnv)
-	}
-	library := filepath.Join(proofCheckoutRoot(r.t), "scripts", "e2e", "lib", "process-tree.sh")
-	read := exec.Command("bash", "-c", `. "$1" && marked_processes "$LEGION_E2E_RUN"`, "marked-processes", library)
-	var stderr bytes.Buffer
-	read.Stderr = &stderr
-	out, err := read.Output()
-	if err != nil {
-		r.fails("marked-processes", "marked_processes %s: %v\n%s", run, err, stderr.String())
-	}
-	marked := map[int]uint64{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		pid, pidErr := strconv.Atoi(fields[0])
-		start, startErr := strconv.ParseUint(fields[1], 10, 64)
-		if pidErr != nil || startErr != nil {
-			r.fails("marked-processes", "marked_processes printed %q, which is no `PID START`", line)
-		}
-		marked[pid] = start
-	}
-	return marked
-}
 
 // rigChildRunning is the first live child of pid that runs the program at path, by the kernel's
 // record (/proc/<child>/exe), and 0 where none does. The children are every thread's

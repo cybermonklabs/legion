@@ -35,6 +35,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +45,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,23 +58,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // rigRuntime is localRuntime with the rig's launch and its record of every launch.
 type rigRuntime struct {
 	*localRuntime
-	relay *rigRelay
 
 	mu       sync.Mutex
 	launches []*rigStart
 }
 
 // rigStart is one process the runtime started for the daemon: the spec it was started from (its
-// generation and boot token among it), the pane, and when.
+// generation and boot token among it) and the pane.
 type rigStart struct {
 	spec runtime.SpawnSpec
 	pane *localPane
-	at   time.Time
 }
 
 // running is whether the launch's process group's leader still runs.
@@ -90,7 +89,7 @@ func (s *rigStart) running() bool {
 // newRigRuntime wraps local, whose cleanup already kills every process group it started, and has
 // relay name each connection by the launch that minted its boot token.
 func newRigRuntime(local *localRuntime, relay *rigRelay) *rigRuntime {
-	r := &rigRuntime{localRuntime: local, relay: relay}
+	r := &rigRuntime{localRuntime: local}
 	relay.resolve = r.bootTokenOf
 	return r
 }
@@ -221,7 +220,7 @@ func (r *rigRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtim
 	l.started = append(l.started, pane)
 	l.mu.Unlock()
 	r.mu.Lock()
-	r.launches = append(r.launches, &rigStart{spec: spec, pane: pane, at: time.Now()})
+	r.launches = append(r.launches, &rigStart{spec: spec, pane: pane})
 	r.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
@@ -245,7 +244,7 @@ func rigRoleStateHome(stateDir string, token claim.Token) string {
 
 // endRoleProcesses kills every process that generation left under stateHome, each whose
 // environment names stateHome as its XDG_STATE_HOME and generation as its LEGION_GENERATION, which
-// every process a pane starts inherits, and waits up to 5 s for each to go: what the generation's
+// every process a pane starts inherits, and waits up to 5 s for them to go: what the generation's
 // PID namespace's end takes with it in a pod (internal/launcher's role-init, Kill(-1, SIGKILL) at
 // the generation's end), which a process-group kill does not reach — Oh My Pi's worker-daemon
 // broker and the named services it runs, each in a session of its own. The state home is the
@@ -259,8 +258,15 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 	if err != nil {
 		return nil
 	}
-	home := "XDG_STATE_HOME=" + stateHome + "\x00"
-	ofGeneration := "LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + "\x00"
+	// Each variable as /proc/<pid>/environ holds it: NUL-terminated, and the first one or one after
+	// a NUL.
+	wanted := [][]byte{
+		[]byte("XDG_STATE_HOME=" + stateHome + "\x00"),
+		[]byte("LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + "\x00"),
+	}
+	holds := func(env, variable []byte) bool {
+		return bytes.HasPrefix(env, variable) || bytes.Contains(env, append([]byte{0}, variable...))
+	}
 	var killed []int
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
@@ -268,22 +274,17 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 			continue
 		}
 		env, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
-		if err != nil {
-			continue
-		}
-		if variables := strings.SplitAfter(string(env), "\x00"); !slices.Contains(variables, home) || !slices.Contains(variables, ofGeneration) {
+		if err != nil || !holds(env, wanted[0]) || !holds(env, wanted[1]) {
 			continue
 		}
 		if syscall.Kill(pid, syscall.SIGKILL) == nil {
 			killed = append(killed, pid)
 		}
 	}
-	for _, pid := range killed {
-		for deadline := time.Now().Add(5 * time.Second); alive(pid) && time.Now().Before(deadline); {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	sort.Ints(killed)
+	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		return !slices.ContainsFunc(killed, alive)
+	})
+	slices.Sort(killed)
 	return killed
 }
 
@@ -292,12 +293,7 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 // other secret as `<claim>-<lowercased name>`, sorted by name.
 func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: runtime.SecretFilePath(stateDir, string(spec.Claim)), Value: spec.BootToken}}
-	names := make([]string, 0, len(spec.Secrets))
-	for name := range spec.Secrets {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(spec.Secrets)) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
 			Path:     runtime.SecretFilePath(stateDir, string(spec.Claim)+"-"+strings.ToLower(name)),
@@ -350,7 +346,7 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 // rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
 // of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
 // (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// what it carried. It changes nothing it carries.
+// each frame the daemon sends the shim. It changes nothing it carries.
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
@@ -374,9 +370,7 @@ type relayConn struct {
 	opened     time.Time
 	helloAt    time.Time
 	ackAt      time.Time
-	closedAt   time.Time
 	toShim     []relayFrame
-	toDaemon   []relayFrame
 }
 
 // relayLink is one connection while the relay carries it: its record and its two sockets. Its
@@ -389,13 +383,10 @@ type relayLink struct {
 	shim, daemon net.Conn
 }
 
-// relayFrame is one line the relay carried: when, its type, and the request id and command a
-// response answers.
+// relayFrame is one line the daemon sent a shim: when the relay carried it, and its type.
 type relayFrame struct {
-	at      time.Time
-	typ     string
-	id      string
-	command string
+	at  time.Time
+	typ string
 }
 
 // label names a connection as a note prints it.
@@ -485,7 +476,7 @@ func (r *rigRelay) carry(shim net.Conn) {
 	hello, err := fromShim.ReadBytes('\n')
 	_ = shim.SetReadDeadline(time.Time{})
 	if err != nil {
-		r.finish(c)
+		c.end()
 		return
 	}
 	token := ""
@@ -504,47 +495,45 @@ func (r *rigRelay) carry(shim net.Conn) {
 	address, _ := r.upstream.Load().(string)
 	network, at, ok := strings.Cut(address, "://")
 	if !ok {
-		r.finish(c)
+		c.end()
 		return
 	}
 	daemon, err := net.DialTimeout(network, at, 10*time.Second)
 	if err != nil {
-		r.finish(c)
+		c.end()
 		return
 	}
 	if !c.withDaemon(daemon) {
 		_ = daemon.Close()
-		r.finish(c)
+		c.end()
 		return
 	}
 	if _, err := daemon.Write(hello); err != nil {
-		r.finish(c)
+		c.end()
 		return
 	}
 	done := make(chan struct{}, 2)
 	go func() { r.copyLines(c, bufio.NewReaderSize(daemon, 64*1024), shim, true); done <- struct{}{} }()
 	go func() { r.copyLines(c, fromShim, daemon, false); done <- struct{}{} }()
 	<-done
-	r.finish(c)
+	c.end()
 	<-done
 }
 
-// copyLines copies one direction line by line, recording each line's frame.
+// copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
 	for {
 		line, err := from.ReadBytes('\n')
 		if len(line) > 0 {
-			frame := relayFrameOf(line)
-			r.mu.Lock()
 			if toShim {
+				frame := relayFrameOf(line)
+				r.mu.Lock()
 				if frame.typ == shimwire.TypeHelloAck && c.rec.ackAt.IsZero() {
 					c.rec.ackAt = frame.at
 				}
 				c.rec.toShim = append(c.rec.toShim, frame)
-			} else {
-				c.rec.toDaemon = append(c.rec.toDaemon, frame)
+				r.mu.Unlock()
 			}
-			r.mu.Unlock()
 			if _, werr := to.Write(line); werr != nil {
 				return
 			}
@@ -555,30 +544,14 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	}
 }
 
-// relayFrameOf is the record of one line: its type, and the id and command of a response, read
-// without the frame's own rules, so a line no frame decodes is still recorded.
+// relayFrameOf is the record of one line: its type, read without the frame's own rules, so a line
+// no frame decodes is still recorded.
 func relayFrameOf(line []byte) relayFrame {
 	var head struct {
-		Type    string `json:"type"`
-		ID      any    `json:"id"`
-		Command string `json:"command"`
+		Type string `json:"type"`
 	}
 	_ = json.Unmarshal(line, &head)
-	id := ""
-	if head.ID != nil {
-		id = fmt.Sprint(head.ID)
-	}
-	return relayFrame{at: time.Now(), typ: head.Type, id: id, command: head.Command}
-}
-
-// finish ends the link and records when it closed, once.
-func (r *rigRelay) finish(c *relayLink) {
-	c.end()
-	r.mu.Lock()
-	if c.rec.closedAt.IsZero() {
-		c.rec.closedAt = time.Now()
-	}
-	r.mu.Unlock()
+	return relayFrame{at: time.Now(), typ: head.Type}
 }
 
 // connsOf is a copy of the record of every connection bootToken's shims made, oldest first.
@@ -590,7 +563,6 @@ func (r *rigRelay) connsOf(bootToken string) []relayConn {
 		if c.rec.bootToken == bootToken {
 			copied := c.rec
 			copied.toShim = slices.Clone(c.rec.toShim)
-			copied.toDaemon = slices.Clone(c.rec.toDaemon)
 			conns = append(conns, copied)
 		}
 	}

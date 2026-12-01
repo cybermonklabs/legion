@@ -17,7 +17,6 @@
 package testenvoy
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -32,6 +31,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // readyTimeout bounds the wait for a started listener to report healthy: NATS connected, its
@@ -154,7 +154,7 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	if err := listener.spawn(binary, environment, held.(*net.TCPListener)); err != nil {
 		t.Fatalf("start the listener: %v", err)
 	}
-	t.Cleanup(func() { listener.stop(t) })
+	t.Cleanup(func() { listener.Stop(t) })
 
 	if err := listener.waitHealthy(); err != nil {
 		t.Fatalf("%v\nlistener output:\n%s", err, listener.output.String())
@@ -188,13 +188,8 @@ func (l *Listener) spawn(binary string, environment []string, held *net.TCPListe
 }
 
 // Stop ends the listener before t does, for a check that drives what a daemon does while Envoy is
-// not there at all. Stopping one that has already stopped changes nothing.
+// not there at all, and is t's own cleanup. Stopping one that has already stopped changes nothing.
 func (l *Listener) Stop(t testing.TB) {
-	t.Helper()
-	l.stop(t)
-}
-
-func (l *Listener) stop(t testing.TB) {
 	t.Helper()
 	select {
 	case <-l.exited:
@@ -215,37 +210,36 @@ func (l *Listener) stop(t testing.TB) {
 // that exits while it is waited for is named as that, since nothing will make it healthy.
 func (l *Listener) waitHealthy() error {
 	client := &http.Client{Timeout: 5 * time.Second}
-	deadline := time.Now().Add(readyTimeout)
 	var last string
-	for time.Now().Before(deadline) {
+	exited := false
+	healthy := testwait.Holds(readyTimeout, 100*time.Millisecond, func() bool {
 		select {
 		case <-l.exited:
-			return fmt.Errorf("the listener exited before it was healthy")
+			exited = true
+			return true
 		default:
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, l.baseURL+"/healthz", nil)
+		response, err := client.Get(l.baseURL + "/healthz")
 		if err != nil {
-			cancel()
-			return fmt.Errorf("build the health request: %w", err)
-		}
-		response, err := client.Do(request)
-		if err == nil {
-			var health struct {
-				Status string `json:"status"`
-			}
-			decodeErr := json.NewDecoder(response.Body).Decode(&health)
-			_ = response.Body.Close()
-			cancel()
-			if decodeErr == nil && health.Status == "healthy" {
-				return nil
-			}
-			last = health.Status
-		} else {
-			cancel()
 			last = err.Error()
+			return false
 		}
-		time.Sleep(100 * time.Millisecond)
+		defer response.Body.Close()
+		var health struct {
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+			last = err.Error()
+			return false
+		}
+		last = health.Status
+		return health.Status == "healthy"
+	})
+	switch {
+	case exited:
+		return fmt.Errorf("the listener exited before it was healthy")
+	case !healthy:
+		return fmt.Errorf("the listener was not healthy within %s; last read %q", readyTimeout, last)
 	}
-	return fmt.Errorf("the listener was not healthy within %s; last read %q", readyTimeout, last)
+	return nil
 }

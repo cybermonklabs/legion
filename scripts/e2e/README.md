@@ -5800,7 +5800,7 @@ It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 | `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
 
 Two negative controls each make a run that must fail where the part it leaves out is read.
-`--leave-out listener` has the driver start no listener and point the front at a socket it holds and never answers (`LEGION_E2E_RIG_LEAVE_OUT=listener`): the run fails at the second step, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after it still runs.
+`--leave-out listener` has the driver start no listener and point the front at a socket it holds and never answers (`LEGION_E2E_RIG_LEAVE_OUT=listener`): the run fails at the first step, printing `FAIL the-listener-is-the-pinned-release-with-productions-session-age at listener-health`, and at the second, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after them still runs.
 `--leave-out grants` has `pinned-listener` write no `grants.json` and name its path to the driver all the same: the run fails in `proof` before any step, and the driver's line names the grants file, which cannot be read, and `LEGION_E2E_RIG_GRANTS`.
 Either run's last line is `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`, and any other argument is refused with exit 2.
 

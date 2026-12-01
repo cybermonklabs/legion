@@ -61,9 +61,10 @@
 # The two controls, each a run that must fail where the part it leaves out is read:
 #   --leave-out listener  the driver starts no listener and points the front at a socket it holds
 #                         and never answers (LEGION_E2E_RIG_LEAVE_OUT=listener). The run fails at
-#                         step 2, printing `FAIL the-session-registers-and-holds-its-role at
-#                         registration` with the session or the claim it waited for, and every
-#                         step after it still runs.
+#                         step 1, printing `FAIL the-listener-is-the-pinned-release-with-
+#                         productions-session-age at listener-health`, and at step 2, printing
+#                         `FAIL the-session-registers-and-holds-its-role at registration` with the
+#                         session or the claim it waited for, and every step after them still runs.
 #   --leave-out grants    pinned-listener writes no grants.json, and the driver is told its path
 #                         all the same. The run fails in proof before any step: the driver's line
 #                         names the grants file, which cannot be read, and LEGION_E2E_RIG_GRANTS.

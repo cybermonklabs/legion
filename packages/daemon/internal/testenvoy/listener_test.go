@@ -47,17 +47,12 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 	}
 
 	// A listener no session has registered with answers an empty list, not a refusal: the rig reads
-	// each session's registration row out of this list.
+	// each session's registration row out of this list, which is a JSON array
+	// ([]listenerwire.SessionInfo), so any other answer fails here.
 	sessions := getRaw(t, listener, "/v1/sessions?include=unresponsive", listener.Token())
 	var list []map[string]any
 	if err := json.Unmarshal(sessions, &list); err != nil {
-		var wrapped map[string]json.RawMessage
-		if err2 := json.Unmarshal(sessions, &wrapped); err2 != nil {
-			t.Fatalf("the session list is neither an array nor an object: %v / %v (%s)", err, err2, sessions)
-		}
-		if _, refused := wrapped["error"]; refused {
-			t.Fatalf("the session list answered an error: %s", sessions)
-		}
+		t.Fatalf("the session list is no JSON array: %v (%s)", err, sessions)
 	}
 	if len(list) != 0 {
 		t.Errorf("a listener nobody has registered with lists %d sessions, want none: %s", len(list), sessions)
