@@ -29,8 +29,8 @@ type GoWorkspace struct {
 	links        map[string]string
 	left         map[string]bool // directories a ".." in link text goes up from
 	root         string
-	original     string             // the checkout a tree was copied from, whose absolute paths it relocates
-	fill         func(string) error // copies a path of that checkout the tree lacks
+	original     string                         // the checkout a tree was copied from, whose absolute paths it relocates
+	fill         func(string) ([]string, error) // copies a path of that checkout the tree lacks; see InTree
 	roots        []string
 }
 
@@ -83,8 +83,10 @@ func Workspace(ctx context.Context, root string, modules ...string) (GoWorkspace
 // The copy plan came from the checkout before the patch, so a patched file may
 // name a module the tree holds none of: fill copies that repository path into
 // the tree, from the checkout the tree was copied from, and the walk reads the
-// module there.
-func (w GoWorkspace) InTree(ctx context.Context, tree string, fill func(path string) error) (GoWorkspace, error) {
+// module there. fill copies each link it meets as a link and returns those
+// links, which the walk then follows, so that what each leads to is copied too
+// and CopyLinks makes the link as the kernel reads it.
+func (w GoWorkspace) InTree(ctx context.Context, tree string, fill func(path string) ([]string, error)) (GoWorkspace, error) {
 	return workspace(ctx, tree, w.root, fill, w.roots...)
 }
 
@@ -120,7 +122,23 @@ func (w *GoWorkspace) materialise(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, w.fill(name)
+	return true, w.fillFrom(name)
+}
+
+// fillFrom copies name from the checkout and follows each link the copy made,
+// which copies what the link leads to and records it for CopyLinks. A link
+// that leads nowhere stays one, as in the checkout.
+func (w *GoWorkspace) fillFrom(name string) error {
+	links, err := w.fill(name)
+	if err != nil {
+		return err
+	}
+	for _, link := range links {
+		if _, err := w.resolve(filepath.Join(w.root, link)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // relocate maps a path of the original checkout into this workspace's root,
@@ -241,7 +259,7 @@ func (w *GoWorkspace) Resolve(name string) (string, error) {
 	return filepath.Rel(w.root, resolved)
 }
 
-func workspace(ctx context.Context, root, original string, fill func(string) error, modules ...string) (GoWorkspace, error) {
+func workspace(ctx context.Context, root, original string, fill func(string) ([]string, error), modules ...string) (GoWorkspace, error) {
 	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -354,7 +372,7 @@ func workspace(ctx context.Context, root, original string, fill func(string) err
 		if fill != nil && !RegularFile(filepath.Join(resolved, "go.mod")) {
 			// The tree holds part of this directory, copied for another
 			// reason, but not the module the patch now names.
-			if err := fill(local); err != nil {
+			if err := result.fillFrom(local); err != nil {
 				return "", err
 			}
 		}
@@ -411,9 +429,9 @@ func workspace(ctx context.Context, root, original string, fill func(string) err
 // CopyLinks preserves immediate link targets and relative link text. Absolute
 // targets are re-rooted into the copy without flattening replacement chains.
 // It creates each directory a ".." goes up from, which no copied module holds,
-// so the copied links lead where the kernel reads. A file the tree copied
-// through a link, such as the go.mod of a module under a linked directory,
-// moves to where the kernel reads it before the link takes its place.
+// so the copied links lead where the kernel reads. Each link replaces what the
+// tree holds at its path, which for a copy that follows no link is at most
+// the link itself.
 func (w GoWorkspace) CopyLinks(tree string) error {
 	for _, name := range slices.Sorted(maps.Keys(w.left)) {
 		if err := os.MkdirAll(filepath.Join(tree, name), 0o755); err != nil {
@@ -426,9 +444,6 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			return err
 		}
-		if err := w.moveCopiedThrough(tree, name); err != nil {
-			return err
-		}
 		if err := os.RemoveAll(link); err != nil {
 			return err
 		}
@@ -437,42 +452,6 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 		}
 	}
 	return nil
-}
-
-// moveCopiedThrough moves each file under tree/name, a copy made through the
-// link name, to the path the kernel reads it from in the source, unless the
-// tree holds that path already. Such a path has no link in it, so no link the
-// tree writes later replaces it.
-func (w GoWorkspace) moveCopiedThrough(tree, name string) error {
-	copied := filepath.Join(tree, name)
-	info, err := os.Lstat(copied)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return filepath.WalkDir(copied, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		local, err := filepath.Rel(tree, path)
-		if err != nil {
-			return err
-		}
-		read, err := w.Resolve(local)
-		if err != nil {
-			return err
-		}
-		moved := filepath.Join(tree, read)
-		if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {
-			return err // nil: the tree copied the file where the kernel reads it too.
-		}
-		if err := os.MkdirAll(filepath.Dir(moved), 0o755); err != nil {
-			return err
-		}
-		return os.Rename(path, moved)
-	})
 }
 
 // Write places a workspace at tree, naming each module directory under base:

@@ -115,6 +115,41 @@ func TestFaultFillLeavesOutWhatThePatchRemoves(t *testing.T) {
 	}
 }
 
+// The fill copies a link in a module a fault's patch names as a link, and the
+// walk copies what it leads to: lib-two/value.go has an absolute target inside
+// the repository, which the kernel and the walk follow and os.Root refuses.
+func TestFaultFillCopiesALinkAsTheKernelReadsIt(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+	file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
+	file(t, s.Root, "shared/value.go", "package lib\nfunc Value() int { return 2 }\n")
+	root, err := filepath.EvalSymlinks(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "shared/value.go"), filepath.Join(s.Root, "lib-two/value.go")); err != nil {
+		t.Fatal(err)
+	}
+	f := manifest.Fault{Name: "other-module", Patch: "patches/other-module.patch", Violates: "agrees"}
+	file(t, s.Root, f.Patch, "--- a/mod/go.mod\n+++ b/mod/go.mod\n@@ -1,4 +1,4 @@\n module example.com/checks\n go 1.23\n require example.com/lib v0.0.0\n-replace example.com/lib => ../lib\n+replace example.com/lib => ../lib-two\n")
+	tree, err := s.faultTree(t.Context(), m, f, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatalf("fault tree of a module holding an absolute link: %v", err)
+	}
+	defer os.RemoveAll(tree)
+	if info, err := os.Lstat(filepath.Join(tree, "lib-two/value.go")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("lib-two/value.go in the tree: %v %v, want a link", info, err)
+	}
+	treeRoot, _ := filepath.EvalSymlinks(tree)
+	if read, err := filepath.EvalSymlinks(filepath.Join(tree, "lib-two/value.go")); err != nil || read != filepath.Join(treeRoot, "shared/value.go") {
+		t.Fatalf("lib-two/value.go in the tree leads to %s (%v), want the tree's shared/value.go", read, err)
+	}
+	row, err := s.goInTree(t.Context(), m, m.GoTests[0], "", tree, manifest.Depth{}, report.Row{Model: m.ID, Stage: "go-tests"}, "^TestLib$", "")
+	if err != nil || row.Verdict.Status != verdict.Fail || !strings.Contains(row.Verdict.Detail+row.Verdict.Trace, "replacement changed") {
+		t.Fatalf("the fault's tree builds lib-two through its link: %+v %v, want TestLib to fail on Value 2", row.Verdict, err)
+	}
+}
+
 func TestPatchedWorkspaceVersion(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "go.work", "go 1.23\n")

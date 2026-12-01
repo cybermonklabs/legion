@@ -134,8 +134,10 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			// file and without a path the patch removed.
 			removed, err := s.patchRemovals(ctx, tree, opts.fault)
 			if err == nil {
-				workspace, err = workspace.InTree(ctx, tree, func(path string) error {
-					return copyPaths(ctx, s.Root, tree, []string{path}, copyMode{keep: true, removed: removed})
+				workspace, err = workspace.InTree(ctx, tree, func(path string) ([]string, error) {
+					var links []string
+					err := copyPaths(ctx, s.Root, tree, []string{path}, copyMode{keep: true, removed: removed, links: &links})
+					return links, err
 				})
 			}
 			if err == nil {
@@ -191,12 +193,17 @@ func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[st
 }
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
+	var links []string
+	mode := copyMode{}
 	if opts.workspace != nil {
-		// Copy what the kernel reads. The copy goes through os.Root, which
-		// follows at most eight links and refuses an absolute target inside
-		// the repository; the walk follows the kernel's 40 and takes such a
-		// target, so the copy takes its resolved paths and CopyLinks makes the
-		// links over them.
+		// Copy what the kernel reads. os.Root follows at most eight links and
+		// refuses an absolute target inside the repository, where the walk
+		// follows the kernel's 40 and takes such a target. So the copy follows
+		// no link: it takes each listed path where the walk resolves it, and
+		// writes each link it meets inside a directory as a link, which the
+		// walk then follows, so that the copy takes what the link leads to.
+		// CopyLinks makes each link the walk passed through as the kernel
+		// reads it.
 		paths = slices.Clone(paths)
 		for i, p := range paths {
 			read, err := opts.workspace.Resolve(p)
@@ -208,11 +215,32 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			}
 			paths[i] = read
 		}
+		mode.links = &links
 	}
-	if err := copyPaths(ctx, s.Root, tree, paths, copyMode{}); err != nil {
+	if err := copyPaths(ctx, s.Root, tree, paths, mode); err != nil {
 		return err
 	}
 	if opts.workspace != nil {
+		copied := slices.Clone(paths)
+		for len(links) > 0 {
+			var next []string
+			for _, link := range links {
+				read, err := opts.workspace.Resolve(link)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue // A link that leads nowhere stays one, as in the checkout.
+				}
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(copied, func(p string) bool { return manifest.Within(p, read) }) {
+					copied, next = append(copied, read), append(next, read)
+				}
+			}
+			links = nil
+			if err := copyPaths(ctx, s.Root, tree, next, mode); err != nil {
+				return err
+			}
+		}
 		if err := opts.workspace.CopyLinks(tree); err != nil {
 			return err
 		}
@@ -251,9 +279,14 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 // copyMode says how the copy reads the source and what it leaves in the target.
 type copyMode struct {
 	verbatim bool            // copy a link as a link, and the build directories a warm tree needs
-	keep     bool            // leave a file the target holds already, such as one a fault's patch wrote
+	keep     bool            // leave a path the target holds already, such as one a fault's patch wrote
 	removed  map[string]bool // leave out a path a fault's patch deleted or renamed away
+	links    *[]string       // copy a link as a link, and add its path here for the walk to follow
 }
+
+// asLinks says whether the copy writes a link as a link, rather than copying
+// what os.Root reads through it.
+func (mode copyMode) asLinks() bool { return mode.verbatim || mode.links != nil }
 
 func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
 	paths = slices.Clone(paths)
@@ -276,7 +309,11 @@ func copyPaths(ctx context.Context, source, target string, paths []string, mode 
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
-		info, err := root.Stat(p)
+		stat := root.Stat
+		if mode.asLinks() {
+			stat = root.Lstat
+		}
+		info, err := stat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -299,6 +336,9 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 	}
 	if mode.removed[source] {
 		return nil
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return copyLink(root, source, target, mode)
 	}
 	if info.IsDir() {
 		for _, parent := range parents {
@@ -323,17 +363,11 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 				continue
 			}
 			p := filepath.Join(source, name)
-			if mode.verbatim && entry.Type()&fs.ModeSymlink != 0 {
-				link, err := root.Readlink(p)
-				if err != nil {
-					return err
-				}
-				if err := os.Symlink(link, filepath.Join(target, name)); err != nil {
-					return err
-				}
-				continue
+			stat := root.Stat
+			if mode.asLinks() {
+				stat = root.Lstat
 			}
-			child, err := root.Stat(p)
+			child, err := stat(p)
 			if err != nil {
 				return err
 			}
@@ -360,6 +394,27 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 		return err
 	}
 	return os.Chtimes(target, info.ModTime(), info.ModTime())
+}
+
+// copyLink writes the link source at target with the text it holds in the
+// source, and adds it to the links the walk follows.
+func copyLink(root *os.Root, source, target string, mode copyMode) error {
+	if mode.links != nil {
+		*mode.links = append(*mode.links, source)
+	}
+	if mode.keep {
+		if _, err := os.Lstat(target); err == nil {
+			return nil // The tree holds this path; a fault's patch may have written it.
+		}
+	}
+	text, err := root.Readlink(source)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.Symlink(text, target)
 }
 
 func copyFile(in io.Reader, target string, mode fs.FileMode) (err error) {

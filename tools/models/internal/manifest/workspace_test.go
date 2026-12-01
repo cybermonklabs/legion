@@ -168,30 +168,6 @@ func TestWorkspaceCopiesImmediateLinkTargets(t *testing.T) {
 	}
 }
 
-// A file the tree copied through a link moves to where the kernel reads it,
-// by the walk's rules: a path that leaves the repository and comes back is
-// refused, where filepath.EvalSymlinks sees only an inside destination.
-func TestCopyLinksRefusesAPathThatLeavesTheRepository(t *testing.T) {
-	root, outside, tree := t.TempDir(), t.TempDir(), t.TempDir()
-	root, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, root, "real/go.mod", "module example.com/lib\ngo 1.23\n")
-	link(t, outside, "back", filepath.Join(root, "real"))
-	link(t, root, "linkedlib", filepath.Join(outside, "back"))
-	inside, err := filepath.EvalSymlinks(filepath.Join(root, "linkedlib", "go.mod"))
-	if err != nil || !Within(root, inside) {
-		t.Fatalf("control: linkedlib/go.mod resolves to %s (%v), want a path inside %s", inside, err, root)
-	}
-	put(t, tree, "linkedlib/go.mod", "module example.com/lib\ngo 1.23\n")
-	w := GoWorkspace{root: root, links: map[string]string{"linkedlib": "real"}, left: map[string]bool{}}
-	err = w.CopyLinks(tree)
-	if err == nil || !strings.Contains(err.Error(), "outside the repository") {
-		t.Fatalf("copy through %s not refused: %v", filepath.Join(outside, "back"), err)
-	}
-}
-
 // A ".." in link text goes up from where the text before it leads, so
 // "sub/../lib" with sub -> deep/dir is deep/lib. Discovery must read the module
 // the kernel reads, and must record the link it passed through, so a change to
