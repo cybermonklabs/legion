@@ -1318,9 +1318,10 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
-	// ctx, where it is set, is the context of every request (request): the idle rig's, which ends
-	// with the test binary's deadline rather than at a timeout of the client's own
-	// (idleWakeRig.boot). Where it is unset, a request is bounded by the client's Timeout alone.
+	// ctx, where it is set, is the context of every request (request): the idle rig's
+	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
+	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
+	// Where it is unset, a request is bounded by the client's Timeout alone.
 	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
