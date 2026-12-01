@@ -56,7 +56,9 @@ func (r goReplacement) target() string {
 func goJSON(ctx context.Context, dir string, args []string, value any) error {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
+	// GOWORK=off reads the file named on the command line alone, and
+	// GOTOOLCHAIN=local keeps a newer "go" line from starting a download.
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local")
 	data, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {

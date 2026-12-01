@@ -52,7 +52,7 @@ func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
 	}
 	var declared []readPath
 	for _, item := range m.models {
-		paths, err := validationPaths(item.(object), f.root)
+		paths, err := validationPaths(t.Context(), item.(object), f.root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,7 @@ func TestFamilyShardTemplateAddsNoCIRead(t *testing.T) {
 
 func readGlobs(t *testing.T, root string) []validationRead {
 	t.Helper()
-	found, err := manifestReads(root)
+	found, err := manifestReads(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func readGlobs(t *testing.T, root string) []validationRead {
 
 func assertNoReads(t *testing.T, root string) {
 	t.Helper()
-	found, err := manifestReads(root)
+	found, err := manifestReads(t.Context(), root)
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		t.Fatalf("expected a manifest refusal, got %v", err)
@@ -221,7 +221,7 @@ func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 	}
 	f.model["code"] = paths
 	f.save()
-	got, err := DerivedReads(f.root)
+	got, err := DerivedReads(t.Context(), f.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestRepositoryReadsAreCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := DerivedReads(root)
+	want, err := DerivedReads(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -80,7 +80,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		}
 		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "go.work", "go.work.sum")
 		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
-			inputs, err := manifest.ValidationInputs(s.Root)
+			inputs, err := manifest.ValidationInputs(ctx, s.Root)
 			if err != nil {
 				return "", err
 			}

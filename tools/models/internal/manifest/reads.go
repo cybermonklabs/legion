@@ -94,7 +94,7 @@ func faultPatchPaths(model object) ([]readPath, error) {
 	return paths, nil
 }
 
-func validationPaths(m object, root string) ([]readPath, error) {
+func validationPaths(ctx context.Context, m object, root string) ([]readPath, error) {
 	var paths []readPath
 	add := func(value any, role string) error {
 		if !relative(value) {
@@ -197,7 +197,7 @@ func validationPaths(m object, root string) ([]readPath, error) {
 			readPath{filepath.Join(module, "go.mod"), "Go module file"},
 			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
 		if RegularFile(filepath.Join(root, module, "go.mod")) {
-			workspace, err := Workspace(context.Background(), root, module)
+			workspace, err := Workspace(ctx, root, module)
 			if err != nil {
 				return nil, err
 			}
@@ -219,7 +219,7 @@ func validationPaths(m object, root string) ([]readPath, error) {
 
 // ValidationInputs lists the source paths a nested command needs to load the
 // complete manifest before it applies model selection.
-func ValidationInputs(root string) ([]string, error) {
+func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 	m, err := read(root)
 	if err != nil {
 		return nil, err
@@ -230,7 +230,7 @@ func ValidationInputs(root string) ([]string, error) {
 		if !ok {
 			return nil, errors.New("expected a model object")
 		}
-		paths, err := validationPaths(model, root)
+		paths, err := validationPaths(ctx, model, root)
 		if err != nil {
 			return nil, err
 		}
@@ -256,7 +256,7 @@ func globSpelling(root, path string) string {
 }
 
 // manifestReads reads just enough of the manifest to derive paths, without validation or output.
-func manifestReads(root string) ([]validationRead, error) {
+func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
@@ -276,7 +276,7 @@ func manifestReads(root string) ([]validationRead, error) {
 		if !ok {
 			return nil, v.error("id", "expected a model id")
 		}
-		paths, err := validationPaths(model, root)
+		paths, err := validationPaths(ctx, model, root)
 		if err != nil {
 			return nil, v.error("", err.Error())
 		}
@@ -309,8 +309,8 @@ func manifestReads(root string) ([]validationRead, error) {
 }
 
 // DerivedReads returns the sorted, deduplicated glob file consumed by the text-checks gate.
-func DerivedReads(root string) (string, error) {
-	entries, err := manifestReads(root)
+func DerivedReads(ctx context.Context, root string) (string, error) {
+	entries, err := manifestReads(ctx, root)
 	if err != nil {
 		return "", err
 	}

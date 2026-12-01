@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +25,38 @@ func TestGoParallelMustBePositiveInteger(t *testing.T) {
 	}
 }
 
+// The metadata reads run under the caller's context, so an interrupt or the
+// model's limit reaches the go commands they start.
+func TestValidationInputsStopOnTheCallersContext(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "products/app", "checks"
+	f.write("products/app/go.mod", "module example.com/app\ngo 1.23\n")
+	f.write("products/app/checks/check_test.go", "package checks\n")
+	f.save()
+	if _, err := ValidationInputs(t.Context(), f.root); err != nil {
+		t.Fatalf("control: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ValidationInputs(ctx, f.root); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled context gives %v, want context.Canceled", err)
+	}
+}
+
+// The reads start no toolchain download: a "go" line newer than the installed
+// toolchain is read by the installed one, which needs no network.
+func TestWorkspaceReadsStartNoToolchainDownload(t *testing.T) {
+	t.Setenv("GOTOOLCHAIN", "auto")
+	t.Setenv("GOPROXY", "off")
+	root := t.TempDir()
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.99.0\n")
+	w, err := Workspace(t.Context(), root, "app")
+	if err != nil || w.Go != "1.99.0" {
+		t.Errorf("a go.mod at go 1.99.0 reads as %q (%v), want it read by the installed toolchain", w.Go, err)
+	}
+}
+
 func TestDerivedReadsIncludeReplacementAndWorkspaceInputs(t *testing.T) {
 	f := newFixture(t)
 	test := f.addGo(f.model, "replay")
@@ -33,7 +67,7 @@ func TestDerivedReadsIncludeReplacementAndWorkspaceInputs(t *testing.T) {
 	f.write("products/lib/go.mod", "module example.com/lib\ngo 1.23\n")
 	f.write("products/lib/lib.go", "package lib\n")
 	f.save()
-	got, err := DerivedReads(f.root)
+	got, err := DerivedReads(t.Context(), f.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +92,7 @@ func TestDerivedReadsIncludeReplacementSymlinkChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.save()
-	got, err := DerivedReads(f.root)
+	got, err := DerivedReads(t.Context(), f.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +116,7 @@ func TestDerivedReadsIncludeModuleUnderLinkedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.save()
-	got, err := DerivedReads(f.root)
+	got, err := DerivedReads(t.Context(), f.root)
 	if err != nil {
 		t.Fatal(err)
 	}
