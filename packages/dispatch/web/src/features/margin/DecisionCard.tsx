@@ -29,19 +29,19 @@ import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
- *  the heading the card draws, so a heading of the text is left out of it: out of the reading,
- *  and out of the markdown where the answer carried no reading of it (`textBelowHeading`, as
- *  the Dashboard's renderer reads it). The passage is a record of the document the
- *  decision is written in (`source`). */
+ *  the heading the card draws, so neither a heading of the text nor the plain block that names
+ *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
+ *  record of the document the decision is written in (`source`). */
 function MarginDecisionText({
-  markdown,
+  name,
   source,
-  tree,
-}: DecisionText & { source: TextSource | undefined }): ReactNode {
-  const body = useMemo(
-    () => textBelowHeading(tree === undefined ? { markdown } : { markdown, tree }),
-    [markdown, tree]
-  );
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useMemo(() => textBelowHeading(text, name), [text, name]);
   return (
     <MarkdownBody
       markdown={body.markdown}
@@ -118,7 +118,11 @@ export function DecisionCard({
     // is handed no spec document (`specBlockPath`).
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
-      <MarginDecisionText markdown={text.markdown} source={source} tree={text.tree} />
+      <MarginDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
     ),
   };
   return (

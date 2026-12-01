@@ -195,6 +195,23 @@ test("a converted decision draws the doubt its node holds", async () => {
   }
 });
 
+// The conversion of a decisions document writes a section's heading as the first paragraph of the
+// decision it becomes, and the server names the decision by that paragraph. The card's heading
+// shows all of it, so the body below the heading starts with the section's own words, as the
+// Decisions tab draws it.
+test("a converted decision is named by its first paragraph, which its body does not repeat", async () => {
+  const view = renderCard({
+    text: ":::decision{#d-1}\nFiles stay out of the corpus\n\nWe write no file beside the database.\n:::\n",
+  });
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Files stay out of the corpus" });
+    expect(await within(card).findByText("We write no file beside the database.")).toBeDefined();
+    expect(within(card).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 // A decision whose words still hold their `Unsure:` paragraph draws that paragraph in the body,
 // and the doubt its node holds is not drawn a second time.
 test("an unconverted decision holds its Unsure: paragraph once", async () => {

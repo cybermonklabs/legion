@@ -169,9 +169,10 @@ function DecisionItem({
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
     renderText: (text) => {
-      // The card draws the decision's heading above the text, so the text's own heading is left
-      // out of it, as the margin leaves it out (`textBelowHeading`).
-      const body = textBelowHeading(text);
+      // The card draws the decision's heading above the text, so neither the text's own heading
+      // nor the plain block that names it is drawn again, as the margin leaves them out
+      // (`textBelowHeading`).
+      const body = textBelowHeading(text, decision.question === null ? shown.heading : undefined);
       return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
     },
   };

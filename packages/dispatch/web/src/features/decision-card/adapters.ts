@@ -1,7 +1,12 @@
 import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
-import { holdsUnsureParagraph } from "../issue/decision-text";
+import {
+  holdsUnsureParagraph,
+  isPlainTitleBlock,
+  isPlainTitleMarkdown,
+  nameBlock,
+} from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
 import {
   buildIssuePath,
@@ -98,30 +103,39 @@ export function withStatementTexts(
   };
 }
 
-/** The blocks of a decision's text below its heading, as the browser splits a text whose answer
- *  carried no reading of it - a pod of the build before this one serves none during a rolling
- *  deploy: by its blank lines, each block trimmed, an empty one and a heading left out. The
- *  heading is the decision's own, which the card draws above the text, or one written inside
- *  it. */
-export function markdownBodyBlocks(text: string): string[] {
-  return text
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter((block) => block !== "" && !block.startsWith("#"));
-}
-
-/** A decision's text as a card's host draws it below the heading the card draws (R21): its
- *  reading without its headings, or, where the answer carried no reading of it, its markdown
- *  below its heading (`markdownBodyBlocks`). The margin and the Dashboard read it, so a decision
- *  named by a heading of its text draws that heading once, in the card's own heading. */
-export function textBelowHeading({ markdown, tree }: DecisionText): DecisionText {
-  if (tree === undefined) return { markdown: markdownBodyBlocks(markdown).join("\n\n") };
+/** A decision's text as a card's host draws it below the heading the card draws (R21), by the
+ *  Decisions tab's rule (`DecisionsPanel`'s `readDecisionBlocks`): its reading without its
+ *  headings, and, where the card is named by the decision's own words (`name`, undefined for an
+ *  ask's question), without the block that names it (`nameBlock`) where the plain heading shows
+ *  all of it (`isPlainTitleBlock`), as a converted section's plain first paragraph is. Where the
+ *  answer carried no reading - a pod of the build before this one serves none during a rolling
+ *  deploy - its markdown's blocks by the same rule (`isPlainTitleMarkdown`).
+ *  The margin and the Dashboard read it, so a decision's name is drawn once, in the card's own
+ *  heading. */
+export function textBelowHeading(
+  { markdown, tree }: DecisionText,
+  name: string | undefined
+): DecisionText {
+  if (tree === undefined) {
+    const blocks = markdown
+      .split(/\n\s*\n/)
+      .map((block) => block.trim())
+      .filter((block) => block !== "");
+    const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(blocks[0]);
+    return {
+      markdown: (named ? blocks.slice(1) : blocks)
+        .filter((block) => !block.startsWith("#"))
+        .join("\n\n"),
+    };
+  }
   const content = tree.content;
+  if (!Array.isArray(content)) return { markdown, tree };
+  const nodes = content as DisplayTree[];
+  const naming = name === undefined ? undefined : nameBlock(nodes);
+  const hidden = naming !== undefined && isPlainTitleBlock(naming) ? naming : undefined;
   return {
     markdown,
-    tree: !Array.isArray(content)
-      ? tree
-      : { ...tree, content: (content as DisplayTree[]).filter((node) => node.type !== "heading") },
+    tree: { ...tree, content: nodes.filter((node) => node.type !== "heading" && node !== hidden) },
   };
 }
 
