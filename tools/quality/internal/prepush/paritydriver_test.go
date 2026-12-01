@@ -499,34 +499,37 @@ func CompareLive(local run.CIResult, pr []CIJob) []string {
 }
 
 // labelsAt is the labels pull request number of repo held at the time at (RFC 3339), replayed
-// from the issue's labeled and unlabeled events, sorted.
+// from the issue's labeled and unlabeled events, page by page (GitHub lists them oldest first),
+// sorted.
 func labelsAt(ctx context.Context, gh, repo string, number int, at string) ([]string, error) {
-	var events []struct {
+	type issueEvent struct {
 		Event string `json:"event"`
 		Label struct {
 			Name string `json:"name"`
 		} `json:"label"`
 		CreatedAt string `json:"created_at"`
 	}
-	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100", repo, number), &events); err != nil {
-		return nil, err
-	}
-	if len(events) == 100 {
-		return nil, fmt.Errorf("UNKNOWN: #%d has more than one page of issue events, which this reads no further than", number)
-	}
 	held := map[string]bool{}
-	for _, e := range events {
-		if e.CreatedAt > at {
-			continue
+	for page := 1; ; page++ {
+		var events []issueEvent
+		if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100&page=%d", repo, number, page), &events); err != nil {
+			return nil, err
 		}
-		switch e.Event {
-		case "labeled":
-			held[e.Label.Name] = true
-		case "unlabeled":
-			delete(held, e.Label.Name)
+		for _, e := range events {
+			if e.CreatedAt > at {
+				continue
+			}
+			switch e.Event {
+			case "labeled":
+				held[e.Label.Name] = true
+			case "unlabeled":
+				delete(held, e.Label.Name)
+			}
+		}
+		if len(events) < 100 {
+			return slices.Sorted(maps.Keys(held)), nil
 		}
 	}
-	return slices.Sorted(maps.Keys(held)), nil
 }
 
 // pullAt is pull request number of repo as a run at the time at saw it: its base branch, as GitHub

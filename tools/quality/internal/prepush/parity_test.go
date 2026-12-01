@@ -2,6 +2,7 @@ package prepush
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -201,7 +202,7 @@ func TestCompareLive(t *testing.T) {
 // labeled and unlabeled events up to the run's time.
 func TestLabelsAtReplaysTheEventsBeforeTheRun(t *testing.T) {
 	gh := fakeGH(t, map[string]string{
-		"repos/acme/repo/issues/7/events?per_page=100": `[{"event":"labeled","label":{"name":"lane:test"},"created_at":"2026-11-20T00:00:00Z"},{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"unlabeled","label":{"name":"lane:test"},"created_at":"2026-11-22T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
+		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[{"event":"labeled","label":{"name":"lane:test"},"created_at":"2026-11-20T00:00:00Z"},{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"unlabeled","label":{"name":"lane:test"},"created_at":"2026-11-22T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
 	})
 	got, err := labelsAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
 	if err != nil || !slices.Equal(got, []string{"full-ci"}) {
@@ -239,11 +240,28 @@ func TestReadMergeTargetReadsAnyCheckedOutJob(t *testing.T) {
 // older runs) is given its pull request by number: its base, and its labels at the run's time.
 func TestPullAtReadsTheBaseAndTheLabelsThen(t *testing.T) {
 	gh := fakeGH(t, map[string]string{
-		"repos/acme/repo/pulls/7":                      `{"number":7,"base":{"ref":"legion/INFRA-1-tree"}}`,
-		"repos/acme/repo/issues/7/events?per_page=100": `[{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
+		"repos/acme/repo/pulls/7":                             `{"number":7,"base":{"ref":"legion/INFRA-1-tree"}}`,
+		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
 	})
 	pr, err := pullAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
 	if err != nil || pr.Number != 7 || pr.Base != "legion/INFRA-1-tree" || !slices.Equal(pr.Labels, []string{"full-ci"}) {
 		t.Fatalf("pullAt = %+v, %v", pr, err)
+	}
+}
+
+// A pull request with more than a page of issue events is read page by page.
+func TestLabelsAtReadsEveryPage(t *testing.T) {
+	var first []string
+	for i := range 100 {
+		first = append(first, fmt.Sprintf(`{"event":"commented","created_at":"2026-11-20T00:00:%02dZ"}`, i%60))
+	}
+	first[0] = `{"event":"labeled","label":{"name":"lane:test"},"created_at":"2026-11-20T00:00:00Z"}`
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/issues/7/events?per_page=100&page=1": "[" + strings.Join(first, ",") + "]",
+		"repos/acme/repo/issues/7/events?per_page=100&page=2": `[{"event":"unlabeled","label":{"name":"lane:test"},"created_at":"2026-11-21T00:00:00Z"},{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:01Z"}]`,
+	})
+	got, err := labelsAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
+	if err != nil || !slices.Equal(got, []string{"full-ci"}) {
+		t.Fatalf("labels %v, %v; want [full-ci] from the second page", got, err)
 	}
 }
