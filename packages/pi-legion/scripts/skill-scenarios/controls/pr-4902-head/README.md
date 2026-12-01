@@ -1,9 +1,9 @@
-# COPIES of two files of #4902's plan guidance change, at its head `e22f8494dbf6`
+# COPIES of two files of #4902's plan guidance change, at its head `4194dcfbb3b9`
 
 `architect-common.md` and `plan.md` here are copies, byte for byte, of
 `packages/daemon/internal/prompts/go/architect-common.md` and
 `skills/legion-architect/references/plan.md` at the change's head
-`e22f8494dbf6cd00adf30ab0162320322575e434`. The files are fixtures of the owner-walk manifests of
+`4194dcfbb3b9191258fcd1a7a32349a71b9a60e5`. The files are fixtures of the owner-walk manifests of
 every form (`owner-walk-head.txt` for A, B and C, `owner-walk-D.txt` for D and `owner-walk-E.txt`
 for E), not guidance: do not edit them.
 `../patches/README.md` names the commits, their blobs, their sha256 and the command that extracts
@@ -11,7 +11,7 @@ them.
 
 The manifests depend on the exact bytes of the originals. A change to
 `skills/legion-architect/references/plan.md` lines 16-25 (the task block's example, whose sentences
-E drops) or lines 87-89 ("Reading how plans went"), or to
+E drops) or lines 90-92 ("Reading how plans went"), or to
 `packages/daemon/internal/prompts/go/architect-common.md` lines 1-9 (the hunk of D's patch, which
 holds the change's paragraph that names `dispatch plans` and the choice paragraph E drops), needs
 a refresh of each of these that holds the changed bytes or their blob: the texts of `../drops/`,

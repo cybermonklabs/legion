@@ -18,23 +18,23 @@ It names no read of earlier plans, and it holds the base's paragraph on the choi
 The pull request of branch `legion/INFRA-4115` carries the change, and the patch and the fixtures
 below were read at the change's head there:
 
-- The change's head: `e22f8494dbf6cd00adf30ab0162320322575e434`, the commit of branch
-  `legion/INFRA-4115` that merges `main` `cafc84bebac1` into `58823cf99b2a`.
-- The base: `main` `cafc84bebac127bad948eebda632e842ba4353d6`, which
-  `e22f8494dbf6cd00adf30ab0162320322575e434` merged into the branch, so the merge base of the two
-  is `main` itself. Its `architect-common.md` is blob `c9ad88f071398b26a6b3f34d45757bcf21518e3c`
-  and its `plan.md` blob `f28b76bd8fe85e948b0c90593b7e9f6bd285f9d0`.
+- The change's head: `4194dcfbb3b9191258fcd1a7a32349a71b9a60e5`, the commit of branch
+  `legion/INFRA-4115` that merges `main` `5000a58d2225` into `00896ec780b6`.
+- The base: `main` `5000a58d22257a0d7c22e037fe3bbca803bf129f`, which
+  `4194dcfbb3b9191258fcd1a7a32349a71b9a60e5` merged into the branch, so the merge base of the two
+  is `main` itself. Its `architect-common.md` is blob `dd79232c7b36367441beaaa73ea7cfb2d94a03ea`
+  and its `plan.md` blob `d010bf7384e9f82fec09f7765011153f3e9b3ffd`.
 - The command, from the root of a checkout that holds both commits:
 
   ```bash
   git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --abbrev=11 \
-    cafc84bebac127bad948eebda632e842ba4353d6 e22f8494dbf6cd00adf30ab0162320322575e434 \
+    5000a58d22257a0d7c22e037fe3bbca803bf129f 4194dcfbb3b9191258fcd1a7a32349a71b9a60e5 \
     -- packages/daemon/internal/prompts/go/architect-common.md
   ```
 
 - `git apply --numstat` of the patch reads `3 1`, the same as `git diff --numstat` of the two
   commits. Its `index` line names the file's blob at the base and at the head. Its sha256 is
-  `617fe3849955ac4105ef74fbdb921c396266a8c47a8dce746e5226901ec973b3`.
+  `a449e8d31e1381e252ea4ff111bb5f1c24df03fb98af72e438147b7b1f3c4d6e`.
 - `git apply --cached -R --check` of the patch passes on an index of the change's head, where the
   reverse leaves the base's file byte for byte, and fails on an index of the base (`patch does not
   apply`), which holds the base's file already.
@@ -50,10 +50,10 @@ D's tree differs from its commit in those lines too.
 
 `architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`
 and `skills/legion-architect/references/plan.md` at the change's head
-`e22f8494dbf6cd00adf30ab0162320322575e434`, byte for byte: their blobs there are
-`84a240273999a9dd91d9536167ca88eee4c7ea3d` and `cff1f8882b468679ff7cee8390f7b0cccd504c4a`, and their
-sha256 are `430b091f58e01cac9387facc2b5c5d3ca02afff78933f20686877d6db0339e99` and
-`efa6ce446a241b50d0639fac1caf913705dbc9cab43a1d97067af84a1c003c63`. They are the only files the
+`4194dcfbb3b9191258fcd1a7a32349a71b9a60e5`, byte for byte: their blobs there are
+`e663ffe0dd45a5fd68972e41337ed129e008cd1a` and `cfa0e35f6448f1ed0d49acfd15bf97320ed02759`, and their
+sha256 are `7438f0f988c5f61c2f6e2f537630e8daec78f8d143fe919986aae2260f58dda2` and
+`3ecac11d1cdaada68abd93a4945233f36afb3245b18b3e8a72a3745da9732f33`. They are the only files the
 three manifests (`owner-walk-head.txt`, `owner-walk-D.txt` and `owner-walk-E.txt`) change, and no
 manifest names a commit (no `file` or `reverse` line), so rig.test.ts's rows of the manifests ("the
 owner-walk manifests apply to #4902's head's two files, committed as fixtures", and "D's tree
@@ -62,7 +62,7 @@ repository of one commit from them and hold each to its blob (`PR_4902_FILES`): 
 network and no ref that moves. The command, in a checkout that holds the commit:
 
 ```bash
-git archive --format=tar e22f8494dbf6cd00adf30ab0162320322575e434 \
+git archive --format=tar 4194dcfbb3b9191258fcd1a7a32349a71b9a60e5 \
   packages/daemon/internal/prompts/go/architect-common.md \
   skills/legion-architect/references/plan.md | tar -x -C <dir>
 ```
@@ -73,18 +73,18 @@ Each file holds the exact bytes a `drop` line takes out, with no final newline. 
 starts with one or two newlines, those are the end of the line before it and the blank line after
 the paragraph above it, so the file keeps one blank line between the paragraphs that stay. Each
 text was read with `git show <commit>:<path>` and occurs once in its file at the change's head
-`e22f8494dbf6cd00adf30ab0162320322575e434`. Each count below was read there and at `main`
-`cafc84bebac127bad948eebda632e842ba4353d6`, and each line number is the text's line at the head.
+`4194dcfbb3b9191258fcd1a7a32349a71b9a60e5`. Each count below was read there and at `main`
+`5000a58d22257a0d7c22e037fe3bbca803bf129f`, and each line number is the text's line at the head.
 
-| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `e22f8494dbf6` | Count at `main` `cafc84bebac1` |
+| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `4194dcfbb3b9` | Count at `main` `5000a58d2225` |
 | --- | --- | --- | --- | --- | --- |
 | `owner-walk-E-choice-paragraph.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | the paragraph "For every step of every task, your own `acceptance:owner` step included, write in the task's text which agent works it, and why. …" (line 6) | E | 1 | 0 |
 | `owner-walk-E-choice-sentence.txt` | `skills/legion-architect/references/plan.md` | the sentences "For every step, `acceptance:owner` included where the task has it, the agent the work needs …" and "Where this release cannot start that agent, …" of the task block's example (lines 18-25) | E | 1 | 0 |
 
 E drops no third text: the skills trim deletes the bullet of `plan.md` that says this
 release cannot carry out the choice of a fresh or an earlier agent, "write the choice all the same"
-(lines 32-33 at the head), so a drop of it would occur 0 times at a label that carries the trim,
-and the Job would stop building E's tree. At the change's head `e22f8494dbf6`,
+(lines 35-36 at the head), so a drop of it would occur 0 times at a label that carries the trim,
+and the Job would stop building E's tree. At the change's head `4194dcfbb3b9`,
 `git grep -n -i -E 'fresh agent|agent of an earlier|fresh or an earlier|earlier agent'` over
 `packages/daemon/internal/prompts`, `skills`, `packages/pi-legion/src` and `packages/pi-shared/src`
 finds five lines, of `architect-common.md` and of three files in
@@ -94,23 +94,23 @@ finds five lines, of `architect-common.md` and of three files in
   agent, or the agent of an earlier step that you name, …").
 - `plan.md:20`, a line of the task block's sentences E drops ("fresh agent, or the agent of a
   named earlier step of this or an earlier issue)").
-- `plan.md:33`, the second line of the bullet that starts "This release gives each role one agent
+- `plan.md:36`, the second line of the bullet that starts "This release gives each role one agent
   for each issue" and says "write the choice all the same", the bullet the trim deletes. E keeps
   it: `../owner-walk-E.txt` says E is the control with every choice text taken out only at a label
   that carries the trim, and a run of E at a label without it measures an owner that was still
   asked.
-- `wake-routing-steps.md:7` and `wake-routing.md:32`, which name the fresh agent that runs a role
+- `wake-routing-steps.md:7` and `wake-routing.md:33`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
 No unit test holds E to the texts a label of this checkout carries: a change that deletes one of
 E's two texts stops the Job's build of E's tree, since `label_tree` refuses a drop it finds other
 than once.
 
-| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `e22f8494dbf6` | Count at `main` `cafc84bebac1` |
+| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `4194dcfbb3b9` | Count at `main` `5000a58d2225` |
 | --- | --- | --- | --- | --- | --- |
-| `owner-walk-plans-read.txt` | `skills/legion-architect/references/plan.md` | the three lines of "Reading how plans went" that name `dispatch plans --project` and ask for its read (lines 87-89) | every form: A, B and C (`owner-walk-head.txt`), D and E | 1 | 0 |
+| `owner-walk-plans-read.txt` | `skills/legion-architect/references/plan.md` | the three lines of "Reading how plans went" that name `dispatch plans --project` and ask for its read (lines 90-92) | every form: A, B and C (`owner-walk-head.txt`), D and E | 1 | 0 |
 
-Every form takes `plan.md:87-89` out, so the architect skill an owner loads names the read of
+Every form takes `plan.md:90-92` out, so the architect skill an owner loads names the read of
 earlier plans in no form, and only the owner's prompt part can name it: D, whose prompt part names
 no such read, is then a control of that part alone. The lines are three the change wrote in place
 of two of `main`'s, so the text occurs 0 times at the older `main`, and no form's tree builds there.

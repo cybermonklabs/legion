@@ -2159,19 +2159,19 @@ describe("label_tree", () => {
 
   const controls = path.join(scenarios, "controls");
   /** The two files of #4902's plan guidance change at its head
-   * (e22f8494dbf6cd00adf30ab0162320322575e434) that the control manifests change, committed as
+   * (4194dcfbb3b9191258fcd1a7a32349a71b9a60e5) that the control manifests change, committed as
    * controls/pr-4902-head/ (controls/patches/README.md): each fixture, the path it has in the head,
    * and its blob there. */
   const PR_4902_FILES = [
     [
       "architect-common.md",
       "packages/daemon/internal/prompts/go/architect-common.md",
-      "84a240273999a9dd91d9536167ca88eee4c7ea3d",
+      "e663ffe0dd45a5fd68972e41337ed129e008cd1a",
     ],
     [
       "plan.md",
       "skills/legion-architect/references/plan.md",
-      "cff1f8882b468679ff7cee8390f7b0cccd504c4a",
+      "cfa0e35f6448f1ed0d49acfd15bf97320ed02759",
     ],
   ] as const;
   /** A repository of one commit that holds #4902's head's two files at their paths, built from the
