@@ -262,23 +262,23 @@ test.each([
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      // The asker's button holds its name, its attribution follows, and its live link sits beside
-      // the button rather than inside it.
-      const asker = within(hosted).getByRole("button", { name: "Architect for CORE-1" });
+      // The asker's name is itself the link to its live view, with its attribution after it
+      // inside the one element that names the agent (the design's Part 5, 22.2 fault 2). The
+      // copy handles that hung behind a chevron on the name moved into the card's "⋯" menu
+      // (the design's Part 2, 9.2), which a card inside a block does not draw.
+      const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
-      const live = within(agent as HTMLElement).getByRole("link", {
-        name: "Open live conversation with Architect for CORE-1 (for sjawhar)",
-      });
-      expect(asker.contains(live)).toBe(false);
+      expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
       await waitFor(() =>
         expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      // The reference copy control lives in the card's metadata line, once.
+      // The reference copy control lives in the block's header, once: a card inside a block
+      // draws no frame head, which is where a card keeps Copy reference.
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
-      expect(within(hosted).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
+      expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
     } finally {
       card.unmount();
     }

@@ -125,11 +125,11 @@ export function AskBlockCard({
                 <Timestamp at={ask.created_at} />
               </span>
             )}
-            {/* The open card's metadata line carries the reference itself; the record it shows
-                once answered or resolved does not, so the header keeps it then. */}
-            {(hosted && ask.state === "open") || reference === undefined ? null : (
-              <CopyRefButton route={reference} />
-            )}
+            {/* The reference of the block's ask. The card the footer hosts draws its own frame
+                head nowhere inside a block (the design's Part 2, 9.6: the block's frame draws
+                the kind and the question, so the card draws neither), and the frame head is
+                where the card keeps Copy reference, so the header carries it in every state. */}
+            {reference === undefined ? null : <CopyRefButton route={reference} />}
             {!carded && answered ? (
               <span className="inline-flex items-center gap-x-2" data-dispatch-ask-answered="">
                 <span aria-hidden="true">·</span>

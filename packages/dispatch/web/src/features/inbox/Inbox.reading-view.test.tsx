@@ -356,9 +356,10 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
     ).toBeNull();
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
-    // In the reading view the card draws its own actions, Assign to me among them, and the
-    // strip's More holds Open page and the copy handles alone (`ReadingPaneHead`'s
-    // `actionsInCard`).
+    // In the reading view the card's head has no room for Assign to me, so it stands in the
+    // card's own "⋯" (c-fixes row 15; `AskFrameHead`'s `inReadingView`); the strip's More holds
+    // Open page and the copy handles alone (`ReadingPaneHead`'s `actionsInCard`).
+    await user.click(within(view).getByRole("button", { name: /^More for / }));
     await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -722,6 +723,8 @@ test("below the split width the reader's own Assign to me under Unassigned moves
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
+    // Assign to me stands in the card's own "⋯" in the reading view (c-fixes row 15).
+    await user.click(within(view).getByRole("button", { name: /^More for / }));
     await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -957,6 +960,8 @@ test("below the split width an open row the reader's own Assign to me left in th
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
+    // Assign to me stands in the card's own "⋯" in the reading view (c-fixes row 15).
+    await user.click(within(view).getByRole("button", { name: /^More for / }));
     await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)

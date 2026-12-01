@@ -367,6 +367,9 @@ function approvalAsk(
     },
     approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
     kind: "approval",
+    // The card answers an approval with the ask's own options (the design's Part 2, 9.2 row
+    // 10d), which Dispatch writes onto every approval request.
+    options: [{ label: "Approve" }, { label: "Request changes" }],
     question: "Approve spec.md at version 4?",
     ...overrides,
   });
@@ -764,8 +767,12 @@ test("an approval that falls back to the card draws the question once, as the ca
 
   try {
     // `getArtifact` is refused by default, so the column never reads a version to show.
-    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(screen.queryByTestId("pane-approval-question")).not.toBeInTheDocument();
+    const card = await screen.findByRole("article", { name: "Urgency: Medium" });
+    // The column draws no question of its own over the card: the question the card draws
+    // carries the column's own test id (`AskBodyProps.questionTestId`), so it stands once.
+    const question = screen.getAllByTestId("pane-approval-question");
+    expect(question).toHaveLength(1);
+    expect(card.contains(question[0] ?? null)).toBe(true);
     expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
   } finally {
     view.unmount();
@@ -1239,9 +1246,15 @@ test("a project document's head names the project and the document, and opens it
 // each kind of Reply thread.
 // ---------------------------------------------------------------------------------------------
 
-/** The head's **Open page**, in the column. */
+/** The head's **Open page**, in the column: the column's own head draws it over a document, and
+ *  where the card's head is the column's head it stands in the card's "⋯" menu, which one menu
+ *  now holds with the copy handles (the design's Part 2, 9.2). */
 function openPage(): HTMLElement {
-  return within(screen.getByTestId("inbox-pane")).getByRole("link", { name: "Open page" });
+  const pane = within(screen.getByTestId("inbox-pane"));
+  const drawn = pane.queryByRole("link", { name: "Open page" });
+  if (drawn !== null) return drawn;
+  act(() => pane.getByRole("button", { name: /^More for / }).click());
+  return pane.getByRole("link", { name: "Open page" });
 }
 
 /** `talk.md` as an ask row names the document its quote or its approval is of. */

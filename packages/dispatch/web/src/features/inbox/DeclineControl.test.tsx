@@ -191,7 +191,9 @@ test("an approval request offers no decline, which the server refuses", async ()
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    await card.findByRole("radio", { name: "Approve" });
+    // The card answers an approval with its own two controls, not option rows (the design's
+    // Part 2, 9.2 row 10d).
+    await card.findByRole("button", { name: "Approve" });
     expect(card.queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
   } finally {
     view.unmount();

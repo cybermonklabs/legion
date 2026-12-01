@@ -247,7 +247,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on you");
+    // The ask is asked of nobody, so the card's turn reads "Waiting on a person" over its
+    // "Asked of nobody" control (the design's Part 2, 9.2 row 9).
+    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on a person");
     await user.click(block.getByLabelText("Your answer"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));

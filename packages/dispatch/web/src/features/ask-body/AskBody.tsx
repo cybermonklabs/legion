@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts";
 import { type ReactNode, useCallback, useEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { Ask, AskOptionWithTrees } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -602,6 +602,18 @@ export function AskBody({
     </div>
   );
 
+  /** One option's words, drawn through the caller's renderer on the reading list's option row
+   *  (R17), as an option row draws them (`AskOptionRow`'s `OptionText`): an option's label is a
+   *  stored text, so no surface draws it as its characters. */
+  const optionWords = (option: AskOptionWithTrees): ReactNode =>
+    renderText({
+      markdown: option.label,
+      source,
+      surface: "ask-option-text",
+      tree: option.label_tree,
+      variant: "inline",
+    });
+
   // The card answers an approval request with its own two controls and no Answer button (the
   // design's Part 2, 9.2 row 10d): the box above them takes a note, Approve sends the approval
   // with it, and Request changes turns the box into the reason the request carries, with Send
@@ -643,6 +655,9 @@ export function AskBody({
     </div>
   ) : (
     <div className="flex flex-wrap gap-2">
+      {/* An approval's control is the ask's own option, a stored text, so its words are drawn
+          through the caller's renderer on the option row of the reading list, as an option row
+          draws them (`AskOptionRow`'s `OptionText`). */}
       {(displayedAsk.options ?? []).map((option) =>
         requiresReason(option.label) ? (
           <button
@@ -664,7 +679,7 @@ export function AskBody({
             type="button"
             {...marks?.pageChrome}
           >
-            {option.label}
+            {optionWords(option)}
           </button>
         ) : (
           <button
@@ -679,7 +694,7 @@ export function AskBody({
             type="button"
             {...marks?.pageChrome}
           >
-            {mutation.isPending ? ASK_APPROVAL_WORDS.approving : option.label}
+            {mutation.isPending ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
           </button>
         )
       )}

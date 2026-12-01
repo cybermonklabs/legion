@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The list of reading surfaces no longer holds `approval-ask-question`: the Inbox's reading
+  column draws no question of its own over an approval request, because the shared ask card
+  draws that question, which `ask-card-question` already reads.
+time: 2026-12-01T03:20:00Z
+custom:
+    Issue: INFRA-6758

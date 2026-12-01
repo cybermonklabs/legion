@@ -109,7 +109,10 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
 
 // SLOW(>=2s): a database reset, the reading world, a document and its approval request, and the
 // Inbox opened on that request's reading column, which reads the document under the question.
-test("approval-ask-question: an approval's question in the reading column draws every form of a stored reference through the renderer", async ({
+// The column draws no question of its own now: the shared ask card draws it, under the test id
+// the column hands it, so this row reads `ask-card-question` where the approval stands, and the
+// reading list holds no `approval-ask-question` row.
+test("ask-card-question: an approval's question in the reading column draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const seeded = await seedReadingWorld();

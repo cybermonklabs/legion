@@ -174,6 +174,11 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 /** The issue page's header over `shown`, with the reads it makes answered empty. */
 function renderHeader(shown: IssueDetails) {
   const reads = [
+    // The header's tree names the parent with the title from the parent's own read
+    // (`HeaderTree`), so a child's header makes that read.
+    spyOn(api, "getIssue").mockImplementation(async (key: string) =>
+      key === shown.key ? shown : { ...shown, closed_at: null, key, parent: null, title: key }
+    ),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),

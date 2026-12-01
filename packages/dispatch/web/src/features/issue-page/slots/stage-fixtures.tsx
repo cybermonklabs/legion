@@ -273,6 +273,9 @@ export function stubReads(): { mockRestore(): void }[] {
     }),
     spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    // The card a question's row draws is seeded from this read (`AskRowCard`'s `useRowAsk`),
+    // which every page that draws a row makes.
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),

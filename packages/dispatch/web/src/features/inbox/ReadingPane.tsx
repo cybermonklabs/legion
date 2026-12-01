@@ -25,6 +25,7 @@ import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
   borderDefault,
+  borderTransparent,
   textMutedOnSurface,
 } from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -244,7 +245,7 @@ function DocumentTabs({
             className={`ds-control inline-flex h-7 items-center rounded-md border-b-2 px-2 text-sm max-md:h-9 ${
               selected
                 ? `font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
-                : `border-transparent ${textMutedOnSurface}`
+                : `${borderTransparent} ${textMutedOnSurface}`
             }`}
             data-approval-document-tab={document.artifact_id}
             key={document.artifact_id}

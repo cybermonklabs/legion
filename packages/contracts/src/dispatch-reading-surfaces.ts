@@ -62,7 +62,6 @@ export type DispatchReadingSurface =
   | "ask-thread-reply"
   | "inbox-ask-row"
   | "inbox-control-name"
-  | "approval-ask-question"
   | "inbox-thread-turn"
   | "inbox-thread-title"
   | "inbox-phone-reply"
@@ -813,13 +812,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "inbox-control-name",
   },
-  {
-    files: ["packages/dispatch/web/src/features/inbox/ReadingPane.tsx"],
-    reach: "/, an approval's question in the reading column",
-    record: true,
-    rendered: true,
-    surface: "approval-ask-question",
-  },
+  // The approval's question in the Inbox's reading column is the shared ask card's own question
+  // (`ask-card-question`): the column hands the card the test id it marks that question with
+  // and draws no mount of its own, so the list holds one row for the one mount.
   {
     files: ["packages/dispatch/web/src/features/inbox/ThreadBody.tsx"],
     reach: "/, a thread turn's body in the reading column",
