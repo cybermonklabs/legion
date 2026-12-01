@@ -91,10 +91,14 @@ const (
 )
 
 // What an owed attempt is, spelled once for the reads that send it and the ones that settle it.
-// Each reads the attempt row as d; owedCommentAttempt carries its own window
-// (model.MentionSweepWindow), and an owed message attempt is the server's (owedMessageAttempt). A
-// var block, not a const one, because each is built from the claim lease's interval at init.
+// Each reads the attempt row as d; $1 is DeliveryDuplicateWindow, in seconds, for the message
+// predicates, while owedCommentAttempt carries its own window (model.MentionSweepWindow). A var
+// block, not a const one, because each is built from the claim lease's interval at init.
 var (
+	owedMessageAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL + `
+		and d.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
+		and d.created_at > now() - make_interval(secs => $1)
+		and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
 	// owedCommentAttempt is model.OwedMentionAttemptSQL, built from the same lease the outbox's
 	// split of a pending attempt reads (model.MentionResumedSQL, which counts beside the attempts
 	// this sweep sends every attempt past that lease that is not abandoned - one queued behind a
@@ -146,18 +150,6 @@ var (
 		order by k.created_at
 		limit $3`
 )
-
-// owedMessageAttempt is what an owed message attempt is, read as d, with $1 DeliveryDuplicateWindow
-// in seconds: its message's latest attempt, pending, its claim lapsed (messageClaimFreeSQL), and
-// opened more than that lapse ago and less than the window ago. Both ages are judged by this
-// server's lapse of a message's claim (messageClaimLapseInterval): model.DeliveryClaimLapse on
-// every server the deployment builds, and a test's own where it set one.
-func (s *server) owedMessageAttempt() string {
-	return `d.state = 'pending' and ` + s.messageClaimFreeSQL() + `
-		and d.created_at < now() - ` + s.messageClaimLapseInterval() + `
-		and d.created_at > now() - make_interval(secs => $1)
-		and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
-}
 
 // owedDelivery is one attempt the sweep resumes, bound to its number: a message's, or a comment
 // mention's.
@@ -275,7 +267,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select d.message_id::text, d.attempt, d.delivery, d.requested_by
 		from message_deliveries d
-		where `+s.owedMessageAttempt()+`
+		where `+owedMessageAttempt+`
 		order by d.created_at
 		limit $2
 	`, window, s.sweepBatchSize())

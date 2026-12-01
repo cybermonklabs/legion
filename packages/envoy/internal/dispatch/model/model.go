@@ -3441,15 +3441,7 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
-
-// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
-// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
-// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
-// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
-func DeliveryClaimFreeAfterSQL(lapse string) string {
-	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
-}
+var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
