@@ -17,7 +17,7 @@ import { type ReactNode, useState } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { rows as listRows, panelOf, pickNamed } from "../../__tests__/list-picks";
+import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -618,13 +618,15 @@ test("the header variant draws the person and the priority bars on the trigger o
     expect(classOf(wrapper).filter((token) => token.startsWith("md:min-h-"))).toEqual([]);
   };
   const user = userEvent.setup();
-  // The rows the list `trigger` opens offers, once it holds `count` of them: each list is read
-  // open, its rows in its panel, and closed again before the other opens.
+  // The rows the list `trigger` opens offers, once it holds `count` of them, each as its value
+  // and its text, and the value it holds picked, as main compared its selects' options and
+  // values: each list is read open, its rows in its panel, and closed again before the other
+  // opens.
   const offered = async (trigger: HTMLElement, count: number) => {
     await user.click(trigger);
     const list = within(panelOf(trigger)).getByRole("listbox");
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(count));
-    const offers = listRows(list);
+    const offers = valuedRows(list);
     await user.keyboard("{Escape}");
     return offers;
   };

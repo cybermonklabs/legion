@@ -48,6 +48,25 @@ export function rows(list: HTMLElement): string[] {
     .map((option) => option.textContent ?? "");
 }
 
+/** The open list's rows, each as the value it stands for and its whole text, as main's selects
+ *  were read (`[option.value, option.text]`), and the values of its picked rows. The shared list
+ *  carries a row's value in the row's id, `<list id>-option-<encoded value>` (`MultiSelect`'s
+ *  `optionId`), so two rows of one text and two values read as two different rows. */
+export function valuedRows(list: HTMLElement): { picked: string[]; rows: string[][] } {
+  const options = within(list).getAllByRole("option");
+  const rowValue = (option: HTMLElement) => {
+    const at = option.id.lastIndexOf("-option-");
+    if (at === -1) throw new Error(`the row ${option.textContent} carries no value in its id`);
+    return decodeURIComponent(option.id.slice(at + "-option-".length));
+  };
+  return {
+    picked: options
+      .filter((option) => option.getAttribute("aria-selected") === "true")
+      .map(rowValue),
+    rows: options.map((option) => [rowValue(option), option.textContent ?? ""]),
+  };
+}
+
 /** The open list's rows, each by the name it is read out as: its `aria-label` where it has one,
  *  else its whole text, as a row with no detail beside it is named by its label alone (a picked
  *  row's tick is in that text too). */
