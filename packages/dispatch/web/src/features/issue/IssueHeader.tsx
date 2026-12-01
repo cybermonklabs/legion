@@ -464,6 +464,7 @@ export function IssueHeader({
           controls={referencesPanelId}
           count={issue.referenced_by_count}
           expanded={referencesOpen}
+          label="Referenced by"
           onToggle={() => setReferencesOpen((open) => !open)}
           variant="pill"
         />

@@ -888,7 +888,9 @@ export function IssueMarginPanel({
             controls={referencesPanelId}
             count={issue.referenced_by_count}
             expanded={referencesOpen}
+            label={PROPERTY_LABELS.referenced_by}
             onToggle={() => setReferencesOpen((open) => !open)}
+            rowLink={ROW_LINK}
             variant="margin"
           />
           {/* The list reads what references the issue, and reads it again on each event about
