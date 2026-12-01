@@ -13,7 +13,7 @@ import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-mor
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
-import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
+import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
 import { settledState } from "./settled";
 
@@ -274,10 +274,14 @@ export function focusedNodeFacts(page: Page): Locator {
  * Opens the issue's conversation (`/issues/<key>/conversation`, which draws the outline), puts
  * the focus on node `id`'s row as a reader's press does, and opens Details at its facts. An
  * item's own address (`/asks/<id>`, `/comments/<id>`) does not put the focus on its node yet, so
- * a row reaches the node through the outline instead (`focusedRowFacts`).
+ * a row reaches the node through the outline instead (`focusedRowFacts`). It waits for the page's
+ * opening to land first (`expectOpeningLanded`): `focusedRowFacts` leaves the focus for the page
+ * as it opens folded branches (`focusThePage`), and an opening that lands after that takes the
+ * focus back.
  */
 export async function rowFacts(page: Page, issueKey: string, id: string): Promise<Locator> {
   await gotoIssue(page, `/issues/${issueKey}/conversation`);
+  await expectOpeningLanded(page);
   return focusedRowFacts(page, id);
 }
 
