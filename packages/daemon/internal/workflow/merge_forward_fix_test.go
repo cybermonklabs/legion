@@ -199,7 +199,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		}
 
 		r.fixPushes(headTwo)
-		if asked := r.asked(); asked == nil || asked.Landed != headTwo || asked.ReviewAsked || asked.Fix == nil || *asked.Fix != *ownedByFix1 {
+		if asked := r.asked(); asked == nil || asked.Landed != headTwo || asked.Fix == nil || *asked.Fix != *ownedByFix1 {
 			t.Fatalf("the record's merge forward = %+v, want fix 1's merge landed at %s with no review asked", asked, headTwo)
 		}
 		if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {

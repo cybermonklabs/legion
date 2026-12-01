@@ -112,31 +112,3 @@ func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 		})
 	}
 }
-
-// The testing move leaves a check that a CI job runs to the fix: an issue in testing at its tested
-// head, where a check that no CI job runs passes and one that a CI job runs failed, goes to
-// review on the tester's completion. The review's approval and the owner's sign-off pass the task's
-// last step, and its end holds the failed check for CI, from the retro; the check's pass at the
-// head releases the hold, and the retro starts.
-func TestTheJoinsTestingMoveLeavesCIToTheFix(t *testing.T) {
-	t.Parallel()
-	r := newStatesRig(t, phase.Testing)
-	// The tree runs, as its root's admission opens it, so the release of the end hold starts the
-	// retro (StartHeldRetro reads record.TreeRunning).
-	seedTreeLifecycle(t, r.pool, "LEGION-208")
-	r.states(headOne, 1, ofSet(passOf("k1", "tester"), "k1", "k2"), ofSet(inCI(stateOf("k2", "no", "fail", "ci"), "failure"), "k1", "k2"))
-	r.complete(headOne, 2)
-	assertPhase(t, r.pool, phase.Reviewing)
-
-	move(t, r.pool, r.engine, "LEGION-208", TriggerReviewApproved, "", record.PhaseRow{})
-	assertPhase(t, r.pool, phase.Accepting)
-	if result := signsOff(t, r.pool, r.engine, "LEGION-208"); result.Refusal != nil {
-		t.Fatalf("the owner's sign-off was refused: %+v", result.Refusal)
-	}
-	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForCI}) {
-		t.Fatalf("LEGION-208 after the sign-off stands in %s with hold %+v, want held at its end for its CI", issue.Phase, issue.Hold)
-	}
-
-	r.states(headOne, 3, ofSet(inCI(stateOf("k2", stateYes, "", "ci"), "success"), "k1", "k2"))
-	assertPhase(t, r.pool, phase.Retro)
-}

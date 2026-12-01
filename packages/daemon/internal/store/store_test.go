@@ -1092,7 +1092,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // dispatch://INFRA-3320's 20261122154643 (the two basis seeds), 20261126110259,
 // dispatch://INFRA-3931's state events' 20261126163320 (state_change, state_admission and
 // state_boot), dispatch://INFRA-5602's 20261126164240 (retro_bound) and the fix beside the other
-// steps of a task's 20261127131056 (fix_job_read, ci_news and beside_branches_delete) do: the case
+// steps of a task's 20261130205630 (fix_job_read, ci_news and beside_branches_delete) do: the case
 // of a database main migrated applies a version left out of the list before the list's own
 // rewrites of that check, which do not name the later kind, so the row seeded of that kind fails
 // the upgrade. So does the removal of the merge holds' 20261129041016, whose list names every kind
@@ -1106,9 +1106,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // plan version (20261124033010) and the parent of a plan task (20261124022547) add a column to
 // 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320, which alters step_starts
-// (20261117004117), and the fix's 20261127131056, which alters step_starts and plan_tasks. This
+// (20261117004117), and the fix's 20261130205630, which alters step_starts and plan_tasks. This
 // branch's 20261129041016 is now the last migration that writes outbox_kind_check: it stands above
-// the fix's 20261127131056, above 20261126164240, which stands above main's 20261126163320, which
+// the fix's 20261130205630, above 20261126164240, which stands above main's 20261126163320, which
 // stands above 20261126110259, and those, 20261122154643, 20261119203047 and 20261119003157 write
 // it too, while main's 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write
 // none. The cache trimmer's two, 20261111090000 and 20261111091500, read no column a version of
@@ -1133,7 +1133,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261127131056: true, 20261129041016: true,
+	20261130205630: true, 20261129041016: true,
 }
 
 const idleRelease = 20261101222956
@@ -1164,8 +1164,8 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // state_boot) and retro_bound of 20261126164240 are refused too, unless the list of
 // 20261129041016, which runs after each list that names them, names them too: this branch's
 // 20261129041016 is now the last migration that writes outbox_kind_check, standing above the fix's
-// 20261127131056, 20261126164240, main's 20261126163320 and 20261126110259. The fix's
-// 20261127131056 adds fix_job_read, ci_news and beside_branches_delete to the list it finds, and
+// 20261130205630, 20261126164240, main's 20261126163320 and 20261126110259. The fix's
+// 20261130205630 adds fix_job_read, ci_news and beside_branches_delete to the list it finds, and
 // 20261129041016 above it writes the list whole and names none of the three.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()

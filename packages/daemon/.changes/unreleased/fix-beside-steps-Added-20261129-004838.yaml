@@ -22,7 +22,7 @@ body: |-
   runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind
   `ci_news`). The daemon writes the commits each run of a step started and ended at, and the check
   a fix fixes, with Dispatch's `PUT /api/v1/issues/{key}/steps/{id}/commit-set`.
-  Migration `20261127131056_fix_beside_steps` adds what records a fix, and `docs/kubernetes.md`
+  Migration `20261130205630_fix_beside_steps` adds what records a fix, and `docs/kubernetes.md`
   gives its way back. Contract entry `20261127102132` (`fix-beside-review`) serves an issue's
   `fix`, the hold reasons `fix` and `ci`, the held words `fix_running` and `ci_at_head`, and the
   shim adoption's `fixFrom`, `moveTo` and `fixBranch`. The implementer's, the tester's, the

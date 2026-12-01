@@ -33,7 +33,15 @@ type endHold struct {
 //  2. record.HoldForFix, with the check and the head of a fix of its task that reads its job or
 //     runs (record.Store.RunningFix): the steps beside a fix wait for it.
 //  3. record.HoldForCI, with what of the CI at its task's head has not passed (ciWaits), for
-//     every task, with plan rows or none: each check that a CI job runs must pass at the head.
+//     every task of a run that takes a fix, with plan rows or none: each check that a CI job runs
+//     must pass at the head.
+//
+// The hold for CI is the run's to take: a run that takes no fix
+// (record.Store.RunFixesCI) ends its task as it does before this release, with no wait at its
+// end, because nothing opens a fix for a CI failure of such a run and its testing step read
+// those checks itself (judgeStates). A release changes no issue that runs
+// (dispatch://INFRA-3570 R20), and only the first plan of a run started in this release is
+// marked (takeFirstPlan).
 //
 // Each hold stands in place of the retro, from retro (holdBeforeRetro), which keeps no slot
 // (record.KeepsSlot reads record.StandsAt), so the issue holds none of the slots the work it
@@ -58,6 +66,10 @@ func (e *Engine) retroHold(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		if fix != nil {
 			return endHold{reason: record.HoldForFix, waits: []string{fix.Check, fix.Head}}, nil
 		}
+	}
+	fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || !fixesCI {
+		return endHold{}, err
 	}
 	_, waits, err := e.ciWaits(ctx, tx, issue.Key)
 	if err != nil || len(waits) == 0 {

@@ -72,6 +72,32 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 	return &fixRig{t: t, pool: pool, engine: engine}
 }
 
+// markRunFixesCI marks every task of the plan of key's run generation as one whose run takes a
+// fix, as the first step of a run started in this release marks it (takeFirstPlan,
+// record.Store.MarkRunFixesCI). A test of the fix's code marks its own run, so the code is proven
+// before the slice that marks a run on a live path lands.
+func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = true where issue = $1 and generation = $2`,
+		key, int64(generation)); err != nil {
+		t.Fatalf("mark %s's run as one that takes a fix: %v", key, err)
+	}
+}
+
+// tested is the tester's completion of LEGION-208 at head, its test record naming serial as the
+// serial of the check states it was written after, with the claim the tester's start wrote.
+func (r *fixRig) tested(head string, serial int64) {
+	r.t.Helper()
+	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleTester)
+	result, err := intake.ApplyFact(context.Background(), r.pool, "api", fmt.Sprintf("tested-%s-%d", head, serial), intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: row.Claim, Summary: "tested",
+		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: serial,
+	}, r.engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
+	}
+}
+
 // reviewing is LEGION-208 on `implementer tester reviewer`, its reviewer at work.
 func reviewing(t *testing.T) *fixRig {
 	t.Helper()

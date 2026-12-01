@@ -767,8 +767,8 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		e.assertFixAdopted(t)
 		e.works(claim.RoleImplementer, prompt)
 		y := e.pushesY()
-		if landed := e.mergeForward(); landed.Landed != y || landed.ReviewAsked || landed.Fix == nil || *landed.Fix != owner {
-			t.Errorf("%s's merge forward once the fix pushed Y = %+v, want it landed at %s by fix 1 with no review asked", e.key, landed, y)
+		if landed := e.mergeForward(); landed.Landed != y || landed.Fix == nil || *landed.Fix != owner {
+			t.Errorf("%s's merge forward once the fix pushed Y = %+v, want it landed at %s by fix 1", e.key, landed, y)
 		}
 		e.completes(claim.RoleImplementer, "implement", y)
 

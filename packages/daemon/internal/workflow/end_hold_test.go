@@ -304,39 +304,12 @@ func TestATaskWithNoImplementationStepIsHeldForCI(t *testing.T) {
 	assertStrings(t, "the fixes", r.fixes(), nil)
 }
 
-// A task of a run that started before this release takes no fix, and its end is held for CI as
-// every task's is: held for its CI, and a failure there starts no fix.
-func TestATaskOfTheReleaseBeforeIsHeldForCI(t *testing.T) {
-	t.Parallel()
-	r := reviewing(t)
-	r.releaseBefore()
-	r.ciRunsAtTheEnd()
-
-	r.approves()
-	r.assertEndHold(record.HoldForCI)
-
-	r.fails(fixHead, "k-ci")
-	r.assertEndHold(record.HoldForCI)
-	assertStrings(t, "the fixes", r.fixes(), nil)
-}
-
-// The same task held for CI at its end, its check failing there in two events: no fix starts, and
-// its owner is told once, by one ci-failed notice naming the check and the head.
-func TestATaskOfTheReleaseBeforeHeldForCITellsItsOwnerOnce(t *testing.T) {
-	t.Parallel()
-	r := reviewing(t)
-	r.releaseBefore()
-	r.ciRunsAtTheEnd()
-	r.approves()
-
-	r.fails(fixHead, "k-ci")
-	r.fails(fixHead, "k-ci")
-
-	r.assertEndHold(record.HoldForCI)
-	assertStrings(t, "the fixes", r.fixes(), nil)
-	assertStrings(t, "the failures", r.failures(), []string{failureOf("k-ci", "owner", 0)})
-	r.assertToldOwnerOnce("k-ci")
-}
+// A task of a run that started before this release takes no fix, and its end holds nothing: the
+// hold for CI reads the run's mark too (retroHold), so the pass of its last step starts its
+// retro while a CI job of its head runs, and a failure there opens no fix and tells its owner
+// nothing. TestARunThatTakesNoFixReadsEveryCheckAndEndsWithNoWait
+// (unmarked_run_test.go, c-unmarked-run-unchanged) is that test, with the testing step of the
+// same run beside it.
 
 // noPlanRows is LEGION-208 with no plan rows in accepting, today's line, its pull request #42 open
 // at fixHead and the review's report on the reviewer's row, through engine.
@@ -790,5 +763,32 @@ func TestAChildrensHoldComesFirst(t *testing.T) {
 	}
 
 	r.at(fixHead, ciPassing("k-ci"))
+	r.assertRetroStarted()
+}
+
+// The two halves of the fix join at a run that takes a fix: its testing step leaves out the check
+// a CI job runs, so the step passes while that job runs at the tested head, and the end of its
+// task waits for the same check instead. The approval of the review passes the task's last step,
+// which holds the task before its retro for its CI, from the retro; the check's pass at the head
+// releases the hold, and the retro starts. Leaving the check out of the step and holding the end
+// for it are one rule read at two places, and a run that takes no fix reads neither
+// (TestARunThatTakesNoFixReadsEveryCheckAndEndsWithNoWait).
+func TestTheJoinsTestingMoveLeavesCIToTheFix(t *testing.T) {
+	t.Parallel()
+	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
+	markRunFixesCI(t, r.pool, "LEGION-208", 1)
+	// The tree runs, as its root's admission opens it, so the release of the end hold starts the
+	// retro (StartHeldRetro reads record.TreeRunning).
+	seedTreeLifecycle(t, r.pool, "LEGION-208")
+	r.at(fixHead, passOf("k-unit", "tester"), ciPassing("k-ci2"), jobRunning("k-ci"))
+
+	r.tested(fixHead, r.serial)
+
+	assertPhase(t, r.pool, phase.Reviewing)
+	r.approves()
+	r.assertEndHold(record.HoldForCI)
+
+	r.at(fixHead, ciPassing("k-ci"))
+
 	r.assertRetroStarted()
 }

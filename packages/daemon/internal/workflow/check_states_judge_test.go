@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The rule of a passing check is judgeStates' alone: a check passes when it reads yes at the tested
+// The rule of a passing check is judgeStates' alone, read here for a run that takes a fix: a check passes when it reads yes at the tested
 // head, whatever roles its results came from. A check of the head's set with no state waits, since
 // it has no state it ends at, and its kind is not known until its first state. Leaving out the
 // checks a CI job runs, as the testing move does, a check whose state names its CI job's case is no
@@ -104,14 +104,30 @@ func TestJudgeStates(t *testing.T) {
 			testingJudgement{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, ok := judgeStates(tc.head); !ok || !reflect.DeepEqual(got, tc.want) {
+			if got, ok := judgeStates(tc.head, true); !ok || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("judgeStates = %+v, %t; want %+v, judged", got, ok, tc.want)
 			}
 		})
 	}
 	t.Run("no set held", func(t *testing.T) {
-		if got, judged := judgeStates(record.HeadStates{States: map[string]record.CheckState{"k1": state("k1", "yes", "", "", "tester")}}); judged {
+		if got, judged := judgeStates(record.HeadStates{States: map[string]record.CheckState{"k1": state("k1", "yes", "", "", "tester")}}, true); judged {
 			t.Fatalf("judgeStates of a head with no set = %+v, judged; want no judgement", got)
+		}
+	})
+	// A run that takes no fix reads every check, the ones a CI job runs among them, as the
+	// testing move read them before this release (decideTesting, c-unmarked-run-unchanged): a
+	// job that ended at the head without a pass fails the step, and one that has not ended there
+	// while its state names no result holds it.
+	t.Run("a run that takes no fix reads a failed CI job", func(t *testing.T) {
+		head := held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", "fail", "failure", "ci"))
+		if got, ok := judgeStates(head, false); !ok || !reflect.DeepEqual(got, failing(failingOf("k3", "no", "fail"))) {
+			t.Fatalf("judgeStates of a run that takes no fix = %+v, %t; want k3 failing", got, ok)
+		}
+	})
+	t.Run("a run that takes no fix waits for a CI job that has not ended", func(t *testing.T) {
+		head := held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", reasonNoResult, "not_completed"))
+		if got, ok := judgeStates(head, false); !ok || !reflect.DeepEqual(got, testingJudgement{Waiting: []string{"k3"}}) {
+			t.Fatalf("judgeStates of a run that takes no fix with a job that has not ended = %+v, %t; want k3 waiting", got, ok)
 		}
 	})
 }
