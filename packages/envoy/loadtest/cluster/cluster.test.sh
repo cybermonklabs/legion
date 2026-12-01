@@ -30,8 +30,11 @@
 # compile (naming the dispatch commit, the source commit and the compiler's first error), and a
 # --browsertype-commit that the git store does not hold or whose tree has no loadtest/browsertype
 # (naming it), and a browsertype whose -help lists no -protect or no -person (naming the flag),
-# each before any kubectl call creates anything and leaving no scratch directory,
-# and refuses with exit 2 while the lock exists,
+# each before any kubectl call creates anything and leaving no scratch directory, refuses with
+# exit 2, before any kubectl call, a missing or empty --owner, a missing project (no --project
+# with LEGION_PROJECT unset or empty, or an empty --project) and an owner or project that breaks
+# the rule of a label value (naming the input and the rule), and refuses with exit 2 while the
+# lock exists,
 # naming the holder and the heartbeat's age, and past 15 min calling it stale and naming the down
 # command; down refuses another run's lock; replay-prepare refuses a manifest whose seed is null and
 # a seed check that failed (check.passed false, version_size_mismatches or
@@ -91,7 +94,9 @@
 # image by digest, and a value of the wrong shape is refused (an issuer outside the namespace or
 # of another namespace among them, a token, redacted, and a session that is no label value); with
 # a session, the seven pods the manifests make carry it as theorem.dev/omp-session in double
-# quotes and no other object does, and with an empty one none does; (f) a container restart
+# quotes and no other object does, and with an empty one none does; the runner pod alone carries
+# owner and project in double quotes, as given, and an owner or project not given, empty or
+# breaking the rule of a label value is refused, naming it; (f) a container restart
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
@@ -200,7 +205,10 @@
 # the pods db-size and redeploy make later carry that session whatever session runs them; with
 # none set, up says so in one note, records session null and labels no pod; and it refuses a
 # session that is no Kubernetes label value, naming the variable, before it creates or builds
-# anything.
+# anything; (hh2) the runner pod up creates, and no object it applies, carries owner (--owner) and
+# project (--project, which wins over LEGION_PROJECT, else LEGION_PROJECT) in double quotes, named
+# in one note with their inputs and recorded in state.json, and seed, step and db-size refuse a run
+# whose state.json records no owner or no project before they change anything, naming up --owner.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits)
@@ -1232,8 +1240,10 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS
 # The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
-# the session that runs this suite labels nothing.
-unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
+# the session that runs this suite labels nothing. The project of the runner pod (hh2) is up's
+# --project, else LEGION_PROJECT: none here, but where a case sets one, so the project of the
+# session that runs this suite labels nothing either.
+unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID LEGION_PROJECT
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 # The manifest names no issue: the operator does, and replay-prepare refuses without it.
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1403,18 +1413,26 @@ logged_steps() {
   printf '%s\n' "${names[*]}"
 }
 
-up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy)
+# up's flags but --dispatch-commit: up_base, and up_args, which adds the owner and project of the
+# runner pod (hh2), neutral values in the rule of a label value.
+up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy)
+up_args=("${up_base[@]}" --owner alice --project acme)
+# The rule of a label value that the owner and the project are held to, in up's words.
+readonly label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
 # Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
 
-# pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
-# -- each Deployment's and StatefulSet's pod template (spec.template.metadata.labels) and each bare
-# Pod (metadata.labels) -- "<kind>/<name> <value>": the theorem.dev/omp-session label's value as
-# the YAML holds it, or "-" where the pod carries none. Documents end at `---` and at a file's end;
-# each key's path comes from its indentation, and a block scalar's lines are skipped.
-pod_sessions() {
-  awk '
+# pod_label LABEL [FILE...]: one line for each pod the manifests in FILE (or the standard input)
+# make -- each Deployment's and StatefulSet's pod template (spec.template.metadata.labels) and each
+# bare Pod (metadata.labels) -- "<kind>/<name> <value>": the LABEL label's value as the YAML holds
+# it, or "-" where the pod carries none. Documents end at `---` and at a file's end; each key's path
+# comes from its indentation, and a block scalar's lines are skipped. pod_sessions [FILE...]: the
+# same for the theorem.dev/omp-session label.
+pod_label() {
+  local label=$1
+  shift
+  awk -v label="$label" '
     function flush() {
       if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
@@ -1448,11 +1466,12 @@ pod_sessions() {
       for (i = 2; i <= n; i++) path = path "/" key[i]
       if (path == "kind") kind = v
       else if (path == "metadata/name") name = v
-      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
+      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/" label) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
     END { flush() }' "$@"
 }
+pod_sessions() { pod_label theorem.dev/omp-session "$@"; }
 
 # pods_with VALUE: pod_sessions' lines, sorted, for the seven pods of the copy, each with VALUE.
 pods_with() {
@@ -1461,6 +1480,10 @@ pods_with() {
     printf '%s %s\n' "$pod" "$1"
   done
 }
+
+# runner_only VALUE: pods_with's lines with "-" for each pod but the runner, whose value is VALUE:
+# the owner and project labels, which the bare runner pod alone carries (hh2).
+runner_only() { pods_with - | sed "s|^Pod/runner -\$|Pod/runner $1|"; }
 
 # checker_refused WHAT: up's refusal of WHAT left nothing: no kubectl create or apply, no lock, no
 # envoy-dispatch built, and no checker scratch directory.
@@ -1679,7 +1702,7 @@ no_create || fail "up created something before refusing a commit with no image"
 pass "up refuses a commit with no image, naming its newest first-parent ancestor with one, before creating anything"
 
 reset_fake
-run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --dispatch-commit "$commit_ok"
+run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --owner alice --project acme --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up accepted --pg-major 18 while production runs 16"
 grep -q -- '--pg-major 18 differs from production.s Postgres 16' "$tmp/out" || fail "up's refusal does not name both majors"
 grep -q 'POSTGRES_16' "$tmp/out" || fail "up's refusal does not name production's databaseVersion"
@@ -1763,6 +1786,38 @@ grep -qF -- "67ac05a4" "$tmp/out" || fail "up's refusal of a browsertype without
 no_create || fail "up created something before refusing a browsertype without -person"
 [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a browsertype without -person"
 pass "up refuses a browsertype with no -person before the lock, naming the flag and the commit that has it"
+
+# up's owner and project, the runner pod's labels (cluster.sh's header, The owner and project
+# labels): a missing --owner, a missing project (no --project with LEGION_PROJECT unset or empty, or
+# an empty --project, which LEGION_PROJECT does not fill), and an owner or a project that breaks the
+# rule of a label value, from --project or from LEGION_PROJECT, are each refused with exit 2, the
+# usage status, naming the input (and the rule), before any kubectl call, build or lock.
+# label_input_refused WANT ARGS...: up with up_base, --dispatch-commit and ARGS exits 2 with WANT on
+# a line of its own, having called no kubectl, built nothing and taken no lock.
+label_input_refused() {
+  local want=$1
+  shift
+  reset_fake
+  run_cluster up "${up_base[@]}" --dispatch-commit "$commit_ok" "$@"
+  ((RC == 2)) || fail "up $* (LEGION_PROJECT ${LEGION_PROJECT-unset}) exited $RC, not 2: $(cat "$tmp/out")"
+  grep -qxF -- "cluster.sh: up: $want" "$tmp/out" ||
+    fail "up $* (LEGION_PROJECT ${LEGION_PROJECT-unset}) does not say '$want' on a line of its own: $(cat "$tmp/out")"
+  [ ! -s "$fake/kubectl.log" ] || fail "up $* called kubectl before refusing its owner or project: $(cat "$fake/kubectl.log")"
+  checker_refused "$* (its owner or project)"
+}
+owner_required="--owner <login> is required: the login of the person who answers for the run, which the runner pod carries as its owner label; there is no default"
+project_required="--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which the runner pod carries as its project label"
+label_input_refused "$owner_required" --project acme
+label_input_refused "$owner_required" --owner "" --project acme
+label_input_refused "$project_required" --owner alice
+LEGION_PROJECT="" label_input_refused "$project_required" --owner alice
+LEGION_PROJECT=acme label_input_refused "$project_required" --owner alice --project ""
+for bad in Alice alice@example.com 1alice -alice al.ice "$(printf 'a%.0s' {1..64})"; do
+  label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
+done
+label_input_refused "--project Acme breaks the rule of a label value: $label_rule" --owner alice --project Acme
+LEGION_PROJECT=acme.corp label_input_refused "LEGION_PROJECT=acme.corp breaks the rule of a label value: $label_rule" --owner alice
+pass "up refuses, with exit 2 before any kubectl call, build or lock, a missing or empty --owner, a missing project (no --project with LEGION_PROJECT unset or empty, or an empty --project), and an owner or project that breaks the rule of a label value, naming the input and the rule"
 
 # ---- (b) replay-prepare's refusals ---------------------------------------------------------------------
 
@@ -2917,7 +2972,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
   manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml)
-  values+=("OMP_SESSION=$session_id")
+  values+=("OMP_SESSION=$session_id" OWNER=alice PROJECT=acme)
   for m in "${manifests[@]}"; do
     out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
     ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "$m keeps a placeholder once rendered"
@@ -2960,6 +3015,39 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     [[ $refusal == *"OMP_SESSION value '$bad' is not a valid label_value"* ]] ||
       fail "render's refusal of the session '$bad' does not name it: $refusal"
   done
+  # The owner and project labels: the runner pod alone carries each, in double quotes. A value at
+  # the rule's edges (63 characters; digits, _ and - after the first letter) is written as given;
+  # one not given, an empty one and one that breaks the rule are each refused, naming it, so no
+  # render leaves the runner pod without its label.
+  rendered=$(render_all "${values[@]}") || fail "the manifests did not render with an owner and a project"
+  for kv in OWNER=alice PROJECT=acme; do
+    label=${kv%%=*} label=${label,,}
+    [ "$(pod_label "$label" <<<"$rendered" | LC_ALL=C sort)" = "$(runner_only "\"${kv#*=}\"")" ] ||
+      fail "the runner pod alone does not carry $label=\"${kv#*=}\": $(pod_label "$label" <<<"$rendered")"
+    [ "$(grep -cE "^[[:space:]]+$label: " <<<"$rendered")" = 1 ] ||
+      fail "the $label label is on an object that is no runner pod: $(grep -nE "^[[:space:]]+$label: " <<<"$rendered")"
+  done
+  nolabels=()
+  for kv in "${values[@]}"; do
+    [[ $kv == OWNER=* || $kv == PROJECT=* ]] || nolabels+=("$kv")
+  done
+  long=$(printf 'a%.0s' {1..63})
+  out=$(render_manifest "$MANIFESTS/runner.yaml" "${nolabels[@]}" "OWNER=$long" PROJECT=a_1-b) ||
+    fail "render refused an owner of 63 characters, the most the rule allows, or a project of digits, _ and - after its letter"
+  grep -qxF "    owner: \"$long\"" <<<"$out" && grep -qxF '    project: "a_1-b"' <<<"$out" ||
+    fail "runner.yaml does not write the owner and the project as given, in double quotes: $(grep -nE '^ +(owner|project):' <<<"$out")"
+  refusal=$( (render_manifest "$MANIFESTS/runner.yaml" "${nolabels[@]}") 2>&1) &&
+    fail "render accepted runner.yaml with no owner and no project"
+  [[ $refusal == *"still holds __OWNER__ __PROJECT__ once filled"* ]] ||
+    fail "render's refusal of runner.yaml with no owner and no project does not name both placeholders: $refusal"
+  for key in OWNER PROJECT; do
+    for bad in "" Alice alice@example.com 1alice al.ice "$(printf 'a%.0s' {1..64})"; do
+      refusal=$( (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" "$key=$bad") 2>&1) &&
+        fail "render accepted the $key '$bad', which breaks the rule of a label value"
+      [[ $refusal == *"$key value '$bad' is not a valid label_rule"* ]] ||
+        fail "render's refusal of the $key '$bad' does not name it: $refusal"
+    done
+  done
   if (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
     fail "render accepted an image given by tag"
   fi
@@ -2987,7 +3075,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
     fail "render's refusal of an account token does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
+pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does; the runner pod alone carries the owner and project labels in double quotes, written as given, and an owner or project not given, empty or breaking the rule of a label value is refused, naming it"
 
 # ---- (hh) the session label on the copy's pods ------------------------------------------------------
 
@@ -3046,6 +3134,81 @@ for bad in not/a-label -leading-dash "$(printf 'a%.0s' {1..64})"; do
   checker_refused "OMP_SESSION_ID '$bad'"
 done
 pass "up labels each pod it applies and creates with the first session of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID set, named in one note and kept in state.json, and db-size's and redeploy's pods carry it under another session or none; under no session one note says so and no pod is labelled; a session that is no label value is refused, naming its variable, before anything is created or built"
+
+# ---- (hh2) the owner and project labels on the runner pod -------------------------------------------
+
+# runner_labels_are OWNER PROJECT WHAT: of the pods up applied and created after WHAT, the runner pod
+# alone carries owner OWNER and project PROJECT, each in double quotes, and no object up applied
+# carries either label.
+runner_labels_are() {
+  local label value
+  for label in owner project; do
+    value=$1
+    [ "$label" = owner ] || value=$2
+    [ "$(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml" | LC_ALL=C sort)" = "$(runner_only "\"$value\"")" ] ||
+      fail "after $3, the runner pod alone does not carry $label=\"$value\": $(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml")"
+    ! grep -qE "^[[:space:]]+$label: " "$fake/applied.yaml" ||
+      fail "after $3, an object up applied carries the $label label: $(grep -nE "^[[:space:]]+$label: " "$fake/applied.yaml")"
+  done
+}
+
+# up with --owner and --project, beside a LEGION_PROJECT that --project overrides: the runner pod it
+# creates carries both, one note names them with their inputs, and state.json records them.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-labels
+LEGION_PROJECT=zeta run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up --owner alice --project acme exited $RC: $(tail -5 "$tmp/out")"
+runner_labels_are alice acme "up --owner alice --project acme with LEGION_PROJECT zeta"
+grep -qxF "cluster.sh: the runner pod carries owner=alice (--owner) and project=acme (--project)" "$tmp/out" ||
+  fail "up did not name the runner pod's owner and project, and their inputs, in one note: $(grep 'runner pod carries' "$tmp/out")"
+jq -e '.owner == "alice" and .project == "acme"' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json" >/dev/null ||
+  fail "state.json does not record the owner and project up was given: $(jq -c '{owner, project}' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run with an owner and a project exited $RC"
+
+# up with no --project: LEGION_PROJECT gives the project.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-legion-project
+LEGION_PROJECT=acme run_cluster up "${up_base[@]}" --owner alice --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up --owner alice with LEGION_PROJECT acme exited $RC: $(tail -5 "$tmp/out")"
+runner_labels_are alice acme "up --owner alice with LEGION_PROJECT acme"
+grep -qxF "cluster.sh: the runner pod carries owner=alice (--owner) and project=acme (LEGION_PROJECT)" "$tmp/out" ||
+  fail "up did not name LEGION_PROJECT as the input of the runner pod's project: $(grep 'runner pod carries' "$tmp/out")"
+labels_run=$(jq -r .data.run "$fake/lock.json")
+labels_state=$LOADTEST_CLUSTER_ROOT/$labels_run/state.json
+jq -e '.owner == "alice" and .project == "acme"' "$labels_state" >/dev/null ||
+  fail "state.json does not record the project LEGION_PROJECT gave: $(jq -c '{owner, project}' "$labels_state")"
+
+# A run whose state.json records no owner, or no project, as one that a cluster.sh from before these
+# labels started: each command that drives it (seed, step, db-size) refuses before it changes
+# anything (no scale, apply, create, delete, exec or cp, state.json as it was), naming up --owner.
+labels_kept=$(cat -- "$labels_state")
+for missing in owner project; do
+  jq "del(.$missing)" <<<"$labels_kept" >"$tmp/labels-state.json"
+  cat -- "$tmp/labels-state.json" >"$labels_state"
+  rm -f -- "$tmp/labels-state.json"
+  labels_before=$(cat -- "$labels_state")
+  for sub in seed step db-size; do
+    case $sub in
+    seed) labels_args=(seed --namespace "$ns") ;;
+    step) labels_args=(step --namespace "$ns" nolabels 1 --duration 1m) ;;
+    db-size) labels_args=(db-size --namespace "$ns" 4 15Gi) ;;
+    esac
+    mark=$(own_calls_mark)
+    run_cluster "${labels_args[@]}"
+    ((RC == 1)) || fail "$sub of a run whose state.json records no $missing exited $RC, not 1: $(tail -5 "$tmp/out")"
+    grep -qF "$sub: run $labels_run's state.json records no owner or no project" "$tmp/out" &&
+      grep -qF "Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $ns, then cluster.sh up --owner <login> --project <key>" "$tmp/out" ||
+      fail "$sub's refusal of a run whose state.json records no $missing does not name down, then up --owner: $(cat "$tmp/out")"
+    writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec|cp) " || true)
+    [ -z "$writes" ] || fail "$sub changed the copy before it refused a run whose state.json records no $missing: $writes"
+    [ "$(cat -- "$labels_state")" = "$labels_before" ] || fail "$sub rewrote state.json before it refused a run whose state.json records no $missing"
+  done
+done
+printf '%s\n' "$labels_kept" >"$labels_state"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run whose state.json recorded no owner or no project exited $RC"
+pass "up labels the runner pod it creates, and no other object, with owner (--owner) and project (--project, else LEGION_PROJECT) in double quotes, named in one note with their inputs and kept in state.json; seed, step and db-size refuse a run whose state.json records no owner or no project before they change anything, naming up --owner"
 
 # ---- (f) a restart between the two reads ------------------------------------------------------------
 
