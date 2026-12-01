@@ -357,19 +357,54 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 			dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+cutKey+"/comments", map[string]any{"body": body}, "alice"))
 	}
 	indexOwedDocuments(t, database, deps)
-	cutList := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+cutKey+"/comments", nil, "alice")
-	succeeded(t, "list the comments of "+cutKey, cutList)
-	cutListed := decodeBody[[]listedComment](t, cutList)
-	if len(cutListed) != 205 {
-		t.Fatalf("the comment list of %s holds %d comments, want 205", cutKey, len(cutListed))
+	listCutComments := func() []listedComment {
+		t.Helper()
+		cutList := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+cutKey+"/comments", nil, "alice")
+		succeeded(t, "list the comments of "+cutKey, cutList)
+		listed := decodeBody[[]listedComment](t, cutList)
+		if len(listed) != 205 {
+			t.Fatalf("the comment list of %s holds %d comments, want 205", cutKey, len(listed))
+		}
+		slices.SortFunc(listed, func(left, right listedComment) int {
+			return cmp.Or(right.CreatedAt.Compare(left.CreatedAt), strings.Compare(right.ID, left.ID))
+		})
+		return listed
 	}
-	slices.SortFunc(cutListed, func(left, right listedComment) int {
-		return cmp.Or(right.CreatedAt.Compare(left.CreatedAt), strings.Compare(right.ID, left.ID))
-	})
+	cutListed := listCutComments()
+	// Give the two oldest comments of cutKey one made_at by SQL so the cut comments_before pages
+	// prove oldest-first ordering by id as well as made_at.
+	for _, statement := range []string{
+		`update comments set created_at = (select created_at from comments where id = $2::uuid) where id = $1::uuid`,
+		`update graph_nodes set made_at = (select created_at from comments where id = $2::uuid) where kind = 'comment' and id = $1`,
+	} {
+		if written, err := database.Pool.Exec(ctx, statement, cutListed[203].ID, cutListed[204].ID); err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("give comment %s of %s the made_at of comment %s (%s): %d rows, %v", cutListed[203].ID, cutKey, cutListed[204].ID, statement, written.RowsAffected(), err)
+		}
+	}
+	cutListed = listCutComments()
+	if !cutListed[203].CreatedAt.Equal(cutListed[204].CreatedAt) {
+		t.Fatalf("the comment list of %s reads its two oldest comments, %s and %s, made at %s and %s, want one made_at: this case proves nothing",
+			cutKey, cutListed[203].ID, cutListed[204].ID, cutListed[203].CreatedAt.Format(time.RFC3339Nano), cutListed[204].CreatedAt.Format(time.RFC3339Nano))
+	}
 	positionAt := func(comment listedComment) string {
 		return refs.CommentPosition{MadeAt: comment.CreatedAt, ID: comment.ID}.String()
 	}
-	cutBefore := readCommentPage(t, handler, cutKey, "").position(t, "the first read of "+cutKey)
+	firstCut := readCommentPage(t, handler, cutKey, "")
+	wantNewest := make(map[string]bool, 200)
+	for _, comment := range cutListed[:200] {
+		wantNewest[comment.ID] = true
+	}
+	gotNewest := map[string]bool{}
+	for _, id := range firstCut.comments() {
+		if !wantNewest[id] || gotNewest[id] {
+			t.Errorf("the first read of %s answers comment %s (duplicate %t), want its 200 newest comments once each", cutKey, id, gotNewest[id])
+		}
+		gotNewest[id] = true
+	}
+	if len(gotNewest) != 200 {
+		t.Errorf("the first read of %s answers %d of its 200 newest comments, want 200", cutKey, len(gotNewest))
+	}
+	cutBefore := firstCut.position(t, "the first read of "+cutKey)
 	if cutBefore != positionAt(cutListed[199]) {
 		t.Fatalf("the first read of %s answers comments_before %q, want %q, the position of the oldest of its 200 newest comments: this case proves nothing",
 			cutKey, cutBefore, positionAt(cutListed[199]))
