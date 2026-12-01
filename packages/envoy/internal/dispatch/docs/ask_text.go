@@ -502,13 +502,17 @@ func ownerIssueClosed(ctx context.Context, tx pgx.Tx, owner artifactOwner) (bool
 // show says it changed one: each container on the way to such a block is a fresh node, and every
 // other node is the tree's own. A tree none of whose ask blocks show changes is answered as it is.
 func withAskBlocks(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) *pmdoc.Node {
-	next, _ := withAskBlocksChanged(tree, show)
+	next, _ := withBlocksOfTypeChanged(tree, "ask", show)
 	return next
 }
 
-func withAskBlocksChanged(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
+// withBlocksOfTypeChanged is a copy of tree in which each block of blockType is the node show
+// answers for it, where show says it changed one, and whether it did. Each container on the way to
+// such a block is a fresh node, and every other node is the tree's own. A tree none of whose blocks
+// of the type show changes is answered as it is.
+func withBlocksOfTypeChanged(tree *pmdoc.Node, blockType string, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
 	node, changed := tree, false
-	if tree.Type == "ask" {
+	if tree.Type == blockType {
 		node, changed = show(tree)
 	}
 	if tree.Type == "text" || len(tree.Children) == 0 {
@@ -516,7 +520,7 @@ func withAskBlocksChanged(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node,
 	}
 	var children []*pmdoc.Node
 	for index, child := range tree.Children {
-		next, took := withAskBlocksChanged(child, show)
+		next, took := withBlocksOfTypeChanged(child, blockType, show)
 		if !took {
 			continue
 		}
