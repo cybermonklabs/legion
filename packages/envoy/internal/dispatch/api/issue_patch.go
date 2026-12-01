@@ -367,7 +367,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// document versions and asks; the checks under the owner lock decide each close this read lets
 	// through (refuseP0BeforeSettlement).
 	if closes {
-		if err := s.refuseP0BeforeSettlement(ctx, call.writer.credential, key, p0); err != nil {
+		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -505,19 +505,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
-	// The p0 checks (p0_scope.go) are the first refusals that read the issue: a write that makes
-	// its own priority 0 without the scope is refused before the sequence, the parent and the
-	// closed issue are, so a credential without p0 meets this refusal and no other. before.Priority
-	// is the issue's own column, never a priority its parent has.
-	if err := refuseP0WithoutScope(call.writer.credential, priority, before.Priority); err != nil {
-		return issueWriteResult{}, err
-	}
-	// Then the move and the clear: a write that names a parent, or clears the issue's own priority,
-	// and so makes the priority the issue resolves to go from 1 to 3, or none, to 0 makes the issue
-	// and each issue under it that takes its priority from it P0, which needs the scope as well.
-	// It judges by the move read under the dependency lock taken above, which every write of a
-	// priority or a parent takes, so the chain it judges by is the one the write commits under.
-	if err := refuseResolvedP0WithoutScope(call.writer.credential, key, p0, move); err != nil {
+	// Check explicit P0 first against the issue's own priority, then moves and clears
+	// against the effective priority held still by the dependency lock. These are the
+	// first refusals that read the issue. Only this transaction can attribute the grant.
+	p0Role, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
+	if err != nil {
 		return issueWriteResult{}, err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
@@ -918,6 +910,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	payload.P0Role = p0Role
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

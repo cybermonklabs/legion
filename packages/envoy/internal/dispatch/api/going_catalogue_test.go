@@ -107,6 +107,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
+	"PUT /api/v1/projects/{key}/controller",
 	"PUT /api/v1/projects/{key}/default-assignee",
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",

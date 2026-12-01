@@ -18,11 +18,13 @@ import (
 const p0GrantClause = "gives p0 to a personal token in Settings, Agent tokens, " +
 	"or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)"
 
+const p0ControllerClause = " The project's controller can also make this write with its own broker credential."
+
 // p0ScopeRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED a write that makes an issue's own
 // priority 0 (P0) is refused with, where its credential does not hold the p0 scope. It names the
 // scope and says how to get it, since the command prints it as it is.
 const p0ScopeRefusal = "this request's credential does not hold the p0 scope, which a priority of 0 needs: " +
-	"a person sets P0 at a browser, " + p0GrantClause
+	"a person sets P0 at a browser, " + p0GrantClause + p0ControllerClause
 
 // p0MoveRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED that refuses a move of the issue key
 // under parent that makes key, and each issue under it that takes its priority from it, P0
@@ -31,7 +33,7 @@ const p0ScopeRefusal = "this request's credential does not hold the p0 scope, wh
 func p0MoveRefusal(key, parent string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a move that makes work P0 needs: "+
 		"under %s, which reads P0, %s would take priority 0, and so would each issue under it that takes its priority from it. "+
-		"Give %s a priority from 1 to 3 before the move, or ask a person with p0: a person moves it at a browser, %s",
+		"Give %s a priority from 1 to 3 before the move, or ask a person with p0: a person moves it at a browser, %s"+p0ControllerClause,
 		parent, key, key, p0GrantClause)
 }
 
@@ -41,7 +43,7 @@ func p0MoveRefusal(key, parent string) string {
 func p0ClearRefusal(key, from string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a clear that makes work P0 needs: "+
 		"with no priority of its own, %s would take priority 0 from %s, and so would each issue under it that takes its priority from it. "+
-		"Set a priority from 1 to 3 in place of the clear, or ask a person with p0: a person clears it at a browser, %s",
+		"Set a priority from 1 to 3 in place of the clear, or ask a person with p0: a person clears it at a browser, %s"+p0ControllerClause,
 		key, from, p0GrantClause)
 }
 
@@ -51,7 +53,7 @@ func p0ClearRefusal(key, from string) string {
 func p0NewChildRefusal(parent string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a new issue with no priority under a P0 issue needs: "+
 		"%s reads P0, so the new issue would take priority 0 from it. "+
-		"Give it a priority from 1 to 3, file it as the architect of %s, or ask a person with p0: a person files it at a browser, %s",
+		"Give it a priority from 1 to 3, file it as the architect of %s, or ask a person with p0: a person files it at a browser, %s"+p0ControllerClause,
 		parent, parent, p0GrantClause)
 }
 
@@ -70,15 +72,34 @@ func p0NewChildRefusal(parent string) string {
 // move under another parent, can still make the issue or an issue under it P0 by the priority it
 // takes from above: refuseResolvedP0WithoutScope judges those, after this rule.
 //
-// credential is the credential of the request, from the caller that optionalActor resolved, and
-// nil for a writer with none: it holds no scope, so a writer with no credential that names a
-// priority of 0 is refused here like any other. R25's fix has no credential, and a status
-// change's steps carry the request's; neither names a priority, so neither reaches a refusal.
-func refuseP0WithoutScope(credential *model.Credential, named, stored *int) error {
-	if !makesP0WithoutScope(credential, named, stored) {
-		return nil
+// A credential that would otherwise be refused may use the written project's controller role.
+func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project string, named, stored *int) (string, error) {
+	if !makesP0WithoutScope(writer.credential, named, stored) {
+		return "", nil
 	}
-	return missingScopeError(model.ScopeP0, p0ScopeRefusal)
+	role, err := controllerP0Role(ctx, q, writer, project)
+	if err != nil || role != "" {
+		return role, err
+	}
+	return "", missingScopeError(model.ScopeP0, p0ScopeRefusal)
+}
+
+const controllerP0RoleName = "controller"
+
+// controllerP0Role names the authority used only after the old check would refuse the write.
+func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
+	if !canUseControllerRole(writer, project) {
+		return "", nil
+	}
+	var matched int
+	err := q.QueryRow(ctx, controllerP0Select(q), project, writer.actor.ID).Scan(&matched)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the controller of %s: %w", project, err)
+	}
+	return controllerP0RoleName, nil
 }
 
 // makesP0WithoutScope is the rule of refuseP0WithoutScope as a predicate: whether a write that
@@ -148,6 +169,8 @@ type priorityMove struct {
 	found bool
 	// own is the issue's own priority before the write, the column refuseP0WithoutScope judges.
 	own *int
+	// project is the written issue's project, not the parent's.
+	project string
 	// before and after are what the issue passes down before the write and after it. after.from is
 	// the issue the priority after the write comes from, which a refused clear names
 	// (p0ClearRefusal).
@@ -185,7 +208,7 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 		return priorityMove{}, err
 	}
 	move := priorityMove{
-		found: true, own: standing.own,
+		found: true, own: standing.own, project: standing.project,
 		before: passedDownPriority(key, standing.own, standing.resolved, standing.from),
 	}
 	own, parent := standing.own, standing.parent
@@ -275,20 +298,31 @@ func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issu
 // own, and a move that leaves what key resolves to at 0, refuse nothing, and a detach never does
 // (movesOrClears).
 //
-// It reads nothing. writeIssue asks it under the write's locks, right after refuseP0WithoutScope,
-// with the move it read under the dependency lock that every write of a priority or a parent
-// takes, which holds the chain above key still until the write commits; refuseP0BeforeSettlement
-// asks it with a move read on the pool before a close settles the issue's documents.
-func refuseResolvedP0WithoutScope(credential *model.Credential, key string, write p0Write, move priorityMove) error {
-	if !write.movesOrClears() || !move.makesP0() || credential.Holds(model.ScopeP0) {
-		return nil
+// The move or clear is checked against the written issue's project, not the source of its P0.
+func refuseResolvedP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, key string, write p0Write, move priorityMove) (string, error) {
+	if !write.movesOrClears() || !move.makesP0() || writer.credential.Holds(model.ScopeP0) {
+		return "", nil
+	}
+	role, err := controllerP0Role(ctx, q, writer, project)
+	if err != nil || role != "" {
+		return role, err
 	}
 	if write.namesParent && write.parent != nil {
-		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
+		return "", missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
 	// A clear leaves key no priority of its own, so the P0 after it comes from key's parent, or
 	// from the issue that parent takes it from: the refusal names that issue.
-	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+	return "", missingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+}
+
+// An explicit P0 accompanied by a reparent can trigger both gates. The first controller
+// match settles both for this decision: both gates check the same session and project.
+func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, key string, write p0Write, own *int, move priorityMove) (string, error) {
+	role, err := refuseP0WithoutScope(ctx, q, writer, project, write.priority, own)
+	if err != nil || role != "" {
+		return role, err
+	}
+	return refuseResolvedP0WithoutScope(ctx, q, writer, project, key, write, move)
 }
 
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
@@ -302,8 +336,8 @@ func refuseResolvedP0WithoutScope(credential *model.Credential, key string, writ
 // under the owner lock decide each write this read lets through: a close whose priorities move
 // between the two reads can settle the documents and is then refused there, as a close
 // judgeSpecWriter refuses can be. An issue that is not there is left to the lock step's own answer.
-func (s *server) refuseP0BeforeSettlement(ctx context.Context, credential *model.Credential, key string, write p0Write) error {
-	if credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
+func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWriter, key string, write p0Write) error {
+	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
 	pool, err := s.readyPool()
@@ -314,17 +348,16 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, credential *model
 	if err != nil || !move.found {
 		return err
 	}
-	if err := refuseP0WithoutScope(credential, write.priority, move.own); err != nil {
-		return err
-	}
-	return refuseResolvedP0WithoutScope(credential, key, write, move)
+	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
+	return err
 }
 
 // refuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
 // parent (J2 of dispatch://INFRA-5793): such an issue resolves to what parent resolves to, so where
 // parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
-// is 403 OAUTH_SCOPE_REQUIRED naming p0, unless the writer's session is parent's architect. That
-// is the session of parent's own issue_role_holders row with the role architect, which the Legion
+// is 403 OAUTH_SCOPE_REQUIRED naming p0 unless the writer is the written project's controller
+// or the writer's session is parent's architect. For the architect exception, the session is
+// the one in parent's own issue_role_holders row with the role architect, which the Legion
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
@@ -341,26 +374,48 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, credential *model
 // The coverage test is of parent alone, never of the issue its priority comes from: the walk reads
 // the chain whole. Then in the create's transaction, after the dependency lock and that read of the
 // parent, where it decides.
-func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, parent string) error {
+func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
 	if writer.credential.Holds(model.ScopeP0) {
-		return nil
+		return "", nil
 	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, parent)
 	if err != nil || !found {
-		return err
+		return "", err
 	}
 	if writer.callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{writer.callerProject}}, standing.project, standing.private) {
-		return nil
+		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {
-		return nil
+		return "", nil
 	}
-	role, err := heldRole(ctx, q, parent, sessionOf(writer.actor))
-	if err != nil {
-		return err
+	if canUseControllerRole(writer, project) {
+		// The credential is proven, so the architect exemption applies regardless of
+		// proven_sessions. Test it first so a grant it already gives reads no controller row.
+		var role string
+		err := q.QueryRow(ctx, `
+			select case
+				when exists (select 1 from issue_role_holders where issue_key = $3 and session = $2 and role = $4) then $4
+				when exists (`+controllerP0Select(q)+`) then $5
+				else ''
+			end
+		`, project, writer.actor.ID, parent, specWriterArchitectRole, controllerP0RoleName).Scan(&role)
+		if err != nil {
+			return "", fmt.Errorf("read P0 authority for a new child under %s: %w", parent, err)
+		}
+		switch role {
+		case specWriterArchitectRole:
+			return "", nil
+		case controllerP0RoleName:
+			return role, nil
+		}
+	} else {
+		role, err := heldRole(ctx, q, parent, sessionOf(writer.actor))
+		if err != nil {
+			return "", err
+		}
+		if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
+			return "", nil
+		}
 	}
-	if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
-		return nil
-	}
-	return missingScopeError(model.ScopeP0, p0NewChildRefusal(parent))
+	return "", missingScopeError(model.ScopeP0, p0NewChildRefusal(parent))
 }
