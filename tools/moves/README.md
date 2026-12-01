@@ -23,6 +23,8 @@ git worktree remove "$src"
 
 `GOPROXY=off` builds from the module cache alone, so a dependency update never changes a reviewed move.
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
+It runs git without your global and system configuration, so no merge driver, rename setting or conflict style of yours changes the merge it computes.
+In a partial clone a blob it needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
 
