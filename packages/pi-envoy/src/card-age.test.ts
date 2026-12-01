@@ -8,6 +8,7 @@ import { ServerClock } from "./server-clock";
 const SESSION = "ses_reader";
 const SENT = Date.parse("2026-10-31T06:27:17Z");
 const LATE = Date.parse("2026-10-31T11:13:02Z");
+const AHEAD = 4 * 3_600_000 + 45 * 60_000;
 
 /** A card as the extension hands it: `renderInbound`'s text of a message sent at `sentAt`. */
 function card(eventID: string, sentAt: number, handedAt: number): Record<string, unknown> {
@@ -635,8 +636,6 @@ describe("a card's delivery, fixed at its write or at a request", () => {
 // The delivery a session first gives a card goes into the session file (`CARD_DELIVERED_ENTRY`),
 // which every later request reads back once the process no longer holds it.
 describe("a card's delivery the session records", () => {
-  const AHEAD = 4 * 3_600_000 + 45 * 60_000;
-
   test("is used over the card's ledger record, and is not recorded again", () => {
     const files = sessionFiles();
     const file = files.entries(SESSION);
@@ -811,6 +810,7 @@ describe("the card age on the request's model", () => {
   const responses = {
     id: "gpt-6.2",
     api: "openai-responses",
+    reasoning: true,
     thinking: { prefixBinding: true },
     compat: { supportsDeveloperRole: true },
   } as const;
@@ -819,7 +819,6 @@ describe("the card age on the request's model", () => {
     api: "anthropic-messages",
     thinking: { prefixBinding: true },
   } as const;
-  const AHEAD = 4 * 3_600_000 + 45 * 60_000;
 
   function setup() {
     const files = sessionFiles();
@@ -852,29 +851,29 @@ describe("the card age on the request's model", () => {
 
   test("keeps the same text on append-only Responses after the first listener reply", () => {
     const session = setup();
-    const pane = session.process();
+    const first = session.process();
     const message = card("evt-live", SENT, LATE);
     session.branch().push(cardEntry(message, LATE));
-    pane.ages.written(message, SESSION, session.branch);
+    first.ages.written(message, SESSION, session.branch);
 
-    const before = textOf(pane.request(responses, message), "evt-live");
+    const before = textOf(first.request(responses, message), "evt-live");
     expect(before).toContain('waited: "4 h 45 min between at and delivered;');
-    pane.listenerReply();
-    expect(textOf(pane.request(responses, message), "evt-live")).toBe(before);
+    first.listenerReply();
+    expect(textOf(first.request(responses, message), "evt-live")).toBe(before);
     expect(session.files.recorded(SESSION)).toEqual([{ event_id: "evt-live", at: LATE }]);
 
     // Opus can correct the wait, without changing the prefix when Responses is used again.
-    expect(textOf(pane.request(opus, message), "evt-live")).toContain("clocks:");
-    expect(textOf(pane.request(responses, message), "evt-live")).toBe(before);
+    expect(textOf(first.request(opus, message), "evt-live")).toContain("clocks:");
+    expect(textOf(first.request(responses, message), "evt-live")).toBe(before);
     expect(textOf(session.resume().request(responses, message), "evt-live")).toBe(before);
   });
 
   test("keeps a recorded card with no offset on append-only Responses after a resume", () => {
     const session = setup();
-    const pane = session.process();
+    const second = session.process();
     const message = card("evt-resume", SENT, LATE);
     session.branch().push(cardEntry(message, LATE), ledgerRecord("evt-resume", LATE + 2_000));
-    const before = textOf(pane.request(responses, message), "evt-resume");
+    const before = textOf(second.request(responses, message), "evt-resume");
     expect(before).toContain('delivered: "2026-10-31T11:13:04Z"');
     const recorded = [{ event_id: "evt-resume", at: LATE + 2_000 }];
     expect(session.files.recorded(SESSION)).toEqual(recorded);
@@ -887,15 +886,15 @@ describe("the card age on the request's model", () => {
 
   test("on claude-opus-5-5, applies the first listener offset and changes the card once", () => {
     const session = setup();
-    const pane = session.process();
+    const later = session.process();
     const message = card("evt-opus", SENT, LATE);
     session.branch().push(cardEntry(message, LATE));
-    pane.ages.written(message, SESSION, session.branch);
+    later.ages.written(message, SESSION, session.branch);
 
-    const before = textOf(pane.request(opus, message), "evt-opus");
+    const before = textOf(later.request(opus, message), "evt-opus");
     expect(before).toContain('waited: "4 h 45 min between at and delivered;');
-    pane.listenerReply();
-    const after = textOf(pane.request(opus, message), "evt-opus");
+    later.listenerReply();
+    const after = textOf(later.request(opus, message), "evt-opus");
     expect(after).not.toContain("waited:");
     expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
     expect(textOf(session.resume().request(opus, message), "evt-opus")).toBe(after);
@@ -905,7 +904,7 @@ describe("the card age on the request's model", () => {
     ]);
   });
 
-  test("restart-no-record: records ages from the ledger or branch position on the first resume", () => {
+  test("a card with no recorded age takes its ledger or branch time at the first resume and keeps it at the next", () => {
     const session = setup();
     const placed = card("evt-branch", SENT, LATE - 60_000);
     const logged = card("evt-ledger", SENT, LATE);
@@ -942,8 +941,6 @@ describe("the card age on the request's model", () => {
 // real 4 h 45 min wait was read as slow clocks; the mirror, a clock 4 h 45 min ahead, printed the
 // same `waited:` line byte for byte for a card that waited a second.
 describe("a card whose two clocks disagree", () => {
-  const AHEAD = 4 * 3_600_000 + 45 * 60_000;
-
   test("on a machine whose clock runs ahead says so, and makes no wait of it", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock, clockOffset: () => AHEAD });

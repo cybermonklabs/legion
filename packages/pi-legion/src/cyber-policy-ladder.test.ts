@@ -723,6 +723,7 @@ describe("every request", () => {
       model: {
         id: "gpt-6.2",
         api: "openai-responses",
+        reasoning: true,
         thinking: { prefixBinding: true },
         compat: { supportsDeveloperRole: true },
       },

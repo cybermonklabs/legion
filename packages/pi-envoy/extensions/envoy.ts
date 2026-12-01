@@ -5553,7 +5553,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         event.messages,
         () => context.sessionManager.getBranch?.() ?? [],
         id,
-        "model" in context ? context.model : undefined
+        context.models?.current()
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);

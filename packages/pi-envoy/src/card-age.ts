@@ -271,10 +271,14 @@ export class CardAges {
   }
 }
 
-/** The host's resolved Model carries the developer role capability in `compat`, not a role field. */
+/**
+ * Whether the model binds reasoning to append-only Responses input with a developer system role.
+ * Matches Oh My Pi's `isAppendOnlyModel` (`openai-shared.ts:1020-1024` at
+ * v18.18.6-sami.20261201-172458).
+ */
 function isAppendOnlyModel(model: unknown): boolean {
   if (typeof model !== "object" || model === null || !("api" in model)) return false;
-  if (model.api !== "openai-responses") return false;
+  if (model.api !== "openai-responses" || !("reasoning" in model) || !model.reasoning) return false;
   const thinking = "thinking" in model ? model.thinking : undefined;
   const compat = "compat" in model ? model.compat : undefined;
   return (
