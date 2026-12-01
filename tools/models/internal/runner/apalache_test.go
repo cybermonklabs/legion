@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -385,6 +386,48 @@ func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
 		}
 		if err := <-first; err != nil {
 			t.Fatalf("first transpile: %v", err)
+		}
+	})
+}
+
+// A transpile that arrives at the server's lock while another waits for it writes nothing that the
+// waiter reads once the lock's release wakes it. A woken waiter reads the lock of the server's
+// condition before it holds the server's mutex (sync.Cond.Wait), so the condition has its lock from
+// when the server is made. The race detector cannot see that read: go builds sync without race
+// instrumentation of its memory (noRaceFuncPkgs in cmd/internal/objabi/pkgspecial.go, read by
+// cmd/compile/internal/ssagen/ssa.go:339-341, at go1.27.3). So a goroutine of the test makes the
+// same read as the waiter does, outside the mutex and ordered after nothing the arrival did; under
+// -race an arrival that writes the condition's lock is a data race with it.
+func TestApalacheServerLockWakesAWaiterAnotherArrivedBeside(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := (&session{}).apalacheServer()
+		if err := a.lock(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var took atomic.Int32
+		var transpiles sync.WaitGroup
+		take := func() {
+			if err := a.lock(t.Context()); err != nil {
+				t.Error(err)
+				return
+			}
+			took.Add(1)
+			a.unlock()
+		}
+		transpiles.Go(take)
+		synctest.Wait() // The waiter waits on the server's condition.
+		transpiles.Go(func() {
+			time.Sleep(time.Second) // On the fake clock: once the arrival and the waiter have both taken the lock.
+			if a.free.L != sync.Locker(&a.mu) {
+				t.Error("the server's condition does not wait on the server's mutex")
+			}
+		})
+		transpiles.Go(take) // The arrival, beside the waiter.
+		synctest.Wait()
+		a.unlock() // The release wakes both.
+		transpiles.Wait()
+		if took.Load() != 2 {
+			t.Fatalf("%d of the two transpiles took the lock", took.Load())
 		}
 	})
 }

@@ -83,10 +83,11 @@ func startApalache(ctx context.Context, command checker.Command, port int) (Serv
 }
 
 type apalacheServer struct {
-	// busy is the server's lock, which guards the fields after it; mu guards busy, and free wakes
-	// its waiters. A transpile's wait for the lock ends at the transpile's deadline, as a wait for a
-	// sync.Mutex could not, and the lock holds no channel, so a test may start the server in a
-	// synctest bubble and stop it outside.
+	// busy is the server's lock, which guards the fields after it; mu guards busy, and free, whose
+	// lock is mu from when newApalacheServer makes the server, wakes its waiters. A waiter that free
+	// wakes reads free.L before it holds mu, so nothing writes free.L after that. A transpile's wait
+	// for the lock ends at the transpile's deadline, as a wait for a sync.Mutex could not, and the
+	// lock holds no channel, so a test may start the server in a synctest bubble and stop it outside.
 	mu      sync.Mutex
 	free    sync.Cond
 	busy    bool
@@ -97,11 +98,16 @@ type apalacheServer struct {
 	log     io.Writer
 }
 
+func newApalacheServer() *apalacheServer {
+	a := &apalacheServer{}
+	a.free.L = &a.mu
+	return a
+}
+
 // lock takes the server's lock, or returns ctx's error where ctx ends first.
 func (a *apalacheServer) lock(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.free.L = &a.mu
 	stop := context.AfterFunc(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -132,7 +138,7 @@ func (s *session) apalacheServer() *apalacheServer {
 	apalacheServerInit.Lock()
 	defer apalacheServerInit.Unlock()
 	if s.server == nil {
-		s.server = &apalacheServer{}
+		s.server = newApalacheServer()
 	}
 	if s.server.log == nil {
 		s.server.log = io.Discard

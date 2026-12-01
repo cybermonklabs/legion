@@ -63,7 +63,7 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if options.Jobs <= 0 {
 		options.Jobs = DefaultJobs
 	}
-	s := session{Runner: r, options: options, results: report.Run{Models: models}, server: &apalacheServer{}}
+	s := session{Runner: r, options: options, results: report.Run{Models: models}, server: newApalacheServer()}
 	var toolsErr error
 	if ctx.Err() == nil && len(models) != 0 {
 		work, err := os.MkdirTemp("", "legion-models-")
