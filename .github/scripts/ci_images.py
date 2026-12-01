@@ -31,8 +31,6 @@ DOCKER_HUB_HOSTS = {"", "docker.io", "index.docker.io", "registry-1.docker.io"}
 
 
 def split_reference(text: str) -> tuple[str, str, str, str] | None:
-    """(host, path, tag, digest) for a string shaped like an image reference, else None. `host`
-    and `tag` and `digest` are "" where the reference carries none."""
     if not text or any(character.isspace() for character in text) or "//" in text:
         return None
     body, at, digest = text.partition("@")

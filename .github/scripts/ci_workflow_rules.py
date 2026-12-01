@@ -310,8 +310,6 @@ ACTIONS_DIR = ".github/actions"
 
 @cache
 def local_actions() -> dict:
-    """Every composite action of this repository, as {its action file's repository-relative path:
-    the parsed document}, in path order."""
     directory = REPO / ACTIONS_DIR
     if not directory.is_dir():
         return {}
@@ -727,8 +725,6 @@ def check_race_fill_scripts(fills: list, problems: list) -> None:
 # comes from changes no key. A step's `if:` is refused for the same reason as GOCACHE: a step that
 # does not run compiles nothing, and the rule would say the fill runs what the job runs.
 def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
-    """What a rule 25 step carries that leaves its text saying nothing about what ran: an `if:` of
-    its own, or a GOCACHE of the workflow, the job or the step; else around_reason's first reason."""
     if step.get("if") is not None:
         return f"it runs under `if: {if_spelt(step)}`, so it may run nothing at all"
     for where, env in (("the workflow's", document.get("env")), ("the job's", job.get("env")),
@@ -775,14 +771,11 @@ def setup_go_for(job: dict, step: dict) -> dict | None:
 
 
 def setup_go_given(step: dict) -> dict:
-    """A setup-go step's SETUP_GO_INPUTS, each by its name as its text, an absent one as ''."""
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     return {name: "" if given.get(name) is None else str(given[name]) for name in SETUP_GO_INPUTS}
 
 
 def setup_go_shown(given: dict) -> str:
-    """The SETUP_GO_INPUTS a setup-go step gives, for a message. Only a step setup_go_for found is
-    shown, and it gives a go-version-file or a go-version."""
     return "`" + ", ".join(f"{name}: {value}" for name, value in given.items() if value) + "`"
 
 
