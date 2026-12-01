@@ -6,6 +6,7 @@ package way
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -145,5 +146,54 @@ func TestTheScanIsTheSentHeadersLessTheSignersOwn(t *testing.T) {
 	}
 	if c.Sent.Get("Authorization") == "" {
 		t.Error("Inject took Authorization out of the call's Sent headers; want them left as the decision read them")
+	}
+}
+
+// advancingBody is a request body whose first Read moves *now on by step, as the read of a slow
+// upload takes wall time, and says it did.
+type advancingBody struct {
+	now   *time.Time
+	step  time.Duration
+	r     io.Reader
+	moved bool
+}
+
+func (b *advancingBody) Read(p []byte) (int, error) {
+	if !b.moved {
+		*b.now = b.now.Add(b.step)
+		b.moved = true
+	}
+	return b.r.Read(p)
+}
+
+// TestTheSignatureIsDatedWhenTheBodyHasBeenRead: a call with no X-Amz-Content-Sha256 has its body
+// read and hashed, after any wait for the hashing budget, before it is signed again, and the new
+// signature is dated by the clock at that moment, as main signed it: a slow upload or a call that
+// waited for the budget leaves with the time it leaves, since AWS refuses an X-Amz-Date more than
+// 15 minutes from its own. The clock moves 20 minutes while the body is read, across midnight, so
+// both the date-time and the credential scope's date show which moment was read. The control is
+// in the test: the body was read, so the clock did move.
+func TestTheSignatureIsDatedWhenTheBodyHasBeenRead(t *testing.T) {
+	before := time.Date(2026, time.January, 1, 23, 50, 0, 0, time.UTC)
+	now := before
+	const body = `{"Action":"GetCallerIdentity"}`
+	read := &advancingBody{now: &now, step: 20 * time.Minute, r: strings.NewReader(body)}
+	request := httptest.NewRequest(http.MethodPost, "https://"+signHost+"/v1/things", nil)
+	c := signCall(t, request)
+	request.Body, request.ContentLength = io.NopCloser(read), int64(len(body))
+	request.Header.Del("X-Amz-Content-Sha256")
+	c.Now = func() time.Time { return now }
+
+	out := inject(t, c)
+	if !read.moved {
+		t.Fatal("the control failed: Inject read no body, so the clock never moved")
+	}
+	after := before.Add(20 * time.Minute)
+	if got, want := out.Header.Get("X-Amz-Date"), after.Format("20060102T150405Z"); got != want {
+		t.Errorf("the call was signed at X-Amz-Date %s; want %s, the time once its body was read, not %s, the time before", got, want, before.Format("20060102T150405Z"))
+	}
+	scope := "Credential=" + signRealKeyID + "/" + after.Format("20060102") + "/" + signRegion + "/execute-api/aws4_request"
+	if authorization := out.Header.Get("Authorization"); !strings.Contains(authorization, scope) {
+		t.Errorf("the new signature is %q; want it to name the scope %q, of the date once the body was read", authorization, scope)
 	}
 }

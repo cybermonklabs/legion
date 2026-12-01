@@ -1,0 +1,27 @@
+# proxy-sign-dated-before-the-wait: the sign row reads the time it signs at before it waits for
+# room in the hashing budget and reads the body, where main read it at the signature, so a call that
+# waited or uploaded slowly leaves with an X-Amz-Date from before the wait, which AWS refuses once it
+# is more than 15 minutes old.
+# must fail: TestTheSignatureIsDatedWhenTheBodyHasBeenRead
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/way/sign.go
++++ b/packages/envoy/internal/cipher/proxy/way/sign.go
+@@ -187,6 +187,8 @@
+ 			return nil, "", nil, "the broker released no AWS session token for this name, whose placeholder this request carries"
+ 		}
+ 	}
++	// MUTANT: the signing time is read before the wait for the hashing budget and the body's read.
++	signedAt := now()
+ 
+ 	payload := r.Header.Get("X-Amz-Content-Sha256")
+ 	// release gives back whatever of the budget this request took, and is the answer of the
+@@ -257,7 +259,7 @@
+ 		// rest, and the signer carries it as this switch.
+ 		o.DisableURIPathEscaping = service == "s3"
+ 	})
+-	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, now().UTC()); err != nil {
++	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, signedAt.UTC()); err != nil {
+ 		release()
+ 		return nil, "", nil, "signing this request again with the real key: " + err.Error()
+ 	}

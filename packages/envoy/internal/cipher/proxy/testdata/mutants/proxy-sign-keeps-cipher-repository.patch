@@ -13,6 +13,6 @@
 -	c.Request.Header.Del(proxyrules.CipherRepositoryHeader)
 +	// MUTANT: the call is signed again with Cipher-Repository still on it.
 +	_ = proxyrules.CipherRepositoryHeader
- 	signed, signedQuery, release, why := s.signAWS(ctx, c.Request, c.Authority, c.Placeholders, c.Secret.Slots, c.Now())
+ 	signed, signedQuery, release, why := s.signAWS(ctx, c.Request, c.Authority, c.Placeholders, c.Secret.Slots, c.Now)
  	if why != "" {
  		// A refusal gave back whatever of the hashing budget it took, so there is no release.

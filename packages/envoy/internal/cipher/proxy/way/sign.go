@@ -118,7 +118,7 @@ func (*sign) Admit(*Call) *Refusal { return nil }
 // was made. The leftover scan reads the headers the command sent, less the three the signer wrote.
 func (s *sign) Inject(ctx context.Context, c *Call) (Out, *Refusal) {
 	c.Request.Header.Del(proxyrules.CipherRepositoryHeader)
-	signed, signedQuery, release, why := s.signAWS(ctx, c.Request, c.Authority, c.Placeholders, c.Secret.Slots, c.Now())
+	signed, signedQuery, release, why := s.signAWS(ctx, c.Request, c.Authority, c.Placeholders, c.Secret.Slots, c.Now)
 	if why != "" {
 		// A refusal gave back whatever of the hashing budget it took, so there is no release.
 		return Out{}, &Refusal{Status: http.StatusForbidden, Code: CodeAWSSignature, Reason: why}
@@ -141,9 +141,11 @@ func (s *sign) Inject(ctx context.Context, c *Call) (Out, *Refusal) {
 // budget held for the life of the pod.
 //
 // host is the Host the request leaves with, which is the host the signature covers; its
-// placeholders are the grant's three slots and values the real key behind them; now is the time
-// it is signed at.
-func (s *sign) signAWS(ctx context.Context, r *http.Request, host string, placeholders, values map[string]string, now time.Time) (http.Header, string, func(), string) {
+// placeholders are the grant's three slots and values the real key behind them; now is the clock
+// it is signed by, read at the signature itself, after any wait for the hashing budget and any
+// read of the body: a call that waited or uploaded slowly is signed with the time it leaves, and
+// AWS refuses an X-Amz-Date more than 15 minutes from its own.
+func (s *sign) signAWS(ctx context.Context, r *http.Request, host string, placeholders, values map[string]string, now func() time.Time) (http.Header, string, func(), string) {
 	keyID, secretKey := values[slot.AWSAccessKeyID], values[slot.AWSSecretAccessKey]
 	if keyID == "" || secretKey == "" {
 		return nil, "", nil, "the broker released no AWS key id and secret key for this name, so there is no key to sign this request with"
@@ -255,7 +257,7 @@ func (s *sign) signAWS(ctx context.Context, r *http.Request, host string, placeh
 		// rest, and the signer carries it as this switch.
 		o.DisableURIPathEscaping = service == "s3"
 	})
-	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, now.UTC()); err != nil {
+	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, now().UTC()); err != nil {
 		release()
 		return nil, "", nil, "signing this request again with the real key: " + err.Error()
 	}
