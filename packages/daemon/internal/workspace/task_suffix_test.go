@@ -36,7 +36,9 @@ var besideWorkingCopies = map[string]bool{
 // the other's join. So claim.BranchTask takes no such branch, from the issue's own branch, a
 // slug's first give or a later give. Each suffix constant is read from this package's source, so a
 // new one is either put to this rule or named in besideWorkingCopies as one that lands beside no
-// working copy, and the join suffix is read from claim, its one source.
+// working copy, and the join suffix is read from claim, its one source. One constant clashes with a
+// slug and is not read here, since its name ends in Prefix: oldReviewStagingPrefix, whose doc says
+// which task's review clone its sweep removes.
 func TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	suffixes := suffixConstants(t)

@@ -181,16 +181,21 @@ const reviewUploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 // (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
 const ReviewGitHubRemote = "github"
 
-// reviewStagingSuffix ends the name of the temporary sibling a review clone is made in. The review
-// clones of an issue's tasks stand side by side, `<key>` and `<key>.<part>`, and each provision
-// removes every sibling of its clone that begins with this suffix; a slug holds no underscore
-// (claim.IsTaskSlug), so no task's clone is such a sibling.
+// reviewStagingSuffix, then os.MkdirTemp's digits, ends the name of the temporary sibling a review
+// clone is made in. The review clones of an issue's tasks stand side by side, `<key>` and
+// `<key>.<part>`, and each clone makeReviewClone makes first removes every sibling named its
+// clone's name, this suffix and digits; a slug holds no underscore (claim.IsTaskSlug), so no
+// task's clone is such a sibling.
 const reviewStagingSuffix = ".review_"
 
-// oldReviewStagingPrefix, then one or more decimal digits (os.MkdirTemp), ends the name of the
-// temporary sibling the release before made a review clone in; this release makes none, and each
-// provision removes every such sibling of its clone. A sibling with anything else after the prefix,
-// such as `<key>.review-x` for the task whose slug is review-x, is a task's review clone and stays.
+// oldReviewStagingPrefix, then os.MkdirTemp's digits, ends the name os.MkdirTemp gave a review
+// clone's temporary sibling while the staging suffix was `.review-`. Each clone makeReviewClone
+// makes also removes every sibling named its clone's name, this prefix and digits alone, so
+// `<key>.review-x`, the review clone of the task whose slug is review-x, stays. A slug can be
+// review- and digits alone (claim.IsTaskSlug takes review-17), and that task's review clone,
+// `<key>.review-17`, would be removed: this sweep is safe only while nothing makes a task's review
+// clone, and code that makes one must keep it off every name a task of the issue holds. This
+// constant is no suffix, so TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy does not read it.
 const oldReviewStagingPrefix = ".review-"
 
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
