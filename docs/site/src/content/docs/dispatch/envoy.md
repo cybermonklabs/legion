@@ -635,7 +635,14 @@ consumer per project for each: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
 the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
-It sends its own notices to roles and to the
+The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+`agent_message` for a direct message to a gone session, and `followed_topic` for a message on
+a topic a gone session follows.
+A followed-topic report names the session and subject.
+Shared listeners that support this wake report it at most once per session and subject in each five-minute interval.
+Earlier listeners and edge listeners do not report this kind.
+The listener also publishes `listener_ready` to signal that it is reporting.
+The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
 So the NATS user the daemon connects as needs these permissions:

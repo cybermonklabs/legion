@@ -51,8 +51,8 @@ type listenerDeliveryHandlerConfig struct {
 	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
 	// drainKeptRole, startKeptRoleSweep): the shared listeners' sweeps hand every lane over, a
 	// role held at the edge among them. It publishes a delivery exception only on a lane the
-	// grant holds (edgeGrant.publishesException). And it publishes no agent wake report, since
-	// the grant may not publish the wake topic (reportNoRecordWake).
+	// grant holds (edgeGrant.publishesException). It publishes no agent or followed-topic wake
+	// report, since the grant may not publish the wake topic (reportNoRecordWake, reportFollowedWakes).
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
@@ -75,6 +75,8 @@ type listenerDeliveryHandlerConfig struct {
 	roleForwards *roleForwarder
 	registry     *store.Registry
 	sessions     *session.SessionRegistry
+	// followedWakes is shared by this listener's handlers, including a durable rebind.
+	followedWakes *followedWakeMemo
 	// known is the known-session store a handover pass reads both sessions' last registrations
 	// from (handoverStands), the store listenerDeps.known is; nil on a listener with no store,
 	// whose handover passes copy nothing and end at their first judge, as on a store whose bucket
@@ -273,7 +275,11 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 // caller wires it last, once every seam of cfg is set: a seam set after this is one the forwarder
 // does not have. It has no loop to stop; the role lane's drain waits for the forwards it holds
 // (roleLane.drain).
+// This also initializes the followed-topic wake memo if the configuration has none.
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
+	if cfg.followedWakes == nil {
+		cfg.followedWakes = &followedWakeMemo{}
+	}
 	cfg.roleForwards = newRoleForwarder(cfg)
 	return cfg
 }
@@ -1197,8 +1203,14 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // the topic only through a topic its consumer filter leaves out, an earlier build's row, is no
 // recipient and is skipped with its WARN line (skipLeftOutInterest), where it would otherwise be
 // read as a session whose own consumer relays the message.
+// Before settling the message it waits for any followed-topic wake reports to be stored.
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
+	if reportFollowedWakes(cfg, message, item, items) {
+		cfg.messagesNAKed.Inc()
+		message.finalize(true)
+		return
+	}
 	if len(items) == 0 {
 		// No interests is no failure: listenerDeliveryHandler routes every role and agent topic
 		// elsewhere, so a fanout topic is never a control topic and owes no delivery exception,

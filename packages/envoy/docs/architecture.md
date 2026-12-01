@@ -1299,3 +1299,20 @@ attempt record the refusal wrote, so an identical redelivery decides the refusal
 publishes its exception, where it would otherwise be skipped as already attempted. Role
 exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
 stream captures its lane. Exception topics do not produce further exception events.
+
+### Followed-topic wakes
+
+A shared listener also publishes a `followed_topic` report on `notifications.legion.wake` for a gone session that follows the message's subject.
+It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
+A session's own publishes and messages on private stream subjects raise no followed-topic wake.
+Edge listeners raise none, and earlier listener releases do not report this wake.
+The report names the session and topic, not a role.
+The resumed session receives the original message through its own durable consumer.
+
+Each publish waits up to 2 s for JetStream to store the report.
+JetStream stores at most one report per session and subject in each five-minute interval, even when several listeners publish it.
+Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
+The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
+If any report is not stored, the listener requests redelivery of the original message.
+On the last delivery, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.
+
