@@ -23,6 +23,7 @@ var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLast
 // Update, the Delete and the Purge; nats.go v1.55.0 names those nats.ErrKeyRevisionMismatch, and
 // wraps a Create's 10164 in nats.ErrKeyExists itself.
 func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
@@ -104,6 +105,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 // stream leader's message get, answered by member 0, and the write path, which is all this row
 // is about, is the same.
 func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
@@ -170,6 +172,7 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 // IsCASConflict answers for nothing but a lost conditional write: no error, a key that is not
 // there, a stream that is not there, and a request nobody answered are no conflicts.
 func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
+	t.Parallel()
 	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {
 		if IsCASConflict(err) {
 			t.Errorf("IsCASConflict(%v) = true, want false", err)
@@ -183,6 +186,7 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
 func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
 	if err != nil {

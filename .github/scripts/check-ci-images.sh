@@ -10,8 +10,8 @@
 # Dockerfile that key names, and .github/workflows/ci-image-build.yaml builds and pushes it. A
 # row carries exactly one of the two keys, because each of them says where the row's bytes came
 # from. ci.yaml's ci-images job runs the copy script and then the package mode of this check,
-# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on: a
-# pull request, a merge group and a dispatch. This check holds the two sides to each other.
+# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on. This
+# check holds the two sides to each other.
 #
 # THE TWO MODES. This check takes one mode argument, and runs that half alone. A call that names
 # no mode, or that names more than one, fails naming both.
