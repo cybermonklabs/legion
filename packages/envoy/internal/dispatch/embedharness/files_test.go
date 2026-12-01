@@ -133,15 +133,15 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 	}
 	pool := map[string]int{"issue:ACME-1": 3, "doc:" + fixtureDocument: 1}
 	if want := (Set{Version: 1, Queries: []Query{
-		{ID: "A001", Text: "parcel delivery", Part: "a", Class: "short", HeldOut: true, Pool: pool},
+		{ID: "A008", Text: "parcel delivery", Part: "a", Class: "short", HeldOut: true, Pool: pool},
 		{ID: "A003", Text: "find a parcel", Part: "a", Class: "short", Project: "ACME", Pool: pool},
-		{ID: "P003", Text: "Where is my parcel", Part: "b", Class: "question", Pool: map[string]int{"issue:ACME-1": 2}},
+		{ID: "P001", Text: "Where is my parcel", Part: "b", Class: "question", Pool: map[string]int{"issue:ACME-1": 2}},
 	}}); !reflect.DeepEqual(set, want) {
 		t.Fatalf("the set dump reads as %+v, want %+v", set, want)
 	}
 	queries := set.Tuning()
-	if len(queries) != 2 || queries[0].ID != "A003" || queries[1].ID != "P003" {
-		t.Fatalf("the tuning half is %+v, want A003 and P003", queries)
+	if len(queries) != 2 || queries[0].ID != "A003" || queries[1].ID != "P001" {
+		t.Fatalf("the tuning half is %+v, want A003 and P001", queries)
 	}
 	if item, err := PoolItem("doc:" + fixtureDocument); err != nil || item != (Item{Kind: KindDocument, ID: fixtureDocument}) || item.PoolKey() != "doc:"+fixtureDocument {
 		t.Errorf("the pooled document reads as %+v, %v; want the document, whose pool key is the key read", item, err)
@@ -158,23 +158,23 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 	if len(keywords.Lines) != 3 {
 		t.Fatalf("the keyword-only run holds %d lines, want 3", len(keywords.Lines))
 	}
-	named, _ := keywords.Line("A001")
+	named, _ := keywords.Line("A008")
 	if len(named.Results) != 3 || named.Results[0].Item() != (Item{Kind: KindIssue, ID: "ACME-1"}) || named.Results[0].Score == nil || *named.Results[0].Score != 1.0081967 ||
 		named.Results[2].Item() != (Item{Kind: KindDocument, ID: fixtureDocument}) || named.Results[2].Rank != 3 || named.Results[2].Owner == nil || *named.Results[2].Owner != "ACME" || named.Results[2].BlockID != nil {
-		t.Errorf("the keyword-only answer of A001 reads as %+v", named.Results)
+		t.Errorf("the keyword-only answer of A008 reads as %+v", named.Results)
 	}
 	retried, _ := keywords.Line("A003")
 	if len(retried.Requests) != 2 || retried.Requests[0].Status == nil || *retried.Requests[0].Status != 503 || retried.Requests[0].Error == nil ||
 		retried.Standing() == nil || retried.Standing().TookMS == nil || *retried.Standing().TookMS != 7 || len(retried.Results) != 1 {
 		t.Errorf("the keyword-only answer of A003 reads as %+v", retried)
 	}
-	if empty, held := keywords.Line("P003"); !held || empty.Standing() == nil || len(empty.Results) != 0 {
-		t.Errorf("the keyword-only answer of P003 reads as %+v, %t; want an answered query with no result", empty, held)
+	if empty, held := keywords.Line("P001"); !held || empty.Standing() == nil || len(empty.Results) != 0 {
+		t.Errorf("the keyword-only answer of P001 reads as %+v, %t; want an answered query with no result", empty, held)
 	}
 
 	// The harness's own answer of the tuning half: A003's keyword-only answer fused at 0.25 with
 	// a meaning list that holds its keyword hit, a document, a comment under no issue and a row
-	// below the floor; P003 has no keyword hit and no meaning row.
+	// below the floor; P001 has no keyword hit and no meaning row.
 	meaning := map[string][]Row{"A003": {
 		{Item: Item{Kind: KindDocument, ID: fixtureDocument}, Similarity: 0.41, Owner: "ACME", BlockID: "b-parcel"},
 		{Item: Item{Kind: KindComment, ID: fixtureComment}, Similarity: 0.62, Owner: "ACME-1", BlockID: "b1"},

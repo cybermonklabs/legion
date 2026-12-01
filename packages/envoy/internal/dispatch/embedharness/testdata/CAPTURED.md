@@ -2,11 +2,12 @@
 
 These four files are what the tests of `internal/dispatch/embedharness` read of `scripts/search-measure/score_set.py`.
 They were captured from that program's own code on 2026-12-01, at commit `6be54f64ac11` of this branch, before the harness read or wrote a file of its.
+They were captured again on 2026-12-02, at the merge of `main` at `e4cb76f8041b`, whose set reader salts its held-out rule (`sha256('infra-4896-set-v1:'+id)` even): the queries took ids that keep each in its half under that rule.
 Every name and text in them is the fixtures' own, and none is a deployment's.
 
 | File | What it is | What wrote it |
 | --- | --- | --- |
-| `set.jsonl.gz` | A frozen set of three queries: `A001` of the held-out half, and `A003`, which names a project, and `P003` of the tuning half. | The builders of the set reader's own tests (`quality_set_test.py`: `agent`, `person`, `data`). |
+| `set.jsonl.gz` | A frozen set of three queries: `A008` of the held-out half, and `A003`, which names a project, and `P001` of the tuning half. | The builders of the set reader's own tests (`quality_set_test.py`: `agent`, `person`, `data`). |
 | `set-dump.jsonl` | That set as the Go tests read it: one line with the set's version and its count of queries, then one line a query. | `packages/envoy/scripts/embed-harness.sh dump-set`, through the set reader (`quality_set.read_set`). |
 | `keywords-only.jsonl.gz` | A keyword-only saved run of the set. | `score_set.py run --mode keywords_only`. |
 | `saved-run.jsonl.gz` | A full-search saved run of the set. | `score_set.py run --mode full`. |
@@ -17,15 +18,15 @@ That is why the command is a Python program on standard input and not `score_set
 
 The keyword-only answers, in the set's order:
 
-- `A001`: an issue the query names by its key, whose score carries the own-key lead, above an issue and a document.
+- `A008`: an issue the query names by its key, whose score carries the own-key lead, above an issue and a document.
 - `A003`: a 503, and then a comment.
-- `P003`: no result.
+- `P001`: no result.
 
 The full-search answers:
 
-- `A001`: an issue, a document with the block its passage matched, a comment with its block, and a comment on a project's document, whose owner a saved run leaves null.
+- `A008`: an issue, a document with the block its passage matched, a comment with its block, and a comment on a project's document, whose owner a saved run leaves null.
 - `A003`: a degraded answer.
-- `P003`: a 5xx on both tries, which the runner keeps as a failed query.
+- `P001`: a 5xx on both tries, which the runner keeps as a failed query.
 
 ## The command
 
@@ -91,7 +92,7 @@ ANSWERS = {
 }
 
 os.environ["no_proxy"] = "127.0.0.1"
-set_bytes = data(agent(), agent("A003", text="find a parcel", filters={"project": "ACME"}), person("P003"))
+set_bytes = data(agent("A008"), agent("A003", text="find a parcel", filters={"project": "ACME"}), person("P001"))
 read_set(set_bytes, ISSUE)
 server = HTTPServer(("127.0.0.1", 0), SearchHandler)
 server.requests, server.answers = [], []

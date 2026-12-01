@@ -1,4 +1,4 @@
 {"set": {"version": 1, "queries": 3}}
-{"id": "A001", "text": "parcel delivery", "part": "a", "class": "short", "held_out": true, "filters": {}, "pool": {"issue:ACME-1": 3, "doc:00000000-0000-0000-0000-000000000002": 1}}
+{"id": "A008", "text": "parcel delivery", "part": "a", "class": "short", "held_out": true, "filters": {}, "pool": {"issue:ACME-1": 3, "doc:00000000-0000-0000-0000-000000000002": 1}}
 {"id": "A003", "text": "find a parcel", "part": "a", "class": "short", "held_out": false, "filters": {"project": "ACME"}, "pool": {"issue:ACME-1": 3, "doc:00000000-0000-0000-0000-000000000002": 1}}
-{"id": "P003", "text": "Where is my parcel", "part": "b", "class": "question", "held_out": false, "filters": {}, "pool": {"issue:ACME-1": 2}}
+{"id": "P001", "text": "Where is my parcel", "part": "b", "class": "question", "held_out": false, "filters": {}, "pool": {"issue:ACME-1": 2}}
