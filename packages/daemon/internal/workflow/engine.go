@@ -2972,7 +2972,7 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // signOff is the architect's acceptance of the step before it: it moves the issue from accepting
-// to the task's next step, or to retro where the acceptance is the task's last step (the default
+// to the task's next step, or to merging, with the retro beside it, where the acceptance is the task's last step (the default
 // steps), and starts that step's role told the report of the step the owner accepted: the handoff
 // on the phases row of the role of the step before accepting, with the pull request. An issue with
 // no plan rows walks today's line, where that step is the review, so its retro is told the

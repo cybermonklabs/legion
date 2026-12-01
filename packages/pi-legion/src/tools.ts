@@ -922,7 +922,10 @@ export function createLegionTool(deps: {
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
         "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a " +
-        "task that names none runs the project's default steps, and Legion runs the retro and the merge itself. Give it before the issue's " +
+        "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
+        "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
+        "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
+        "release keeps the retro before the merge. Give it before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps. A task that runs carries `running`, a list of one entry: the act it stands at " +
@@ -955,8 +958,8 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or to retro where the " +
-        "acceptance is the task's last step. The daemon refuses, changing nothing, a " +
+        "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or, where the " +
+        "acceptance is the task's last step, to merging, starting the merger and the retro together. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
@@ -1454,7 +1457,7 @@ export function createLegionTool(deps: {
           }
           case "sign_off": {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
-            // step or in retro, and changes nothing.
+            // step, in merging, or in retro on a run that started before this release, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             await retryWhileDaemonRestarts(
               "sign_off",

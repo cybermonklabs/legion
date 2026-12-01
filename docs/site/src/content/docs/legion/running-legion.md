@@ -209,8 +209,9 @@ the next of them:
   daemon does not record open is applied as its opened webhook would be. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
-  completed moves on to its task's next step, or toward its retro where that step is the task's
-  last.
+  completed moves on to its task's next step, or to its merge and its retro where that step is the
+  task's last (toward its retro, before its merge, on a run from before the retro moved beside the
+  merge).
 
 - **A close or a merge.** A pull request recorded open that GitHub shows closed has its close
   applied, or its merge with its merge commit: the merge closes an issue waiting on it in

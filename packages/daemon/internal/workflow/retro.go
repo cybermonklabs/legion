@@ -118,7 +118,9 @@ func (p retroClosePlan) handsTask() bool {
 // row in run_retros never started. The newest run that started owes its retro unless a retro row
 // of it started before the close, of any result: one that passed, one that moved the work back,
 // one stopped, and a retro after an earlier close of the same run, whether it ended or is still
-// open. An issue in its retro (not held for its children, whose retro has not started) has that
+// open. An issue in its retro, which only a run that started before this release enters (its last
+// step moves it there, before its merge; a later run's retro is a task of no phase beside its merge,
+// giveRetroBesideMerge), and not held for its children, whose retro has not started, has that
 // retro, and the close keeps it rather than owing another: running, or queued and not yet
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
 // start queued for news alone brings it none). Its bound counts from the start of the retro's row
@@ -366,11 +368,10 @@ func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest
 // retroBesideMergeTask is the task of the retro beside the merge of stood's issue (retroTask),
 // which the pass of its task's last step gives beside the merger's start: the issue is not
 // closed, the merger merges its pull request beside the retro, and the retro moves the issue
-// nowhere and holds neither the merge nor the close, so the retro skill's steps that move work
-// back do not apply.
+// nowhere and holds neither the merge nor the close.
 func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	return retroTask(stood, at, pr, topic, " This issue is not closed: the merger merges its pull request beside this retro. "+
-		"The retro moves the issue nowhere and holds neither the merge nor the close, and the retro skill's steps that move work back do not apply to it.")
+		"The retro moves the issue nowhere and holds neither the merge nor the close.")
 }
 
 // retroTask is the task of a retro of no phase, after the close of stood's issue or beside its

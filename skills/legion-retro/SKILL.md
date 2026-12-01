@@ -1,12 +1,14 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon starts you, the implementer, on `Phase: retro` after the task's last step passed."
+description: "Use when the Legion daemon gives you, the implementer, the retro of an issue: a task of no phase beside its merge or after its close, or a task naming `Phase: retro`."
 ---
 
 # Legion retro
 
-Retro runs after the task's last step, between that step and the merger's merge.
-The architect's acceptance precedes it only where the task names `acceptance:owner`.
+The task's last step, the architect's acceptance only where the task names `acceptance:owner`, starts the merger and the retro together: you get the retro as a task with no phase, in your own session.
+The retro moves no work back and holds neither the merge nor the close.
+A run that started before this release keeps the retro before the merge, as `Phase: retro`.
+Every step below holds there too, and in the retro after a close.
 `<issue>` is your `LEGION_ISSUE`.
 Run every step, even on a mechanical change.
 
@@ -18,13 +20,16 @@ In the workspace it changes nothing; outside it, it writes only step 4's `mktemp
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
 
+## What the retro finds
+
+The retro returns no task and waits for no answer: send each defect step 1 finds, with its evidence, to the architect's topic on your `Legion addressing` line, and go on.
+Where the task has no acceptance step, it reports a requirement it finds unmet as a defect, to the tree's root architect, as your task says.
+Name each defect in step 5's message; never call `request_backward_move` from the retro.
+
 ## When retro stops
 
 When a step fails (the body cannot be computed, read or written, or Dispatch refuses a write), do not call `handoff_complete`:
 send the command and its output to the architect's topic on your `Legion addressing` line.
-A defect you find in the work, other than a bot thread that step 1 sends back, goes to the architect with its evidence, and you hold your completion until it answers:
-while retro holds the phase, `request_backward_move` is yours, and `handoff_complete` takes it away.
-End each turn of that hold with a WAITING line naming the defect and the answer you wait on.
 
 ## Steps
 
@@ -38,17 +43,16 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
      A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
      Name each run that has not concluded, with the time you read it, in step 5's `Runs still going` line, and go on; when CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
      Send any other name that no run answers (`absent`) to the architect as a finding, since the check's words are wrong, and the same for a check whose `run` is a whole test suite.
-     Neither that run nor that finding moves the issue back.
 
    - A `ci_check` check whose derived result is a fail is the merger's: the change passed every step of its task, and the merger decides at the merge whether the base or the change broke it.
      Name it in your retro message and complete.
 
-   - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite:
-     `request_backward_move` with `to: implementing` for the implementer's result, or, where the task has a tester step, `to: testing` for the tester's result;
-     name the check's block id in the reason.
+   - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite, is a defect: name its block id and the result that stands.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
-     For a thread that needs a fix, `request_backward_move` with `to: implementing`, the thread's URL in its `reason`.
+     A thread that needs a fix is a defect: name its URL, and leave it open.
+
+   - With no acceptance step, read each requirement of the spec against the pull request.
 
 2. **Get a second reading.**
    First list in your session the constraints the issue did not state, choices between two working options, abandoned approaches and reusable code.
@@ -77,6 +81,8 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
    **Declined threads:** <with no reviewer step, each bot thread step 1 declined, by node id with its reason, or none>
 
    **Runs still going:** <each run whose check had not concluded when you read `dispatch results`, by its name with the time you read it, and that it may open more bot threads; or none>
+
+   **Defects reported:** <each defect you sent, and to whom; or none>
 
    **Production check:** <the command or user action that will show the change working in production>
    **Carried by:** <the deploy or restart that carries the merge there>

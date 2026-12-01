@@ -953,7 +953,7 @@ claim's `state` is `failed` with its `failure` beside it. A phase worker held fo
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
 controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
 failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, before its retro, for the issues beneath it, the roots that
+task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
@@ -2078,7 +2078,8 @@ base requires a current branch. The daemon could not read the base's rules. In `
 after a reviewer hands off its technical review without a decision, the daemon waits until
 GitHub confirms that no check is running. Then it asks the implementer to merge if it cannot
 read the base rules or a required check has no result at the head. If every step has run,
-in `retro` or in `accepting` with no step after acceptance, the
+in `accepting` with no step after acceptance, or in `retro` on a run from before the retro moved
+beside the merge, the
 conflict waits for the merger. Its log says which: `workflow: a conflict
 read waits for a second read` for a first read, `workflow: a second read did not confirm the
 conflict` for a read GitHub took back or a second read whose attempts all answered no state (the
@@ -2523,7 +2524,7 @@ the pull request was closed without merging since. A pull request merged since t
 `pr-merged` instead, and the implementer's completion moves the issue on it. The issue stays in
 `implementing` until a pull request is open on the branch. The implementer opens it, and the
 daemon records it from its webhook or its next read of the issue. The daemon then moves the issue
-to its task's next step, or toward its retro where implementing is the last step. When the work should not
+to its task's next step, or to its merge and its retro where implementing is the last step. When the work should not
 go on, the architect decides the issue's phase as for a pull request closed without merging. The
 notice comes once per handoff commit, from whichever read finds it first.
 

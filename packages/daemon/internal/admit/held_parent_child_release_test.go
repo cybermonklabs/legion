@@ -61,7 +61,8 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 		"while these Dispatch children of it are open: " + spChild + " (backlog). " +
 		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " +
-		"Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
+		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}}
 	if got := gateNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {

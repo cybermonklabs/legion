@@ -84,9 +84,10 @@ A parent's own first phase waits while Dispatch shows an open child under it (th
 
 ## 5. Retro
 
-Where your acceptance is the task's last step, your `sign_off` starts retro; otherwise the pass of the task's last step starts it, or holds a parent before it.
+Your `sign_off`, where your acceptance is the last step, or else that step's pass, starts the merger and the retro together, or holds a parent before both.
 Never message the implementer to start retro.
-A retro that reports a defect holds its completion until you say whether it moves the issue back, which only retro can do while it holds the phase.
+The retro moves no work back, holds neither the merge nor the close, and waits for no answer.
+A run that started before this release keeps the retro before the merge.
 A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
 
 ## 6. Acceptance and the merge

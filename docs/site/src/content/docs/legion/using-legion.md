@@ -151,7 +151,11 @@ onto the default branch.
 
 ## Merge
 
-When the task's steps and the retro have passed, the merger merges the pull request itself. It
+When the task's steps have passed, the merger merges the pull request itself, while the
+implementer's retro runs beside it: the pass of the last step starts the two together, and the retro
+moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
+reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved
+beside the merge keeps the retro before the merge. The merger
 merges as the implement App, at the head it read, which it names as the head GitHub must match. It
 writes the squash commit's message itself — the pull request's title and number, and an empty
 body — so GitHub's own default, which joins every commit message of the branch, never puts
@@ -228,5 +232,5 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
-| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge. A root whose tree still runs stays here after its merge too, in the phase `merging`, until its close. |
+| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. A root whose tree still runs stays here after its merge too, in the phase `merging`, until its close. |
 | `done` | the daemon at the merge, a person, or the architect that owns a child | Finished: the pull request merged, or, for a child, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. A root whose tree still runs waits in the status `retro`, its phase `merging`, until the rest of its tree leaves the workflow. Then it closes. The production check that your project's `production_check` opens after a merge — the tester's, unless the setting is `off` — follows on the pull request; the tree lingers, then closes. |
