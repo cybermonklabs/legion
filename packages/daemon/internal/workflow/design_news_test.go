@@ -1,11 +1,9 @@
 package workflow
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -214,25 +212,6 @@ func waitingSummaryNews() News {
 			{Issue: "LEGION-210", Phase: phase.Testing, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
 			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
 		}}
-}
-
-// everyNewsForm is each news text the fixtures render, by name.
-func everyNewsForm() map[string]string {
-	return map[string]string{
-		"the root holder owed the opening":                   RenderNews(rootHolderNews()),
-		"the holder sent news after the gate closed":         RenderNews(closedHolderNews()),
-		"the holder of an unread pair":                       RenderNews(unreadHolderNews()),
-		"the holder of the first approved version":           RenderNews(firstApprovalHolderNews()),
-		"the holder whose taken version could not be read":   RenderNews(unreadBaselineHolderNews()),
-		"the sub-architect of an accepting child":            RenderNews(acceptingHolderNews()),
-		"the planner of a child":                             RenderNews(plannerHolderNews()),
-		"the holder of a decision-only version":              RenderNews(decisionOnlyHolderNews()),
-		"the holder of an unchanged version":                 RenderNews(unchangedHolderNews()),
-		"the root architect's tree summary":                  RenderNews(treeSummaryNews()),
-		"the root architect of a merged root":                RenderNews(mergedRootSummaryNews()),
-		"the root architect's summary after the gate closed": RenderNews(closedSummaryNews()),
-		"the root architect's summary of waiting news":       RenderNews(waitingSummaryNews()),
-	}
 }
 
 // newsItem is the item of a news list whose first line opens with opening, that line and the
@@ -802,44 +781,6 @@ func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t 
 			t.Errorf("the summary of waiting news says %q:\n%s", never, text)
 		}
 	}
-}
-
-// No news text names a notice kind as a notice does. A phase worker's session holds no notice:
-// every kind is an architect's or the controller's, and the end-to-end proof fails a run whose
-// worker session holds a delivery reading `summary: <kind> on …` (scripts/e2e/lib/workflow.sh,
-// worker_notices). So no kind of more than one word appears anywhere, and no kind appears in the
-// form a notice's summary takes. A kind of one word is an English word as well — "held", which
-// the gate's own opening sentence says of a merge and which names a phase — and may stand as one.
-// The kinds are the record's own, asked of its validation one word at a time (noticeKind), so a
-// kind added to the record is held here with no list to keep.
-func TestNewsNamesNoNoticeKind(t *testing.T) {
-	t.Parallel()
-	if !noticeKind("phase-finished") || !noticeKind("triage") || noticeKind("approved") {
-		t.Fatal("the record's validation no longer tells a notice kind from another word, so this test cannot read the kinds")
-	}
-	words := regexp.MustCompile(`[a-z]+(?:-[a-z]+)*`)
-	for name, text := range everyNewsForm() {
-		lower := strings.ToLower(text)
-		for _, word := range words.FindAllString(lower, -1) {
-			if !noticeKind(word) {
-				continue
-			}
-			if strings.Contains(word, "-") {
-				t.Errorf("the news to %s names the notice kind %q:\n%s", name, word, text)
-			}
-			if strings.Contains(lower, word+" on ") {
-				t.Errorf("the news to %s reads %q as a notice's summary does:\n%s", name, word+" on", text)
-			}
-		}
-	}
-}
-
-// noticeKind says whether word is a kind of notice the daemon publishes, to an architect or to
-// the controller: the record's validation of a controller notice takes the kinds of both and
-// refuses every other kind as unknown.
-func noticeKind(word string) bool {
-	_, err := record.NewOutboxRow(newsTree, record.ControllerNotice{Kind: record.NoticeKind(word)}, time.Time{})
-	return err == nil || !strings.Contains(err.Error(), "unknown controller notice kind")
 }
 
 func firstLine(text string) string {

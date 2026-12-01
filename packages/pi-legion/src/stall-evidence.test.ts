@@ -408,7 +408,8 @@ function tellerRig(
     },
     reportStopped: async (claim, report) => {
       state.reported.push({ claim, report });
-      const next = state.nextReportAnswers.length > 0 ? state.nextReportAnswers.shift() : state.reportAnswer;
+      const next =
+        state.nextReportAnswers.length > 0 ? state.nextReportAnswers.shift() : state.reportAnswer;
       if (next instanceof Error) throw next;
       if (next !== undefined) throw new Error(next);
     },
@@ -606,12 +607,21 @@ test("a root architect's ladder that stops short is reported on the daemon's typ
   expect(rig.reported).toEqual([
     {
       claim: claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" }),
-      report: { toolCallId: callOf().toolCallId, tool: callOf().toolName, stop: "exit-cap", exits: 3 },
+      report: {
+        toolCallId: callOf().toolCallId,
+        tool: callOf().toolName,
+        stop: "exit-cap",
+        exits: 3,
+      },
     },
   ]);
   expect(rig.asked).toEqual([]);
   // The same stop of the same call is reported once.
-  await rig.teller.tellStopped(callOf(), { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" });
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
   expect(rig.reported).toHaveLength(1);
 });
 
@@ -626,8 +636,12 @@ test("a root architect's stopped ladder whose report the daemon refuses leaves o
   });
   expect(rig.published).toEqual([]);
   expect(rig.warnings).toContainEqual({
-    message: "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
-    context: expect.objectContaining({ toolCallId: callOf().toolCallId, stop: "evidence-unwritten" }),
+    message:
+      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+    context: expect.objectContaining({
+      toolCallId: callOf().toolCallId,
+      stop: "evidence-unwritten",
+    }),
   });
 });
 
@@ -662,7 +676,10 @@ test("a stopped report the daemon could not be reached for is sent again until t
 test("a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again", async () => {
   const rig = rootArchitectRig();
   rig.nextReportAnswers = [new Error("the daemon refused the report")];
-  const stop = { kind: "exit-count-unreadable", reason: "the stall exit count could not be read" } as const;
+  const stop = {
+    kind: "exit-count-unreadable",
+    reason: "the stall exit count could not be read",
+  } as const;
   await rig.teller.tellStopped(callOf(), stop);
   expect(rig.reported).toHaveLength(1);
   expect(rig.waits).toEqual([]);
@@ -678,11 +695,23 @@ test("a stopped report the daemon refuses leaves the stop untold, and the stop t
 test("a stopped report a daemon that predates the route answers 404 names the daemon-first order", async () => {
   const rig = rootArchitectRig();
   rig.nextReportAnswers = [
-    new LegionDaemonApiError("POST", "/legion/v1/stall/stopped", 404, undefined, "not found", true, 0),
+    new LegionDaemonApiError(
+      "POST",
+      "/legion/v1/stall/stopped",
+      404,
+      undefined,
+      "not found",
+      true,
+      0
+    ),
   ];
-  await rig.teller.tellStopped(callOf(), { kind: "evidence-unwritten", reason: "the evidence for this call was not written" });
+  await rig.teller.tellStopped(callOf(), {
+    kind: "evidence-unwritten",
+    reason: "the evidence for this call was not written",
+  });
   expect(rig.warnings).toContainEqual({
-    message: "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+    message:
+      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
     context: expect.objectContaining({
       stop: "evidence-unwritten",
       why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
@@ -849,8 +878,16 @@ test("each step and each stop is recorded, and a stop is told once", async () =>
     outcome: "ended 1 process of the call",
   });
 
-  await rig.teller.tellStopped(callOf(), { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" });
-  await rig.teller.tellStopped(callOf(), { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" });
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
   // The owner hears why the ladder stopped, and hears it once.
   expect(rig.published).toHaveLength(1);

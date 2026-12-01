@@ -4819,6 +4819,9 @@ The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
 20261130050204_claim_review_launch adds `claims.review_launch_head` and `claims.review_launch_generation`, both nullable with no default, so every row already there holds null in both, which the claim store reads as no recorded launch; it touches none of the six, so the block holds over it and leaves the columns standing, which the earlier release names in no statement; it has no down file, and nothing of it need come off for a rollback, since every launch the earlier release makes moves a claim's generation past the one recorded there.
+20261130060630_published_controller_notices adds the `published_controller_notices` table for the daemon's read-back of notices.
+The phase entry block changes none of this table.
+An earlier daemon does not read it, so leave it in place on rollback.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -13069,7 +13072,10 @@ In order, and keeping nothing until the daemon has answered, the command:
    The daemon compares the token in constant time, then refuses a contract that is not its own with 409, naming both, before it mints anything, so a `legion` and a daemon from different releases never cut the running controller off.
    Otherwise it mints a fresh controller capability, which replaces the previous one and its registration and ends every controller grant: the last start wins.
    The answer also carries the daemon's `gates.design` as the list of steps it gates (`designGateSteps`, empty for a deployment that gates none), and an answer that names no list, or one naming a step that is not `decisions`, `criteria` or `spec`, is refused with a request to upgrade the daemon.
-   It carries `watchedWorkflows`, each `{owner, repo, workflow, events}`. With `LEGION_ALERT_TOPIC` set, the daemon returns `[]` because it handles the runs itself. Otherwise this list appears in the controller's prompt. If the daemon omits the field, the command asks for a daemon upgrade.
+   It carries `watchedWorkflows`, each `{owner, repo, workflow, events}`.
+   With `LEGION_ALERT_TOPIC` set, the daemon returns `[]` because it handles the runs itself.
+   Otherwise this list appears in the controller's prompt.
+   If the daemon omits the field, the command asks for a daemon upgrade.
 
 4. writes the secret 0600 under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions;
 

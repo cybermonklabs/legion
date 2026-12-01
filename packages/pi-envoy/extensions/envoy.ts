@@ -167,7 +167,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
-import { capturedRequest, CONTROLLER_REQUEST_ENTRY } from "@legion/pi-shared/controller-requests";
+import { CONTROLLER_REQUEST_ENTRY, capturedRequest } from "@legion/pi-shared/controller-requests";
 import {
   liveContext,
   transcriptPictures,
@@ -2245,18 +2245,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               );
         const shownAsItCame = hint.kind === "unmarked" && reading.kind === "unsupported";
         if (!shownAsItCame && (hint.kind === "unmarked" || reading.kind !== "notice")) {
-          logger.warn("envoy: a Legion controller is not told a daemon notice it could not read back", {
-            key: key ?? "none",
-            event_id: rendered.envelope?.event_id ?? "unknown",
-            why:
-              reading.kind === "failed"
-                ? reading.why
-                : reading.kind === "unsupported"
-                  ? "the daemon serves no read-back, and so marks no notice it publishes"
-                  : hint.kind === "unmarked"
-                    ? "the daemon serves the read-back and marks every notice it publishes, and this one carries no mark"
-                    : "the daemon published no such notice to this controller",
-          });
+          logger.warn(
+            "envoy: a Legion controller is not told a daemon notice it could not read back",
+            {
+              key: key ?? "none",
+              event_id: rendered.envelope?.event_id ?? "unknown",
+              why:
+                reading.kind === "failed"
+                  ? reading.why
+                  : reading.kind === "unsupported"
+                    ? "the daemon serves no read-back, and so marks no notice it publishes"
+                    : hint.kind === "unmarked"
+                      ? "the daemon serves the read-back and marks every notice it publishes, and this one carries no mark"
+                      : "the daemon published no such notice to this controller",
+            }
+          );
           if (reading.kind === "failed") relayed.nak();
           else relayed.done();
           return;
@@ -2501,7 +2504,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         };
         const readStored = async () => {
           const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
-          if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
+          if (client === undefined)
+            throw new Error("the controller cannot read the Dispatch request");
           if (delivery.resource === "message") {
             const thread = await client.getMessageThread(delivery.id, session);
             const stored =
@@ -2510,18 +2514,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 : thread.replies?.find((message) => message.id === delivery.id);
             return { stored, replacedSession: thread.replaced_session };
           }
-          const thread = await client.getComment(delivery.id, {}, {
-            session,
-            target: delivery.replyFields.target,
-            attempt: delivery.attempt,
-          });
+          const thread = await client.getComment(
+            delivery.id,
+            {},
+            {
+              session,
+              target: delivery.replyFields.target,
+              attempt: delivery.attempt,
+            }
+          );
           const stored =
             thread.comment.id === delivery.id
               ? thread.comment
               : thread.replies?.find((comment) => comment.id === delivery.id);
           return { stored, replacedSession: thread.replaced_session };
         };
-        let read;
+        let read: Awaited<ReturnType<typeof readStored>>;
         try {
           read = await readStored();
         } catch (error) {
@@ -2530,7 +2538,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             error.fromDispatch &&
             (error.status === 403 || error.status === 404)
           ) {
-            offWorker(() => refuse(delivery, "The controller could not read your request in Dispatch."));
+            offWorker(() =>
+              refuse(delivery, "The controller could not read your request in Dispatch.")
+            );
           } else {
             retryCapture(error);
           }

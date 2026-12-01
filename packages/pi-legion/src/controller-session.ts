@@ -18,8 +18,8 @@ import {
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
-  claimEnvoyRole,
   type ControllerRequestWrite,
+  claimEnvoyRole,
   legionRoleClaimBridge,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";

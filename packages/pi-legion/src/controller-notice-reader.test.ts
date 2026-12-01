@@ -110,7 +110,10 @@ function standInDaemon(options: { readonly stated?: number; readonly noRoute?: b
         reads.push(body);
         if (options.noRoute === true) return json({ error: "no route" }, { status: 404 });
         if (body?.grantId !== grantId) {
-          return json({ code: "GRANT_UNAVAILABLE", error: "grant is unavailable" }, { status: 403 });
+          return json(
+            { code: "GRANT_UNAVAILABLE", error: "grant is unavailable" },
+            { status: 403 }
+          );
         }
         return body.key === PUBLISHED_KEY
           ? json({ issue: "LEGION", notice: PUBLISHED }, stating)
@@ -122,8 +125,7 @@ function standInDaemon(options: { readonly stated?: number; readonly noRoute?: b
       return new Response(null, { status: 204 });
     }) as typeof fetch,
   });
-  const grant = () =>
-    client.controllerGrant({ sessionId: SESSION, secret: REGISTERED_SECRET });
+  const grant = () => client.controllerGrant({ sessionId: SESSION, secret: REGISTERED_SECRET });
   return { client, grant, asked, reads, grantId };
 }
 
@@ -271,8 +273,8 @@ for (const form of ["daemon", "operator"] as const) {
     const notice: ControllerNoticeReading = { kind: "notice", notice: PUBLISHED, issue: "LEGION" };
     expect(run.readAtClaim).toEqual([notice]);
     expect(run.daemon.reads).toEqual([{ grantId: run.daemon.grantId, key: PUBLISHED_KEY }]);
-    await expect(legionRoleClaimBridge().readControllerNotice?.("legion-outbox:999")).resolves.toEqual(
-      { kind: "none" }
-    );
+    await expect(
+      legionRoleClaimBridge().readControllerNotice?.("legion-outbox:999")
+    ).resolves.toEqual({ kind: "none" });
   });
 }

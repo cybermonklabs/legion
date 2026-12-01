@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -323,26 +324,35 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 	if err != nil || route.Kind != "role" {
 		return "", nil
 	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+		return "", err
+	}
+	principal := s.callerPrincipal(r)
+	if principal == "" {
+		return "", nil
+	}
 	for _, delivery := range comment.Deliveries {
 		old := delivery.SessionID
-		if delivery.Target != target || delivery.Attempt != attempt || old == nil || *old == session ||
-			(delivery.State != "sent" && delivery.State != "queued") {
+		if delivery.Target != target || delivery.Attempt != attempt {
 			continue
 		}
-		actor, _, err := s.optionalActor(r)
-		if err != nil || (actor.Proven && (actor.Kind != "session" || actor.ID != session)) {
-			return "", err
+		if delivery.State == "pending" {
+			return "", errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
 		}
-		actor.Kind, actor.ID = "session", session
-		principal := s.callerPrincipal(r)
+		if old == nil || *old == session || (delivery.State != "sent" && delivery.State != "queued") {
+			return "", nil
+		}
 		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
 		if err != nil || !holder.allows(target) {
 			return "", err
 		}
-		previous := "session:" + *old
-		successor, err := s.lookUpRoleHolderReply(r.Context(), previous, old, actor, principal)
-		if err != nil || !successor.allows(previous) {
-			return "", err
+		successors, err := s.deps.Envoy.Successors(r.Context(), *old)
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
+			return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+		}
+		if err != nil || !slices.Contains(successors.Successors, session) || successors.Principal != principal {
+			return "", nil
 		}
 		return *old, nil
 	}

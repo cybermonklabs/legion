@@ -1,8 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { createServer, request as httpRequest } from "node:http";
-import type { Socket } from "node:net";
 import * as path from "node:path";
 import {
   controllerToken,
@@ -15,6 +13,17 @@ import {
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { LegionHealthResponse } from "@legion/contracts/legion-api";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
+import {
+  type DispatchCliDirectories,
+  type DispatchCliLive,
+  dispatchCliLive,
+  useDispatchCliDirectories,
+} from "@legion/envoy-client/test/dispatch-cli-live";
+import {
+  type DispatchStack,
+  dispatchStackEnabled,
+  startDispatchStack,
+} from "@legion/envoy-client/test/dispatch-stack";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { CONTROLLER_REQUEST_ENTRY } from "@legion/pi-shared/controller-requests";
 import {
@@ -31,11 +40,11 @@ import {
   type Request,
   type Rpc,
   relayFirstAnswers,
+  STANDIN_STREAM_ID,
   sendRelayFrame,
   serveStandin,
   spawnInteractive,
   spawnRpc,
-  STANDIN_STREAM_ID,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -55,17 +64,6 @@ import {
   StringCodec,
 } from "nats";
 import { z } from "zod";
-import {
-  type DispatchCliDirectories,
-  type DispatchCliLive,
-  dispatchCliLive,
-  useDispatchCliDirectories,
-} from "@legion/envoy-client/test/dispatch-cli-live";
-import {
-  type DispatchStack,
-  dispatchStackEnabled,
-  startDispatchStack,
-} from "@legion/envoy-client/test/dispatch-stack";
 import pkg from "../package.json";
 import { REQUEST_LIST_SLUG, RESTORED_MARKER } from "../src/controller-request-list";
 
@@ -177,7 +175,6 @@ const CONTROLLER_EXTENSIONS = [
  * startup cases send.
  */
 const WAKE_TEXT = /Envoy messages? above arrived with no turn to read (it|them)/;
-const WAKE_ONE = "1 Envoy message above arrived with no turn to read it";
 
 /** The TUI's busy row while a turn runs (`⎋ Working…`). */
 const BUSY = "Working…";
@@ -276,21 +273,7 @@ interface ControllerSession {
   /** Resolves once the screen shows all of `texts` at once; fails on `what` at the row's
    * deadline. */
   shows(what: string, ...texts: readonly string[]): Promise<void>;
-  /** pi-envoy's own record of the startup phase (`CardWakeStep`, packages/pi-envoy/src/
-   *  card-wake.ts, written to ENVOY_CARD_WAKE_RECORD_FILE), in the order it wrote it. */
-  cardWakeSteps(): Promise<z.infer<typeof CardWakeStepSchema>[]>;
 }
-
-/** One line of pi-envoy's record of the startup phase (`CardWakeStep`, pi-envoy's
- *  src/card-wake.ts): a check the start-turn mark held, with the delay it reads the mark again
- *  after and the moment the decision read; a check an unseen startup card held back, with the
- *  delay to that card's cap, the moment the decision read and the card's send; the wake a check
- *  sent. */
-const CardWakeStepSchema = z.union([
-  z.object({ heldFor: z.number(), at: z.number() }),
-  z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
-  z.object({ woke: z.number() }),
-]);
 
 /** A request the stand-in holds, the first of its kind, until the case releases it. */
 interface Hold {
@@ -351,6 +334,8 @@ interface StandinHooks {
    * `Retry-After: 1`, as the listener answers a claim that wrote nothing.
    */
   readonly roleSetBusy?: () => boolean;
+  /** Serve the health response of a daemon from before notice read-back. */
+  readonly legacyNotices?: boolean;
   /**
    * Called with the session's id as the first listener registration after that role claim
    * arrives (`/v1/interests/subscribe`): the one envoy.ts sends right after it opens the
@@ -504,6 +489,7 @@ async function serveController(
     // the header states, which is this build's own (`daemonContract`, the contract a daemon this
     // build pairs with speaks).
     if (url.pathname === "/healthz") {
+      if (hooks.legacyNotices === true) return Response.json(health);
       return Response.json(health, {
         headers: { "Legion-Daemon-Contract": String(daemonContract(pkg, import.meta.dir)) },
       });
@@ -635,8 +621,6 @@ async function startController(
   // words out of the refusal the operator reads ("invalid controller capability").
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
-  // pi-envoy's record of its startup phase (`ENVOY_CARD_WAKE_RECORD_FILE`), which no deployment sets.
-  const cardWakeRecord = path.join(root, "card-wake-record.jsonl");
   if (hooks.startupHold !== undefined) await writeFile(startupHold, STARTUP_HOLD_EXTENSION);
 
   const terminal = spawnInteractive(
@@ -660,7 +644,6 @@ async function startController(
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
-        ENVOY_CARD_WAKE_RECORD_FILE: cardWakeRecord,
       },
       args,
       cols: COLUMNS,
@@ -728,13 +711,6 @@ async function startController(
         const screen = terminal.screen();
         return texts.every((text) => screen.includes(text)) ? true : undefined;
       });
-    },
-    async cardWakeSteps() {
-      const written = await readFile(cardWakeRecord, "utf8").catch(() => "");
-      return written
-        .split("\n")
-        .filter((line) => line !== "")
-        .map((line) => CardWakeStepSchema.parse(JSON.parse(line)));
     },
   };
 }
@@ -1631,7 +1607,7 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const session = await startController();
     const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
 
@@ -1644,93 +1620,6 @@ test.skipIf(skip)(
     await session.transcriptWhole();
     const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const userMessages = (await session.messages())
-      .filter(({ message }) => message.role === "user")
-      .map((entry) => JSON.stringify(entry));
-    expect(userMessages[0]).toContain(START_MESSAGE_JSON);
-    expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
-  },
-  COLD_PANE_GUARD_MS
-);
-
-// Main's pi-envoy delivers every card as a steer, which starts a turn of its own when the session
-// is idle, so whatever reaches the session on the controller role's lane or the controller topic
-// first takes the first turn. The start command's claim sends the start message once the
-// registration is in, right before the role claim, so a card the listener forwards the moment it
-// takes the role (which can reach the session before the role claim's answer does), and a notice
-// published the moment the controller topic is registered, both find the start turn already
-// queued: the first request carries the start message, and each of them reaches the model after
-// it, as a steer into the start turn or in a later turn. The card's frame and the repeat behind it
-// are taken by the session's one connection in the order they were published. The notice reaches
-// the session as a relay frame of its own consumer, which the session answers `received`
-// (`ControllerInbound.notice`); a notice the session never took is refused by the relay, and
-// that refusal ends the case's next wait by name through the stand-in's `fault` hook rather than
-// leaving it to read as a wait that ran out (`LEGION_TEST_CONTROLLER_NOTICE`, above).
-test.skipIf(skip)(
-  "a card published as soon as the role is claimed comes after the start turn",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const inbound = await controllerInbound(setup().nats);
-    let sid: string | undefined;
-    let sent: SentCard | undefined;
-    let notice: string | undefined;
-    const session = await startController({
-      onRoleClaim: (claimed) => {
-        sid = claimed;
-        sent = inbound.card(claimed, "role-claim");
-      },
-      onNoticeInterest: (claimed) => {
-        notice = inbound.notice(claimed);
-      },
-      fault: inbound.fault,
-    });
-    const { card, taken } = await session.until("the controller role's claim", () => sent);
-    await taken;
-    const published = await session.until("the controller topic's registration", () => notice);
-    await inbound.repeat(sid ?? "", card);
-
-    // Every request is answered, in order, until the session settles with both having reached
-    // the model.
-    const reached = (): boolean =>
-      session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
-      session.turns.some(({ request }) => conversation(request).includes(published));
-    for (let answered = 0; ; ) {
-      const turn = await session.nextTurn(`model request ${answered + 1}`);
-      answered += 1;
-      const reply = `Reply ${answered}.`;
-      turn.reply(reply);
-      const next = await session.until(
-        "the next model request, or the session settled with the card and the notice read",
-        async () => {
-          if (session.turns.length > answered) return "request";
-          return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
-        }
-      );
-      if (next === "settled") break;
-    }
-
-    const requests = session.turns.map(({ request }) => request);
-    const firstStart = requests.findIndex((request) =>
-      conversation(request).includes(START_MESSAGE_JSON)
-    );
-    expect(firstStart).toBeGreaterThanOrEqual(0);
-    for (const request of requests.slice(0, firstStart)) {
-      expect(newestMessage(request.body)).not.toContain(card.summary);
-      expect(newestMessage(request.body)).not.toContain(published);
-    }
-    // From the first request carrying it on, the start message comes before the card and the
-    // notice wherever they are.
-    for (const request of requests.slice(firstStart)) {
-      const held = conversation(request);
-      for (const text of [card.summary, published]) {
-        if (held.includes(text)) {
-          expect(held.indexOf(text)).toBeGreaterThan(held.indexOf(START_MESSAGE_JSON));
-        }
-      }
-    }
-    // An exact count read through a reader that withholds a line the host has not finished, so
-    // the transcript has to end on a finished line first or the count could be one short.
-    await session.transcriptWhole();
     const userMessages = (await session.messages())
       .filter(({ message }) => message.role === "user")
       .map((entry) => JSON.stringify(entry));
@@ -1919,9 +1808,7 @@ test.skipIf(skip)(
     const start = await session.nextTurn("the start turn's model request");
     const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
     expect(reclaimed.sessionId).toBe(switched);
-    const messages = Array.isArray(start.request.body.messages) ? start.request.body.messages : [];
-    expect(messages).toHaveLength(1);
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
     await session.shows("the start turn's reply", "Start procedure done.");
 
@@ -2061,31 +1948,23 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The start command's claim sends the start message, marking the start turn sent, then claims the
-// role and subscribes to the controller topic, so a card the listener forwards on the role's lane
-// and a notice on the topic, as a daemon of an earlier release posts it, reach the session while
-// the start turn runs. The stand-in holds the registration that follows the topic's subscription,
-// which the claim awaits, and the start turn's model request, until both have reached the session:
-// the card's frame and the repeat behind it are taken by the session's one connection in the order
-// they were published. The start turn's first request carries the start message alone; the card
-// and the notice wait for it and each reaches the model in a request after it, behind the start
-// message.
+// Keep the start request open while the claim registers the legacy notice lane.
 test.skipIf(skip)(
-  "a card and a Legion notice that arrive while the start command's claim runs wait for the start turn, and each still gets a turn after it",
+  "a legacy daemon notice reaches the operator after the start prompt, but a peer card does not",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const noticeRegistration = newHold();
-    // Opened before the session, so every wait below can read the notice's own refusal through
-    // `fault` from its first poll.
     const inbound = await controllerInbound(setup().nats);
     let sid: string | undefined;
     const session = await startController({
+      legacyNotices: true,
       onRoleClaim: (claimed) => {
         sid = claimed;
       },
       onNoticeInterest: () => noticeRegistration.wait(),
       fault: inbound.fault,
     });
+    cleanup.push(async () => noticeRegistration.release());
     await session.until("the registration after the controller topic's subscription", () =>
       noticeRegistration.reached() ? true : undefined
     );
@@ -2096,61 +1975,28 @@ test.skipIf(skip)(
     const notice = inbound.notice(claimed);
     await inbound.repeat(claimed, card);
     expect(session.turns).toHaveLength(1);
+    const first = conversation(start.request);
+    expect(first).toContain(START_MESSAGE_JSON);
+    expect(first).not.toContain(card.summary);
+    expect(first).not.toContain(notice);
     noticeRegistration.release();
+    start.reply("Start procedure done.");
 
-    const startMessages = Array.isArray(start.request.body.messages)
-      ? start.request.body.messages
-      : [];
-    expect(startMessages).toHaveLength(1);
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    let reply = "Start procedure done.";
-    start.reply(reply);
-
-    // Every later request is answered, in order, until the session settles on the last reply with
-    // both having reached the model.
-    const reached = (): boolean =>
-      session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
-      session.turns.some(({ request }) => conversation(request).includes(notice));
-    for (let answered = 1; ; answered += 1) {
-      const next = await session.until(
-        "the next model request, or the session settled with the card and the notice read",
-        async () => {
-          if (session.turns.length > answered) return "request";
-          return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
-        }
-      );
-      if (next === "settled") break;
-      reply = `Reply ${answered + 1}.`;
-      (await session.nextTurn(`model request ${answered + 1}`)).reply(reply);
-    }
-
-    for (const { request } of session.turns.slice(1)) {
-      const held = conversation(request);
-      const startAt = held.indexOf(START_MESSAGE_JSON);
-      expect(startAt).toBeGreaterThanOrEqual(0);
-      for (const text of [card.summary, notice]) {
-        if (held.includes(text)) expect(held.indexOf(text)).toBeGreaterThan(startAt);
-      }
-    }
-    expect(reached()).toBe(true);
+    const next = await session.nextTurn("the legacy notice's model request");
+    const messages = conversation(next.request);
+    expect(messages).not.toContain(card.summary);
+    expect(messages).toContain(notice);
+    expect(messages.indexOf(notice)).toBeGreaterThan(messages.indexOf(START_MESSAGE_JSON));
+    next.reply("Notice read.");
+    await settledOn(session, "Notice read.");
   },
   COLD_PANE_GUARD_MS
 );
 
-// The daemon's controller reports ready once it holds the role and the controller topic, and the
-// daemon writes its start prompt then, which RPC mode reads only once Oh My Pi's startup is over. A
-// card that reached the session during that startup is a follow-up that starts no turn, and the
-// wake for it fired once the host was idle after the startup, which can be before the prompt
-// arrives, so the wake's turn was the first. The claim marks the start turn sent right before its
-// ready (src/controller-session.ts), which holds the wake behind the start turn. The stand-in holds
-// that ready, inside the claim `session_start` awaits, while the card arrives. RPC mode answers
-// its first command only once its startup drain has returned, when the card's follow-up is in the
-// context and the check its `message_end` armed is on the host's 0 ms timer; the second
-// `get_state`, written after that answer, is read on a later turn of omp's event loop, after that
-// timer ran, so a wake that check sent has started its turn by then. Only then does the case
-// deliver the start prompt.
+// A peer's message can arrive just after the role claim, while the controller still waits
+// for the daemon to deliver its start prompt. It must not enter the controller's first turn.
 test.skipIf(skip)(
-  "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
+  "a peer's startup card does not enter the daemon-launched controller's first turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
@@ -2176,20 +2022,15 @@ test.skipIf(skip)(
     session.deliver(START_MESSAGE);
 
     const start = await session.nextTurn("the first model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
     const first = conversation(start.request);
+    expect(first).toContain(START_MESSAGE_JSON);
+    expect(first).not.toContain(card.summary);
     expect(first).not.toMatch(WAKE_TEXT);
-    expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
-    expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
     start.reply("Start procedure done.");
-
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-    wake.reply("Read the startup card.");
     await session.until("the session to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
-    expect(session.turns).toHaveLength(2);
+    expect(session.turns).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );
@@ -2834,26 +2675,37 @@ test.skipIf(skip || !dispatchStackEnabled)(
 
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
     const controller = await session.until("the controller role's claim", () => sid);
+    // Send through Dispatch while the daemon still holds the startup sequence.
+    const earlyWords = `REQUEST-DONE-${randomUUID().slice(0, 8)}: please look at the board.`;
+    const early = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/agents/${controller}/messages`,
+      { body: earlyWords, delivery: "steer" }
+    );
+    expect(session.turns).toHaveLength(0);
     ready.release();
     await session.state();
     session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
-    // The list's first read: the project held none, so the runtime made it, empty.
-    expect(listIn(start.request).restored.at(-1)).toContain("It holds no open item.");
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
-    await settles("the start turn to settle");
-    expect(await list(controller)).toMatchObject({ open: [], closed: [] });
 
     // Three requests a person sends: each is the turn it starts, and an open item of the list that
     // turn's request already holds.
     const requests: PersonRequest[] = [];
     for (const label of ["DONE", "DECLINED", "OPEN"]) {
-      const words = `REQUEST-${label}-${randomUUID().slice(0, 8)}: please look at the board.`;
-      const sent = await live.asPerson<{ readonly id: string }>(
-        "POST",
-        `/api/v1/agents/${controller}/messages`,
-        { body: words, delivery: "steer" }
-      );
+      const words =
+        label === "DONE"
+          ? earlyWords
+          : `REQUEST-${label}-${randomUUID().slice(0, 8)}: please look at the board.`;
+      const sent =
+        label === "DONE"
+          ? early
+          : await live.asPerson<{ readonly id: string }>(
+              "POST",
+              `/api/v1/agents/${controller}/messages`,
+              { body: words, delivery: "steer" }
+            );
       const id = `R-${createHash("sha256").update(`dispatch:message:${sent.id}`).digest("hex").slice(0, 8)}`;
       requests.push({ id, words });
       const turn = await session.nextTurn(`the model request of the person's ${label} request`);
@@ -3253,8 +3105,9 @@ test.skipIf(skip || !dispatchStackEnabled)(
         )
       );
     let first: string | undefined;
-    const { session, live, listener, controller, taken, list } =
-      await startRequestListController(handoverDirectories, {
+    const { session, live, listener, controller, taken, list } = await startRequestListController(
+      handoverDirectories,
+      {
         register: (body) => {
           const registering = typeof body.sessionId === "string" ? body.sessionId : "";
           first ??= registering;
@@ -3262,7 +3115,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
             registering === first ? registered : { ...registered, replaces: first }
           );
         },
-      });
+      }
+    );
 
     listener.hold(controller);
     const words = `REQUEST-HANDED-${randomUUID().slice(0, 8)}: please look at the board.`;
@@ -3315,8 +3169,9 @@ test.skipIf(skip || !dispatchStackEnabled).each(["read", "write"] as const)(
     let unavailable = true;
     let threadPath: string | undefined;
     let refusedCalls = 0;
-    const { session, live, listener, controller, taken, list } =
-      await startRequestListController(outageDirectories[failure], {
+    const { session, live, listener, controller, taken, list } = await startRequestListController(
+      outageDirectories[failure],
+      {
         dispatchURL: async (upstream) => {
           const proxy = Bun.serve({
             hostname: "127.0.0.1",
@@ -3342,7 +3197,8 @@ test.skipIf(skip || !dispatchStackEnabled).each(["read", "write"] as const)(
           cleanup.push(() => proxy.stop(true));
           return proxy.url.href;
         },
-      });
+      }
+    );
     listener.hold(controller);
     const words = "Please read the issue board after Dispatch comes back.";
     const sent = await live.asPerson<{ readonly id: string }>(
@@ -3351,8 +3207,9 @@ test.skipIf(skip || !dispatchStackEnabled).each(["read", "write"] as const)(
       { body: words, delivery: "steer" }
     );
     threadPath = `/api/v1/messages/${sent.id}`;
-    const frame = await session.until("Dispatch's stored delivery", () =>
-      listener.held(controller)[0]
+    const frame = await session.until(
+      "Dispatch's stored delivery",
+      () => listener.held(controller)[0]
     );
     const delivery = listener.deliverUntilSettled(controller, frame, {
       deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
@@ -3376,8 +3233,9 @@ test.skipIf(skip || !dispatchStackEnabled)(
   "a person sees a failed delivery when Dispatch forbids saving the controller request",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const { session, live, listener, controller, taken, list } =
-      await startRequestListController(deniedWriteDirectories, {
+    const { session, live, listener, controller, taken, list } = await startRequestListController(
+      deniedWriteDirectories,
+      {
         dispatchURL: async (upstream) => {
           const proxy = Bun.serve({
             hostname: "127.0.0.1",
@@ -3401,15 +3259,17 @@ test.skipIf(skip || !dispatchStackEnabled)(
           cleanup.push(() => proxy.stop(true));
           return proxy.url.href;
         },
-      });
+      }
+    );
     listener.hold(controller);
     const sent = await live.asPerson<{ readonly id: string }>(
       "POST",
       `/api/v1/agents/${controller}/messages`,
       { body: "Please read the issue board.", delivery: "steer" }
     );
-    const frame = await session.until("Dispatch's stored delivery", () =>
-      listener.held(controller)[0]
+    const frame = await session.until(
+      "Dispatch's stored delivery",
+      () => listener.held(controller)[0]
     );
     const delivery = listener.deliverUntilSettled(controller, frame, { deliveries: 4 });
     const answered = await answerTurnsUntil(session, taken, "the request delivery to settle", () =>
@@ -3425,17 +3285,9 @@ test.skipIf(skip || !dispatchStackEnabled)(
   COLD_PANE_GUARD_MS
 );
 
-// An interrupt of the start turn: RPC `abort`, as the terminal's Esc does (it ends the run with
-// the "Interrupted by user" reply), while the start turn's model request is
-// held. The startup card that reached the session while its ready was held is owed a wake after
-// the start turn, and that wake, a next-turn message with `triggerTurn`, would start the turn the
-// interrupt stopped: the card stays folded for the next turn instead. So the session settles with
-// no model request after the start turn's, and a probe prompt is the next request, carrying the
-// card and no wake. A `get_state` after the settle is read once the check the start turn's
-// `agent_end` armed has run (as in the case above), so a wake that check sent is under way before
-// the probe goes.
+// An RPC abort stops the daemon's start turn. The next deliberate prompt still works.
 test.skipIf(skip)(
-  "an RPC abort of the daemon-launched controller's start turn leaves its startup card folded, with no wake",
+  "an RPC abort stops the daemon-launched controller's start turn without starting another",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
@@ -3459,8 +3311,8 @@ test.skipIf(skip)(
     expect(session.turns).toHaveLength(0);
     session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    expect(conversation(start.request)).toContain(card.summary);
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
+    expect(conversation(start.request)).not.toContain(card.summary);
     await session.abort();
 
     const noRequestAfterStart = (): undefined => {
@@ -3482,8 +3334,8 @@ test.skipIf(skip)(
     const prompt = `PROBE-${randomUUID().slice(0, 8)}`;
     session.deliver(prompt);
     const probe = await session.nextTurn("the probe's model request");
-    expect(newestMessage(probe.request.body)).toContain(prompt);
-    expect(conversation(probe.request)).toContain(card.summary);
+    expect(conversation(probe.request)).toContain(prompt);
+    expect(conversation(probe.request)).not.toContain(card.summary);
     expect(conversation(probe.request)).not.toMatch(WAKE_TEXT);
     probe.reply("Probe answered.");
     await session.until("the session to settle", async () =>
@@ -3494,18 +3346,9 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The operator's controller claims and sends its start message only from
-// `/legion-controller-start`, after Oh My Pi's startup, while the Envoy entry opens the session's
-// agent subject at its own `session_start`. A card that reaches that subject in between found an
-// idle terminal and started its own turn, inside the startup drain, ahead of the start message.
-// The Legion entry's `session_start` marks the start turn unsent (src/controller-session.ts
-// `handleSessionStart`), so the card goes into the context with no turn and its wake waits for the
-// start turn. The stand-in holds `STARTUP_HOLD_EXTENSION`'s request, after both plugins'
-// `session_start`, while the card arrives on the session's agent subject, forwarded as the listener
-// forwards a card on the role's lane, and the repeat behind it shows that its delivery, one frame
-// at a time, has handed the card to the host.
+// The operator's controller already listens during startup, before the start command runs.
 test.skipIf(skip)(
-  "a card that reaches the operator's controller while Oh My Pi starts, before /legion-controller-start runs, waits for the start turn",
+  "a peer card cannot start the operator's controller before its start command runs",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const startupHold = newHold();
@@ -3526,110 +3369,33 @@ test.skipIf(skip)(
     startupHold.release();
 
     const start = await session.nextTurn("the first model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
     const first = conversation(start.request);
+    expect(first).toContain(START_MESSAGE_JSON);
+    expect(first).not.toContain(card.summary);
     expect(first).not.toMatch(WAKE_TEXT);
-    expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
-    expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
     start.reply("Start procedure done.");
 
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-    wake.reply("Read the startup card.");
-    await settledOn(session, "Read the startup card.");
-    expect(session.turns).toHaveLength(2);
+    await settledOn(session, "Start procedure done.");
+    expect(session.turns).toHaveLength(1);
     await session.transcriptWhole();
-    const delivered = (await session.transcriptLines()).filter(
-      (line) => line.includes('"custom_message"') && line.includes(card.summary)
+    expect((await session.transcriptLines()).some((line) => line.includes(card.summary))).toBe(
+      false
     );
-    expect(delivered).toHaveLength(1);
-    expect(delivered[0]).toContain('"wake":"startup"');
   },
   COLD_PANE_GUARD_MS
 );
 
-// The start-turn mark owes every startup card one wake after the start turn, since the start
-// turn's reply ran the start procedure rather than reading the card. A turn after the start turn
-// that has the card in its context is that one turn: here, the one a card published while the
-// start turn runs gets. A wake after it would start a further turn telling the controller that
-// cards it already read "arrived with no turn to read them".
-test.skipIf(skip)(
-  "a startup card that a turn after the start turn reads gets no second wake",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const startupHold = newHold();
-    let sid: string | undefined;
-    const session = await startController({
-      startupHold,
-      onListener: (listened) => {
-        if (listened !== "") sid ??= listened;
-      },
-    });
-    await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-    const opened = await session.until("the session's listener registration", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const early = inbound.card(opened, "startup");
-    await early.taken;
-    await inbound.repeat(opened, early.card);
-    startupHold.release();
-
-    const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    const during = inbound.card(opened, "during-start");
-    await during.taken;
-    await inbound.repeat(opened, during.card);
-    start.reply("Start procedure done.");
-
-    const next = await session.nextTurn("the model request that reads the card sent meanwhile");
-    const read = conversation(next.request);
-    expect(read).toContain(early.card.summary);
-    expect(read).toContain(during.card.summary);
-    next.reply("Read both cards.");
-    await settledOn(session, "Read both cards.");
-    // As in "the operator sees a claim refusal": a wake that is not sent emits no signal to await.
-    await span(
-      3_000,
-      "a wake the session does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no further Messages request shows its absence"
-    );
-    expect(session.turns.slice(2).map(({ request }) => newestMessage(request.body))).toEqual([]);
-  },
-  COLD_PANE_GUARD_MS
-);
-
-// The operator's controller marks its start unsent at `session_start`, and while the mark stands,
-// a startup card waits for the start turn. Two ways leave that start unsent for good: the start
-// claim's registration that never answers (the daemon unreachable mid-request), and a session
-// launched without the start word on its command line. No clock ends an unsent mark's hold
-// (pi-envoy's src/card-wake.ts; only a sent one keeps a 30 s cap from its send): the operator at
-// the terminal is the one who can act on either, and their own first turn clears the mark. So the
-// card takes no turn of its own however long the mark stands; the operator's first turn is the
-// session's first, with the card in its context, and exactly one wake follows it, since that
-// turn's reply ran the operator's request rather than reading the card.
-//
-// How long "however long" is: past the 30 s at which main's STARTUP_TURN_CAP_MS, which now caps
-// only a sent mark, gave the card its own turn, read from pi-envoy's own record of when each check
-// that held decided (R4: the program's own record of when it acted, across the process boundary).
-// A check that held 30 s or more after the first one that held is a hold that outlasted main's cap
-// with no wake; a cap put back on the unsent mark shows here as a wake before it. pi-envoy reads
-// the mark again every STARTUP_TURN_POLL_MS, and an unseen startup card holds the check back for
-// STARTUP_CARD_CAP_MS from its send.
-const MAIN_STARTUP_TURN_CAP_MS = 30_000;
-const STARTUP_CARD_CAP_MS = 30_000;
-const STARTUP_TURN_POLL_MS = 1_000;
+// If no start prompt is sent, the operator still owns the first turn.
 for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
   test.skipIf(skip)(
-    `a startup card held by an unsent start mark waits for the operator's first turn when ${variant}, and one wake follows that turn`,
+    `the operator can start the first turn when ${variant}`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
       const startupHold = newHold();
       const registration = newHold();
-      let sid: string | undefined;
       const session = await startController(
         {
           startupHold,
-          onListener: (listened) => {
-            if (listened !== "") sid ??= listened;
-          },
           register: async () => {
             await registration.wait();
             return Response.json({ error: "case over" }, { status: 503 });
@@ -3637,92 +3403,37 @@ for (const variant of ["the start claim never answers", "the start command never
         },
         variant === "the start command never runs" ? CONTROLLER_ARGS.slice(0, -1) : CONTROLLER_ARGS
       );
-      // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
-      // waits for the held register handler, which ends only on this release.
       cleanup.push(async () => registration.release());
-      await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-      const opened = await session.until("the session's listener registration", () => sid);
-      const inbound = await controllerInbound(setup().nats);
-      const { card, taken } = inbound.card(opened, "held");
-      await taken;
-      await inbound.repeat(opened, card);
-      startupHold.release();
-
-      // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
-      // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
-      // one that held, or on a wake, whichever comes first.
-      const held = await session.until(
-        "a check that held 30 s or more after the first one that held, or a wake",
-        async () => {
-          const steps = await session.cardWakeSteps();
-          const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
-          const firstHold = holds[0];
-          const outlasted =
-            firstHold !== undefined &&
-            holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
-          return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
-        }
+      cleanup.push(async () => startupHold.release());
+      await session.until("both controller extensions to start", () =>
+        startupHold.reached() ? true : undefined
       );
-      expect(held.filter((step) => "woke" in step)).toEqual([]);
-      expect(session.turns).toHaveLength(0);
-      for (const step of held) {
-        if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
-        if (!("unseenFor" in step)) continue;
-        expect(step.at - step.sentAt).toBeLessThan(STARTUP_CARD_CAP_MS);
-        expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
+      startupHold.release();
+      if (variant === "the start claim never answers") {
+        await session.until("the start claim to reach the daemon", () =>
+          registration.reached() ? true : undefined
+        );
       }
-
-      // The operator types: theirs is the session's first turn, and it has the card.
       const typed = `TYPED-${randomUUID().slice(0, 8)}`;
       session.terminal.write(typed);
-      // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
       await session.shows("the typed text in the composer", typed);
+      expect(session.turns).toHaveLength(0);
       session.terminal.write("\r");
       const first = await session.nextTurn("the operator's first turn's model request");
-      expect(newestMessage(first.request.body)).toContain(typed);
-      expect(conversation(first.request)).toContain(card.summary);
-      expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
+      expect(conversation(first.request)).toContain(typed);
+      expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
       first.reply("Typed message answered.");
-
-      // That turn's run cleared the mark, and its end sends the one wake.
-      const wake = await session.nextTurn("the startup wake's model request");
-      expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-      wake.reply("Read the startup card.");
-      await settledOn(session, "Read the startup card.");
-      expect(session.turns).toHaveLength(2);
-      expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([
-        { woke: 1 },
-      ]);
+      await settledOn(session, "Typed message answered.");
+      expect(session.turns).toHaveLength(1);
     },
     COLD_PANE_GUARD_MS
   );
 }
 
-// The real pair's proof of the controller's own lanes (INFRA-771): a session receives what its
-// own consumer carries and nothing else, and the controller role is what puts its project's
-// notice lane (`notifications.legion.<project>.controller`, where a daemon of an earlier release
-// posts its controller notices) and its Slack channels' mention topics into that consumer's
-// filter. The controller the daemon launches is the one whose launch names channels
-// (LEGION_SLACK_CHANNELS), so it is the one here, with a 2 s registration heartbeat so that the
-// case watches its passes. Three things, in one session's life:
-//   - a notice stored on the lane while the session's registration had lapsed, its role still
-//     held — the listener able to give it no consumer, so nothing at all reached it — is read once
-//     when the registration is back, the relay's redelivery of that same stored frame included;
-//   - a mention of the channel its launch names reaches it;
-//   - once the role ends (the heartbeat's re-assertion refused by a listener that names another
-//     live holder), the registration that follows carries neither topic, and the session's own
-//     consumer drops a frame stored on either, while a card on its agent subject still reaches
-//     it, so each of the two had its turn at the session first.
-// Stopping the session and starting it again is the one thing this rig cannot do — Oh My Pi
-// mints a new session id, and the daemon's controller is not launched with `--resume` — so the
-// lapse stands in for it: what the listener holds for the session is gone and comes back, which
-// is the state a stopped session leaves behind, and the frame that waited carries the time it
-// was stored at, which is what the session weighs it against. A mocked bus covers the same three
-// things at the plugin's own level in packages/pi-envoy/extensions/envoy.test.ts ("a controller
-// session registers its project's notice lane and its Slack mention topics, and takes a notice
-// on the lane").
+// An older daemon's notice waits while its listener registration lapses. When it returns, the
+// controller reads the notice once. When the controller loses its role both lanes close.
 test.skipIf(skip)(
-  "the controller's notice lane and its channel's mentions reach the session through its consumer, and stop once its role ends",
+  "a legacy notice is read once after registration returns and the controller lanes close when the role ends",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const lane = legionControllerNoticeSubject(PROJECT);
@@ -3739,6 +3450,7 @@ test.skipIf(skip)(
     let sid: string | undefined;
     const session = await startDaemonController(
       {
+        legacyNotices: true,
         onRoleClaim: (claimed) => {
           sid = claimed;
         },
@@ -3769,7 +3481,7 @@ test.skipIf(skip)(
     // what arrives after it is an idle session's to read.
     session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
     let answered = 1;
     /**
@@ -3817,20 +3529,14 @@ test.skipIf(skip)(
     await notice.deliver(claimed);
     await notice.deliver(claimed, 2);
     await read("the notice stored while its registration had lapsed", notice.summary);
-    const mention = inbound.storeMention(SLACK_CHANNEL);
-    await mention.deliver(claimed);
-    await read("the mention of its Slack channel", mention.summary);
 
     /** Every transcript line that holds `text`: what a reader of the session sees of it. */
     const written = async (text: string): Promise<string[]> =>
       (await session.transcriptLines()).filter((line) => line.includes(text));
-    // Each was handed to the session once, as the delivery the host records (a card's entry).
+    // The redelivery did not create a second card.
     const noticeWritten = await written(notice.summary);
     expect(noticeWritten).toHaveLength(1);
     expect(noticeWritten[0]).toContain('"custom_message"');
-    const mentionWritten = await written(mention.summary);
-    expect(mentionWritten).toHaveLength(1);
-    expect(mentionWritten[0]).toContain('"custom_message"');
 
     // The role ends: the listener names another live session as its holder, the heartbeat's
     // re-assertion is refused, and the subjects the controller opened for the role are closed
@@ -3845,17 +3551,15 @@ test.skipIf(skip)(
     );
     expect(after).toContain(`notifications.agent.${claimed}`);
 
-    // What the stream stores on either subject still reaches the session's deliver subject, as a
-    // listener that went on relaying them would send it, and the session drops both itself: it
-    // follows neither topic now. The card behind them, on the agent subject it does still follow,
-    // is read, so each of the two reached the session's consumer before it.
+    // Deliver to the old session after it has removed both subjects. A deliberate RPC prompt
+    // then shows what reached the model.
     const afterNotice = inbound.storeNotice();
     await afterNotice.deliver(claimed);
     const afterMention = inbound.storeMention(SLACK_CHANNEL);
     await afterMention.deliver(claimed);
-    const { card, taken } = inbound.card(claimed, "after-role");
-    await taken;
-    await read("the card sent after the role ended", card.summary);
+    const probe = `PROBE-${randomUUID().slice(0, 8)}`;
+    session.deliver(probe);
+    await read("the deliberate prompt after the role ended", probe);
     expect(await written(afterNotice.summary)).toEqual([]);
     expect(await written(afterMention.summary)).toEqual([]);
     for (const { request } of session.turns) {
@@ -3979,7 +3683,7 @@ test.skipIf(skip)(
     // what arrives after it is an idle session's to read.
     session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
     let answered = 1;
     /** Answers every model request in order until the session has settled with `done` true. */

@@ -1,12 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  controllerToken,
-  isLegionProjectToken,
-  type LegionRole,
-  roleToken,
-  roleTopic,
-} from "@legion/contracts";
+import { isLegionProjectToken, type LegionRole, roleToken, roleTopic } from "@legion/contracts";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -896,7 +890,8 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     if (notice.kind !== "topic") {
       deps.log.warn("legion: nobody was told about this session's stuck tool call", {
         ...context,
-        why: notice.kind === "none" ? notice.why : "only a stopped ladder goes to the daemon's route",
+        why:
+          notice.kind === "none" ? notice.why : "only a stopped ladder goes to the daemon's route",
       });
       return NOTICE_UNTOLD;
     }

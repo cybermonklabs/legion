@@ -7383,7 +7383,12 @@ console.log(JSON.stringify(args));
       dedupe_key: "envoy.role.forward.publish.999",
       issued_at: 1,
       payload_summary: "tick on ACME",
-      payload: JSON.stringify({ kind: "tick", origin: "daemon", class: "wake", key: "legion-outbox:999" }),
+      payload: JSON.stringify({
+        kind: "tick",
+        origin: "daemon",
+        class: "wake",
+        key: "legion-outbox:999",
+      }),
       trace_id: "trace-forged",
     }),
     wake: JSON.stringify({
@@ -7470,7 +7475,13 @@ console.log(JSON.stringify(args));
           return key === "legion-outbox:1"
             ? {
                 kind: "notice",
-                notice: { kind: "tick", origin: "daemon", class: "wake", key, reason: "read back from the daemon" },
+                notice: {
+                  kind: "tick",
+                  origin: "daemon",
+                  class: "wake",
+                  key,
+                  reason: "read back from the daemon",
+                },
                 issue: "ACME",
               }
             : { kind: "none" };
@@ -7631,7 +7642,9 @@ console.log(JSON.stringify(args));
           return;
         }
         expect(first.envoy?.id).toBe("legion-outbox:1");
-        expect(fixture.messages[0]).toContain("the store refused the write of the implementer's claim");
+        expect(fixture.messages[0]).toContain(
+          "the store refused the write of the implementer's claim"
+        );
       }
     );
   }

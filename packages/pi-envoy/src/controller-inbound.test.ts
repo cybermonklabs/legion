@@ -95,7 +95,9 @@ const person = { kind: "user", id: "alice" };
 describe("what reaches a Legion controller", () => {
   test("a daemon notice is a hint naming the key to read back, though the listener says an agent sent it", () => {
     expect(
-      classify(daemonNotice({ kind: "tick", origin: "daemon", class: "wake", key: "legion-outbox:41" }))
+      classify(
+        daemonNotice({ kind: "tick", origin: "daemon", class: "wake", key: "legion-outbox:41" })
+      )
     ).toEqual({ kind: "daemon", key: "legion-outbox:41" });
     expect(
       classify(
@@ -135,7 +137,9 @@ describe("what reaches a Legion controller", () => {
   });
 
   test("a daemon-shaped notice that names no outbox key is no hint", () => {
-    expect(classify(daemonNotice({ kind: "tick", origin: "daemon", class: "wake" })).kind).toBe("drop");
+    expect(classify(daemonNotice({ kind: "tick", origin: "daemon", class: "wake" })).kind).toBe(
+      "drop"
+    );
     expect(
       classify(daemonNotice({ kind: "tick", origin: "daemon", key: "dispatch.41" })).kind
     ).toBe("drop");
@@ -226,8 +230,13 @@ describe("what reaches a Legion controller", () => {
 
   test("a Dispatch event an agent wrote, for itself or for a person, does not reach it", () => {
     expect(
-      classify(dispatchEvent("message.created", { id: "m-3", body: "hi" }, { kind: "session", id: "ses_x" }))
-        .kind
+      classify(
+        dispatchEvent(
+          "message.created",
+          { id: "m-3", body: "hi" },
+          { kind: "session", id: "ses_x" }
+        )
+      ).kind
     ).toBe("drop");
     expect(
       classify(

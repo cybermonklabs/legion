@@ -185,7 +185,12 @@ describe("a sync of the request list", () => {
     const dispatch = fakeDispatch(REQUEST_LIST_HEADER);
     dispatch.failReadsWith(new Error("connect ECONNREFUSED"));
     const sync = await syncRequestList(dispatch.client, PROJECT, ACTOR, [raise]);
-    expect(sync).toEqual({ kind: "failed", reason: "connect ECONNREFUSED", written: [] });
+    expect(sync).toEqual({
+      kind: "failed",
+      reason: "connect ECONNREFUSED",
+      refused: false,
+      written: [],
+    });
     const text = restorationText(PROJECT, sync, [raise]);
     expect(text).toContain("could not be read: connect ECONNREFUSED");
     expect(text).toContain("A failed read is not an empty list");

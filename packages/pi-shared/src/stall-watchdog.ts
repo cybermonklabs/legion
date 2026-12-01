@@ -269,7 +269,11 @@ export interface StallWatchdogTeller {
  * stall exit count unreadable or unwritable, or the exit cap reached (`exits`, the exits already
  * made). `kind` is what the daemon's `stall/stopped` route takes; `reason` is the sentence the
  * transcript and the log keep. */
-export type StallStopKind = "evidence-unwritten" | "exit-count-unreadable" | "exit-count-unwritable" | "exit-cap";
+export type StallStopKind =
+  | "evidence-unwritten"
+  | "exit-count-unreadable"
+  | "exit-count-unwritable"
+  | "exit-cap";
 
 export interface StallStop {
   readonly kind: StallStopKind;

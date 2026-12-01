@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/comments/{id}",
 	Auth:        authAny,
-	Description: "Read one comment with its thread. With delivery_session, delivery_target and delivery_attempt, replaced_session names the original recipient of a sent or queued role delivery when the listener confirms both the current role holder and the handover. Historical reads omit this field.",
+	Description: "Read one comment with its thread. With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read replaced_session for its confirmed role handover. A pending attempt or unavailable listener returns 503. Historical reads omit replaced_session.",
 	Handler:     (*server).getComment,
 	Successor:   successorIs(http.MethodGet, "/comments/{id}"),
 	// The read answers writeHandlerError's NOT_FOUND for a comment id no row holds.

@@ -11,7 +11,8 @@
 export const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
 
 /** How Oh My Pi's handoff prompt (`handoff-document.md`) begins. */
-export const HANDOFF_PROMPT = "<critical>\nWrite a handoff document for another instance of yourself.";
+export const HANDOFF_PROMPT =
+  "<critical>\nWrite a handoff document for another instance of yourself.";
 
 /** The text of `message`'s first content block when `message` has `role` and that block has text:
  *  where `withDispatchFirst` and `withSessionAnswers` each look for a copy of their own, and how

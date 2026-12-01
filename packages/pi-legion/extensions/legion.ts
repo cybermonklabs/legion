@@ -13,12 +13,12 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
+import { CONTROLLER_REQUEST_ENTRY, capturedRequest } from "@legion/pi-shared/controller-requests";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client";
-import { CONTROLLER_REQUEST_ENTRY, capturedRequest } from "@legion/pi-shared/controller-requests";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { fallbackModels, nextFallbackModel } from "@legion/pi-shared/fallback-chain";
 import {
@@ -89,13 +89,13 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
-import { createControllerSession } from "../src/controller-session";
 import {
   REQUEST_LIST_DEADLINE_MS,
   type RestoreMemory,
   restoreRequestList,
   syncRequestList,
 } from "../src/controller-request-list";
+import { createControllerSession } from "../src/controller-session";
 import { createCyberPolicyLadder, cyberPolicyLadderSettings } from "../src/cyber-policy-ladder";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback, fallbackCheckRecord, fallbackClock } from "../src/model-fallback";
@@ -1183,7 +1183,12 @@ export default function legionExtension(pi: PiApi): void {
                 written: [],
               };
             }
-            return await syncRequestList(client, project, { kind: "session", id: sessionID }, pending);
+            return await syncRequestList(
+              client,
+              project,
+              { kind: "session", id: sessionID },
+              pending
+            );
           } catch (error) {
             return { kind: "failed", reason: messageFor(error), written: [] };
           }

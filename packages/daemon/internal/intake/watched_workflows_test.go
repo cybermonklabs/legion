@@ -400,7 +400,10 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 			base + "; whether a newer run replaced it was not read: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
 	} {
 		var asked []WatchedRun
-		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), WatchedRunReplaced: func(_ context.Context, run WatchedRun) (bool, error) {
+		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
+				t.Errorf("%s: the replacement read has deadline %v, present %t; want a bound of at most 20 seconds", tc.name, deadline, ok)
+			}
 			asked = append(asked, run)
 			return tc.replaced, tc.err
 		}}

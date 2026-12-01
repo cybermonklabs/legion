@@ -3051,7 +3051,12 @@ export const LegionStallStoppedRequest = z.strictObject({
   grantId: nonEmptyString,
   toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
   tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
-  stop: z.enum(["evidence-unwritten", "exit-count-unreadable", "exit-count-unwritable", "exit-cap"]),
+  stop: z.enum([
+    "evidence-unwritten",
+    "exit-count-unreadable",
+    "exit-count-unwritable",
+    "exit-cap",
+  ]),
   exits: z.number().int().positive().optional(),
 });
 
