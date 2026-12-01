@@ -308,7 +308,7 @@ check "the line of a skipped named test does not say a deadline or a kill ended 
 out="$(run "" proxy-fixture-crashes)"
 status=$?
 check "a proxy mutant whose test binary crashes in h2 fails the run, with no verdict in the h2 run" 1 \
-	"TestFixtureProxy (no verdict in the h2 run" "$out" $status
+	"TestFixtureProxy (no verdict in the h2 run: the test binary ended before the test gave a verdict" "$out" $status
 lied=0
 [[ "$out" != *"its deadline or a kill ended it"* ]] || lied=1
 check "the line of a binary that crashed does not say a deadline or a kill ended it" 0 "" "$out" $lied
