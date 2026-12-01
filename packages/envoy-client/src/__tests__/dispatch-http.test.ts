@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   type ArchitectureSource,
+  DISPATCH_ASKS_HEADER,
   type IssueSummary,
   type ItemBlocks,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -539,6 +540,85 @@ describe("DispatchClient", () => {
       suggestion: { replace_with: "final" },
       actor,
     });
+  });
+  // This client reads each ask's state and answer from the live text's `asks` member
+  // (`liveTextAsks`), so every live read of a text route says so with `Dispatch-Asks: 1` and is
+  // served markdown with none of an ask block's server-owned attributes; a version's read, which
+  // serves the stored bytes whatever a request sends, carries no such header.
+  test("reads the live text under Dispatch-Asks and a version without it", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse({ markdown: "", token: "t", version: 2 }),
+      jsonResponse({ markdown: "", token: "t", version: 2, blocks: [] }),
+      jsonResponse({ number: 2, markdown: "" }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test/",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.docRead("artifact-1");
+    await client.docReadWithBlocks("artifact-1");
+    await client.docRead("artifact-1", 2);
+
+    expect(
+      requests.map((request) => [
+        new URL(request.url).pathname + new URL(request.url).search,
+        new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
+      ])
+    ).toEqual([
+      ["/api/v1/artifacts/artifact-1/text", "1"],
+      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+      ["/api/v1/artifacts/artifact-1/versions/2", null],
+    ]);
+  });
+  // A live text read sent again through `#send`'s wait-out path keeps `Dispatch-Asks: 1` on every
+  // presentation and returns the `asks` member from the answer that lands.
+  test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
+    const asks = [
+      { block_id: "q1", state: "answered" as const, answered_by: "alice", answer: "Ship." },
+    ];
+    const { fetchImpl, requests } = fakeFetch([
+      new Response(JSON.stringify({ code: "OVERLOADED", error: "busy" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "1" },
+      }),
+      jsonResponse({ markdown: ":::ask{#q1}\nShip?\n:::\n", token: "t", version: 2, asks }),
+      new Response(JSON.stringify({ code: "OVERLOADED", error: "busy" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "1" },
+      }),
+      jsonResponse({
+        markdown: ":::ask{#q1}\nShip?\n:::\n",
+        token: "t",
+        version: 2,
+        blocks: [],
+        asks,
+      }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test/",
+      bearerCredential("secret"),
+      fetchImpl,
+      { writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} } }
+    );
+
+    const live = await client.docRead("artifact-1");
+    const withBlocks = await client.docReadWithBlocks("artifact-1");
+
+    expect("asks" in live ? live.asks : undefined).toEqual(asks);
+    expect(withBlocks.asks).toEqual(asks);
+    expect(
+      requests.map((request) => [
+        new URL(request.url).pathname + new URL(request.url).search,
+        new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
+      ])
+    ).toEqual([
+      ["/api/v1/artifacts/artifact-1/text", "1"],
+      ["/api/v1/artifacts/artifact-1/text", "1"],
+      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+    ]);
   });
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });

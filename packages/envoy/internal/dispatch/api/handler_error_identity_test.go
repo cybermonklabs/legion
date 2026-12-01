@@ -45,7 +45,7 @@ func refuseInserts(t *testing.T, database *store.Store, table, when string) {
 // (store.PgPeopleStore.Record), reading the session generation a cookie's person holds
 // (store.PgSessionStore.CurrentSessionGeneration), and following an ask as the session a
 // broker-issued token proved, both on the follow route (asks.Follow) and as the follow an ask that
-// session opens queues (asks.QueueFollowAuthor).
+// session opens queues (asks.PlanFollowNewAsk, PlannedFollow.Queue).
 func TestAStepKeyedByItsCallerLogsItsFailureWithoutTheCaller(t *testing.T) {
 	// Not parallel: each step swaps the default logger (captureLog, logtest.SetDefault).
 	for _, step := range []struct {

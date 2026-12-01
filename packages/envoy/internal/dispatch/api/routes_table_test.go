@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/token"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -177,35 +178,70 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		default:
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
-		if testHookPattern(route.Pattern) {
-			t.Fatalf("route %q is served without test hooks, and only a test hook's path holds a _test segment", key)
-		}
 	}
-	// The hooks are read off the table, not pinned: a hook count is a number two branches that each
-	// add a hook cannot both be right about, for the reason given above for the routes. Each hook is
-	// mounted at its /api/v1 path and at its /api/v2/_test path (testHookRoutes).
-	hooked := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
-	hooks := map[apiVersion]int{}
-	for _, route := range hooked {
-		if testHookPattern(route.Pattern) {
-			hooks[route.Version]++
-		}
+	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
+	// and at its /api/v2/_test path, so a table that loses one row and gains another fails naming
+	// both, where a count of its rows would pass.
+	hooked := map[string]bool{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		hooked[route.Method+" "+route.Pattern] = true
 	}
-	if hooks[apiV1] == 0 {
-		t.Fatal("Deps.TestHooksEnabled mounts no row whose path holds a _test segment")
-	}
-	if hooks[apiV2] != hooks[apiV1] {
-		t.Fatalf("test hooks are mounted at %d /api/v1 paths and %d /api/v2 paths, want each hook at both", hooks[apiV1], hooks[apiV2])
-	}
-	if len(hooked) != len(routes)+hooks[apiV1]+hooks[apiV2] {
-		t.Fatalf("test hooks add %d rows, want the %d whose path holds a _test segment and no other", len(hooked)-len(routes), hooks[apiV1]+hooks[apiV2])
-	}
+	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
+	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
 }
 
-// testHookPattern is whether pattern is a test hook's: a path holding a _test segment, which both
-// paths of every hook Deps.TestHooksEnabled adds carry and no row the table serves without it does.
-func testHookPattern(pattern string) bool {
-	return slices.Contains(strings.Split(pattern, "/"), "_test")
+// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
+// its /api/v1 path.
+var testHookNames = []string{
+	"POST /api/v1/live/_test/disconnect",
+	"POST /api/v1/live/_test/rotate",
+	"POST /api/v1/artifacts/_test/quiesce",
+	"POST /api/v1/artifacts/{id}/_test/outside-schema",
+	"POST /api/v1/artifacts/{id}/_test/newer-content",
+	"POST /api/v1/agents/{session_id}/stream/_test/publish",
+	"GET /api/v1/artifacts/_test/rooms",
+	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
+	"GET /api/v1/artifacts/{id}/_test/room-counters",
+	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
+	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"POST /api/v1/writes/_test/slow",
+	"POST /api/v1/settings/new-issue/_test",
+	"GET /api/v1/messages/_test/queued",
+}
+
+// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
+// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
+func testHookNamesAt(version apiVersion) []string {
+	names := slices.Clone(testHookNames)
+	if version == apiV1 {
+		return names
+	}
+	for index, name := range names {
+		method, pattern, _ := strings.Cut(name, " ")
+		names[index] = method + " " + testHookV2Pattern(pattern)
+	}
+	return names
+}
+
+// requireRouteNames fails t naming each route of want that got, the routes what names, does not
+// hold, and each route got holds that want does not, so a set that loses one route and gains
+// another fails naming both.
+func requireRouteNames(t *testing.T, what string, got map[string]bool, want []string) {
+	t.Helper()
+	wanted := make(map[string]bool, len(want))
+	for _, name := range want {
+		wanted[name] = true
+		if !got[name] {
+			t.Errorf("%s: no %s", what, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(got)) {
+		if !wanted[name] {
+			t.Errorf("%s: %s, which the list does not name", what, name)
+		}
+	}
 }
 
 // duplicateRoutes names, sorted, every "<method> <pattern>" that more than one of routes
