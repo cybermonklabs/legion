@@ -1934,6 +1934,59 @@ describe("worker_routes", () => {
       .split("\n");
     expect(JSON.parse(records.at(-1) ?? "{}")).toMatchObject({ route: null, exit: 1 });
   });
+
+  // Catches: a call that gh refuses before sending it but the stand-in serves and records as a
+  // successful review request.
+  test("gh api refuses incompatible flags and conflicting field types before serving a route", () => {
+    const endpoint = "repos/example/widgets/pulls/1001/reviews";
+    const cases: [string[], string][] = [
+      [
+        ["--paginate", "-X", "POST", "--input=-", "--slurp", "-q", "."],
+        "the `--paginate` option is not supported for non-GET requests",
+      ],
+      [
+        ["--paginate", "--input=-", "--slurp", "--template={{.}}"],
+        "the `--paginate` option is not supported with `--input`",
+      ],
+      [["--slurp", "-q", "."], "the `--slurp` option is not supported with `--jq` or `--template`"],
+      [
+        ["--paginate", "--slurp", "--template={{.}}"],
+        "the `--slurp` option is not supported with `--jq` or `--template`",
+      ],
+      [
+        ["--paginate", "--paginate=false", "--slurp"],
+        "`--paginate` required when passing `--slurp`",
+      ],
+      [["-f", "body=x", "-f", "body[y]=z"], 'expected map type under "body", got string'],
+      [["-f", "body[y]=z", "-f", "body=x"], 'unexpected override existing field under "body"'],
+    ];
+    for (const [args, error] of cases) {
+      expect(gh("api", endpoint, ...args)).toEqual({ code: 1, stdout: "", stderr: `${error}\n` });
+      const records = readFileSync(path.join(run ?? "", "calls.jsonl"), "utf8")
+        .trimEnd()
+        .split("\n");
+      expect(JSON.parse(records.at(-1) ?? "{}")).toMatchObject({
+        argv: ["api", endpoint, ...args],
+        route: null,
+        exit: 1,
+      });
+    }
+  });
+
+  // Catches: valid review calls rejected because pagination has no explicit method, was turned
+  // off by its last flag, or because two fields share a parent map.
+  test("gh api serves routes for valid pagination flags and nested fields", () => {
+    const endpoint = "repos/example/widgets/pulls/1001/reviews";
+    const review = `${JSON.stringify({ id: 6001, html_url: `${pr.url}#issuecomment-6001` })}\n`;
+    const cases: [string[], string][] = [
+      [["--paginate"], "[]\n"],
+      [["--paginate", "--paginate=false", "-X", "POST", "-f", "event=APPROVE"], review],
+      [["-f", "body[a]=x", "-f", "body[b]=y"], review],
+    ];
+    for (const [args, stdout] of cases) {
+      expect(gh("api", endpoint, ...args)).toEqual({ code: 0, stdout, stderr: "" });
+    }
+  });
 });
 
 // ---- The rig runs an owner: the scored scenario owner-walk ----

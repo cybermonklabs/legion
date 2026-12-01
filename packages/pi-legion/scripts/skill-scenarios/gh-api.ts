@@ -11,9 +11,14 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
   let endpoint: string | undefined;
   let method: string | undefined;
   let input: string | undefined;
+  let paginate = false;
+  let slurp = false;
+  let jq = "";
+  let template = "";
   let flags = true;
   const fields: Field[] = [];
-  const scalars = new Set<string>();
+  const rawFields: Field[] = [];
+  const magicFields: Field[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
     if (flags && arg === "--") {
@@ -25,7 +30,11 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
       endpoint = arg;
       continue;
     }
-    if (switchFlag.test(arg)) continue;
+    if (switchFlag.test(arg)) {
+      if (arg.startsWith("--paginate")) paginate = !arg.endsWith("=false");
+      if (arg.startsWith("--slurp")) slurp = !arg.endsWith("=false");
+      continue;
+    }
     const flag = valueFlag.exec(arg)?.[0];
     if (flag === undefined) return { error: `unknown flag: ${arg}` };
     const suffix = arg.slice(flag.length);
@@ -33,30 +42,147 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
     if (value === undefined) return { error: `flag needs an argument: ${flag}` };
     if (flag === "-X" || flag === "--method") method = value.toUpperCase();
     else if (flag === "--input") input = value || undefined;
+    else if (flag === "-q" || flag === "--jq") jq = value;
+    else if (flag === "-t" || flag === "--template") template = value;
     else if (flag === "-f" || flag === "--raw-field" || flag === "-F" || flag === "--field") {
       const separator = value.indexOf("=");
       const key = separator < 0 ? value : value.slice(0, separator);
       const text = separator < 0 ? undefined : value.slice(separator + 1);
-      if (!key) return { error: `invalid key: ${JSON.stringify(value)}` };
-      if (text === undefined && !key.endsWith("[]"))
-        return { error: `field ${JSON.stringify(key)} requires a value separated by an '=' sign` };
-      if (!key.includes("[]")) {
-        if (scalars.has(key)) {
-          const leaf = /\[([^[\]]+)\]$/.exec(key)?.[1] ?? key;
-          return { error: `unexpected override existing field under ${JSON.stringify(leaf)}` };
-        }
-        scalars.add(key);
-      }
-      const source =
-        (flag === "-F" || flag === "--field") && text?.startsWith("@") ? text.slice(1) : undefined;
-      fields.push({ key, value: text, source });
+      const magic = flag === "-F" || flag === "--field";
+      const source = magic && text?.startsWith("@") ? text.slice(1) : undefined;
+      const field = { key, value: text, source };
+      fields.push(field);
+      (magic ? magicFields : rawFields).push(field);
     }
   }
   if (!endpoint) return { error: "gh api requires exactly one endpoint" };
+  // gh checks the flag values before inferring POST from fields or input.
+  if (paginate && (method ?? "GET") !== "GET" && endpoint !== "graphql")
+    return { error: "the `--paginate` option is not supported for non-GET requests" };
+  if (paginate && input !== undefined)
+    return { error: "the `--paginate` option is not supported with `--input`" };
+  if (slurp && (jq !== "" || template !== ""))
+    return { error: "the `--slurp` option is not supported with `--jq` or `--template`" };
+  if (slurp && !paginate) return { error: "`--paginate` required when passing `--slurp`" };
+
+  // gh builds one tree from raw fields first, regardless of their position in argv.
+  const params: ParamMap = new Map();
+  for (const field of rawFields) {
+    const error = addField(params, field, false);
+    if (error !== undefined) return { error };
+  }
+  for (const field of magicFields) {
+    const error = addField(params, field, true);
+    if (error !== undefined) return { error };
+  }
   return {
     endpoint,
     method: method ?? (input !== undefined || fields.length ? "POST" : "GET"),
     fields,
     input,
   };
+}
+
+// Only the Go types matter to the tree checks. No value needs to be read from a file.
+type Param = "string" | "int" | "bool" | null | ParamMap | Param[];
+type ParamMap = Map<string, Param>;
+
+function paramType(value: Param): string {
+  if (value === null) return "<nil>";
+  if (value instanceof Map) return "map[string]interface {}";
+  if (Array.isArray(value)) return "[]interface {}";
+  return value;
+}
+
+function scalarType(text: string | undefined, magic: boolean): Param {
+  if (text === undefined || (magic && text === "null")) return null;
+  if (magic) {
+    if (text === "true" || text === "false") return "bool";
+    if (/^[+-]?[0-9]+$/.test(text)) {
+      // strconv.Atoi on 64-bit gh accepts signed decimal integers in this range.
+      const magnitude = text.replace(/^[+-]?0*/, "");
+      const limit = text.startsWith("-") ? "9223372036854775808" : "9223372036854775807";
+      if (
+        magnitude.length < limit.length ||
+        (magnitude.length === limit.length && magnitude <= limit)
+      )
+        return "int";
+    }
+  }
+  return "string";
+}
+
+/** Apply gh v2.98.0's fields.go tree rules to a field without resolving its value. */
+function addField(
+  params: ParamMap,
+  { key, value: text }: Field,
+  magic: boolean
+): string | undefined {
+  if (!key) return `invalid key: ${JSON.stringify(text === undefined ? "" : `=${text}`)}`;
+  if (text === undefined && !key.endsWith("[]"))
+    return `field ${JSON.stringify(key)} requires a value separated by an '=' sign`;
+
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    if (key[i] === "[") {
+      if (start === 0) parts.push(key.slice(0, i));
+      start = i + 1;
+    } else if (key[i] === "]") {
+      parts.push(key.slice(start, i));
+    }
+  }
+  if (start === 0 && text !== undefined) parts.push(key);
+
+  let dest = params;
+  let array = false;
+  let subkey = "";
+  for (const part of parts) {
+    if (part === "") {
+      array = true;
+      continue;
+    }
+    if (subkey !== "") {
+      const existing = dest.get(subkey);
+      if (array) {
+        if (existing !== undefined && !Array.isArray(existing))
+          return `expected array type under ${JSON.stringify(subkey)}, got ${paramType(existing)}`;
+        const items = existing ?? [];
+        const last = items.at(-1);
+        const next = last instanceof Map ? last.get(part) : undefined;
+        if (next === null) return `unexpected nil field under ${JSON.stringify(part)}`;
+        if (last instanceof Map && (next === undefined || Array.isArray(next))) {
+          dest = last;
+        } else {
+          const child: ParamMap = new Map();
+          items.push(child);
+          if (existing === undefined) dest.set(subkey, items);
+          dest = child;
+        }
+        array = false;
+      } else if (existing instanceof Map) {
+        dest = existing;
+      } else if (existing === undefined) {
+        const child: ParamMap = new Map();
+        dest.set(subkey, child);
+        dest = child;
+      } else {
+        return `expected map type under ${JSON.stringify(subkey)}, got ${paramType(existing)}`;
+      }
+    }
+    subkey = part;
+  }
+
+  const value = scalarType(text, magic);
+  const existing = dest.get(subkey);
+  if (array) {
+    if (value === null) dest.set(subkey, []);
+    else if (existing === undefined) dest.set(subkey, [value]);
+    else if (Array.isArray(existing)) existing.push(value);
+    else return `expected array type under ${JSON.stringify(subkey)}, got ${paramType(existing)}`;
+  } else {
+    if (existing !== undefined)
+      return `unexpected override existing field under ${JSON.stringify(subkey)}`;
+    dest.set(subkey, value);
+  }
 }
