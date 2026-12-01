@@ -1202,6 +1202,7 @@ test("issue header suggests its project's default repository, and a child resolv
     expect((await patch).postDataJSON()).toEqual({ repo: "acme/gadgets" });
     await expect(badge(/^acme\/gadgets$/)).toBeVisible();
     await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/gadgets`);
+    await expect(control).toHaveAccessibleDescription("acme/gadgets");
     // The child names no repository of its own, so it resolves to its parent's.
     await expect
       .poll(() => getIssue(child.key))
@@ -1323,6 +1324,7 @@ test("an open issue's header follows its project's default repository as it is s
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(badge(/^No repository$/)).toBeVisible();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} No repository`);
+    await expect(control).toHaveAccessibleDescription("No repository");
     await listed(["✓Inherit"], "owner/name");
 
     // The default set again: the page shows it again.
