@@ -269,14 +269,14 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6, 7, 8, 11 and 12 add each have a row of their own
+// elements versions 4, 5, 6, 7, 8, 11 and 13 add each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
-// TestTheTypedBlockVersionTwelveAddsIsUnknownToABuildAtVersionEleven).
+// TestTheTypedBlockVersionThirteenAddsIsUnknownToABuildAtVersionTwelve).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -450,10 +450,10 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	}
 }
 
-// The plan_role block, which manifest version 12 adds (a role a plan defines: the block's id is the
+// The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 12, N, and created from version 13, N+1,
-// as the task block's parent is five versions earlier
+// Markdown, is the role's prompt), is read from version 13, N, and created from version 14, N+1,
+// as the task block's parent is six versions earlier
 // (TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne).
 // A build at N reads a stored plan_role, with the headings, lists and code a prompt holds, and
 // writes one only into a document that already holds it, so no write of it puts one into a
@@ -462,8 +462,8 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadAtNAndWrittenFromNPlusOne), while
 // it still reads a plan task carrying parent. Each build is the embedded manifest as of its version
 // (manifestAsOf), so each assertion holds whether this build is N or later.
-func TestTheTypedBlockVersionTwelveAddsIsUnknownToABuildAtVersionEleven(t *testing.T) {
-	const n = 12
+func TestTheTypedBlockVersionThirteenAddsIsUnknownToABuildAtVersionTwelve(t *testing.T) {
+	const n = 13
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	stored := requireReadAtNAndWrittenFromNPlusOne(t, Element{Kind: TypedBlockElement, Name: "plan_role"}, n, markdown, "More.\n")
 	if len(stored.Children) != 1 || stored.Children[0].Type != "plan_role" {

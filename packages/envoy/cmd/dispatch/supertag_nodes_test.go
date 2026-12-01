@@ -124,7 +124,7 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // list in its own pull request: the change that moves lenses and lens kinds adds `lens_kind`, the
 // change that moves issues and their documents adds `query` and `query version`, the change that
 // moves handoffs adds `handoff`, and the root adds `priority`, `step` and `plan`. The type
-// migration 20261130203116_graph_supertags_plan_role adds `plan_role`, the typed block of a role
+// migration 20261201075933_graph_supertags_plan_role adds `plan_role`, the typed block of a role
 // an owner's plan defines. The list is written here as the test's own copy, so a seed that adds or
 // drops a name has to be read by a person before this test agrees with it.
 var closedSupertags = []string{
@@ -217,17 +217,17 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 12. releaseBeforePlanRole is the newest migration of the release before this one, which
-// holds 20261129030553_graph_supertags_plan_task_merges, the type migration that moved every block
-// type to 11, and meets planRoleTypeMigration as its one pending type migration.
+// version 13. releaseBeforePlanRole is the newest migration of the release before this one, which
+// holds 20261129151022_graph_supertags_decision_reading, the type migration that moved every block
+// type to 12, and meets planRoleTypeMigration as its one pending type migration.
 const (
-	planRoleTypeMigration = 20261130203116
-	releaseBeforePlanRole = 20261129203708
+	planRoleTypeMigration = 20261201075933
+	releaseBeforePlanRole = 20261130131134
 )
 
-// TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs
-// 20261130203116_graph_supertags_plan_role over a backfilled store that the runner migrated through
-// releaseBeforePlanRole, 20261129030553_graph_supertags_plan_task_merges among them: the store of
+// TestThePlanRoleTypeMigrationAfterTheDecisionReadingOneLeavesTheFilesSchema runs
+// 20261201075933_graph_supertags_plan_role over a backfilled store that the runner migrated through
+// releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the store of
 // the release before, which meets it as its one pending type migration.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it with every type
 // migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
@@ -238,10 +238,10 @@ const (
 // backfill wrote, as in that test. A later type migration runs after this one, as it does on a
 // deployment, so the store ends at the file's version whatever the later one moves the types to.
 // The control is a plan_role migration that puts plan_role at version 6 and moves no other block
-// type: run over the store of the release before, it leaves plan_role at 6 and the five other types
-// at 11, below the file's 12, and this test fails while no later type migration moves the types
-// again.
-func TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema(t *testing.T) {
+// type: run over the store of the release before, it leaves plan_role at 6 and the seven other
+// types at 12, below the file's 13, and this test fails while no later type migration moves the
+// types again.
+func TestThePlanRoleTypeMigrationAfterTheDecisionReadingOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
 	ctx := context.Background()
@@ -465,7 +465,7 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
 // it takes the size exemptions from every pending migration after it too, and the releases that
 // hold the type migrations 20261129151022_graph_supertags_decision_reading and
-// 20261130203116_graph_supertags_plan_role follow legion-envoy-v35.69.0 (the change entries
+// 20261201075933_graph_supertags_plan_role follow legion-envoy-v35.69.0 (the change entries
 // pr5542-block-schema-12 and plan-role-reader of packages/envoy say so). A deployment meets each
 // type migration numbered above one of these over a store where it is applied already, and the
 // census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).

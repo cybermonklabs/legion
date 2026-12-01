@@ -835,13 +835,13 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 // The typed-block document of the approval-carry row holds a typed block or an attribute only
 // where the writer of the pair may write it for the reader (pairWrites): the writer's manifest
 // creates it, and the reader's reads it. The manifest here is small and stages two elements as
-// a release stages one: the typed block role and the attribute tone of note, read from 12 and
-// created only from 13. mood, read and created from 12, is created at the version that first reads
-// it, and a manifest before 12 declares none of the three. Each pair of versions must write
+// a release stages one: the typed block role and the attribute tone of note, read from 13 and
+// created only from 14. mood, read and created from 13, is created at the version that first reads
+// it, and a manifest before 13 declares none of the three. Each pair of versions must write
 // exactly the opening lines it lists. A helper that writes what the writer may not create yet
-// writes role and tone at a writer of 12; one that holds the reader to creating them leaves them
-// out at a reader of 12, which reads them and only edits beside them; and one that asks the reader
-// to declare the type alone writes mood for a reader of 11.
+// writes role and tone at a writer of 13; one that holds the reader to creating them leaves them
+// out at a reader of 13, which reads them and only edits beside them; and one that asks the reader
+// to declare the type alone writes mood for a reader of 12.
 func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderDeclares(t *testing.T) {
 	t.Parallel()
 	empty := json.RawMessage(`""`)
@@ -852,12 +852,12 @@ func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderDeclares(t *t
 		note := manifestType{Name: "note", Content: "paragraph+", Attributes: map[string]manifestAttribute{
 			"title": {Kind: "string", Default: empty},
 		}}
-		if version < 12 {
+		if version < 13 {
 			return blockManifest{Version: version, Types: []manifestType{note}}
 		}
-		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(12, 12), Kind: "string", Default: empty}
-		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(12, 13), Kind: "string", Default: empty}
-		role := manifestType{elementVersions: versions(12, 13), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
+		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(13, 13), Kind: "string", Default: empty}
+		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(13, 14), Kind: "string", Default: empty}
+		role := manifestType{elementVersions: versions(13, 14), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
 			"type": {Kind: "string", Default: empty},
 		}}
 		return blockManifest{Version: version, Types: []manifestType{note, role}}
@@ -868,11 +868,11 @@ func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderDeclares(t *t
 		writer, reader int
 		openers        []string
 	}{
-		{writer: 12, reader: 12, openers: created},
-		{writer: 12, reader: 13, openers: created},
-		{writer: 13, reader: 12, openers: staged},
-		{writer: 13, reader: 13, openers: staged},
-		{writer: 12, reader: 11, openers: []string{":::note{#tb-note title}"}},
+		{writer: 13, reader: 13, openers: created},
+		{writer: 13, reader: 14, openers: created},
+		{writer: 14, reader: 13, openers: staged},
+		{writer: 14, reader: 14, openers: staged},
+		{writer: 13, reader: 12, openers: []string{":::note{#tb-note title}"}},
 	} {
 		markdown := typedBlocksMarkdown(t, manifest(pair.writer), manifest(pair.reader))
 		var openers []string
