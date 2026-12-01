@@ -155,7 +155,7 @@ named after `<n>` rather than after the hub's own name:
 | --- | --- |
 | Kubernetes provider `<n>-kubernetes` | The hub's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps (see [Its own Kubernetes provider](#its-own-kubernetes-provider)). Every resource below runs on it. |
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
-| Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The chart `nats` 2.15.1 from `https://nats-io.github.io/k8s/helm/charts/`, release `<n>`. It renders the StatefulSet `<n>`, which the hub protects (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName`, on the client port 4222 alone; the headless Service `<n>-headless`; the ConfigMap `<n>-config`, holding `nats.conf` and the users' `auth.conf`; and the PodDisruptionBudget `<n>`, `maxUnavailable: 1`. It renders no nats-box Deployment and no test Pod. |
+| Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
 | NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
 | PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds. |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
@@ -332,9 +332,9 @@ it requires none, and it creates every resource, the chart's included, through t
 
 The kubeconfig's identity is the one the deployment acts as in the cluster, so it needs the grants
 [Before the first deployment](#before-the-first-deployment) lists. A kubeconfig that runs an exec
-plugin, as GKE's `gke-gcloud-auth-plugin` does, needs that plugin on the machine that runs Pulumi,
-and that machine fetches the chart from `https://nats-io.github.io/k8s/helm/charts/` when the
-provider renders it.
+plugin, such as GKE's `gke-gcloud-auth-plugin`, needs that plugin on the machine that runs Pulumi.
+The Kubernetes provider reads the chart from the local file the envoy-infra plugin supplies.
+Rendering needs no access to the chart repository.
 
 ### The tailnet hosts
 
@@ -875,7 +875,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | --- | --- | --- |
 | VPC, subnetwork, router and Cloud NAT | Private Autopilot nodes can pull images and reach the tailnet control plane without public node addresses. | Built |
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
-| Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. | Built |
+| Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
 | Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
@@ -1063,6 +1063,9 @@ anything:
   Each would configure nothing, so the component refuses it instead of ignoring it.
 - `regionalNetwork: false` without `existingCluster`, as `regionalNetwork false leaves the
   component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork`.
+- `rbacSecurityGroup` beside `existingCluster`, as `rbacSecurityGroup configures the cluster the
+  component makes, which existingCluster replaces with a cluster the component does not make: set
+  the security group in the program that makes that cluster, or unset rbacSecurityGroup`.
 - `existingCluster` and `existingDatabaseInstance` under `clusterOnly`, which also refuses
   `regionalNetwork: false` ([Inputs](#inputs-1)).
 - An `existingCluster.name` that is not a GKE cluster name, as `existingCluster.name "<name>" must
@@ -1266,12 +1269,35 @@ name, since each configures the instance the component no longer makes. Without 
 it refuses `regionalNetwork: false`, since the component's own cluster takes its addresses from
 that subnetwork.
 
+`rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
+RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
+carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
+ClusterRoleBinding whose `Group` subject names a Google group nested in that security group grants
+that group's members ([Configure Google Groups for
+RBAC](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/google-groups-rbac)). Without
+it, the component sends the cluster no `authenticatorGroupsConfig`. Unsetting it on a cluster that
+names a security group keeps that group: the provider's `authenticator_groups_config` is computed,
+so a later apply leaves it, and no value of the input clears it. The component refuses it beside
+`existingCluster` (above), since the program that makes that cluster sets its security group, and
+refuses a value that is not `gke-security-groups@` followed by a lowercase domain name of two
+labels or more, since GKE takes only the group named `gke-security-groups`:
+`rbacSecurityGroup "<value>" must be gke-security-groups@ followed by a lowercase domain name of
+two labels or more, such as gke-security-groups@example.com: GKE takes only the group named
+gke-security-groups`. A seed in it is refused, as in every plain string input. Set on a stack whose
+cluster exists, it updates that cluster in place: `pulumi-gcp` v10.1.0 bridges
+`terraform-provider-google-beta` v8.6.0, whose `authenticator_groups_config` is not `ForceNew` and
+is updated with one `UpdateCluster` call, the update that Google's page gives as
+`gcloud container clusters update --security-group`. Google's page also says that a change of group
+membership takes a few minutes to reach the cluster, and that the cluster caches a user's
+credentials for about one hour.
+
 `clusterOnly`, `false` by default, builds the cluster alone: the VPC, its subnetwork, the router,
 Cloud NAT and the Autopilot cluster, and nothing else. It registers no private services access
 range and no peering, no Cloud SQL instance, database or user, no generated password, no Secret
 Manager grant, no Kubernetes provider and no Kubernetes object, so it requires a `gcp` provider
-alone and no `random` one. Only `region`, `hostname`, `deletionProtection` and `regionalNetwork`
-come with it. `deletionProtection` guards the cluster. `regionalNetwork` shapes the network that
+alone and no `random` one. Only `region`, `hostname`, `deletionProtection`, `regionalNetwork` and
+`rbacSecurityGroup` come with it. `deletionProtection` guards the cluster, and `rbacSecurityGroup`
+names its security group, as in the default mode. `regionalNetwork` shapes the network that
 both modes build, but this mode always makes its own cluster on the subnetwork. So `true` changes
 nothing, and the component refuses `false` as `regionalNetwork false leaves the cluster clusterOnly
 builds no subnetwork: unset regionalNetwork`. It refuses every other input by name, as `<input>
@@ -2741,6 +2767,8 @@ says what each apply registers, and what Pulumi then does.
 - Make every federated credential that trusts `serviceAccountIssuer`, such as the Azure
   embedder's and the answerer's, trust the new cluster's issuer too. The new issuer is
   `https://container.googleapis.com/v1/projects/<project id>/locations/<location>/clusters/<name>`.
+- With `rbacSecurityGroup`, set the security group on the new cluster in the program that makes
+  it: the component's input reaches only the cluster the component makes.
 
 **What the switch stops registering.** Naming `existingCluster` stops the component registering
 its Cluster. Naming `existingDatabaseInstance` stops it registering its DatabaseInstance, Database
@@ -2771,10 +2799,12 @@ the instance.
 
 1. With retention only: the apply that sets `retainOnDelete` and lifts `protect`, as above. It
    changes nothing in Google Cloud.
-2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With
-   `existingDatabaseInstance`, unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType`
-   and `databaseWaitsFor`, which the component refuses beside it. With adoption, add the root
-   declarations in this same change.
+2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With `existingCluster`,
+   unset `rbacSecurityGroup`, which the component refuses beside it; the old cluster keeps its
+   security group, since the provider's field is computed. With `existingDatabaseInstance`,
+   unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType` and `databaseWaitsFor`,
+   which the component refuses beside it. With adoption, add the root declarations in this same
+   change.
 3. Later, with `existingCluster` set and once nothing uses the subnetwork: set
    `regionalNetwork: false`. That apply deletes the Subnetwork, Router and RouterNat `<hostname>`.
    It keeps the Network, the GlobalAddress and the Connection.
@@ -5124,10 +5154,15 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Three grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe` and `jsread`. The
-first two are each listed once, as `operator/-/*=<account>` and `probe/-/*=<account>`, and
-`jsread` once for each account the deployment's Legion pods run under, as `jsread/-/*=<account>`.
+Four grants have no static set, since no hub renders a user for them: the auth service alone
+answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread` and
+`stepdown`. The first two are each listed once, as `operator/-/*=<account>` and
+`probe/-/*=<account>`, `jsread` once for each account the deployment's Legion pods run under, as
+`jsread/-/*=<account>`, and `stepdown` once for each account the operator's step-down command runs
+under, as `stepdown/-/*=<account>`. A client asks for a `stepdown` entry with the CONNECT user
+`stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
+other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
+entry of another kind, the user `service` reaching the other (below).
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -5200,6 +5235,31 @@ the grant cannot be held to projects: a `jsread` entry takes no machine id and `
 broker refuses one with a machine id or with `-` at its start, naming the entry. No project may be
 private while `BROKER_NATS_SERVICES` lists a `jsread` entry. This repository's auth service holds
 no privacy rule for any kind; the rule is the deployment repository's (dispatch://INFRA-6425, R7).
+
+`natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
+lists of the static user `envoy-stepdown` the deployment repository renders today. It publishes
+`$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS` and
+`$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>`, the leader step-down of the notification
+stream and of any of its consumers, which moves a leadership off a server that nears its memory
+kill by a brief leader election (dispatch://INFRA-5508), and subscribes its own inbox prefix alone,
+`_INBOX_envoy_stepdown.>` (`natsgrant.StepDownInbox`), so the service connects with that prefix,
+never `_INBOX.>`; it has no deny list. It refuses `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` on
+purpose, so a client sends the step-down request alone, as the deployment's `hub-stepdown` command
+does, and natscli's `nats stream cluster step-down`, which reads the stream's info first, is
+refused. It reads no message and no other stream, and holds no create, update, delete or purge of
+a stream or consumer; as every grant that holds a JetStream API request, it can have the server
+publish a JetStream answer on a reply subject of its choosing (`released`, above). The
+notification stream serves every project, so the grant cannot be held to projects: a `stepdown`
+entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
+at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
+`stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
+connect and each renewal probe) beside its platform token, and the user `service` never reaches
+one. So one account may be named in a `stepdown` entry and in one entry of another kind, a
+`jsread` entry among them, the user `service` reaching the other, and each connection holds one
+entry's grant, never both; a token whose account has no entry for the user it sent is refused
+`service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
+are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
+the user `stepdown`.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

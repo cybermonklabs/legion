@@ -7,7 +7,7 @@ This measures the keyword path without an embedding call, even if the server has
 With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
 A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
 
-Every script reads the server it harvests from through its read API, with `GET` and no other method.
+The measurement scripts harvest and measure the server through its read API, with `GET` and no other method.
 
 ## The scripts
 
@@ -113,12 +113,15 @@ A run refuses a case whose text has moved since the descriptors were built, and 
 `score_set.py` measures the relevance of Dispatch search results against a frozen labelled set.
 
 - `read-set` validates a frozen set and reports its query counts and agreement with the second judge.
+With `--show-prompt`, it checks that the selected set contains the query before reading the prompt or context. It does not read the second-judge sample.
 
 - `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
+Before searching, it checks the URL, bearer file, mode, pace, output path, and local set.
 It retries a failed request once.
 A final HTTP 5xx response counts as a failed search and the runner continues.
 A final 4xx response, redirect, or transport error stops the run without writing an answer file.
 The error gives the query ID and failure class and, when available, the HTTP status.
+An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -130,25 +133,127 @@ The error gives the query ID and failure class and, when available, the HTTP sta
 
 - `gate-check` reads the change's first aimed classes and gate run count without scoring or writing a record.
 
-The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judgments-<model>-<prompt-hash>.jsonl` for each judge.
-`run` saves answers to the local path given by `--out`.
-`score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
-The set's issue also holds `baseline-answers.jsonl.gz`.
+`score`, `outcome`, `production`, and `gate` require at least one `--model-under-test`, including with `--no-judge`.
+Repeat `--model-under-test MODEL` for each model under test.
+If the run tests no model, pass `--model-under-test none`.
+Do not combine `none` with a model name.
+Neither judge can share a model family with a model under test or with the other judge.
+Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
+Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
 
-A search with no successful request scores as an empty answer.
+Scoring defaults to the judge model and prompt document named in the set header.
+Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
+The run uses the set's pool grades only when its judge matches the set's model and prompt hash.
+The prompt hash keeps the System and User blocks separate, so moving a line between them makes a new judge; on the reference issue the set's judge is `claude-opus-5-5` with the pinned hash.
+
+The second judge defaults to the model in the stored sample.
+If no stored sample exists, the command selects a default from a different family.
+Use `--second-judge MODEL` to select a different second judge.
+If the stored second judge shares the run judge's family, the command names both models and refuses the run.
+Use `--second-judge` to name a judge from another family in that case.
+
+Every scoring run reports linear weighted kappa and the number of pairs compared.
+The command reuses the stored sample's pairs and grades when the run uses the set's judge and the second judge matches the sample model.
+Otherwise, it draws up to 200 pool pairs with a fixed seed.
+If the second judge matches the set's model and prompt hash, the command uses pool grades for that judge without a gateway call.
+For other judges it uses their judgments document for the run's prompt.
+Under `--no-judge`, kappa covers only pairs both judges graded, even if the second judge's document is missing or incomplete.
+
+All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
+They load the prompt for a Dispatch-backed set even with `--no-judge`.
+On the reference issue, a run always reads its judge prompt from Dispatch, even with `--set-file`.
+Local scoring with `--set-file` on a non-reference issue can skip the prompt.
+For `score` or `outcome`, `--set-file` requires `--sample FILE`, and `--sample` requires `--set-file`.
+With these options the command reads the sample from the file, not from Dispatch.
+Each JSON Lines sample row has the fields `pair` (`"<qid>|<item>"`), `score` (an integer from 0 to 3), and `model` (the second judge).
+A gate on a non-reference set can also skip the prompt if the set has no published prompt.
+A scratch gate with neither a published prompt nor a stored sample reports `n/a over 0 pairs`.
+Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
+`--judgments` always needs the prompt to check the file's prompt hash.
+When judging is on, they also check the gateway URL and key.
+`--judge-workers` must be at least 1, including with `--no-judge`.
+
+To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
+Use `agent-secrets` to lend the key to that command alone.
+The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
+To use a different environment variable, pass its name to `--gateway-key-env`.
+With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
+Without access to the prompt, `--no-judge` requires the set header's model and prompt name.
+This flag does not stop writes of answers or gate records.
+
+The scoring commands cache item metadata and judge excerpts in `score-set-cache` under the system temporary directory, normally `$TMPDIR`.
+Use `--cache` to choose a different directory.
+
+```bash
+python3 scripts/search-measure/score_set.py score --run trial=trial.jsonl.gz --model-under-test none
+python3 scripts/search-measure/score_set.py outcome --later-full full.jsonl.gz \
+  --later-keywords keywords.jsonl.gz --model-under-test none
+python3 scripts/search-measure/score_set.py production --model-under-test none
+python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD_COMMIT" --aim short \
+  --main-full main-full.jsonl.gz --main-keywords main-keywords.jsonl.gz \
+  --change-full change-full.jsonl.gz --change-keywords change-keywords.jsonl.gz --model-under-test none
+```
+
+The set's issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, `baseline-answers.jsonl.gz`, and the second judge's sample `judge2-sample-v<N>.jsonl`.
+When the commands have new judgments to save, they write a new version of `judgments-<model>-<prompt-hash>.jsonl` for that judge on the set's issue.
+Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DISPATCH_BIN`.
+
+`run` saves answers only to the local path given by `--out`.
+`score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
+It does not upload the baseline.
+When `score` uses a local set and uploads answers, it checks that the upload issue exists first.
+`production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
+Before the first search, it checks the server URL, bearer file, pace, frozen set version, and baseline.
+It saves each mode as soon as that mode finishes, before starting the next one.
+`outcome` reads saved answers but does not upload them.
+Answers uploads create new versions without a precondition token.
+
+`gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
+A dry run also checks that its record issue exists before uploading any answers.
+Both commands grade and score the whole change and all steps before uploading the original run files.
+They upload the runs before saving the record.
+They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
+The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
+The side is `main`, `change`, or the step name, and the mode is `full` or `keywords_only`.
+Steps share the whole change's `main` upload for each mode.
+Repeating a gate for the same change creates new versions of the same artifacts for the sides and modes it scores.
+Step names must use only ASCII letters, digits, underscores, dots, or hyphens.
+The gate refuses the reserved step names `main` and `change` before any write.
+The gate does not upload any runs if an input run has missing queries or an invalid final request status.
+`gate` writes `search-gate-record.json` to the change's issue.
+A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issue` instead.
+
+Each saved run and each baseline mode must have one answer line per query in the scored set.
+`score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
+`production` checks both baseline modes for missing or extra queries before searching.
+They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
+A saved run's last request for each query must be HTTP 200 or 5xx.
+Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
+A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
 `production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the total number of missing pairs.
+`score` and `gate`, including a dry run, list only tuning pairs and give a count for any held-out pairs.
+`production` and `outcome` list all ungraded pairs.
 
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
+The class minimum is 20 held-out agent queries in the set version, even if fewer have a paired nDCG@10.
+The report and record show both the class size and the number of scored pairs.
+
+`gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
+Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
+The gate stores these counts with the whole-change and step comparisons.
 
 The judge records a `content_filter` response as a refusal and never asks the same model and prompt for that pair again.
 A refusal counts as grade 0 in the ranking and the pool.
 The run counts refusals and lists refused pairs under the same naming rule as failed searches.
 A malformed answer is retried once.
-If it is still malformed, the pair stays unjudged, is omitted from the metrics, and can be retried in a later run.
+If the answer is still malformed, or no read gives the item text, the pair stays unjudged.
+It stays at its rank with grade 0 in all scores and can be retried in a later run.
+The run counts and names unjudged pairs under the same rules as refused pairs.
 
 ## The copy run
 

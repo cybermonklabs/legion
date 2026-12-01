@@ -382,6 +382,18 @@
       "dispatch_only": true
     },
     {
+      "script": "cache-remake-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CACHE_REMAKE_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, kubectl, curl, jq, zstd and tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner. As shared-clone-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor. It runs two arms in turn, each on its own kind cluster. Both use the checkout head's worker image. The base driver restores the Sandbox runtime from the merge base that GitHub's anonymous compare gives. It needs no secret and is dispatch_only because the worker image is published for the branch's head, not the label run's merge commit.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "issue-pod-start-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -476,12 +488,16 @@
       "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
     },
     {
+      "script": "forward-count.sh",
+      "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
+    },
+    {
       "script": "leak-guard-image-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with the base branch's digest as the negative control (--control); it starts one Job of that image and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file of the worker_image filter (.github/ci-gates/worker-image.py), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
     },
     {
       "script": "leak-guard-image-probe.sh",
-      "needs": "the worker image and the Job leak-guard-image-job.sh creates: it is that proof's probe, not a proof of its own, and the harness writes it into the Job's command because a Job holds no checkout to read it from; it runs inside the image against a scratch repository on the Job's emptyDir and judges nothing a runner could give it"
+      "needs": "the worker image and the Job leak-guard-image-job.sh creates: it is that proof's probe, not a proof of its own, and the harness writes it into the Job's command because a Job holds no checkout to read it from; it runs inside the image against scratch repositories on the Job's emptyDir, which it pushes to through a git daemon it serves on 127.0.0.1 or, for a push that can only write to a local path, by their path, and judges nothing a runner could give it"
     },
     {
       "script": "pack-memory-job.sh",

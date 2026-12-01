@@ -1,8 +1,11 @@
 """Score hand-written rankings and check the item reads used for exclusions."""
 
+import gzip
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,10 +15,10 @@ from unittest.mock import patch
 
 from dispatch_read import DispatchRefused
 from quality_dispatch import ItemMetadata, ItemReads, read_seeded_items, reference_tree, write_artifact
-from quality_run import SavedRun, write_saved_run
-from quality_score import MEASURES, Estimate, ScoreRefused, paired_differences, score_runs
+from quality_run import SavedRun, baseline_label, read_baseline_answers, write_saved_run
+from quality_score import MEASURES, Estimate, ScoreRefused, keep_items, paired_differences, score_runs
 from quality_set import Query, QuerySet
-from quality_set_test import agent, data
+from quality_set_test import agent, data, header, held_out, json_lines
 from score_set import main
 
 STAMP = "2026-01-01T00:00:00Z"
@@ -53,6 +56,17 @@ def judgments(query_set, extra=None):
 
 
 class ScoreTest(unittest.TestCase):
+    def test_scoring_removes_owners_without_the_dispatch_client(self):
+        result = subprocess.run([sys.executable, "-B", "-c", """
+import sys
+sys.modules["quality_dispatch"] = None
+from quality_score import keep_items
+kept = keep_items([], {"ACME-1", "ACME-2"}, {"doc:parcel": "ACME-2"}.get)
+print([key for key in ("issue:ACME-1", "doc:parcel", "issue:ACME-3") if kept(key)])
+"""], cwd=Path(__file__).resolve().parent, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "['issue:ACME-3']\n")
+
     def test_each_measure_interval_and_paired_difference_by_part_class_and_half(self):
         queries, a, b = [], [], []
         for part in "abc":
@@ -162,7 +176,7 @@ class ScoreTest(unittest.TestCase):
             score_runs(query_set, {"a": a, "b": b}, "judge", judgments(query_set))
         self.assertEqual(str(refusal.exception), "Ungraded items (2):\nQ1 issue:ACME-2\nQ2 issue:ACME-3")
 
-    def test_tree_and_explicit_items_removed_from_rankings_and_pools(self):
+    def test_tree_items_removed_from_rankings_and_pools(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         seeds = directory / "items.jsonl"
         seeds.write_text(json.dumps({"item": f"doc:{POOLED}", "kind": "document", "id": POOLED,
@@ -180,19 +194,20 @@ class ScoreTest(unittest.TestCase):
                                                                    f"doc:{POOLED}": 3, "issue:ACME-9": 3})])
         a = run(answer("Q1", "issue:ACME-1"))
         grade_map = judgments(query_set)
-        # After dropping the explicit rank-one and pooled grades 3, 3/3 = 1.
+        # After dropping hits and pooled items from excluded owners, the score is 3/3.
         # If the unreturned seeded item stays, the ideal is 7 + 3/log2(3), so 3/ideal is ~.337.
         for key in ("issue:ACME-40", "issue:ACME-42", "issue:ACME-9", f"doc:{DOC}"):
             with self.subTest(key=key):
                 first = answer("Q1", key, "issue:ACME-1")
                 if key == f"doc:{DOC}":
                     first["results"][0]["owner"] = "ACME-42"
-                scored = score_runs(query_set, {"a": a, "b": run(first)}, "judge", grade_map,
-                                    removed_owners=excluded, remove_items={"issue:ACME-9"}, owner_of=items.owner)
+                runs = {"a": a, "b": run(first)}
+                scored = score_runs(query_set, runs, "judge", grade_map,
+                                    keep_item=keep_items(runs.values(), excluded | {"ACME-9"}, items.owner))
                 self.assertEqual(scored["a"].per_query, scored["b"].per_query)
                 self.assertEqual(scored["b"].per_query["Q1"]["nDCG@10"], 1.0)
                 self.assertEqual(scored["b"].per_query["Q1"]["nDCG@10 (stored)"], 1.0)
-        without_tree = score_runs(query_set, {"a": a}, "judge", grade_map, remove_items={"issue:ACME-9"})["a"]
+        without_tree = score_runs(query_set, {"a": a}, "judge", grade_map, keep_item=keep_items([a], {"ACME-9"}))["a"]
         self.assertAlmostEqual(without_tree.per_query["Q1"]["nDCG@10"], .337351973)
         self.assertEqual(client.paths.count(f"/api/v1/artifacts/{POOLED}"), 1)
 
@@ -200,10 +215,23 @@ class ScoreTest(unittest.TestCase):
         query_set = QuerySet({"version": 1}, [query("Q1", pool={})])
         line = answer("Q1", *(f"issue:ACME-{n}" for n in range(1, 12)))
         grades = {("Q1", f"issue:ACME-{n}"): 0 for n in range(1, 11)} | {("Q1", "issue:ACME-11"): 2}
-        side = score_runs(query_set, {"r": run(line)}, "judge", grades, remove_items={"issue:ACME-1"})["r"]
+        runs = {"r": run(line)}
+        side = score_runs(query_set, runs, "judge", grades, keep_item=keep_items(runs.values(), {"ACME-1"}))["r"]
         # Rank 11 becomes rank 10, so the sole relevant result gives MRR 1/10.
         self.assertEqual(side.first_relevant_rank, {"Q1": 10})
         self.assertEqual(side.per_query["Q1"]["MRR@10"], .1)
+
+    def test_run_removals_only_filter_the_named_run_and_refuse_a_list(self):
+        excluded = "issue:ACME-9"
+        query_set = QuerySet({"version": 1}, [query("Q1", pool={"issue:ACME-1": 2, excluded: 3})])
+        same = run(answer("Q1", excluded, "issue:ACME-1"))
+        runs = {"baseline": same, "later": same}
+        side = score_runs(query_set, runs, "judge", judgments(query_set), run_removals={"later": {excluded}})
+        self.assertEqual(side["baseline"].per_query["Q1"]["nDCG@10"], 1.0)
+        self.assertAlmostEqual(side["later"].per_query["Q1"]["nDCG@10"], .337351973)
+        self.assertAlmostEqual(side["later"].per_query["Q1"]["nDCG@10 (stored)"], .337351973)
+        with self.assertRaisesRegex(TypeError, "run_removals must map run labels"):
+            score_runs(query_set, runs, "judge", judgments(query_set), run_removals=[excluded])
 
 
 class FixtureReads:
@@ -218,6 +246,9 @@ class FixtureReads:
         if path not in self.routes:
             raise DispatchRefused(404, "not found")
         return self.routes[path]
+
+    def get_bytes(self, path):
+        return self.get(path)
 
 
 class DispatchTest(unittest.TestCase):
@@ -260,7 +291,90 @@ class DispatchTest(unittest.TestCase):
 
 
 class ScoreCommandTest(unittest.TestCase):
+    def sample_file(self, directory):
+        path = directory / "sample.jsonl"
+        path.write_bytes(json_lines({"pair": "A001|issue:ACME-1", "score": 2, "model": "openai/gpt-6.2-sol"}))
+        return str(path)
+
+    def test_missing_dispatch_settings_are_named_on_stderr(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bearer = directory / "bearer"
+        bearer.write_text(" \n", encoding="utf-8")
+        local = directory / "set.gz"
+        local.write_bytes(data(agent()))
+        for env, missing in (
+            ({}, "DISPATCH_URL"),
+            ({"DISPATCH_URL": "https://example.invalid"}, "DISPATCH_TOKEN"),
+            ({"DISPATCH_URL": "https://example.invalid", "DISPATCH_TOKEN_FILE": str(bearer)}, "DISPATCH_TOKEN_FILE"),
+        ):
+            with self.subTest(setting=missing), patch.dict(os.environ, env, clear=True):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertEqual(main(["read-set", "--issue", "ACME-10", "--file", str(local),
+                                           "--show-prompt", "A001"]), 1)
+                self.assertRegex(stderr.getvalue(), rf"^{missing}\b[^\n]*\n$")
+
+    def test_key_error_is_not_reported_as_a_refusal(self):
+        with patch("score_set._production", side_effect=KeyError("nDCG@10")):
+            with self.assertRaisesRegex(KeyError, "nDCG@10"):
+                main(["production", "--model-under-test", "none"])
+
+    def test_score_refuses_a_family_clash_before_item_metadata_reads(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        set_path.write_bytes(data(agent()))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer("A001", f"doc:{DOC}")])
+        listing = "/api/v1/issues/ACME-10/artifacts"
+        client = FixtureReads({
+            "/api/v1/issues/ACME-10": {"key": "ACME-10"},
+            listing: [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}],
+            "/api/v1/artifacts/rubric/text": {
+                "markdown": "## System\n```\nGrade relevance.\n```\n"
+                            "## User\n```\n{query} {project} {context} {item_text}\n```\n",
+            },
+            f"/api/v1/artifacts/{DOC}": {"issue_key": "ACME-1"},
+        })
+        out, err = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.reference_tree", return_value={"ACME-10"}),
+              patch.dict(os.environ, PARCEL_KEY="stand-in-key"),
+              redirect_stdout(out), redirect_stderr(err)):
+            status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--sample", self.sample_file(directory),
+                           "--run", f"trial={run_path}", "--cache", str(directory / "cache"),
+                           "--model-under-test", "claude-sonnet", "--gateway-url", "https://example.invalid",
+                           "--gateway-key-env", "PARCEL_KEY"])
+        self.assertEqual(status, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(),
+                         f"judge {header()['judge_model']} shares the anthropic family with a model under test\n")
+        self.assertNotIn(f"/api/v1/artifacts/{DOC}", client.paths)
+
+    def test_baseline_labels_in_the_report_match_the_reader(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, baseline = directory / "set.gz", directory / "baseline.gz"
+        set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[])))
+        rows = [{"id": "A001", "mode": mode, "ts": STAMP, "status": 200, "took_ms": 1,
+                 "degraded": None, "results": [["issue:ACME-1", "ACME-1"]]}
+                for mode in ("full", "keywords_only")]
+        baseline.write_bytes(gzip.compress(json_lines(*rows)))
+        full, keywords = (run.header["label"] for run in read_baseline_answers(baseline).values())
+        self.assertEqual((full, keywords), tuple(map(baseline_label, ("full", "keywords_only"))))
+        client = FixtureReads({})
+        stdout = io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.reference_tree", return_value=set()), redirect_stdout(stdout)):
+            self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--sample", self.sample_file(directory),
+                                   "--baseline", str(baseline), "--compare", full, keywords,
+                                   "--no-judge", "--model-under-test", "none"]), 0)
+        self.assertIn(f"Paired difference: {keywords} minus {full}", stdout.getvalue())
+
     def test_saves_normal_runs_only_after_grading(self):
+        # quality_judge_test imports this module, so its prompt is imported here, not at the top.
+        from quality_judge import JudgePrompt
+        from quality_judge_test import PROMPT
+
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, a_path, b_path, grades_path = [
             directory / name for name in ("set.gz", "a.gz", "b.gz", "judgments.jsonl")
@@ -268,9 +382,15 @@ class ScoreCommandTest(unittest.TestCase):
         set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[], unreadable=[])))
         for path, key in ((a_path, "issue:ACME-2"), (b_path, "issue:ACME-3")):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
-        client = FixtureReads({})
+        # A local judgments file is checked against the published prompt's hash.
+        client = FixtureReads({"/api/v1/issues/ACME-10": {"key": "ACME-10"},
+                               "/api/v1/issues/ACME-10/artifacts": [
+                                   {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}],
+                               "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT}})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
-                     "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory), "--no-judge"]
+                     "--sample", self.sample_file(directory),
+                     "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory),
+                     "--model-under-test", "none", "--no-judge"]
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("score_set.reference_tree", return_value={"ACME-40"}) as tree,
               patch("score_set.write_artifact") as upload):
@@ -284,7 +404,8 @@ class ScoreCommandTest(unittest.TestCase):
             with grades_path.open("w", encoding="utf-8") as stream:
                 for key in ("issue:ACME-2", "issue:ACME-3"):
                     stream.write(json.dumps({"query": "A001", "item": key, "grade": 0,
-                                             "model": "judge-one", "prompt": "000000000000", "at": STAMP}) + "\n")
+                                             "model": header()["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash,
+                                             "at": STAMP}) + "\n")
             arguments += ["--judgments", str(grades_path), "--compare", "a", "b", "--seed", "17"]
             stdout = io.StringIO()
             with redirect_stdout(stdout):
@@ -298,18 +419,42 @@ class ScoreCommandTest(unittest.TestCase):
                 ("ACME-10", "answers-a.jsonl.gz", a_path), ("ACME-10", "answers-b.jsonl.gz", b_path),
             ])
 
+    def test_ungraded_items_refusal_names_only_tuning_pairs(self):
+        # quality_judge_test imports this module, so its prompt is imported here, not at the top.
+        from quality_judge_test import PROMPT
+
+        held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run_path = directory / "run.gz"
+        set_data = data(agent(), agent(held_id))
+        listing = "/api/v1/issues/ACME-10/artifacts"
+        slug = "set-v1-jsonl-gz"
+        client = FixtureReads({
+            listing: [{"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                      {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}],
+            f"{listing}/{slug}/versions/1": set_data,
+            "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT},
+        })
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
+            answer("A001", "issue:ACME-2"), answer(held_id, "issue:ACME-3"),
+        ])
+        stderr = io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.reference_tree", return_value=set()),
+              patch("score_set.write_artifact") as upload, redirect_stderr(stderr)):
+            self.assertEqual(main(["score", "--set-issue", "ACME-10", "--run", f"trial={run_path}",
+                                   "--model-under-test", "none", "--no-judge"]), 1)
+        self.assertEqual(stderr.getvalue(), "Ungraded items (2):\nA001 issue:ACME-2\nUngraded items, held-out: 1\n")
+        upload.assert_not_called()
+
     def test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure(self):
-        # SC2 of INFRA-6680's spec v12: a search whose request failed on both of its tries is scored as
-        # an empty answer, and the program prints their number beside each measure. Outside a production
-        # run it names only such queries of the tuning half and gives only the count for the held-out
-        # half. Under the fixtures' held-out rule A001 and A002 are held out and A003 is in the tuning
-        # half. (Corrected by the tester for spec v12, dispatch://INFRA-6680/comment/42c20a23-5a97-4273-a6d7-1e2b9de1cb85.)
+        held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
-                                    for qid in ("A001", "A002", "A003"))))
+                                    for qid in ("A001", held_id, "A003"))))
         write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
-            answer("A001", "issue:ACME-1"), answer("A002", requests=[request(503), request(503)]),
+            answer("A001", "issue:ACME-1"), answer(held_id, requests=[request(503), request(503)]),
             answer("A003", requests=[request(503), request(503)]),
         ])
         stdout = io.StringIO()
@@ -317,11 +462,12 @@ class ScoreCommandTest(unittest.TestCase):
               patch("score_set.reference_tree", return_value=set()),
               redirect_stdout(stdout), redirect_stderr(io.StringIO())):
             self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--sample", self.sample_file(directory),
                                    "--run", f"trial={run_path}", "--cache", str(directory),
-                                   "--no-judge", "--no-save"]), 0)
+                                   "--model-under-test", "none", "--no-judge", "--no-save"]), 0)
         out = stdout.getvalue()
         self.assertRegex(out, r"\bA003\b", "the failed tuning-half query is not named")
-        self.assertNotRegex(out, r"\bA002\b", "the failed held-out query is named")
+        self.assertNotRegex(out, rf"\b{held_id}\b", "the failed held-out query is named")
         measures = [line for line in out.splitlines() if "success@3" in line]
         self.assertTrue(measures)
         for line in measures:
@@ -330,3 +476,69 @@ class ScoreCommandTest(unittest.TestCase):
         # The failed queries are misses: one of the three queries has a relevant item in its first 3.
         whole = next(line for line in measures if line.startswith("Part (a) whole:"))
         self.assertIn("success@3 0.333", whole)
+
+    def test_a_run_with_no_answer_for_a_query_of_the_set_does_not_score_it_as_a_silent_miss(self):
+        # The saved run has no line for A003. It is not an empty answer from a completed search.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
+                                    for qid in ("A001", "A002", "A003"))))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
+            answer("A001", "issue:ACME-1"), answer("A002", "issue:ACME-1"),
+        ])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--sample", self.sample_file(directory),
+                           "--run", f"trial={run_path}", "--cache", str(directory),
+                           "--model-under-test", "none", "--no-judge", "--no-save"])
+        out = stdout.getvalue() + stderr.getvalue()
+        self.assertRegex(out, r"\bA003\b", "the query with no answer is neither refused nor named")
+        if status == 0:
+            self.assertIn("trial: degraded 0, failed 1", out)
+
+    def test_a_saved_run_whose_last_try_is_not_a_5xx_is_refused_by_name(self):
+        # The runner does not save a run that ends a query with a 4xx, redirect or transport error.
+        # If a saved run holds one anyway, score refuses it and names the query.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
+                                    for qid in ("A001", "A002", "A003"))))
+        for last in (401, 302, None):
+            with self.subTest(last=last):
+                write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
+                    answer("A001", "issue:ACME-1"), answer("A002", "issue:ACME-1"),
+                    answer("A003", requests=[request(503), request(last)]),
+                ])
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+                      patch("score_set.reference_tree", return_value=set()),
+                      redirect_stdout(stdout), redirect_stderr(stderr)):
+                    status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--sample", self.sample_file(directory),
+                                   "--run", f"trial={run_path}", "--cache", str(directory),
+                                   "--model-under-test", "none", "--no-judge", "--no-save"])
+                self.assertEqual(status, 1, stdout.getvalue())
+                self.assertRegex(stderr.getvalue(), r"\bA003\b")
+
+    def test_a_saved_run_missing_many_queries_is_refused_naming_each_one(self):
+        # Twenty-one queries have no line. The refusal must name all of them.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        ids = [f"A{number:03d}" for number in range(1, 23)]
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[]) for qid in ids)))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer(ids[0], "issue:ACME-1")])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--sample", self.sample_file(directory),
+                           "--run", f"trial={run_path}", "--cache", str(directory),
+                           "--model-under-test", "none", "--no-judge", "--no-save"])
+        self.assertEqual(status, 1, stdout.getvalue())
+        for qid in ids[1:]:
+            with self.subTest(qid=qid):
+                self.assertRegex(stderr.getvalue(), rf"\b{qid}\b")

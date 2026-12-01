@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 REFERENCE_SET_ISSUE = "INFRA-4896"
 CLASSES = ("key", "exact", "question", "long", "short")
 
+_HELD_OUT_SALT = "infra-4896-set-v1:"
+_HELD_OUT_RULE = f"sha256('{_HELD_OUT_SALT}'+id) even"
 _KEY_RULE = (
     r"python re.search(r'\b(' + '|'.join(projects) + r')-\d{1,9}\b', text, re.I), "
     "projects = the project keys that `dispatch projects` lists when the set is frozen"
@@ -110,6 +112,12 @@ def item_key(kind, item_id):
     return f"{prefix}:{item_id}"
 
 
+def item_owner(key, lookup):
+    """An issue owns itself. Resolve every other item's owner through lookup."""
+    kind, _, identifier = key.partition(":")
+    return identifier if kind == "issue" else lookup(key)
+
+
 @dataclass
 class Query:
     id: str
@@ -150,16 +158,27 @@ class QuerySet:
                 query.context = contexts[query.id]
 
 
+def _json_object(line, label, refused):
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        raise refused(f"{label}: invalid JSON") from None
+    if not isinstance(row, dict):
+        raise refused(f"{label}: expected an object")
+    return row
+
+
+def jsonl_object_lines(lines, label, refused):
+    for number, line in enumerate(lines, 1):
+        yield number, _json_object(line, f"{label} line {number}", refused)
+
+
 def _object(line, label, faults):
     try:
-        obj = json.loads(line)
-    except (ValueError, RecursionError):
-        faults.append(f"{label}: invalid JSON")
+        return _json_object(line, label, SetRefused)
+    except SetRefused as error:
+        faults.append(str(error))
         return None
-    if not isinstance(obj, dict):
-        faults.append(f"{label}: expected an object")
-        return None
-    return obj
 
 
 def _meta(line, faults):
@@ -213,10 +232,8 @@ def read_set(data: bytes, issue: str) -> QuerySet:
             rule = ClassRule.parse(meta["class_rule"])
         except SetRefused as error:
             faults.extend(str(error).splitlines())
-    held_out = re.fullmatch(r"sha256\('([^'\r\n]*)'\+id\) even", _string(meta.get("held_out_rule")))
-    if held_out is None and "held_out_rule" in meta:
-        faults.append("header held_out_rule: expected sha256('<salt>'+id) even")
-    salt = held_out[1] if held_out else None
+    if "held_out_rule" in meta and meta["held_out_rule"] != _HELD_OUT_RULE:
+        faults.append(f"header held_out_rule: expected {_HELD_OUT_RULE}")
 
     rows = []
     seen = set()
@@ -234,7 +251,7 @@ def read_set(data: bytes, issue: str) -> QuerySet:
         part = row.get("part")
         if part == "a":
             part_a += 1
-        _check_row(row, label, rule, salt, has_context, faults)
+        _check_row(row, label, rule, has_context, faults)
         rows.append(row)
     if issue == REFERENCE_SET_ISSUE and "frozen_at" in meta and part_a < 300:
         faults.append(f"part (a): {part_a} queries, fewer than the required 300 for a frozen reference set")
@@ -251,7 +268,7 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     return QuerySet(meta, queries)
 
 
-def _check_row(row, label, rule, salt, has_context, faults):
+def _check_row(row, label, rule, has_context, faults):
     part = _string(row.get("part"))
     _check_fields(row, label, _QUERY_FIELDS | _PART_FIELDS.get(part, {}), faults)
     if isinstance(row.get("part"), str) and part not in _PART_FIELDS:
@@ -263,19 +280,23 @@ def _check_row(row, label, rule, salt, has_context, faults):
                 faults.append(f"{label}: pool item {key!r} is not an item key")
             if type(grade) is not int or not 0 <= grade <= 3:
                 faults.append(f"{label}: pool item {key!r} must have an integer grade from 0 to 3")
+    unreadable = row.get("unreadable")
     for name in ("unreadable", *[key for key in _PART_FIELDS.get(part, {}) if key != "host"]):
         items = row.get(name)
         if isinstance(items, list):
             for index, key in enumerate(items):
                 if not isinstance(key, str) or not (_ITEM_KEY.fullmatch(key) or _DOC_SLUG.fullmatch(key)):
                     faults.append(f"{label}: {name}[{index}] is not an item key")
+                elif (name != "unreadable" and isinstance(pool, dict) and isinstance(unreadable, list)
+                      and key not in pool and key not in unreadable):
+                    faults.append(f"{label}: {name} item {key!r} is in neither pool nor unreadable")
     if rule is not None and isinstance(row.get("text"), str) and isinstance(row.get("class"), str):
         expected = classify(row["text"], rule)
         if row["class"] != expected:
             faults.append(f"{label}: stored class differs from the rule (expected {expected})")
-    if salt is not None and isinstance(row.get("id"), str) and type(row.get("held_out")) is bool:
+    if isinstance(row.get("id"), str) and type(row.get("held_out")) is bool:
         try:
-            digest = hashlib.sha256((salt + row["id"]).encode()).digest()
+            digest = hashlib.sha256((_HELD_OUT_SALT + row["id"]).encode()).digest()
         except UnicodeEncodeError:
             faults.append(f"{label}: cannot encode this id and held-out salt as UTF-8")
         else:

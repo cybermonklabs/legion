@@ -370,11 +370,9 @@ fresh stamper-cpu
 # million iterations, which that case requires to cost more than 0.3 s.
 #
 # The harness waits in one blocking read of a FIFO the stamper writes when its loop ends, which
-# costs no CPU however long the loop runs. A harness that polled for a marker file instead forked
-# a `sleep` each tenth of a second, so its own CPU grew with the stamper's time, and a busy runner
-# that stretched the loop pushed it past the bound below (run 46423672071 of #6407). The harness
-# opens the FIFO for reading and writing, so its open never waits; the stamper's write-only open
-# waits until the harness holds it, so its line cannot be lost; and the read gives up after 20 s.
+# costs no CPU however long the loop runs. The harness opens the FIFO for reading and writing,
+# so its open never waits. The stamper's write-only open waits until the harness holds it, so
+# its line cannot be lost. The read gives up after 20 s.
 mkfifo "$m/stamper-ended"
 # shellcheck disable=SC2016 # the stamper, not this shell, expands these
 printf '#!/usr/bin/env bash\n: > "$2"\ni=0\nwhile ((i < 1000000)); do i=$((i + 1)); done\necho ended > %q\n' "$m/stamper-ended" > "$m/burning-stamper"
