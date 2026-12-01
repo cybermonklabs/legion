@@ -54,7 +54,7 @@ func (d *mergeReadBoard) count(read string) error {
 	return d.failErr
 }
 
-func (d *mergeReadBoard) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *mergeReadBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	if err := d.count("issue"); err != nil {
 		return dispatch.Issue{}, err
 	}

@@ -524,7 +524,7 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 func (m mergeReader) send(ctx context.Context, issue string, progress record.MergeReadProgress, request mergeRequest) (mergeReadAnswer, error) {
 	switch request.stage {
 	case mergeStageLinks:
-		read, err := m.dispatch.GetIssue(ctx, issue)
+		read, err := m.dispatch.IssueRow(ctx, issue)
 		if err != nil {
 			return mergeReadAnswer{}, fmt.Errorf("read the links of %s: %w", issue, err)
 		}

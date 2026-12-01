@@ -70,7 +70,9 @@ type issueResponse struct {
 	ExternalLinks          []IssueLink     `json:"external_links"`
 }
 
-// issue is the response as Issue: Dispatch's issue detail, and the issue its PATCH answers with.
+// issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
+// (IssueRow's GET /api/v2/issues/{key}?exclude=artifacts), as the detail reads IssueRow falls
+// back to answer it, and as Dispatch's PATCH of an issue answers it.
 func (r issueResponse) issue() Issue {
 	return Issue{
 		Key:                    r.Key,

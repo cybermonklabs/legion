@@ -10,6 +10,7 @@ import (
 )
 
 func TestReadITF(t *testing.T) {
+	t.Parallel()
 	trace, err := readTraceFile("testdata/trace.itf.json")
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +36,7 @@ func TestReadITF(t *testing.T) {
 }
 
 func TestReadITFRefusesUnreadableTraces(t *testing.T) {
+	t.Parallel()
 	const state = `{"#meta":{"index":0},"mbt::actionTaken":"init","mbt::nondetPicks":{}}`
 	const valid = `{"vars":[],"states":[` + state + `]}`
 	for _, tc := range []struct{ name, input, want string }{
@@ -73,6 +75,7 @@ func (t *recordingTB) Fatalf(format string, args ...any) {
 }
 
 func TestReplayStopsAtFirstDifference(t *testing.T) {
+	t.Parallel()
 	trace, err := readTraceFile("testdata/trace.itf.json")
 	if err != nil {
 		t.Fatal(err)
