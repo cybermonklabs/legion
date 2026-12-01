@@ -2,6 +2,7 @@ kind: Changed
 body: |-
   A Legion controller receives requests from people and authorized daemon notices. The plugin
   reads notices back from the daemon before showing them and excludes unrelated agent messages.
+  A replacement controller saves a person’s role-directed comment when Dispatch confirms the handover.
 time: 2026-11-30T11:36:15Z
 custom:
   Issue: pr6457

@@ -6854,6 +6854,10 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/comments/{id}` (GET; cookie, trusted header, or bearer)
 
   Read a comment and its reply chain.
+  To check a role delivery, pass `delivery_session`, `delivery_target` and `delivery_attempt` together.
+  `replaced_session` names the original recipient of that accepted attempt only if the listener confirms that the named session holds the role and replaced the original recipient.
+  The attempt's `session_id` remains the original recipient.
+  Historical reads leave out `replaced_session`.
   Every comment a route or event returns carries `reply_block` (`{node, ref, block_id, text, removed}`), the block of the comment it answers, `null` when it names none:
   `text` the block's text cut to at most 480 characters, and earlier where a reference would cross the cut, its last text once removed, and `removed` true while the comment's current revision no longer holds it.
   `reply_block` also carries `quote` and `occurrence` as the reply stored them, and neither where the reply stored none.

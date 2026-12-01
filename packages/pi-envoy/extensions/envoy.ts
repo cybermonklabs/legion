@@ -2510,12 +2510,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 : thread.replies?.find((message) => message.id === delivery.id);
             return { stored, replacedSession: thread.replaced_session };
           }
-          const thread = await client.getComment(delivery.id);
+          const thread = await client.getComment(delivery.id, {}, {
+            session,
+            target: delivery.replyFields.target,
+            attempt: delivery.attempt,
+          });
           const stored =
             thread.comment.id === delivery.id
               ? thread.comment
               : thread.replies?.find((comment) => comment.id === delivery.id);
-          return { stored, replacedSession: undefined };
+          return { stored, replacedSession: thread.replaced_session };
         };
         let read;
         try {

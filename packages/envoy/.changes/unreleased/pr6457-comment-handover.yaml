@@ -1,0 +1,5 @@
+kind: Fixed
+body: A replacement controller can read which session first received a role-directed comment after the listener confirms the handover.
+time: 2026-12-01T08:16:49Z
+custom:
+  Issue: pr6457

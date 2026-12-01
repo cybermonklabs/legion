@@ -3197,8 +3197,23 @@ export class DispatchClient {
     await this.#json("DELETE", ["api", "v1", "comments", id, "followers", sessionId], { actor });
   }
 
-  async getComment(id: string, read: AsOfRead = {}): Promise<CommentRead> {
-    return this.#read(["api", "v1", "comments", id], undefined, read);
+  /** Pass a delivery to read the listener-confirmed original recipient of that role attempt. */
+  async getComment(
+    id: string,
+    read: AsOfRead = {},
+    delivery?: { readonly session: string; readonly target: string; readonly attempt: number }
+  ): Promise<CommentRead> {
+    return this.#read(
+      ["api", "v1", "comments", id],
+      delivery === undefined
+        ? undefined
+        : {
+            delivery_session: delivery.session,
+            delivery_target: delivery.target,
+            delivery_attempt: delivery.attempt,
+          },
+      read
+    );
   }
 
   /** Resolves a comment thread as `actor`; the server takes no reason and any actor may resolve. */
