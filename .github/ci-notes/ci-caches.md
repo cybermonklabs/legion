@@ -767,6 +767,10 @@ the changes job's restore key word for word, its `steps.base.outputs.sha` this c
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
 
+The changes job's first restore: Main's objects, one commit deep, as a push to main left them: the checkout then fetches only what this run's commit adds to them.
+
+The changes job's second restore: The base's filters as the push of that commit to main computed them, which the generation reads rather than generating the base tree again.
+
 ## Which changes-git entry stays
 
 ci-caches-changes.yaml's superseded job runs cache-superseded.sh's commit mode, as

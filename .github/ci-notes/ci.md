@@ -1770,6 +1770,30 @@ every other run GitHub skips it and its check run carries the expression's text,
 `private-names`: a skipped job's check run is a pass, and a pull request's head must get
 `private-names` from the list's run and nothing else.
 
+## The router's job notes
+
+What a job or an output of ci.yaml holds that its own lines do not say. These notes stood in ci.yaml as comments; they are here so that the router stays within check-workflow-files.sh's 64,000-byte bound.
+
+The `changes` job's `timeout-minutes: 40`: Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope and the statement of what decided each slow suite.
+
+The output `dispatch_ui`: The dashboard's and the proof editor's fast checks: no `full-ci` term, only the every-job one above, so they come back on every push.
+
+The output `text_checks`: The checks whose subject is text, in a job with no database: no `full-ci` term, only the every-job one above, since it is one of the cheapest jobs of the file.
+
+The output `airlock_lean`: The Lean model's own job, which is minutes rather than tens of them: no `full-ci` term, so it comes back on every push that selects it, as the two suites above do.
+
+The job `lint`: Reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
+
+The job `test-reach`: The test-reach search of dispatch://INFRA-3411/spec#b-r3: each test runs in a job ci-ok needs, or .github/test-reach-unhomed.yaml names it. It reads the tree and the workflows and runs no go, bun or build command, so it has no filter: it runs on every non-draft run, also when `changes` failed, in a job of its own so that lint, which an unlabelled pull request waits for, stays short.
+
+The job `test-fixtures`: The shared test fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
+
+The job `broker-client`: The secrets broker's TypeScript client, which packages/envoy-client's broker credential imports. It has no build: its consumers read its sources through the workspace.
+
+The job `worker-image`: The worker image's pull-request build: worker-image.yaml builds the head and publishes its sha- tag only. Main's image builds are release.yaml's call of the same workflow.
+
+The `ci-ok` job's `timeout-minutes: 188`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with three over for the checkout, the two refusals and the step that names each Go test that passed only on its retry, which has no timeout-minutes of its own.
+
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
 changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
@@ -1820,6 +1844,10 @@ What it costs: one ubuntu-24.04-arm job on every pull request push and every mer
 is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
+
+The job `priority-conflicts`: Runs on every non-draft run, also when `changes` failed, as lint does.
+
+The job `priority-conflicts`'s checkout: The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and the ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 ## What the priority-conflicts job's scopes are for
 
@@ -1983,6 +2011,8 @@ that ci.yaml's calling job passes, as GitHub would (`ci_router_outputs.py --step
 filter matched alone, the steps that run are exactly the steps naming that filter, a dispatch of a
 branch hands on its filter step's list and runs the steps it names, and every one runs on a run
 that selects every job, on a fall-open run and when changes did not succeed.
+
+The output `matched_filters`: The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list of the filters that matched, out of which each harness step and the guides' layout step read their own; `all` on a run that selects every job and when the filters fell open.
 
 ## Why the browser image's build carries no full-ci term
 
