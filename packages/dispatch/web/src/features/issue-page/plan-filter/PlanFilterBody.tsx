@@ -16,16 +16,13 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../../api/queries";
 import { Chip } from "../../../components/Chip";
-
+import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../../theme/classes";
 import {
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,

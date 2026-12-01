@@ -1,16 +1,9 @@
-import { awaitsDecision } from "@legion/contracts";
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import {
-  surfaceMutedStrongBg,
-  textSecondaryHoverToPrimary,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
 import { useCredentialRequests } from "../credentials/pending";
 import { formatAskAge } from "./ask-age";
 import { isMine } from "./sections";
@@ -115,30 +108,4 @@ export function useNeedsYouCount(): number | undefined {
     return undefined;
   }
   return needsYou(inbox.data, credentials.requests, viewer).count;
-}
-
-/** The project page's `Blocked on you · N` pill, linking to the Inbox: the reader's own
- *  questions over the project's rows, and no credential request, since a request belongs to no
- *  project. Absent while nothing waits on the reader. */
-export function BlockedOnYou({
-  asks,
-  className,
-  viewer,
-}: {
-  asks: readonly InboxRow[];
-  className?: string;
-  /** The signed-in person's lowercase login, whose questions this counts; nothing is counted
-   *  until the caller's `/auth/whoami` read resolves. */
-  viewer: string | undefined;
-}): ReactNode {
-  const count = waitingOnYou(asks, viewer).length;
-  if (count === 0) return null;
-  return (
-    <Link
-      className={`${className ?? ""} inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
-      to="/"
-    >
-      Blocked on you · {count}
-    </Link>
-  );
 }

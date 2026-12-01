@@ -63,10 +63,10 @@ import type {
   ReplyParent,
   ReplyTarget,
 } from "./composer-model";
+import { composerNameOf } from "./composer-names";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
-import { composerNameOf } from "./useKeptDrafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
  *  key that names the press, sent as `Idempotency-Key`. */

@@ -34,9 +34,10 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
-import { ISSUE_TABLE_COLUMNS, tableStorageKey } from "./issues-table-model";
+import { ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

@@ -40,6 +40,7 @@ import {
   useAddressNavigate,
   useNavigationState,
 } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -50,10 +51,9 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { declineRefusal } from "../ask-body/DeclineControl";
@@ -64,14 +64,12 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { ANSWERS_PATH, INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  ANSWERS_PATH,
-  INBOX_FILTER_FIELDS,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
   INBOX_SORTS,
-  type InboxFilterField,
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
@@ -100,6 +98,7 @@ import { askUrgency } from "./ask-urgency";
 import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { DismissControl, RowDismissContext } from "./DismissControl";
+import { inboxEntryState } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
@@ -139,7 +138,7 @@ import {
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
-import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
+import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";

@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
+import { successText } from "../../theme/classes";
 import {
   dangerText,
   inputClasses,
@@ -9,8 +10,7 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  successText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";

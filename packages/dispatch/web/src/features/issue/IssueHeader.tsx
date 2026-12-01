@@ -1,4 +1,4 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 
@@ -32,28 +32,30 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   badgePrimary,
   bgTransparent,
-  borderDefault,
   borderStrongHover,
+  focusBorder,
+  hasFocusVisibleRing,
+  statusPill,
+  statusPillDot,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
+  borderDefault,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   card,
   dangerText,
-  focusBorder,
   focusVisibleRing,
-  hasFocusVisibleRing,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  statusPill,
-  statusPillDot,
-  surfaceMutedStrongBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";

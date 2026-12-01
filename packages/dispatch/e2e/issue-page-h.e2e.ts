@@ -23,7 +23,8 @@ import {
   priorityTriggerName,
   savingPriorityTriggerName,
 } from "../web/src/features/priorities/IssuePriorityLine";
-import { buildDispatchReference, buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
 import {
   createPriority,

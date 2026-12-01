@@ -15,7 +15,7 @@ import {
 
 import { focusOnDocument } from "../features/shell/roving";
 import { observeStrip } from "../hooks/observe-strip";
-import { card, focusVisibleRing, textSecondaryOnCanvas } from "../theme/classes";
+import { card, focusVisibleRing, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { Chip } from "./Chip";
 import { CONTROL, type ControlSize, controlIn, toolbarHeight } from "./control-names";

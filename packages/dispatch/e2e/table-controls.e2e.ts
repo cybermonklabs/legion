@@ -10,6 +10,7 @@ import type { APIResponse, Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
 import * as theme from "../web/src/theme/classes";
+import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";
 import {
   agentFilter,
   agentGroupToggle,
@@ -2619,7 +2620,7 @@ const PILL_CLASSES_AT_THE_BASE = classTokens(
     "shrink-0 md:order-last inline-flex min-h-11 items-center rounded-full px-3 text-xs",
     "font-medium md:min-h-9 md:px-2",
     theme.surfaceMutedStrongBg,
-    theme.textSecondaryOnSurface,
+    textSecondaryOnSurface,
     theme.textSecondaryHoverToPrimary,
   ].join(" ")
 );
@@ -5036,7 +5037,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         if (request.method() !== "PATCH") return route.fallback();
         writing = true;
         answers.push({ response: await route.fetch(), route });
-        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-model.ts), so
+        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-limits.ts), so
         // the second answer is the last one.
         if (answers.length < taken.length) return;
         await context.setOffline(true);

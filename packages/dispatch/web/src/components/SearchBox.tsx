@@ -1,7 +1,8 @@
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
-import { focusVisibleRing, inputClasses, pageField } from "../theme/classes";
+import { pageField } from "../theme/classes";
+import { focusVisibleRing, inputClasses } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { useTooltips } from "./tooltips";
 
