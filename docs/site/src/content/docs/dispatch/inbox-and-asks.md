@@ -331,8 +331,9 @@ them as you type. Under the list, each recipient shows its state before you send
   read of the list failed.
 - **Not listed**: the live list does not hold the session. It may be stopped, and then the Envoy
   listener knows it and the message is stored for it. Or the listener may not know it at all,
-  and then a broadcast leaves it out. Only the server can tell the two apart, so the dialog
-  says what happened once you send.
+  and then a broadcast leaves it out. With an issue picked, the comment's delivery to that
+  session fails instead. Only the server can tell the two apart, so the dialog says what
+  happened once you send.
 
 The **Issue** picker is above the message box whether you pick one recipient or several. With
 an issue picked, **Send** posts one comment that mentions each recipient. You can read it in

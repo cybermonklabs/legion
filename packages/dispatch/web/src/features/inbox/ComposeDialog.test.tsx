@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -23,6 +23,7 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -189,6 +190,7 @@ function renderDialog(agents = [planner, reviewer, builder]) {
   );
   return {
     onClose,
+    queryClient,
     restore: () => {
       view.unmount();
       listAgents.mockRestore();
@@ -328,6 +330,32 @@ test("an issue comment refuses an eleventh recipient without a write", async () 
     listIssues.mockRestore();
     createComment.mockRestore();
     createBroadcast.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("an unlisted recipient's warning distinguishes issue comments from broadcasts", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  const listIssues = mockIssueList();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await pickIssue(user);
+    const states = within(screen.getByRole("list", { name: "Each recipient's state" }));
+    const row = states.getByText("Reviewer").closest("li");
+    act(() => {
+      dialog.queryClient.setQueryData(agentsQuery().queryKey, [planner, builder]);
+    });
+
+    expect(row).toHaveTextContent(
+      "Not listed: the message is stored for it if the Envoy listener knows it; otherwise its delivery fails"
+    );
+    await pickIssue(user, "No issue");
+    expect(row).toHaveTextContent(
+      "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out"
+    );
+  } finally {
+    listIssues.mockRestore();
     dialog.restore();
   }
 });

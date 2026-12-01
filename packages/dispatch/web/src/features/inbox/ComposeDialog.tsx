@@ -267,15 +267,17 @@ type RecipientState =
  *  message is stored until it answers. A session the registry does not list may be stopped, and
  *  then the Envoy listener knows it and the message is stored for it, or the listener may not
  *  know it at all; only the server can tell the two apart. So its words name both outcomes, and
- *  the outcome after Send says which it was. A send to one is no broadcast and leaves nobody out,
- *  so only the first applies to it. */
+ *  the outcome after Send says which it was. A direct send to one leaves nobody out,
+ *  so only the first applies to it. With an issue picked, the words say stored or failed
+ *  because a comment mentions every recipient instead of leaving unknown sessions out. */
 const STATE_WORDS: Record<RecipientState, string> = {
   running: "Running",
   unknown: "Running state unknown",
   unlisted:
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out",
   "unlisted alone": "Not listed: the message is stored for it",
-  "unlisted on issue": "Not listed: check the comment's delivery outcome after you send",
+  "unlisted on issue":
+    "Not listed: the message is stored for it if the Envoy listener knows it; otherwise its delivery fails",
   unresponsive: `It has not ended: ${UNRESPONSIVE_KEEPS_MESSAGES}`,
 };
 

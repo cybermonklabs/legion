@@ -562,8 +562,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
   }
 });
 
-// SLOW(>=2s): three sends, the registry read again for a session that ends, and a picked
-// registry of 101.
+// SLOW(>=2s): four sends, registry reads after sessions end, and a picked registry of 101.
 test("the compose dialog shows where a message to each agent went", async ({ browser }) => {
   // Up to four reads of the registry after the listener changes, each up to Dispatch's 5 s copy
   // and a reopen of the list, and 101 picks.
@@ -729,6 +728,45 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
     await page.unroute(/\/api\/v1\/messages\/[^/]+$/);
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(dialog).toHaveCount(0);
+
+    // The same unlisted recipient is mentioned on an issue, not left out of a broadcast.
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Check the delivery" });
+    await setLiveSessions([running, stalled, unknown]);
+    await setSessionState(stalled.session_id, "unresponsive");
+    await setSessionSendState(stalled.session_id, "stopped");
+    await newMessage(page).click();
+    await pickRecipients(page, [running.title, stalled.title, unknown.title]);
+    await pickIssue(page, issue);
+    await setSessionRecord(unknown.session_id, "absent");
+    const issueState = stateOf(page, unknown.session_id);
+    await untilRegistryReads(page, async () => {
+      await expect(issueState).toContainText("Not listed:", { timeout: 1_000 });
+    });
+    await expect(issueState).toHaveText(
+      /·\s*Not listed: the message is stored for it if the Envoy listener knows it; otherwise its delivery fails$/
+    );
+
+    await broadcastBox.fill(body);
+    const commentAnswer = sendAnswer(page, `/api/v1/issues/${issue.key}/comments`);
+    await dialog.getByRole("button", { name: "Send to 3" }).click();
+    const commentResponse = await commentAnswer;
+    expect(commentResponse.ok(), `comment POST returned ${commentResponse.status()}`).toBe(true);
+    const comment = (await commentResponse.json()) as Comment;
+    await expect
+      .poll(
+        async () =>
+          (await getComment(comment.id)).comment.deliveries
+            ?.filter((delivery) => delivery.target === `session:${unknown.session_id}`)
+            .at(-1),
+        { timeout: 15_000 }
+      )
+      .toMatchObject({ error: failure, state: "failed" });
+    const failedMention = outcomeOf(page, unknown.session_id);
+    await expect(failedMention).toContainText(`Failed: ${failure}`);
+    await expect(failedMention).not.toContainText(/left out/i);
     await dialog.getByRole("button", { name: "Done" }).click();
     await expect(dialog).toHaveCount(0);
 
