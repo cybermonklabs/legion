@@ -452,23 +452,28 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 // A path the manifest names may be a symlink within the repository, which validation and the scratch
 // copy follow, so a change to its target selects the model as a change to the link does. A chain of
 // links selects on every link it passes through: retargeting the middle one changes what the copy
-// reads.
+// reads. A `..` after a link leaves the link's target, as the kernel and the copy walk it, not the
+// directory that holds the link.
 func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"path":"inputs/data","depth":"ci","use":"go-test-data"},
 		{"path":"inputs/chain","depth":"ci","use":"go-test-data"},
+		{"path":"inputs/dotted","depth":"ci","use":"go-test-data"},
 		{"path":"linked/file.txt","depth":"ci","use":"go-test-data"}]`, 1)
 	root := runRepo(t, catalog)
-	for _, dir := range []string{"inputs", "shared/data", "shared/v1", "shared/v2"} {
+	for _, dir := range []string{"inputs", "shared/data", "shared/v1", "shared/v2/sub"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "shared/file.txt"), nil, 0o644); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{"shared/file.txt", "shared/v2/data.txt"} {
+		if err := os.WriteFile(filepath.Join(root, file), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for link, target := range map[string]string{
 		"inputs/data": "../shared/data", "linked": "shared",
 		"inputs/chain": "../shared/current", "shared/current": "v1",
+		"inputs/dotted": "../shared/latest/../data.txt", "shared/latest": "v2/sub", // shared/v2/data.txt
 	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
@@ -492,6 +497,10 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 		{"shared/current", 1}, // The middle link: retargeting it reads another directory.
 		{"shared/v1/new.txt", 1},
 		{"shared/v2/new.txt", 0},
+		{"inputs/dotted", 1},
+		{"shared/latest", 1}, // Retargeting it moves what `..` leaves.
+		{"shared/v2/data.txt", 1},
+		{"shared/data.txt", 0}, // Where `..` would lead if it were applied before the link.
 	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)

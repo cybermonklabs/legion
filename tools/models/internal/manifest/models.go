@@ -107,7 +107,7 @@ func (m Model) linkTargets(p string) []string {
 			targets = append(targets, rel)
 		}
 	}
-	resolved, err := resolve(filepath.Join(m.root, p), 0, keep)
+	resolved, err := resolve(filepath.Join(m.root, p), keep)
 	if err != nil {
 		return nil
 	}
