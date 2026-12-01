@@ -10,7 +10,7 @@
 # $LEGION_CONTRACT_ORDER, the stamp the build linked, which the step's `env:` carries from the
 # version, plugin_versions and contract_order steps; and $GITHUB_SHA, which the runner sets.
 # `set -eo pipefail` and not -u, as GitHub runs an inline `run:` body (`bash --noprofile --norc
-# -eo pipefail`), since this was that body.
+# -eo pipefail`).
 #
 # Run from the repository root, after .github/scripts/release-build-legion.sh:
 #   .github/scripts/release-smoke-legion.sh

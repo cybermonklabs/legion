@@ -269,9 +269,9 @@ refuses "the text check's timeout-minutes as a string" \
 refuses "the text check's STEP_TIMEOUT_MINUTES apart from its timeout-minutes" \
   "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 150. in its env:, not its timeout-minutes, the whole number 156" \
   "$text_step_limit" '          STEP_TIMEOUT_MINUTES: 150 #'
-refuses "the text check's STEP_TIMEOUT_MINUTES as a string" \
-  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: '156'. in its env:, not its timeout-minutes, the whole number 156" \
-  "$text_step_limit" "          STEP_TIMEOUT_MINUTES: '156' #"
+refuses "the text check's STEP_TIMEOUT_MINUTES as a number with a fraction" \
+  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 156\.0. in its env:, not its timeout-minutes, the whole number 156" \
+  "$text_step_limit" "          STEP_TIMEOUT_MINUTES: 156.0 #"
 refuses "the text check's STEP_TIMEOUT_MINUTES with no timeout-minutes" \
   "step 4, the check of the pull request.s text sets STEP_TIMEOUT_MINUTES in its env: but carries no timeout-minutes" \
   "$text_limit" ''
@@ -304,9 +304,9 @@ refuses "the job's JOB_TIMEOUT_MINUTES reads the term list" \
 refuses "the job's JOB_TIMEOUT_MINUTES apart from its timeout-minutes" \
   "the job.s env carries .JOB_TIMEOUT_MINUTES: 166., not its timeout-minutes, the whole number 167" \
   "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 166'
-refuses "the job's JOB_TIMEOUT_MINUTES as a string" \
-  "the job.s env carries .JOB_TIMEOUT_MINUTES: '167'., not its timeout-minutes, the whole number 167" \
-  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: \'167\''
+refuses "the job's JOB_TIMEOUT_MINUTES as a number with a fraction" \
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: 167\.0., not its timeout-minutes, the whole number 167" \
+  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 167.0'
 refuses "the job's JOB_TIMEOUT_MINUTES with no timeout-minutes" \
   "the job.s env sets JOB_TIMEOUT_MINUTES but the job carries no timeout-minutes, the one value it may hold" \
   "$job_limit" ''
