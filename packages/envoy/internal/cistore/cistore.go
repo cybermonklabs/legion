@@ -63,8 +63,8 @@ const recordBackoffCap = 50 * time.Millisecond
 // caller queued behind it, for the MaxWait. Within that wait a call is still waited for past its
 // write's own budget, so a server that stalls for less and then answers loses nothing.
 //
-// It is exported because a caller's own test asserts the deadline a record arms on the store's
-// clock (cmd/listener's frozen-bus rows) rather than keeping a copy of this number.
+// It is exported so a test of another package can read this bound, the deadline a record arms on
+// the store's clock, rather than copy it.
 const RecordWait = 2 * recordBudget
 
 // checkRunID is a GitHub check-run id. Records written before ids were
@@ -398,7 +398,7 @@ type Store struct {
 	watcher *kvwatch.Watcher
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
-	// its handle from it (write, ClaimStillHeld, HasRecord), and casState takes the same handle
+	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
 	// with the epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). The
 	// listener's store (Open) takes the cache watcher's handle, which Rewatch moves to the new
 	// connection on every reconnect, so each attempt takes the handle installed last; a writer
@@ -432,17 +432,17 @@ type Store struct {
 	// clock times every wait the store makes of its own: the record wait of a Record or
 	// RecordSuite (update), each write's retry budget and the backoff between its attempts
 	// (write, casState) and the summary loop's grid (StartSummaryLoop). It is clock.Real()
-	// unless WithClock names another, so a test asserting what a wait of the store's ends, or
-	// when a loop's pass runs, hands a clocktest.Fake and moves it rather than waiting it out.
+	// unless WithClock (Open) or WithWriterClock (OpenWriter) names another, so a test asserting
+	// what a wait of the store's ends, or when a loop's pass runs, hands a clocktest.Fake and moves
+	// it rather than waiting it out.
 	// Every moment the store stamps is read on it too, a record's LastEventAt and a claim's
 	// ClaimedAt (ClaimSettlement, refreshClaim) among them, so a test drives the summary loop,
 	// which is passed the same clock's time, through the verify timeouts and backoffs without
 	// waiting them out. What nats.go waits for itself (the JetStream MaxWait) is not on it, nor
-	// is the bound of each verify request's read or write (verify.go, ClaimStillHeld), of each
-	// read request's list or write (read_requests.go: ReadRequests, askOwedReads) or of
-	// storedAt's read, each a context.WithTimeout of RecordWait on the real clock, nor the expiry
-	// of the cache's rows (expired, keepExpiry), which follows the wall clock the server expires
-	// records by.
+	// is the bound of each verify or read request's read or write (verify.go, read_requests.go,
+	// ClaimStillHeld) or of a held line's read of its record (storedAt), a context.WithTimeout of
+	// RecordWait on the real clock, nor the bucket's expiry (expired, keepExpiry, and the stored
+	// time a write gives its row), which the server keeps by the wall clock.
 	clock clock.Clock
 	// verify says the summary loop asks Dispatch's CI reconcile for a GitHub read of a head
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
@@ -464,6 +464,14 @@ type Store struct {
 	// its compare-and-swap (write): a test makes another write land there, so the attempt loses
 	// its compare-and-swap and retries. Nil in every store but a test's.
 	casHook func(key string)
+	// queueHook, when set, runs with a record's key after each place where a caller may have
+	// joined or left that record's queue of callers waiting to be written (update, leave,
+	// writeBatch), once combineMu is let go. It runs where the queue did not change too: leave runs
+	// it for a caller whose mutation writeBatch had already taken out of the queue into the batch
+	// being written, which leaves the queue as it was. So a listener reads the queue again on each
+	// run and takes no run for a change: a test waits on it for a caller to have queued
+	// (waitQueued) rather than asking the queue at a pace. Nil in every store but a test's.
+	queueHook func(key string)
 }
 
 type openOpts struct {
@@ -579,6 +587,26 @@ type Writer struct {
 	requests *VerifyWatch
 }
 
+type writerOpts struct {
+	clock clock.Clock
+}
+
+// WriterOption configures OpenWriter.
+type WriterOption func(*writerOpts)
+
+// WithWriterClock sets the clock a writer runs on, clock.Real() by default and when c is nil, as
+// WithClock does for Open's store (Store.clock): the moment it stamps on each record it writes
+// (LastEventAt, which the listener's summary loop counts the debounce from) is read on it, and each
+// write's record wait (RecordWait), retry budget and backoff are timed on it, so a test runs the
+// writer and the listener on one fake.
+func WithWriterClock(c clock.Clock) WriterOption {
+	return func(o *writerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
 // of them into a cache: no watcher of the records, no cache, no change feed and no summary loop,
 // and it creates nothing — the listener's Open stays the one owner of the bucket, its TTL and its
@@ -605,13 +633,10 @@ type Writer struct {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Of opts only WithClock reaches a writer: the moment it stamps on each record it writes
-// (LastEventAt, which the listener's summary loop counts the debounce from) is read on that
-// clock, clock.Real() by default, so a test runs the writer and the listener on one fake. The
-// bucket's copies and its TTL are the listener's Open's, as are verify and the summary observer,
-// and a writer sets none of them.
-func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...Option) (*Writer, error) {
-	o := openOpts{clock: clock.Real()}
+// Its options are WriterOptions alone (WithWriterClock): the bucket's copies and its TTL are the
+// listener's Open's, as are verify and the summary observer, so no Option of Open's reaches it.
+func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
+	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
