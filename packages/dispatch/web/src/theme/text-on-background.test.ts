@@ -5,6 +5,7 @@ import * as ts from "typescript";
 
 import * as classes from "./classes";
 import type * as P from "./palette";
+import * as shellClasses from "./shell-classes";
 
 /**
  * `palette.test.ts` verifies every *registered* foreground/background pair meets WCAG AA.
@@ -48,12 +49,16 @@ const THEME_DIR = import.meta.dir;
 const WEB_SRC_ROOT = join(THEME_DIR, "..");
 
 // ------------------------------------------------------------------------------------------
-// Step 1: classify the literal strings and templates exported by `classes.ts` as background
-// and/or text roles. Read their source, not the evaluated module: Tailwind needs to see the
-// tokens literally, so each interpolation must refer to a class string already written there.
+// Step 1: classify the literal strings and templates exported by the theme's two modules of
+// classes (`classes.ts`, and `shell-classes.ts`, the strings of the shell) as background and/or
+// text roles. Read their source, not the evaluated modules: Tailwind needs to see the tokens
+// literally, so each interpolation must refer to a class string already written there.
+// `shell-classes.ts` is read first, since templates of `classes.ts` interpolate its strings.
 // ------------------------------------------------------------------------------------------
 
-const classesSource = readFileSync(join(THEME_DIR, "classes.ts"), "utf8");
+const classesSource = ["shell-classes.ts", "classes.ts"]
+  .map((name) => readFileSync(join(THEME_DIR, name), "utf8"))
+  .join("\n");
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 
 interface SwatchPair {
@@ -169,12 +174,12 @@ test("classifies a non-trivial number of background and text composites", () => 
 test("reads a page token through the swatch pair PAGE_COLORS says it renders", () => {
   // `pageInkFill` is `bg-page-ink text-page-paper`: neither token names a Tailwind shade, so
   // only the page-token branch can resolve them.
-  expect(classes.pageInkFill).toBe("bg-page-ink text-page-paper");
+  expect(shellClasses.pageInkFill).toBe("bg-page-ink text-page-paper");
   const expected = {
     bg: { dark: "slate-100", light: "page-ink" },
     text: { dark: "slate-950", light: "page-paper" },
   };
-  expect(classifyComposite(classes.pageInkFill)).toEqual(expected);
+  expect(classifyComposite(shellClasses.pageInkFill)).toEqual(expected);
   expect(bgComposites.get("pageInkFill")).toEqual(expected.bg);
   expect(textComposites.get("pageInkFill")).toEqual(expected.text);
 });
@@ -384,7 +389,7 @@ describe("every text-on-background composition with a statically resolvable back
   });
 });
 
-test("a template-literal export of classes.ts is classified and its pairs are checked", () => {
+test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });

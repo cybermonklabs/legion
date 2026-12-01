@@ -1507,6 +1507,23 @@ part_check_reset() {
 # there what no restore puts back, so the case lists those paths before the copy's up and again
 # after the fresh one.
 
+# normalize_actions_log <file>: the certificate asks race the background stub, which logs its line
+# before it writes the certificate. The fake ssh logs each ask before it runs it. So the stub's line
+# can come before an ask, between an ask and its sleep, after the sleep, or after the last ask's
+# line. The function prints the stub's line as it reads it, and the next other line decides a
+# pending ask: its sleep drops both the ask and the sleep, and any other line keeps the ask. Each
+# order gives the same one-ask log.
+normalize_actions_log() {
+  awk -F'\t' '
+    $1 == "loadgen" && $2 ~ /^stub-embed / { print; next }
+    ask && $0 == "sleep\t2" { ask = ""; next }
+    ask { print ask; ask = "" }
+    /\tsh -c test -s "[$]1" sh .*\/stub-embed\.pem$/ { ask = $0; next }
+    { print }
+    END { if (ask) print ask }
+  ' "$1"
+}
+
 # up_manifest: every path under $fake, $tmp/root and $remote, relative to $tmp, with its type and
 # its octal mode, in the C locale's order, each regular file followed by its bytes, every line of
 # them led by its path so that a difference names its file. The run id ($LOADTEST_VM_ROOT/current),
@@ -1545,7 +1562,7 @@ up_manifest() {
       # root/<run>/state.json: the run's "started", the time up made the run.
       'root/<run>/state.json') text=$(sed -E 's/("started": )"[^"]*"/\1"<time>"/' "$path"; printf .) ;;
       # fake/actions.log: each ask for the stub's certificate before the last, with its sleep.
-      fake/actions.log) text=$(sed -E '/\tsh -c test -s "[$]1" sh .*\/stub-embed\.pem$/{N;/\nsleep\t2$/d}' "$path"; printf .) ;;
+      fake/actions.log) text=$(normalize_actions_log "$path"; printf .) ;;
       # fake/ssh.log: each ask for the stub's certificate before the last.
       fake/ssh.log) text=$(sed -E "$asks" "$path"; printf .) ;;
       # fake/ssh.words: the line of each such ask, one a call as in ssh.log, beside its line there.
@@ -1585,6 +1602,31 @@ if ! difference=$(diff -u --label restored --label fresh -- "$tmp/manifest-resto
 $difference"
 fi
 pass "a restored up holds every path, mode and byte a fresh up leaves but for its run id, its key and the files the case lists, and no stub embedder of the copy runs"
+
+# The normaliser gives the one-ask log for each order of up's asks, their sleeps and the stub's
+# line, including when the stub's line follows the last ask.
+local start=$'ssh\tload\tsh -c rm -f "$3"; nohup setsid "$1" stub-embed sh /work/loadgen /work/stub-embed.pem'
+local stub=$'loadgen\tstub-embed -key-file /work/key -listen 0.0.0.0:8443 -cert-out /work/stub-embed.pem -host 10.138.0.22'
+local ask=$'ssh\tload\tsh -c test -s "$1" sh /work/stub-embed.pem' pause=$'sleep\t2'
+local cert=$'ssh\tload\tcat -- /work/stub-embed.pem' one_ask actions_errors=""
+one_ask=$(printf '%s\n' "$start" "$stub" "$ask" "$cert")
+check_actions() {
+  local order=$1 got
+  shift
+  printf '%s\n' "$start" "$@" "$cert" >"$tmp/actions.log"
+  got=$(normalize_actions_log "$tmp/actions.log")
+  [ "$got" = "$one_ask" ] || actions_errors+=$'\n'"$order. Got:"$'\n'"$got"$'\n'"Want:"$'\n'"$one_ask"
+}
+check_actions "two asks, the stub's line before the first ask" "$stub" "$ask" "$pause" "$ask"
+check_actions "two asks, the stub's line between the first ask and its sleep" "$ask" "$stub" "$pause" "$ask"
+check_actions "two asks, the stub's line after the first sleep" "$ask" "$pause" "$stub" "$ask"
+check_actions "three asks, the stub's line between the second ask and its sleep" "$ask" "$pause" "$ask" "$stub" "$pause" "$ask"
+check_actions "one ask" "$stub" "$ask"
+check_actions "one ask, the stub's line after it" "$ask" "$stub"
+check_actions "two asks, the stub's line after the last ask" "$ask" "$pause" "$ask" "$stub"
+rm -f -- "$tmp/actions.log"
+[ -z "$actions_errors" ] || fail "fake/actions.log's normaliser does not give the one-ask log:$actions_errors"
+pass "fake/actions.log's normaliser gives the one-ask log for each order of up's asks, their sleeps and the stub's line, including the stub's line after the last ask"
 
 # ---- (d) and (e) check ----------------------------------------------------------------------------
 

@@ -1,18 +1,14 @@
 package cistore_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -20,8 +16,8 @@ import (
 // A check_suite delivery whose action is requested or rerequested is GitHub asking the suite's App
 // to run its checks: through the listener's real webhook route it leaves the head's record as it
 // was, so the queued suite it carries never holds the head. A completed delivery of the same
-// suite is recorded. The store opens on a fixture's connection (bustest.Fixture), so the open
-// creates the CI bucket on the test's own server, as every other test of the package's does.
+// suite is recorded. openListener opens the store on a fixture's connection, so the open creates
+// the CI bucket on the test's own server.
 func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -29,19 +25,8 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	store, err := cistore.Open(t.Context(), bustest.Fixture(client.Conn), logging.New("test"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
-	if err != nil {
-		t.Fatalf("open cistore: %v", err)
-	}
-	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := store.WaitForCacheReady(ready); err != nil {
-		t.Fatalf("cache ready: %v", err)
-	}
-	kv, err := client.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("bind the CI bucket: %v", err)
-	}
+	store := openListener(t, client.Conn)
+	kv := ciBucket(t, client.Conn)
 
 	const (
 		secret = "s"
@@ -72,7 +57,7 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 	// stored is the record's revision and the suite 9200 it holds, nil for none.
 	stored := func() (uint64, map[string]any) {
 		t.Helper()
-		entry, err := kv.Get(key)
+		entry, err := kv.Get(testnats.Context(t), key)
 		if err != nil {
 			t.Fatalf("read the record: %v", err)
 		}
