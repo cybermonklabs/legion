@@ -49,10 +49,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 		putLegionAgent(t, agents, legionAgentEntry(sessionID, "INFRA-204", "implementer"))
 	}
 	stateAnswering(t, agents, true)
-	harness.config.handoff = &legionHandoff{
-		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs), privateProjects: harness.config.privateProjects,
-	}
+	harness.config.handoff = newLegionHandoff(harness.config.client, harness.config.registry, harness.config.sessions, newLegionAgentRegistry(agents), logging.NewWithWriter("test", harness.logs), harness.config.privateProjects)
 	if err := server.Reload(t, sessionDirectGetDenied(deny...)); err != nil {
 		t.Fatalf("leave the session bucket's direct gets out of the grant: %v", err)
 	}

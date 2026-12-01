@@ -347,6 +347,19 @@ func (r *privateRig) holdConfirmations(t *testing.T) (release func()) {
 	}
 }
 
+// failClosed holds the view's confirmations (holdConfirmations), moves its clock past
+// privatebucket.FailClosedAfter and waits for it to fail closed, so it answers every project and
+// every person's limitation unknown until the returned release, after which its next probe confirms
+// it again. The test's cleanup releases it too.
+func (r *privateRig) failClosed(t *testing.T) (release func()) {
+	t.Helper()
+	release = r.holdConfirmations(t)
+	t.Cleanup(release)
+	r.clock.advance(privatebucket.FailClosedAfter + time.Second)
+	testwait.Eventually(t, "the view to fail closed", func() bool { return !r.viewCurrent() })
+	return release
+}
+
 // createBucket creates the bucket, empty, as Dispatch does before its first key, as the hub's own user.
 func (r *privateRig) createBucket(t *testing.T) natsgo.KeyValue {
 	t.Helper()

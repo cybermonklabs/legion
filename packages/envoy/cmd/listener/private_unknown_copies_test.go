@@ -54,19 +54,6 @@ func newUnsureRig(t *testing.T, options privateRigOptions, private bool) *privat
 	return rig
 }
 
-// failClosed holds the view's confirmations and moves its clock past privatebucket.FailClosedAfter,
-// so the view answers every project unknown until the returned release, after which its next probe
-// confirms it again.
-func failClosed(t *testing.T, rig *privateRig) (release func()) {
-	t.Helper()
-	release = rig.holdConfirmations(t)
-	t.Cleanup(release)
-	rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-	testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
-	requireAnswer(t, rig, unsureProject, projectUnknown, "once the view has failed closed")
-	return release
-}
-
 // answerAgain releases the view's confirmations and waits for it to answer UNSURE want.
 func answerAgain(t *testing.T, rig *privateRig, release func(), want projectState) {
 	t.Helper()
@@ -92,8 +79,8 @@ func onAgentSubject(t *testing.T, rig *privateRig, after uint64, session string,
 // forwarded, and the kept lane's walk forwards it to the role's holder once the view answers, in
 // the form of that answer. Each row is a fresh listener (newUnsureRig) whose view answers UNSURE
 // public, a live holder of a role of UNSURE, and one message to that role taken while UNSURE is
-// public, which meets the view failed closed (failClosed) at one of the two places that forward a
-// role message to its holder:
+// public, which meets the view failed closed (privateRig.failClosed) at one of the two places that
+// forward a role message to its holder:
 //
 //   - forward_*: the role lane resolved the message's holder while UNSURE was public
 //     (resolveRoleForward), and its forward's publish starts once the view cannot tell UNSURE
@@ -173,7 +160,7 @@ func TestARoleMessageOfAProjectTheViewCannotTellIsKeptUntilItCan(t *testing.T) {
 				rig.deps.delivery.takeoverFaults = &takeoverFaultHooks{}
 				setTakeoverFaults(t, *rig.deps.delivery, takeoverFaultSet{skipClaimHandover: func(claimed string) bool { return claimed == role }})
 				claim()
-				release = failClosed(t, rig)
+				release = rig.failClosed(t)
 				sweepOnce(testwait.Context(t), rig.harness.config)
 			} else {
 				claim()
@@ -184,7 +171,7 @@ func TestARoleMessageOfAProjectTheViewCannotTellIsKeptUntilItCan(t *testing.T) {
 				if !ok || forward.sessionID != holderID {
 					t.Fatalf("the role lane resolved %+v (%t) for %s while %s is public, want a forward to %s", forward, ok, role, unsureProject, holderID)
 				}
-				release = failClosed(t, rig)
+				release = rig.failClosed(t)
 				cfg.roleForwards.enqueue(forward)
 				first := rig.awaitStored(t, start, "the message kept or forwarded once the view cannot tell "+unsureProject, func(message privateRigStored) bool {
 					return message.item.EventID == event
@@ -219,8 +206,8 @@ func TestARoleMessageOfAProjectTheViewCannotTellIsKeptUntilItCan(t *testing.T) {
 
 // Each other copy of a message whose reader reads one form only is made in neither form while the
 // view cannot tell the message's project, and is made once the view answers, in the form of that
-// answer. Each row is a fresh listener (newUnsureRig) whose view fails closed (failClosed) before
-// the copy is due:
+// answer. Each row is a fresh listener (newUnsureRig) whose view fails closed
+// (privateRig.failClosed) before the copy is due:
 //
 //   - route_wake: the wake report a route raises for a role of UNSURE (reportRoleWake) is stored
 //     on no form of the wake topic, and on the public one once UNSURE answers public; the Legion
@@ -255,7 +242,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		const role = "legion-unsure-unsure-81-architect"
 		rig := newUnsureRig(t, privateRigOptions{}, false)
 		wakes := rig.watchCore(t, bus.LegionWakeTopic, contracts.PrivateSubject("*", bus.LegionWakeTopic))
-		release := failClosed(t, rig)
+		release := rig.failClosed(t)
 		before := rig.lastSeq(t)
 		reportRoleWake(rig.deps, rig.harness.config.logger, role)
 		if heard := wakes.heard(unsureQuiet); len(heard) != 0 {
@@ -276,7 +263,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		requireWakeStoredOnce(t, rig, start, "the route's wake of "+role, payload, bus.LegionWakeTopic)
 		awaitKeptHandoversIdle(t, rig.deps.delivery, role)
 
-		release := failClosed(t, rig)
+		release := rig.failClosed(t)
 		before := rig.lastSeq(t)
 		ctx := testwait.Context(t)
 		raiseKeptRoleWake(ctx, rig.harness.config, role, 1)
@@ -302,7 +289,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		refusal := fanoutRefusalOutcome(recipient, fanned, followedTopicModeUnreadable, "", true)
 		refusal.redelivers = true
 
-		release := failClosed(t, rig)
+		release := rig.failClosed(t)
 		applyDeliveryOutcome(cfg, lane, deliveryOutcome{sessionID: recipient, exceptionReason: "delivery_failed"})
 		publishRefusalException(cfg.client, cfg.logger, nil, rig.view, refused, roles.Resolution{State: roles.Unclaimed})
 		if !applyDeliveryOutcome(cfg, fanned, refusal) {
@@ -358,7 +345,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 			}
 		}
 
-		release := failClosed(t, rig)
+		release := rig.failClosed(t)
 		// UNSURE's owner makes it public while the view cannot tell.
 		rig.awaitApplied(t, rig.deleteKey(t, unsureProject))
 		before := rig.lastSeq(t)
@@ -411,7 +398,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		setTakeoverFaults(t, *rig.deps.delivery, takeoverFaultSet{skipClaimHandover: func(claimed string) bool { return claimed == role }})
 		rig.claim(t, successorToken, successor, role, replaced)
 
-		release := failClosed(t, rig)
+		release := rig.failClosed(t)
 		// UNSURE's owner makes it public while the view cannot tell.
 		rig.awaitApplied(t, rig.deleteKey(t, unsureProject))
 		before := rig.lastSeq(t)
@@ -439,7 +426,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 			return strings.HasPrefix(message.item.DedupeKey, "envoy.dead-letter."+role+".")
 		}
 
-		release := failClosed(t, rig)
+		release := rig.failClosed(t)
 		before := rig.lastSeq(t)
 		// The walk's clock is past the copy's hour, so the copy is owed its dead letter.
 		cfg := rig.harness.config

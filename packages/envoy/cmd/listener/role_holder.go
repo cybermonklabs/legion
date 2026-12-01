@@ -118,10 +118,18 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, roleHolderReadTimeout)
 }
 
-// resolveRoleHolderFromLeaders resolves role's holder within ctx (roles.ResolveHolder) from the
-// buckets' stream leaders alone: its claim from the role bucket stream's leader (leaderRoleClaims)
-// and its holder's session record from the session bucket stream's leader (leaderHolderSessions),
-// a live holder that does not see the role's closing or private project read as none
+// resolveFromLeaders resolves role's holder within ctx (roles.ResolveHolder) from the buckets'
+// stream leaders alone: its claim from the role bucket stream's leader (leaderRoleClaims) and its
+// holder's session record from the session bucket stream's leader (leaderHolderSessions). It asks
+// the view nothing: resolveRoleHolderFromLeaders reads its live holder against the view
+// (seeingHolder), and a marked send's resolution does so itself, keeping the answer as the form of
+// its forwards (roleSend.resolve).
+func resolveFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
+	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
+}
+
+// resolveRoleHolderFromLeaders is role's holder as resolveFromLeaders resolves it within ctx, a
+// live holder that does not see the role's closing or private project read as none
 // (seeingHolder). It is the resolution of every decision on a miss that no later read takes back:
 // the publish route's refusal, with nothing kept, of a send whose keep would tell nobody
 // (roleSend.keepTellsNobody), the route's confirmation of any other send's miss before its message
@@ -132,13 +140,14 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 // live holder can take, or give it to the daemon of a stopped agent while the holder never
 // receives it.
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
-	resolved, err := roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
+	resolved, err := resolveFromLeaders(ctx, d, role)
 	return seeingHolder(d.view(), roleProject(role), resolved), err
 }
 
 // seeingHolder is resolved, a resolution of a role whose messages take project's form ("" for
 // none), with a live holder whose stored record does not see project as view answers it now
-// (answerOf, projectAnswer.seeing). A resolution that found no live holder asks the view nothing.
+// (answerOf, projectAnswer.seeing) read as not live: Lapsed. A resolution that found no live
+// holder asks the view nothing.
 func seeingHolder(view *privateProjects, project string, resolved roles.Resolution) roles.Resolution {
 	if resolved.State != roles.Live {
 		return resolved
@@ -179,7 +188,7 @@ func privateRoleRefusal(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	if project != contracts.NoProject {
 		answer = d.view().project(project)
 	}
-	if answer.state == projectUnknown || caller.Person != "" && d.view().limitation(caller.Person, caller.Projects).state == limitUnknown {
+	if answer.unknown() || caller.Person != "" && d.view().limitation(caller.Person, caller.Projects).state == limitUnknown {
 		writeUnconfirmed(w, nil)
 		return true
 	}

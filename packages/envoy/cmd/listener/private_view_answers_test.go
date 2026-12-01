@@ -227,9 +227,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 			name: "silent_watch", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
 				viewStart(t, rig, viewPrivValue)
-				t.Cleanup(rig.holdConfirmations(t))
-				rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-				testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
+				rig.failClosed(t)
 			},
 			priv: projectUnknown, pub: projectUnknown, limit: limitUnknown,
 		},

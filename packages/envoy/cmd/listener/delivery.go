@@ -787,8 +787,7 @@ func reportDeliveryException(cfg listenerDeliveryHandlerConfig, item contracts.E
 	}
 	err := publishDeliveryException(cfg.client, cfg.privateProjects, item, outcome.project, outcome.exceptionReason, outcome.sessionID)
 	if errors.Is(err, errProjectUnconfirmed) {
-		waits := "exception." + item.EventID + "." + outcome.sessionID + "." + outcome.exceptionReason
-		if cfg.privateProjects.whenAnswered(exceptionProject(item, outcome.project), waits, func() { reportDeliveryException(cfg, item, outcome) }) {
+		if cfg.privateProjects.whenAnswered(exceptionProject(item, outcome.project), exceptionWaitKey(item.EventID, outcome.sessionID, outcome.exceptionReason), func() { reportDeliveryException(cfg, item, outcome) }) {
 			return
 		}
 	}
@@ -798,6 +797,14 @@ func reportDeliveryException(cfg listenerDeliveryHandlerConfig, item contracts.E
 			cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
 		}
 	}
+}
+
+// exceptionWaitKey is the key a delivery exception of event eventID to session, for reason, waits
+// under while the view cannot tell its project (privateProjects.whenAnswered), so the same
+// exception deferred twice waits once: a delivery outcome's (reportDeliveryException) and a role
+// lane refusal's (publishRefusalException) alike.
+func exceptionWaitKey(eventID, session, reason string) string {
+	return "exception." + eventID + "." + session + "." + reason
 }
 
 // applyMessageOutcome is applyDeliveryOutcome of an outcome of a message of project, the project

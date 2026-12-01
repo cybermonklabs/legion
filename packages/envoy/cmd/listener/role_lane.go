@@ -234,7 +234,8 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to
 // report: one whose fresh resolution kept or refused the message and reported that
-// (refreshStaleRoleForward).
+// (refreshStaleRoleForward), and one kept for the role's holder while the view cannot tell its
+// project, whose keep, or failed keep, keepUnconfirmed reports.
 func (f *roleForwarder) release() {
 	<-f.slots
 	f.pending.Done()

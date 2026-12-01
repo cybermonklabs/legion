@@ -85,7 +85,7 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 	if !d.known.Opened() || d.registry.Servable() != nil {
 		return nil, nil
 	}
-	if answer.state == projectUnknown {
+	if answer.unknown() {
 		return nil, nil
 	}
 	private := answer.state == projectPrivate

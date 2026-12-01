@@ -120,11 +120,11 @@ type SessionEntry struct {
 	// service's) or that presented no broker token. Every listener writes it with Projects at each
 	// registration and claim refresh (cmd/listener's sessionEntryFromSubscribe, claimRefreshProjects),
 	// and an entry an earlier build wrote decodes it as "", which passes the person check of a closing
-	// or private project there. The send route and the fan-out read it with Projects to judge whether
-	// the session sees such a project (cmd/listener's entrySees); the
-	// relay never does, since any writer of the bucket can write it, and holds a session's frames to
-	// what its own replica admitted instead. It is the registry's own record: no answer of the
-	// listener's API carries it.
+	// or private project there. The send route, the fan-out, the publish route's recipient counts
+	// and the readers of a role's holder read it with Projects to judge whether the session sees
+	// such a project (cmd/listener's projectAnswer.seenBy); the relay never does, since any writer
+	// of the bucket can write it, and holds a session's frames to what its own replica admitted
+	// instead. It is the registry's own record: no answer of the listener's API carries it.
 	Person string `json:"person,omitempty"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying

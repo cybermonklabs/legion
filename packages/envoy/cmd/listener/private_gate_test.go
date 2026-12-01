@@ -505,9 +505,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	t.Run("fail_closed_holds_frames", func(t *testing.T) {
 		held := rig.startSession(t, rig.token(gateFailClosed, "", gatePrivate), gateFailClosed, gateTopic(13), gateTeamTopic)
 		requirePrivateFilter(t, rig, gateFailClosed, gateTopic(13))
-		release := rig.holdConfirmations(t)
-		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
+		release := rig.failClosed(t)
 
 		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, gateNotice, "a publish of PRIV with the view failed closed"))
 		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish of PRIV with the view failed closed")

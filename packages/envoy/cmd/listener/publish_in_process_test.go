@@ -667,8 +667,7 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	}); err != nil {
 		t.Fatalf("state that the project answers: %v", err)
 	}
-	return &legionHandoff{client: rig.d.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
-		agents: newLegionAgentRegistry(agents), logger: rig.logger, privateProjects: allPublicView()}
+	return newLegionHandoff(rig.d.client, rig.harness.registry, rig.harness.sessions, newLegionAgentRegistry(agents), rig.logger, allPublicView())
 }
 
 // The agent subject's give-up hands a message off within its window (handoffGiveUpWindow) and no

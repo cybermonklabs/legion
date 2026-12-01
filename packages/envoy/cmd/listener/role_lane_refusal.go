@@ -62,7 +62,7 @@ func publishRefusalException(client *bus.Client, logger *logging.Logger, edge *e
 	}
 	answer := answerOf(view, exceptionProject(item, ""))
 	if answer.unknown() {
-		view.whenAnswered(answer.project, "exception."+item.EventID+"."+result.Holder+"."+reason, func() {
+		view.whenAnswered(answer.project, exceptionWaitKey(item.EventID, result.Holder, reason), func() {
 			publishRefusalException(client, logger, edge, view, item, result)
 		})
 		return

@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"fmt"
-	"strings"
+	"io"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,6 +29,7 @@ const (
 	rewindUnseeing   = "ses_rewind_unseeing"
 	rewindRegistrant = "ses_rewind_registrant"
 	rewindDecoy      = "ses_rewind_decoy"
+	rewindUnadmitted = "ses_rewind_unadmitted"
 
 	// rewindIssue is the issue topic the followers follow, in the old form a session registers it
 	// in, and rewindEvent the subject of an event of that issue, in the new form Dispatch names it
@@ -231,18 +236,102 @@ func TestARegistrationThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKe
 	}
 }
 
+// A session whose token lists a closing project but whose person the project's value does not
+// name filters on no private form of the project while the view can tell it, and on its private
+// form while the view cannot (privateFilterProjects keeps an unknown project, so its frames reach
+// the relay, which holds them). A write that gives the session that private form gains a project
+// the session does not see, so it restarts nothing. Twice the view fails closed and the session's
+// registration writes its filter, which gains the project's private form, and then the view is
+// confirmed again and the next registration takes it away: neither episode restarts the session's
+// consumer, which is the one created at the row's start, at the same start, and no restart is
+// logged for it. Before, each episode's registration restarted the consumer at the project's key
+// time, so each handed the session the same messages again.
+func TestAProjectGainedWhileTheViewCannotTellItRestartsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+	revision := rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember}))
+	rig.startView(t)
+	rig.awaitApplied(t, revision)
+	token := rig.token(rewindUnseeing, rewindOutsider, rewindProject)
+	unseeing := rig.startSession(t, token, rewindUnseeing, rewindIssue, rewindTeam)
+	requireNoPrivateFilter(t, rig, rewindUnseeing)
+	// A team message stored after the key's put has the consumer look past the key's time.
+	team := newEnvelope("agent", rewindTeam, "a team message after the project turned closing")
+	storeAsDispatch(t, rig, rewindTeam, team)
+	unseeing.awaitFrame(t, team.EventID)
+	before, err := rig.consumers.Info(context.Background(), rewindUnseeing)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", rewindUnseeing, err)
+	}
+	logged := rig.harness.logs.Len()
+
+	for episode := 1; episode <= 2; episode++ {
+		release := rig.failClosed(t)
+		rig.register(t, token, rewindUnseeing, rewindIssue, rewindTeam)
+		requirePrivateFilterOf(t, rig, rewindUnseeing)
+		release()
+		rig.awaitCurrent(t)
+		rig.register(t, token, rewindUnseeing, rewindIssue, rewindTeam)
+		requireNoPrivateFilter(t, rig, rewindUnseeing)
+		if restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindUnseeing); restarts != 0 {
+			t.Fatalf("after episode %d the registrations logged %d restarts of the consumer of %s for %s, want none", episode, restarts, rewindUnseeing, rewindProject)
+		}
+	}
+	after, err := rig.consumers.Info(context.Background(), rewindUnseeing)
+	if err != nil {
+		t.Fatalf("read the consumer of %s after both episodes: %v", rewindUnseeing, err)
+	}
+	if !after.Created.Equal(before.Created) || after.Config.OptStartSeq != before.Config.OptStartSeq {
+		t.Fatalf("the consumer of %s after both episodes was created at %s starting at %d, want the one created at %s starting at %d", rewindUnseeing, after.Created, after.Config.OptStartSeq, before.Created, before.Config.OptStartSeq)
+	}
+}
+
+// A session this replica has not admitted, as after the listener's restart, filters on every
+// project's private form ("*"), and a write that gives its consumer "*" in place of the private
+// forms an earlier admission gave it restarts the consumer at the earliest key time of the projects
+// whose private form it did not filter on: it passed none of the others' messages over. The view
+// holds RWND's key, put an hour ago, and DCOY's, put half an hour later; the consumer filters on
+// RWND's private form and gains "*", and the rewind rule answers DCOY's key time less
+// keyTimeMargin. Before, it answered RWND's, so the restart handed the session again half an hour
+// of messages it was owed none of.
+func TestAWildcardGainRewindsToTheKeysOfTheProjectsTheConsumerDidNotFilterOn(t *testing.T) {
+	t.Parallel()
+	view := newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
+	rewindAt := time.Now().Add(-time.Hour)
+	decoyAt := rewindAt.Add(30 * time.Minute)
+	for n, put := range []struct {
+		value privatebucket.Value
+		at    time.Time
+	}{
+		{privatebucket.NewProject(rewindProject, nil, []string{rewindMember}), rewindAt},
+		{privatebucket.NewProject(rewindDecoyProject, nil, []string{"rewind-nobody@example.com"}), decoyAt},
+	} {
+		data, err := privatebucket.Encode(put.value, 1<<20)
+		if err != nil {
+			t.Fatalf("encode the value of %s: %v", put.value.Key(), err)
+		}
+		privateProjectsCopy{view}.Apply(kvwatch.Entry{Key: put.value.Key(), Revision: uint64(n + 1), Value: data, Op: kvwatch.OpPut, Created: put.at}, kvwatch.Read{})
+	}
+	view.mu.Lock()
+	view.state, view.confirmedAt = privateProjectsWatched, view.now()
+	view.mu.Unlock()
+	delivery := &sessionDelivery{privateProjects: view}
+	current := []string{rewindTeam, contracts.PrivateSubject(rewindProject, rewindTeam)}
+	next := []string{rewindTeam, contracts.PrivateSubject("*", rewindTeam)}
+	rewind, ok := delivery.rewind(rewindUnadmitted, current, next)
+	if want := decoyAt.Add(-keyTimeMargin); !ok || !rewind.Since.Equal(want) {
+		t.Fatalf("the rewind rule for a write that gives the consumer of %s %v in place of %v answers (%s, %t), want %s's key time less the margin, %s",
+			rewindUnadmitted, next, current, rewind.Since, ok, rewindDecoyProject, want)
+	}
+}
+
 // requirePrivateFilterOf waits for session's consumer to filter on rewindProject's private form of
 // rewindIssue.
 func requirePrivateFilterOf(t *testing.T, rig *privateRig, session string) {
 	t.Helper()
 	want := contracts.PrivateSubject(rewindProject, rewindIssue)
 	testwait.Eventually(t, "the consumer of "+session+" to filter on "+want, func() bool {
-		for _, filter := range rig.filters(t, session) {
-			if filter == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(rig.filters(t, session), want)
 	})
 }
 
@@ -259,11 +348,5 @@ func lockAwaited(rig *privateRig, session string) bool {
 // rewindRestarts is how many lines of logs say a write of session's consumer filter restarted it at
 // rewindProject's key time.
 func rewindRestarts(logs, session string) int {
-	restarts := 0
-	for _, line := range strings.Split(logs, "\n") {
-		if strings.Contains(line, rewindRestartLine) && strings.Contains(line, `"session_id":"`+session+`"`) && strings.Contains(line, `"project":"`+rewindProject+`"`) {
-			restarts++
-		}
-	}
-	return restarts
+	return countLines(logs, rewindRestartLine, `"session_id":"`+session+`"`, `"project":"`+rewindProject+`"`)
 }

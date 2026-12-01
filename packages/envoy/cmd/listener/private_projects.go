@@ -45,10 +45,10 @@ const (
 	// settles here without asking (settleBySeed) and stands for good, since every connection of its
 	// client presents the same seed.
 	privateProjectsRefused
-	// privateProjectsMissing is a hub that answered that the bucket does not exist while the
-	// view held no key, of its copy or carried: no key exists. The view asks again every
-	// privatebucket.ProbeEvery, and each answer is a confirmation. Dispatch creates the bucket
-	// before it writes its first key, so a new bucket's first key reaches the view at most
+	// privateProjectsMissing is a hub that answered that the bucket does not exist while the view
+	// held no key, of its copy, carried or in the held set: no key exists. The view asks again
+	// every privatebucket.ProbeEvery, and each answer is a confirmation. Dispatch creates the
+	// bucket before it writes its first key, so a new bucket's first key reaches the view at most
 	// ProbeEvery after the bucket's creation.
 	privateProjectsMissing
 	// privateProjectsWatched is a bucket the view keeps a copy of (kvwatch.New over
@@ -159,9 +159,10 @@ type privateProjects struct {
 	// key go: a key enters it when the copy stores it, and leaves it only at a delete or purge the
 	// watch applied, at a complete read of the same bucket stream that does not hold it, or at
 	// the end of the carry that kept it (endCarry). A key the view carries stays in it through the
-	// recreated read that does not find it (removed). While a key is in it, it never answers public
-	// or no one limited, whatever the view's state, so a settle, a lost bucket or a recreated one
-	// can never turn a project public that the view did not see made public.
+	// recreated read that does not find it (removed). So it holds every key of the copy and every
+	// carried one. While a key is in it, it never answers public or no one limited, whatever the
+	// view's state, so a settle, a lost bucket or a recreated one can never turn a project public
+	// that the view did not see made public.
 	held map[string]struct{}
 	// carried is each key, with its last value, that the view held when it lost its bucket
 	// (privateProjectsLost) or began a read its watch marks recreated (BeginRead), and carryUntil
@@ -236,19 +237,20 @@ func (v *privateProjects) getLocked(key string) (heldValue, bool) {
 }
 
 // holdsKeyLocked reports whether the view holds a key, a project's or limited-members, of its copy,
-// carried, or in the held set, under mu: a view that holds none has never held a key, or has seen
-// each one go.
+// carried, or in the held set, under mu: the held set holds each key of the other two, so a view
+// whose held set is empty has never held a key, or has seen each one go.
 func (v *privateProjects) holdsKeyLocked() bool {
-	return v.values.Len() > 0 || len(v.carried) > 0 || len(v.held) > 0
+	return len(v.held) > 0
 }
 
 // carryLocked records, as the view loses its bucket or begins a recreated read, each key the view
-// holds as carried, under mu: each key of its copy, with the copy's value, and each key a carry
-// that lasts from an earlier loss or recreated read holds, so a second loss or recreated read
-// during the carry keeps both.
+// holds as carried, under mu: each key of its copy, with the copy's value, and each key an earlier
+// loss or recreated read carries still, whether or not that carry has ended, so a second loss or
+// recreated read keeps both, and the end of this carry (endCarry) takes out of the held set each
+// one the copy does not hold then.
 func (v *privateProjects) carryLocked() {
-	carried := make(map[string]heldValue, v.values.Len())
-	maps.Copy(carried, v.carriedLocked())
+	carried := make(map[string]heldValue, v.values.Len()+len(v.carried))
+	maps.Copy(carried, v.carried)
 	maps.Insert(carried, v.values.All())
 	v.carried = carried
 }
@@ -446,8 +448,9 @@ func (v *privateProjects) projectLocked(project string) projectAnswer {
 }
 
 // answersLocked reports, under mu, whether any project answers private, and whether any answers
-// unknown: a project the view holds no key of (the answer of "", which is no key), and each project
-// whose key the copy holds, the view carries or the held set holds.
+// unknown: a project the view holds no key of (the answer of "", which is no key), which answers
+// unknown only where every project does, and otherwise each project of the held set, which holds
+// every key the copy holds or the view carries.
 func (v *privateProjects) answersLocked() (anyPrivate, anyUnknown bool) {
 	note := func(project string) {
 		if project == privatebucket.LimitedMembersKey {
@@ -461,11 +464,8 @@ func (v *privateProjects) answersLocked() (anyPrivate, anyUnknown bool) {
 		}
 	}
 	note("")
-	for key := range v.values.All() {
-		note(key)
-	}
-	for key := range v.carried {
-		note(key)
+	if anyUnknown {
+		return false, true
 	}
 	for key := range v.held {
 		note(key)
@@ -484,8 +484,10 @@ func (v *privateProjects) answers() (anyPrivate, anyUnknown bool) {
 // view holds, in its copy or carried from a lost or recreated bucket (heldValue), and whether the
 // view holds one. For "*", the private form of every project a session this replica has not
 // admitted filters on (privateFilterProjects), it is the earliest key time of every project key
-// the view holds. A project the view holds no key of has none, whatever it answers.
-func (v *privateProjects) keyTime(project string) (time.Time, bool) {
+// the view holds whose project had, the projects whose private form the consumer filters on
+// already, does not name: the consumer has passed none of their messages over. had is read for
+// "*" alone. A project the view holds no key of has none, whatever it answers.
+func (v *privateProjects) keyTime(project string, had map[string]struct{}) (time.Time, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if project != "*" {
@@ -494,7 +496,10 @@ func (v *privateProjects) keyTime(project string) (time.Time, bool) {
 	}
 	var earliest time.Time
 	note := func(key string, held heldValue) {
-		if key != privatebucket.LimitedMembersKey && !held.at.IsZero() && (earliest.IsZero() || held.at.Before(earliest)) {
+		if _, filtered := had[key]; filtered || key == privatebucket.LimitedMembersKey || held.at.IsZero() {
+			return
+		}
+		if earliest.IsZero() || held.at.Before(earliest) {
 			earliest = held.at
 		}
 	}
@@ -554,25 +559,25 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 		}
 		return answer
 	}
-	held, ok := v.values.Get(privatebucket.LimitedMembersKey)
+	kept, ok := v.values.Get(privatebucket.LimitedMembersKey)
 	if !ok {
 		if _, held := v.held[privatebucket.LimitedMembersKey]; !held {
 			answer.state = limitNone
 		}
 		return answer
 	}
-	members, valid := held.value.(privatebucket.LimitedMembers)
+	members, valid := kept.value.(privatebucket.LimitedMembers)
 	if !valid {
 		return answer
 	}
 	answer.state, answer.namesAnyone = limitNone, members.NamesAnyone()
-	seen, limited := members.Projects(person)
+	named, limited := members.Projects(person)
 	if person == "" || !limited {
 		return answer
 	}
-	answer.state, answer.projects = limitLimited, make([]string, 0, len(seen))
-	for _, project := range seen {
-		if held := v.projectLocked(project); held.public() || held.state == projectPrivate && held.seenBy(tokenProjects, person) {
+	answer.state, answer.projects = limitLimited, make([]string, 0, len(named))
+	for _, project := range named {
+		if seen := v.projectLocked(project); seen.public() || seen.seenBy(tokenProjects, person) {
 			answer.projects = append(answer.projects, project)
 		}
 	}
@@ -639,8 +644,12 @@ func (v *privateProjects) deliver() {
 		v.mu.Unlock()
 		return
 	}
-	pending, listeners := v.pending, slices.Clone(v.listeners)
+	pending := v.pending
 	v.pending = nil
+	var listeners []func(privateProjectsChange)
+	if len(pending) > 0 {
+		listeners = slices.Clone(v.listeners)
+	}
 	answered := v.answeredLocked()
 	v.mu.Unlock()
 	for _, change := range pending {
@@ -701,14 +710,23 @@ func (v *privateProjects) whenAnswered(project, key string, run func()) bool {
 }
 
 // answeredLocked takes out of the waits, under mu, each one whose project the view answers public
-// or private now, and returns what they run, in the order of their keys.
+// or private now, and returns what they run, in the order of their keys. A view that is not
+// current answers every project unknown, so it takes none.
 func (v *privateProjects) answeredLocked() []func() {
-	var answered []func()
-	for _, key := range slices.Sorted(maps.Keys(v.waiting)) {
-		if wait := v.waiting[key]; !v.projectLocked(wait.project).unknown() {
-			answered = append(answered, wait.run)
-			delete(v.waiting, key)
+	if !v.currentLocked() {
+		return nil
+	}
+	var keys []string
+	for key, wait := range v.waiting {
+		if !v.projectLocked(wait.project).unknown() {
+			keys = append(keys, key)
 		}
+	}
+	slices.Sort(keys)
+	answered := make([]func(), 0, len(keys))
+	for _, key := range keys {
+		answered = append(answered, v.waiting[key].run)
+		delete(v.waiting, key)
 	}
 	return answered
 }
@@ -831,10 +849,9 @@ func (v *privateProjects) settle(state privateProjectsState, cause error) {
 	switch {
 	case state == privateProjectsLost:
 		v.carryLocked()
-	case watcher != nil || changed || len(v.carried) > 0:
+	case watcher != nil || changed:
 		v.values = v.emptyCopy()
 		v.applied = 0
-		v.carried = nil
 		v.notifyLocked(privateProjectsChange{})
 	}
 	v.state = state
@@ -1138,7 +1155,7 @@ func heldProject(r *http.Request) string {
 // when the route keeps one (the publish and send routes), and reports true. A public or private
 // answer answers nothing and reports false.
 func refuseUnknown(w http.ResponseWriter, answer projectAnswer, record *requestRecord) bool {
-	if answer.state != projectUnknown {
+	if !answer.unknown() {
 		return false
 	}
 	writeUnconfirmed(w, record)

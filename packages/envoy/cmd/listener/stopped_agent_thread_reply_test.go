@@ -57,10 +57,7 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 
 	cfg := harness.config
 	wrapped := newLegionAgentRegistry(agents)
-	cfg.handoff = &legionHandoff{
-		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: wrapped, logger: logging.NewWithWriter("test", harness.logs), privateProjects: cfg.privateProjects,
-	}
+	cfg.handoff = newLegionHandoff(cfg.client, cfg.registry, cfg.sessions, wrapped, logging.NewWithWriter("test", harness.logs), cfg.privateProjects)
 	handler := durableTestHandler(t, cfg)
 
 	// The row the stopped agent left behind: it registered through this listener, and nothing

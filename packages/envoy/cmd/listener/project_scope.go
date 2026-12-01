@@ -167,7 +167,7 @@ func withEdgeHold(ctx context.Context, logger *logging.Logger) context.Context {
 }
 
 // withLimitedHold marks a request a limited member's session made (apiAuth): every rule here
-// holds it to projects (E: the projects the person sees,
+// holds it to projects (E, as privateProjects.limitation answers it: the projects the person sees,
 // keeping each closing or private one only where the token lists it), while GitHub topics pass
 // with no repository reader and a Slack topic passes for one exact channel that a project of E
 // names in view.

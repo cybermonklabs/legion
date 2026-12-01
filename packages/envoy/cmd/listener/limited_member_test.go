@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -267,10 +266,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		lim := rig.startSession(t, rig.token(failLimSession, limitedPerson, limitedPub), failLimSession, topic)
 		full := rig.startSession(t, rig.token(failFulSession, limitedFull, limitedPub), failFulSession, topic)
 
-		release := rig.holdConfirmations(t)
-		t.Cleanup(release)
-		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
+		release := rig.failClosed(t)
 
 		ev := dispatchComment(t, limitedPub, 10, "PUB event while failed closed")
 		seq := storeAsDispatch(t, rig, ev.Topic, ev)

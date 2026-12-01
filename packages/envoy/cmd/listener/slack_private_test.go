@@ -7,13 +7,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/privatebucket"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -154,10 +152,7 @@ func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T
 	})
 
 	t.Run("fail_closed_503", func(t *testing.T) {
-		release := rig.holdConfirmations(t)
-		t.Cleanup(release)
-		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
+		release := rig.failClosed(t)
 
 		before := rig.lastSeq(t)
 		for _, ch := range []string{slackPrivateChannel, slackPublicChannel} {

@@ -336,45 +336,41 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// writeAccessError maps refusals from the access store to their public codes.
+// writeAccessError maps refusals from the access store to their public codes. A refusal with no
+// message answers err's own text. The bucket's refusals, last, name the key the write reached, and
+// a value too large its size: a group's owner writes the key of a private project they need not
+// see (writeAccessGroup), so each has a message, a fixed sentence it answers, and the whole error
+// goes to the log.
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
-	for _, refusal := range []struct {
-		match error
-		code  apicode.Code
-	}{
-		{access.ErrProjectNotFound, apicode.ProjectNotFound},
-		{access.ErrGroupNotFound, apicode.GroupNotFound},
-		{access.ErrOwnerNotAllowed, apicode.OwnerNotAllowed},
-		{access.ErrPrincipalInput, apicode.ProjectAccessInput},
-		{access.ErrVisibilityInput, apicode.ProjectAccessInput},
-		{access.ErrListFull, apicode.AccessListFull},
-		{access.ErrGroupFull, apicode.GroupFull},
-		{access.ErrGroupsPerOwnerFull, apicode.CapExceeded},
-		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
-		{access.ErrSlackChannelShared, apicode.SlackChannelShared},
-	} {
-		if errors.Is(err, refusal.match) {
-			writeError(w, r, refusal.code, err.Error())
-			return
-		}
-	}
-	// The bucket's refusals name the key the write reached, and a value too large its size: a
-	// group's owner writes the key of a private project they need not see (writeAccessGroup), so
-	// the answer is a fixed sentence, and the whole error goes to the log.
 	for _, refusal := range []struct {
 		match   error
 		code    apicode.Code
 		message string
 	}{
+		{access.ErrProjectNotFound, apicode.ProjectNotFound, ""},
+		{access.ErrGroupNotFound, apicode.GroupNotFound, ""},
+		{access.ErrOwnerNotAllowed, apicode.OwnerNotAllowed, ""},
+		{access.ErrPrincipalInput, apicode.ProjectAccessInput, ""},
+		{access.ErrVisibilityInput, apicode.ProjectAccessInput, ""},
+		{access.ErrListFull, apicode.AccessListFull, ""},
+		{access.ErrGroupFull, apicode.GroupFull, ""},
+		{access.ErrGroupsPerOwnerFull, apicode.CapExceeded, ""},
+		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight, ""},
+		{access.ErrSlackChannelShared, apicode.SlackChannelShared, ""},
 		{privatebucket.ErrValueTooLarge, apicode.PrivateBucketValueTooLarge, bucketValueTooLargeMessage},
 		{access.ErrBucketUnavailable, apicode.PrivateBucketUnavailable, bucketUnavailableMessage},
 	} {
-		if errors.Is(err, refusal.match) {
-			slog.Warn("dispatch: the bucket "+privatebucket.Bucket+" did not take an access write",
-				"code", refusal.code.Name(), "method", r.Method, "path", r.URL.Path, "error", err)
-			writeError(w, r, refusal.code, refusal.message)
+		if !errors.Is(err, refusal.match) {
+			continue
+		}
+		if refusal.message == "" {
+			writeError(w, r, refusal.code, err.Error())
 			return
 		}
+		slog.Warn("dispatch: the bucket "+privatebucket.Bucket+" did not take an access write",
+			"code", refusal.code.Name(), "method", r.Method, "path", r.URL.Path, "error", err)
+		writeError(w, r, refusal.code, refusal.message)
+		return
 	}
 	s.writeHandlerError(w, r, err)
 }

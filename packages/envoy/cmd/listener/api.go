@@ -918,14 +918,16 @@ const senderStampReadTimeout = 1 * time.Second
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
 //
-// The message is stored in the form of its project: the project
-// its sender names (request.Project), else the one project of a token held to one project
-// (heldProject). While the view of envoy_private_projects reads that project closing or private,
-// the send is stored on private.<P>.notifications.agent.<target> (inForm), its envelope's topic
-// still the public agent subject, and so is its hand-off (legionHandoffTarget.project); a send
-// that names no project from a token that reaches more than one project, and a send of a public
-// project, keep the public subject. The wake a stopped target raises names the session and no
-// project, so it stays public.
+// The message is stored in the form of its project: the one project of a token held to one project
+// (heldProject), which every send it makes is a message of, else the project its sender names
+// (request.Project). A send from such a token that names another project is refused 403
+// send_project_not_held. While the view of envoy_private_projects answers the project unknown, the
+// send is refused 503 private_projects_unconfirmed (refuseUnknown); while it reads the project
+// closing or private, the send is stored on private.<P>.notifications.agent.<target>
+// (projectAnswer.form), its envelope's topic still the public agent subject, and so is its hand-off
+// (legionHandoffTarget.project); a send that names no project from a token that reaches more than
+// one project, and a send of a public project, keep the public subject. The wake a stopped target
+// raises names the session and no project, so it stays public.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record := &requestRecord{logger: logger, line: "listener send", laneKey: "target_session"}

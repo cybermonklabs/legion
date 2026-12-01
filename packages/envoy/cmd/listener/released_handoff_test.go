@@ -234,10 +234,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	stateAnswering(t, agents, true)
 
 	cfg := harness.config
-	cfg.handoff = &legionHandoff{
-		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs), privateProjects: cfg.privateProjects,
-	}
+	cfg.handoff = newLegionHandoff(cfg.client, cfg.registry, cfg.sessions, newLegionAgentRegistry(agents), logging.NewWithWriter("test", harness.logs), cfg.privateProjects)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 	reply := func(sessionID string) (contracts.Envelope, *natsgo.Subscription) {

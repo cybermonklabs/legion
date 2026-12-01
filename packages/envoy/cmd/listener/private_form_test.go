@@ -560,9 +560,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	})
 
 	t.Run("watch_silent_fails_closed", func(t *testing.T) {
-		release := rig.holdConfirmations(t)
-		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
+		release := rig.failClosed(t)
 		before := rig.lastSeq(t)
 		for _, request := range []struct {
 			what   string

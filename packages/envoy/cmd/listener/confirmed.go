@@ -371,7 +371,7 @@ func (s *roleSend) keepTellsNobody() bool {
 
 // resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep
 // would tell nobody (keepTellsNobody) is resolved from the buckets' stream leaders alone
-// (resolveRoleHolderFromLeaders): such a send asks the route to hold the message, and a
+// (resolveFromLeaders): such a send asks the route to hold the message, and a
 // resolution that finds no live holder refuses it with nothing kept (noHolder). missConfirmed
 // asks keepTellsNobody too, to know that such a send's miss was read from the leaders already.
 //
@@ -400,7 +400,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 		err      error
 	)
 	if s.keepTellsNobody() {
-		resolved, err = roles.ResolveHolder(ctx, leaderRoleClaims{s.d.registry}, leaderHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+		resolved, err = resolveFromLeaders(ctx, s.d, s.role)
 	} else {
 		resolved, err = roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 	}
