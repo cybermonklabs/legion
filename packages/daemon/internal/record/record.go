@@ -742,7 +742,7 @@ func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
 // workflow.Engine.ParkedDecisionTask names only rows nothing counting claims or holds) has told
 // an architect of its issue's tree, and is deleted then — by that catch-up's publish
 // (Store.ForgetKeptDecisions) or by the confirmation of the delivery that holds it (HeldBy). A
-// claiming row that reached no architect hands it over instead (workflow.HandOverKept): it goes
+// claiming row that reached no architect hands it over instead (workflow.Engine.HandOverKept): it goes
 // back to KEPT, and a fresh catch-up names it at once while its tree has an architect to tell, so
 // a release never leaves it kept with nobody to name it again. A design decision that is no
 // longer the person's word is deleted unnamed, by the task that asks it or by the clear of a
@@ -1001,7 +1001,7 @@ type PhaseRow struct {
 	// StartPromotedWorker, StartArchitect and ResumeAwaitedRoot). It is the finer of the
 	// two numbers a completion is held to: the issue's generation is the same for every entry of
 	// one run, where the entry is new at each one, which is what tells one testing phase from the
-	// testing phase after a move back (api/handoff.go). A start that hands
+	// testing phase after a move back (intake.EntryFence). A start that hands
 	// the role no work it was not already on leaves it where it stands — the send of this entry's
 	// own work to a claim behind it, the held phase's retry, and every start of no entry
 	// (SuperviseRequest.Entry, which lists them) — and unlike HandoffCommit it is never reset:
@@ -1064,14 +1064,15 @@ type PhaseRow struct {
 	// inserted before raising any entry on it, and after the start of a mid-phase worker a
 	// re-admitted tree's first run brings back, which moves no phase back.
 	//
-	// One rule of the daemon reads it and no other: the completion route's entry fence, which
-	// takes a completion of an earlier entry when the commit it names is the head the record
-	// holds, and refuses it however the heads read when the entry standing now was raised by a
-	// move back (api/handoff.go). Such an entry asks for the phase's work to be done again, which
+	// One rule of the daemon reads it and no other: the entry fence (intake.EntryFence), which
+	// the completion route judges and the workflow's handoff judges again under the fact's lock. It
+	// takes a completion of an earlier entry when the commit it names is the head the record holds,
+	// and refuses it however the heads read when the entry standing now was raised by a move back
+	// (intake.BehindEntryClause). Such an entry asks for the phase's work to be done again, which
 	// is what the earlier entry's verdict must not stand in for, and the heads cannot say so: the
 	// move back that sends work back at a head that did not move leaves the two heads equal. The
 	// counts beside it cannot say so either — Pass rises on every move back and a phase is never
-	// re-entered without one, so a fence on the count would refuse the case the route exists to
+	// re-entered without one, so a fence on the count would refuse the case the fence exists to
 	// take.
 	EntryMovedBack bool
 	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
@@ -2984,8 +2985,8 @@ type Store interface {
 	// approval that the told standing alone withholds from the text the architect is given, and
 	// leaves it KEPT (workflow.KeptApprovalWithheld, ReleaseKeptClaims, ReleaseHeldApproval); a
 	// start or catch-up that reached no architect hands it over (ReleaseKeptClaims,
-	// workflow.HandOverKept), and a row's deletion releases it as a last resort (claimed_by is set
-	// null with the row), for the next start or catch-up to name.
+	// workflow.Engine.HandOverKept), and a row's deletion releases it as a last resort (claimed_by
+	// is set null with the row), for the next start or catch-up to name.
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// MoveKeptClaims moves every claim of outbox row from to row to: the re-hold's copy of a catch-up
 	// carries the claims of the row it copies, which then finishes.
@@ -2993,8 +2994,8 @@ type Store interface {
 	// ReleaseKeptClaims unclaims every parked decision and readmitted approval outbox row holds,
 	// and reports the tree each released row is owed to now, by key: the hand-over's first step,
 	// since the row told no architect what it named, and what says which trees' architects the
-	// hand-over must write a fresh catch-up to (workflow.HandOverKept). It is also the last step
-	// of the settle of a catch-up whose key is marked as withholding the kept approval
+	// hand-over must write a fresh catch-up to (workflow.Engine.HandOverKept). It is also the last
+	// step of the settle of a catch-up whose key is marked as withholding the kept approval
 	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
 	// approval, which the release leaves KEPT (the daemon's settleTold).
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
@@ -3153,6 +3154,23 @@ type Store interface {
 	// StepRuns is every row of starts of each of issues, by issue and place, in one read: what the
 	// end of a step's run reads of the issues one fact touched (workflow's settleRuns).
 	StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]IssueStepRun, error)
+	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
+	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
+	// new run of the place has reached nobody, and no notice of it has ended (RaiseStepStarts,
+	// OpenUncountedStep reset both).
+	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error
+	// MarkOwnerStepEnded records at as the end of the owner-step of the run step names where the
+	// outbox finished its row, told or not (Postgres.MarkOwnerStepEnded).
+	MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, at time.Time) error
+	// ForgetOwnerStepTold clears whom the owner-step of the run step names reached, and keeps the
+	// moment its notice ended (Postgres.ForgetOwnerStepTold).
+	ForgetOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error
+	// OwnerStepTold is whom the owner-step of the latest run of place on issue last reached, the
+	// zero OwnerTold for nobody (Postgres.OwnerStepTold).
+	OwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (OwnerTold, error)
+	// OwnerStepPending says whether issue's outbox still holds an unpublished owner-step of the
+	// run step names (Postgres.OwnerStepPending).
+	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 	// KeepStartTotals keeps what the latest start of place on issue read of its agent, on the
 	// place's row, which the run's end reads with the start. The next start of the place clears it.
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start StartTotals) error
@@ -3588,7 +3606,7 @@ type Store interface {
 	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
 	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
 	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
-	// (workflow.HandOverKept), and every other ending leaves them to the row's deletion, for the
+	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for the
 	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
 	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either
 	// commits before the drop reads the tokens, and is seen, or it waits for the drop and claims
@@ -3959,8 +3977,9 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
 // claimServes reads), and rowEntry, the one its role's phases row stands on
 // (PhaseRow.Entry), are both set and differ. Either one 0 is nothing to compare, for the reasons
-// the completion route's entry fence gives (api's entryFence). It is the one comparison that fence
-// and the owed answer (api's owedBy, through PhaseOwed) make, so the two routes read one rule.
+// the completion route's entry fence gives (intake.EntryFence, which the route and the workflow
+// both run). That fence and the owed answer (api's owedBy, through PhaseOwed) make the one
+// comparison, so the two routes read one rule.
 func EntriesDiffer(entry, rowEntry int64) bool {
 	return entry != 0 && rowEntry != 0 && entry != rowEntry
 }
