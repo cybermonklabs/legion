@@ -14,7 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +
 			"ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the " +
 			"person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, " +
-			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved " +
+			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
+			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
+			"a reference inside code names nobody, a named person is not told, and nothing the text names refuses the " +
+			"answer; an approve-only token's answer names nobody. state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
