@@ -1,4 +1,4 @@
-import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { api } from "../../api/client";

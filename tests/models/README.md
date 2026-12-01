@@ -115,12 +115,12 @@ tool_settings=$(go -C tools run ./models/cmd/models tools) && {
 `tools --java` also installs the pinned Java runtime and Apalache, and prints `JAVA_HOME` and `APALACHE_VERSION`.
 Use that option only in CI or a build Job, not in a development pod.
 
-The `internal/modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
+The `modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
 It fails if Quint or its pinned evaluator is missing.
 Run it from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -v ./internal/modelreplay/fixturelock
+go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ```
 
 ## Add a model
@@ -140,9 +140,9 @@ Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.
 With a wide disjunction, Quint can spend most of a five-minute fast check parsing and checking types.
 
-For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
+For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-The [lock test](../../packages/envoy/internal/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
 Declare the repository files the test reads with `//ci:reads` comments after the package clause.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.
