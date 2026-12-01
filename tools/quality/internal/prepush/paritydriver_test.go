@@ -313,7 +313,7 @@ func ReadRunJobs(ctx context.Context, gh, repo string, id int64) ([]CIJob, error
 		}
 	}
 	if len(all) == 0 {
-		return nil, fmt.Errorf("UNKNOWN: run %d of %s holds no job in any of its %d attempts", id, repo, meta.Attempts)
+		return nil, &NoJobsError{Run: id, Attempts: meta.Attempts}
 	}
 	return all, nil
 }
@@ -1122,4 +1122,14 @@ func byRoot(res run.CIResult) map[string]run.CIResult {
 // ranAny reports whether a step of res ran here.
 func ranAny(res run.CIResult) bool {
 	return slices.ContainsFunc(res.Steps, func(r run.StepResult) bool { return r.Status != run.StepNotApplicable })
+}
+
+// NoJobsError is a run that holds no job in any attempt.
+type NoJobsError struct {
+	Run      int64
+	Attempts int
+}
+
+func (e *NoJobsError) Error() string {
+	return fmt.Sprintf("UNKNOWN: run %d holds no job in any of its %d attempts", e.Run, e.Attempts)
 }

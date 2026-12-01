@@ -2,6 +2,7 @@ package prepush
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -701,5 +702,20 @@ func TestByRootPartsTheStepsByTheirRootWorkflow(t *testing.T) {
 	parts := byRoot(res)
 	if len(parts) != 2 || len(parts[".github/workflows/ci.yaml"].Steps) != 2 || len(parts[".github/workflows/workflow-files.yaml"].Steps) != 1 {
 		t.Fatalf("byRoot = %+v", parts)
+	}
+}
+
+// A run that holds no job (a workflow GitHub could not start) is its own kind of error: the
+// driver's own run then has nothing to compare with, and another root workflow's such run is a
+// record of no job.
+func TestReadRunJobsOfARunWithNoJobIsANoJobsError(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/actions/runs/9":                                    `{"run_attempt":1,"head_sha":"h","event":"pull_request"}`,
+		"repos/acme/repo/actions/runs/9/attempts/1/jobs?per_page=50&page=1": `{"total_count":0,"jobs":[]}`,
+	})
+	_, err := ReadRunJobs(context.Background(), gh, "acme/repo", 9)
+	var none *NoJobsError
+	if !errors.As(err, &none) || none.Run != 9 {
+		t.Fatalf("ReadRunJobs of a run with no job = %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -127,7 +128,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			if rid == id || (event == "pull_request" && file == meta.Path) {
 				continue
 			}
-			if headJobs[event+"|"+file], err = ReadRunJobs(ctx, gh, repo, rid); err != nil {
+			// A run GitHub started no job of is a record of no job.
+			var none *NoJobsError
+			if headJobs[event+"|"+file], err = ReadRunJobs(ctx, gh, repo, rid); err != nil && !errors.As(err, &none) {
 				t.Fatal(err)
 			}
 		}
