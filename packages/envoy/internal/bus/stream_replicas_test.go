@@ -63,26 +63,23 @@ func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectO
 }
 
 // clusterStart is the options of a start that owns the stream on a three-server cluster
-// (ConnectOwningStream, ConnectWithContext): answered of options with a wait of the bus's
-// RequestTimeout for each send (WithRequestWait) put before them. parseConnectOptions applies the
-// options in order, so that wait wins over answered's wait to the test's give-up, a row that names
-// a wait of its own in options still wins over it, and under -timeout 0, where answered puts no
-// wait first, the wait stays RequestTimeout.
+// (ConnectOwningStream, the constructor every caller passes these options to): answered of options
+// with a wait of the bus's RequestTimeout for each send (WithRequestWait) put before them.
+// parseConnectOptions applies the options in order, so that wait wins over answered's wait to the
+// test's give-up, a row that names a wait of its own in options still wins over it, and under
+// -timeout 0, where answered puts no wait first, the wait stays RequestTimeout.
 //
 // Such a start, and its keeper, send writes that nats-server can apply and then leave unanswered:
 // a create, a raise or an update of a stream. In nats-server v2.15.1 a raise applied on a member
 // that is not yet the new group's leader returns with no answer
 // (server/jetstream_cluster.go:6873-6881), and an update whose meta proposal fails gets none
-// (server/jetstream_cluster.go:11498-11499, after server/raft.go:1055-1060). The start sends such a
-// write again only after a send whose wait drew no answer, and only when the read after it does
-// not hold what it asks for (updateStream, sentAgain in start_wait.go). A client that waited to the
-// test's give-up would hold a send whose answer was dropped until the start's 36 s hang guard
-// (startHangGuard), and the start would fail. So each send waits the bus's RequestTimeout
-// (INFRA-3149's condition 2, dispatch://INFRA-3149/comment/49dd1110-1ce1-4d25-9b15-b8187fa7ea11:
-// "A write the server may apply keeps the bus's 10 s"; its answer for this round,
-// dispatch://INFRA-3149/comment/f1fe2ebc-40ab-4f83-bd2c-5b3f18ba4f7d). The short wait ends a try,
-// not the row. INFRA-6398's #6188 puts that wait inside internal/bus, and these clients go back to
-// plain answered once it is on main.
+// (server/jetstream_cluster.go:11498-11499, after server/raft.go:1055-1060). The start sends an
+// update that drew no answer again only when the read after it does not hold the update
+// (updateStream, stream.go:1493-1526), and sends a create again after each send that drew no
+// answer (sentAgain, start_wait.go:311-331). A client that waited to the test's give-up would hold
+// a send whose answer was dropped until the start's 36 s hang guard (startHangGuard), and the start
+// would fail. So each send waits the bus's RequestTimeout, the wait a deployed client gives each
+// send. The short wait ends a try, not the row.
 //
 // The rule covers starts on a cluster only. A client that only reads, a Connect client that owns
 // no stream and every start on a single server keep answered: the drops above happen only on a

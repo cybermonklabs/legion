@@ -294,18 +294,11 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 	deployed := testnats.AwaitStreamCopies(t, js, Stream, 3).Config
 
 	members := make([]nats.JetStreamContext, 0, len(cluster.URLs()))
-	for i, url := range cluster.URLs() {
-		// Each member's update waits the bus's RequestTimeout per send. The rounds run updateStream
-		// under a context with no deadline and no hang guard (countedReads of t.Context()), so each
-		// send's wait is the only bound on that send. nats-server can leave an update unanswered
-		// while the stream's group elects a leader (UpdateStream's comment,
-		// internal/testnats/streams.go:243-246), and updateStream sends the update again only after
-		// a send that drew no answer, and only when the read after it does not hold the round's
-		// byte limit.
-		memberJS, err := testnats.Connect(t, url).JetStream(nats.MaxWait(RequestTimeout))
-		if err != nil {
-			t.Fatalf("member %d JetStream: %v", i, err)
-		}
+	for _, url := range cluster.URLs() {
+		// The rounds run updateStream under a context with no deadline and no hang guard
+		// (countedReads of t.Context()), so each send's wait, the bus's RequestTimeout
+		// (clusterStartJetStream), is the only bound on that send.
+		_, memberJS := clusterStartJetStream(t, url)
 		members = append(members, memberJS)
 	}
 

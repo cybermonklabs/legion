@@ -62,11 +62,8 @@ func awaitKept(t *testing.T, js nats.JetStreamContext, stream, what string, kept
 // whose pass is still running has armed none and is left to end it. The wait ends on that fact
 // alone: a keeper pass and the cluster's change of the stream take what they take on a loaded
 // machine, and the test binary's deadline is the one bound (testwait.Until). Each ask is one
-// STREAM.INFO the stream's leader answers, and it waits the bus's RequestTimeout (pollWait), not
-// js's own wait, which for a context the row needs answered runs to the test's give-up and would
-// hold the row there on one lost read. The short wait ends a try, not the row: a read changes
-// nothing on the server, so a read sent again, or an earlier one answered late, cannot change what
-// the row reads, and no verdict reads how many reads the wait made.
+// STREAM.INFO the stream's leader answers, and it waits pollWait's wait: the bus's RequestTimeout,
+// or, through a context requestsUnder made, nothing beside that context.
 func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
 	t.Helper()
 	clocks := make([]*clocktest.Fake, len(keepers))
@@ -85,8 +82,11 @@ func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stre
 	}).info
 }
 
-// pollWait is the wait of each read a poll sends through js: the bus's RequestTimeout, so that one
-// read the server leaves unanswered ends a try and not the row. A context requestsUnder made takes
+// pollWait is the wait of each read a poll sends through js: the bus's RequestTimeout, not js's own
+// wait, which for a context the row needs answered runs to the test's give-up and would hold the
+// row there on one lost read. The short wait ends a try, not the row: a read changes nothing on
+// the server, so a read sent again, or an earlier one answered late, cannot change what the row
+// reads, and no verdict reads how many reads the wait made. A context requestsUnder made takes
 // none: it adds its own context to every read, nats.go refuses a context and a wait on one call
 // (requestsUnder), and each of its reads ends with that context.
 func pollWait(js nats.JetStreamContext) []nats.JSOpt {
@@ -102,13 +102,10 @@ func pollWait(js nats.JetStreamContext) []nats.JSOpt {
 func answeredRead(t *testing.T, js nats.JetStreamContext, stream string) infoRead {
 	t.Helper()
 	return testwait.Until(t, "an answered read of "+stream, func() (infoRead, bool) {
-		// Each read waits the bus's RequestTimeout, not js's own wait, which for a context the row
-		// needs answered runs to the test's give-up and would hold the row there on one lost read.
-		// The short wait ends a try, not the row: a read is sent again only after a wait that drew
-		// no answer, and every answer, an error included, is judged at once. The resend is safe: a
-		// read changes nothing on the server, so a read sent again, or an earlier one answered
-		// late, cannot change what the row reads. No verdict reads how many reads it took.
-		read := readOf(js, stream, nats.MaxWait(RequestTimeout))
+		// Each read waits pollWait's wait, not js's own, which for a context the row needs answered
+		// runs to the test's give-up. A read is sent again only after a wait that drew no answer,
+		// and every answer, an error included, is judged at once.
+		read := readOf(js, stream, pollWait(js)...)
 		return read, !unanswered(read.err)
 	})
 }
@@ -200,21 +197,11 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	hookBegan := make(chan struct{})
 	setting := make(chan settingStart, 1)
 	// The default program's start sends through a JetStream context of its own whose wait is the
-	// bus's RequestTimeout, as a deployed program's start waits. The row expects the server may
-	// leave that start's stale replica change unanswered (below): nats-server v2.15.1 drops an
-	// update whose meta proposal fails, as one does once the meta leader stepped down or its term
-	// moved (server/raft.go:1055-1060), with no answer (jsClusteredStreamUpdateRequestLocked,
-	// server/jetstream_cluster.go:11498-11499). A wait to the give-up would hold that send to the
-	// start's hang guard and fail the start. The short wait ends a try, not the row: the start
-	// sends the update again only after a send whose wait drew no answer, and only when the
-	// stream, read after it, does not hold what the start asks for (updateStream). The row's count
-	// of the start's update sends is one whatever the wait: the read after a lost send finds the
-	// setting program's three copies and byte limit, which a start never lowers, or the stale write
-	// itself once it landed, and either holds what the start asks for.
-	defaultJS, err := clusterConn(t, cluster).JetStream(nats.MaxWait(RequestTimeout))
-	if err != nil {
-		t.Fatalf("open the default program's JetStream: %v", err)
-	}
+	// bus's RequestTimeout, for the reason clusterStartJetStream gives. The row's count of the
+	// start's update sends is one whatever the wait: the read after a lost send finds the setting
+	// program's three copies and byte limit, which a start never lowers, or the stale write itself
+	// once it landed, and either holds what the start asks for.
+	_, defaultJS := clusterStartJetStream(t, cluster.URL())
 	defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, beforeUpdate: func() {
 		close(hookBegan)
 		var started settingStart
@@ -224,7 +211,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		}
 		setting <- started
 	}}
-	_, err = ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart)
+	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart)
 	var settingClient *Client
 	select {
 	case <-hookBegan:
@@ -829,12 +816,8 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 	}
 	testwait.Until(t, fmt.Sprintf("the first connection's reconcile to replace %s with %s", replaced, replacing), func() (infoRead, bool) {
 		armed := keeps.Armed()
-		// Each read waits the bus's RequestTimeout, not the reader's own wait, which runs to the
-		// test's give-up and would hold the row there on one lost read. The short wait ends a try,
-		// not the row: a read changes nothing on the server, so a read sent again, or an earlier
-		// one answered late, cannot change what the row reads, and no verdict reads how many reads
-		// the wait made.
-		read := readOf(js, Stream, nats.MaxWait(RequestTimeout))
+		// Each read waits pollWait's wait, not the reader's own, which runs to the test's give-up.
+		read := readOf(js, Stream, pollWait(js)...)
 		if read.err == nil && reconciled(read.info) {
 			return read, true
 		}

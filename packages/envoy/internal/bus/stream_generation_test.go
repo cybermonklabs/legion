@@ -197,12 +197,8 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 	}
 	var info *nats.StreamInfo
 	testwait.Until(t, "the client to recreate the stream once it reconnected (the last read is the stream read's error)", func() (string, bool) {
-		// Each read waits the bus's RequestTimeout, not checkerJS's own wait, which runs to the
-		// test's give-up and would hold the row there on one lost read. The short wait ends a try,
-		// not the row: a read changes nothing on the server, so a read sent again, or an earlier
-		// one answered late, cannot change what the row reads, and no verdict reads how many reads
-		// the wait made.
-		read, err := checkerJS.StreamInfo(Stream, nats.MaxWait(RequestTimeout))
+		// Each read waits pollWait's wait, not checkerJS's own, which runs to the test's give-up.
+		read, err := checkerJS.StreamInfo(Stream, pollWait(checkerJS)...)
 		info = read
 		return fmt.Sprint(err), err == nil
 	})
