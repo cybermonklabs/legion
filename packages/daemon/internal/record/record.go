@@ -1801,7 +1801,8 @@ type ConflictRead struct {
 // again. SentLaunch is the latest launch of the asked role's claim (intake.ClaimReady.Launch) a
 // row of the ask was delivered to, 0 while none was; it is recorded only at a delivered end
 // (workflow's MergeForwardAskEnded), and a delivery where the listener names no holder is credited
-// to the launch the row was sent at. The ask is sent again to a later launch of that role while
+// to the launch the daemon read before the publish. The record keeps the latest of that launch and
+// the launch the row was sent at. The ask is sent again to a later launch of that role while
 // the merge of the head is still owed to it and no row of the ask is queued for it: at that
 // launch's ready (workflow's askAgainAtLaunch); at the end of a row of the ask that did not reach
 // it (workflow's MergeForwardAskEnded), since a claim that failed, that an operator stopped or

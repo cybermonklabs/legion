@@ -1837,10 +1837,11 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 }
 
 // An issue's lifecycle rows run one at a time, and the store says so, not the lane alone: while one
-// lifecycle row of an issue is under a live lease — a lane of this daemon's, or of another's in a
-// rolling restart — a due lifecycle row of the issue is listed by nobody and ClaimRow refuses it,
-// while a due board row of the same issue and another issue's lifecycle row are listed and run.
-// Once the leased row finishes, the row is listed and claimable.
+// lifecycle row of an issue is under a live lease — a lane of this daemon's, or of another daemon's:
+// a daemon of an earlier release during an upgrade, which takes no project hold, or a stopped
+// daemon whose lease has not lapsed — a due lifecycle row of the issue is listed by nobody and
+// ClaimRow refuses it, while a due board row of the same issue and another issue's lifecycle row
+// are listed and run. Once the leased row finishes, the row is listed and claimable.
 func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1878,7 +1879,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		}
 		suspend = leased
 	})
-	// Another daemon's lane holds the suspend: this one lists and claims nothing of 208's lifecycle.
+	// Another daemon's lane holds the suspend (an earlier release's daemon, or a stopped daemon's
+	// lease): this one lists and claims nothing of 208's lifecycle.
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows while the suspend runs = %v, want %v: 208's board row and 209's close, not 208's removal", got, want)
@@ -1908,7 +1910,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	})
 }
 
-// Two daemons' lanes claim different lifecycle rows of one issue at the same moment: the first
+// Two daemons' lanes claim different lifecycle rows of one issue at the same moment, as a daemon of
+// an earlier release, which takes no project hold, and this one can during an upgrade: the first
 // daemon's claim of the suspend is still uncommitted when the second daemon's claim of the removal
 // runs. The rule outboxLaneFree states — no lifecycle row of an issue runs while another of its
 // lifecycle rows is under a live lease, across daemons — holds only if at most one of the two is

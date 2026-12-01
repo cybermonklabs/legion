@@ -4196,10 +4196,12 @@ const outboxInOrder = `not (outbox.kind = $2 and exists (select 1 from outbox ol
 // suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
 // they were written to run one after another, each in the state its predecessor leaves (OutboxLane).
 // A lifecycle lane runs its rows that way on its own, but a lane is one daemon's: with the rule in
-// SQL, two daemons of a rolling restart never run one issue's lifecycle rows side by side, since the
-// second lists and claims nothing of the issue's while the first's lease is live. The state's
-// held-rows read (HeldRows) is this rule negated, so what it shows held is exactly what the lanes
-// hold back. Board rows are not under it: their lane runs them as they come due.
+// SQL, no daemon runs one of an issue's lifecycle rows beside another's lease of one — a daemon of
+// an earlier release during an upgrade, which takes no project hold, beside this one, or this
+// boot beside a lease a stopped daemon left, until that lease lapses — since a daemon lists and
+// claims nothing of the issue's while another's lease is live. The state's held-rows read
+// (HeldRows) is this rule negated, so what it shows held is exactly what the lanes hold back.
+// Board rows are not under it: their lane runs them as they come due.
 const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 from outbox running
 			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
 
@@ -4313,15 +4315,17 @@ var dueRowsSQL = `select ` + outboxColumns + ` from outbox
 // update waits on the row lock, then finds the lease taken, the row finished and gone, or an older
 // row of its issue since queued ahead of it, and claims nothing. False is nothing claimed.
 //
-// The lane rule (outboxLaneFree) is the one predicate the row lock does not cover. Two daemons
-// claiming different lifecycle rows of one issue at once update different rows, so neither waits
-// on the other's row lock, and each update's subquery runs in its own READ COMMITTED snapshot,
-// where the other's uncommitted lease is invisible: Postgres rechecks a concurrently updated row's
-// new version against the where clause, but only the row being updated, never a subquery over
-// other rows, so both claims would succeed and the issue would have two lifecycle rows running
-// side by side. So a lifecycle claim is two statements: first a transaction-scoped advisory lock
-// keyed by the row's issue, then the update. The second daemon blocks on the lock until the first
-// commits, and its update then takes a fresh snapshot, in which the first's lease is live, and
+// The lane rule (outboxLaneFree) is the one predicate the row lock does not cover. Two lanes
+// claiming different lifecycle rows of one issue at once — two daemons', where a daemon of an
+// earlier release, which takes no project hold, runs during an upgrade — update different rows,
+// so neither waits on the other's row lock, and each update's subquery runs in its own READ
+// COMMITTED snapshot, where the other's uncommitted lease is invisible: Postgres rechecks a
+// concurrently updated row's new version against the where clause, but only the row being
+// updated, never a subquery over other rows, so both claims would succeed and the issue would have
+// two lifecycle rows running side by side. So a lifecycle claim is two statements: first a
+// transaction-scoped advisory lock keyed by the row's issue, then the update. The second claim
+// blocks on the lock until the first commits, and its update then takes a fresh snapshot, in
+// which the first's lease is live, and
 // refuses. The lock statement is a select over the row, so a board row, or a row finished and gone,
 // selects nothing and locks nothing: an issue's board lane never waits on its lifecycle claim. The
 // lock is released at the claim transaction's commit, so it is held for the claim alone, never
@@ -4447,8 +4451,9 @@ func (s *Postgres) BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (b
 // backing off or held — by issue then lane: the lanes the runner needs an executor for. The kinds
 // left are read and sorted into lanes here (LaneOf), rather than mapped in SQL, so laneKinds stays
 // the one place a kind's lane is written down however many lanes there are. A kind this binary has
-// no lane for — a row a newer daemon of a rolling restart queued — is left out: this daemon has no
-// executor for it either, and the daemon that wrote it runs it.
+// no lane for — a row a newer release's daemon queued, left in place across a rollback, or queued
+// in the seconds before this daemon's check found that daemon holding the project — is left out:
+// this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
 	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where split_part(issue, '-', 1) = $1`, project)
 	if err != nil {

@@ -136,14 +136,6 @@ func verifyBackoffAfter(stops int) time.Duration {
 	return min(backoff, verifyBackoffMax)
 }
 
-// clock is the time a claim is stamped by (Store.now).
-func (s *Store) clock() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return time.Now()
-}
-
 // verifyRequest is the value of a verify request: the head to read, under the owner and name
 // GitHub gives the repository, which is what the record is keyed by, and the settlement episode it
 // asks for, the generation of the claim it was written for. Kind names it, so a value read alone
@@ -176,7 +168,7 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 // at revision, the summary loop's own: a request written since is another listener's, or a later
 // one, and stays.
 func (s *Store) dropRequest(key string, revision uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), recordWait)
+	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
@@ -195,7 +187,7 @@ func (s *Store) refreshClaim(key string, generation uint64, hash string) (bool, 
 		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
-		state.Claim.ClaimedAt = s.clock().UnixMilli()
+		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
 		return true, nil
 	})
 	return refreshed, err
@@ -244,13 +236,13 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // it holds it at, the episode it asks for, and the identity of the stream it was read in: what an
 // answer to it carries (MarkVerified). It lists them from the process's one watch of them
 // (VerifyWatch), which the first listing makes and every later one reads, within ctx and
-// recordWait. A listing waits, within both, for any read of the bucket whole under way to follow
+// RecordWait. A listing waits, within both, for any read of the bucket whole under way to follow
 // it: the watch's first read, or one a repair or a re-read began. If the listing cannot read a
 // copy that follows the stream within those bounds, it returns an error, not a partial list.
 // The watch follows the bucket a moment behind its writes, so a request written as a listing
 // runs may be listed only by the next one.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
-	ctx, cancel := context.WithTimeout(ctx, recordWait)
+	ctx, cancel := context.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	return w.requests.list(ctx, w.store.kv())
 }
@@ -274,7 +266,7 @@ var errStreamChanged = errors.New("cistore: the CI bucket was created again sinc
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
 func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	read, cancel := context.WithTimeout(ctx, recordWait)
+	read, cancel := context.WithTimeout(ctx, RecordWait)
 	current, err := streamIdentity(read, w.store.kv())
 	cancel()
 	if err != nil {
@@ -333,17 +325,17 @@ type verifyWait struct {
 
 // due reports whether the summary loop has to look at the wait at now with nothing changed: its
 // request is not written yet, a failed authorization is to be tried again, or the request has gone
-// unanswered for timeout.
-func (w verifyWait) due(now int64, timeout time.Duration) bool {
-	return w.requested == 0 || now >= w.dueAt(timeout)
+// unanswered for verifyTimeout.
+func (w verifyWait) due(now int64) bool {
+	return w.requested == 0 || now >= w.dueAt()
 }
 
 // dueAt is the millisecond the wait is next due with nothing changed.
-func (w verifyWait) dueAt(timeout time.Duration) int64 {
+func (w verifyWait) dueAt() int64 {
 	if w.requested == 0 {
 		return w.askedAt + 1
 	}
-	at := w.askedAt + timeout.Milliseconds()
+	at := w.askedAt + verifyTimeout.Milliseconds()
 	if w.retryAt != 0 && w.retryAt < at {
 		at = w.retryAt
 	}
@@ -365,7 +357,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // that fails keeps the wait with no revision, and the next pass writes it again; the claim holds
 // the head meanwhile.
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
-	ctx, cancel := context.WithTimeout(context.Background(), recordWait)
+	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	revision, err := z.store.requestVerify(ctx, head, wait.generation)
 	if err != nil {
@@ -431,11 +423,11 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		// (an answer of another stream of the bucket, or a claim gone since the row); the wait goes
 		// on as for no answer, and a change of the record files it afresh.
 	}
-	if now < wait.dueAt(z.verifyTimeout) {
+	if now < wait.dueAt() {
 		z.keepWait(key, wait)
 		return
 	}
-	if wait.asks >= z.verifyMaxAsks {
+	if wait.asks >= verifyMaxAsks {
 		z.giveUp(logger, key, st, wait, now)
 		return
 	}
