@@ -155,6 +155,33 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				}) {
 					return true
 				}
+				// A fault's patch may make the workspace reach modules this one
+				// does not, as the runner's fault tree reads it: the same walk
+				// over the patched workspace (FaultWorkspace). A change to one
+				// of those changes what the fault's test builds, so a change
+				// under one, under a target that walk found missing, or to a
+				// path it read on the way selects the model.
+				for _, fault := range model.Faults {
+					if !slices.ContainsFunc(model.Properties, func(p manifest.Property) bool { return p.Name == fault.Violates && p.GoTest == test.Name }) {
+						continue
+					}
+					patched, err := workspace.FaultWorkspace(ctx, fault.Patch)
+					if ctx.Err() != nil {
+						return false
+					}
+					if err != nil {
+						noteUnknown(stderr, model.ID, fmt.Errorf("the workspace of fault %s: %w", fault.Name, err))
+						return true
+					}
+					reached := slices.DeleteFunc(append(slices.Clone(patched.Directories), patched.Missing...), func(local string) bool {
+						return slices.Contains(workspace.Directories, local) || slices.Contains(workspace.Missing, local)
+					})
+					if slices.ContainsFunc(patched.Inputs, func(input string) bool { return paths[input] }) || slices.ContainsFunc(reached, func(local string) bool {
+						return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(local, p) })
+					}) {
+						return true
+					}
+				}
 				if !slices.ContainsFunc(workspace.Directories, func(directory string) bool {
 					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
 				}) {

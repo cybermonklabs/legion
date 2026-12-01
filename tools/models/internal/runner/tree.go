@@ -131,7 +131,8 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			// go.mod or go.work may name a module no input names, so the
 			// patched workspace is read with the copy still open: each module
 			// it reaches that the tree lacks is copied now, over no patched
-			// file and without a path the patch removed.
+			// file and without a path the patch removed. Selection reads the
+			// same workspace by the same walk (GoWorkspace.FaultWorkspace).
 			removed, err := s.patchRemovals(ctx, tree, opts.fault)
 			if err == nil {
 				workspace, err = workspace.InTree(ctx, tree, func(path string) ([]string, error) {
@@ -164,9 +165,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 // patchRemovals names the paths a fault's patch deletes or renames away, as
-// git apply reads the patch. Its summary writes " delete [mode <mode>] <path>"
-// for a deletion and " rename <old> => <new> (<score>%)" for a rename, with
-// the leading directories the two share written once, as "<dir>/{<old> => <new>}".
+// git apply reads the patch (manifest.PatchRemovals).
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
 	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
 	if out.Problem != "" {
@@ -175,28 +174,7 @@ func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[st
 	if out.Code != 0 {
 		return nil, fmt.Errorf("git apply could not read the patch: %s", manifest.OneLine(out.Text))
 	}
-	removed := map[string]bool{}
-	for line := range manifest.Lines(out.Text) {
-		if name, ok := strings.CutPrefix(line, " delete mode "); ok {
-			if _, name, ok = strings.Cut(name, " "); ok {
-				removed[filepath.Clean(name)] = true
-			}
-		} else if name, ok := strings.CutPrefix(line, " delete "); ok {
-			removed[filepath.Clean(name)] = true
-		} else if names, ok := strings.CutPrefix(line, " rename "); ok {
-			if end := strings.LastIndex(names, " ("); end >= 0 {
-				names = names[:end]
-			}
-			shared := ""
-			if open := strings.Index(names, "{"); open >= 0 && strings.HasSuffix(names, "}") {
-				shared, names = names[:open], names[open+1:len(names)-1]
-			}
-			if old, _, ok := strings.Cut(names, " => "); ok {
-				removed[filepath.Clean(shared+old)] = true
-			}
-		}
-	}
-	return removed, nil
+	return manifest.PatchRemovals(out.Text), nil
 }
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {

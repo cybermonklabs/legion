@@ -142,6 +142,63 @@ func TestEveryTargetOfAMembersReplacementSelectsModel(t *testing.T) {
 	}
 }
 
+// A fault's patch points app at lib-two, which the unpatched workspace does
+// not reach, and leaves lib-two alone. A commit that changes only lib-two
+// changes what the fault's test builds, so it selects the model; so does a
+// change to a module a patch adds as a member. Without the fault, or for a
+// path no workspace reaches, nothing is selected.
+func TestModuleOnlyAFaultReachesSelectsModel(t *testing.T) {
+	const repoint = "--- a/app/go.mod\n+++ b/app/go.mod\n@@ -1,4 +1,4 @@\n module example.com/app\n go 1.23\n require example.com/lib v0.0.0\n-replace example.com/lib => ../lib\n+replace example.com/lib => ../lib-two\n"
+	const member = "--- a/go.work\n+++ b/go.work\n@@ -1,3 +1,4 @@\n go 1.23\n \n use ./app\n+use ./extra\n"
+	for _, tc := range []struct {
+		name, patch, path string
+		faulty            bool
+		want              int
+	}{
+		{"a module the patch's replacement names", repoint, "lib-two/lib.go", true, 1},
+		{"its go.mod", repoint, "lib-two/go.mod", true, 1},
+		{"a module the patch adds as a member", member, "extra/extra.go", true, 1},
+		{"control: no fault", repoint, "lib-two/lib.go", false, 0},
+		{"control: a path no workspace reaches", repoint, "elsewhere/lib.go", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, text := range map[string]string{
+				"go.work":                  "go 1.23\n\nuse ./app\n",
+				"app/go.mod":               "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n",
+				"app/checks/check_test.go": "package checks\nimport(\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T){lib.F()}\n",
+				"lib/go.mod":               "module example.com/lib\ngo 1.23\n",
+				"lib/lib.go":               "package lib\nfunc F(){}\n",
+				"lib-two/go.mod":           "module example.com/lib\ngo 1.23\n",
+				"lib-two/lib.go":           "package lib\nfunc F(){}\n",
+				"extra/go.mod":             "module example.com/extra\ngo 1.23\n",
+				"extra/extra.go":           "package extra\n",
+				"elsewhere/lib.go":         "package lib\n",
+				"patches/fault.patch":      tc.patch,
+			} {
+				p := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			model := Model{Model: manifest.Model{ID: "example", Dir: "models/example",
+				GoTests:    []manifest.GoTest{{Name: "replay", Module: "app", Package: "checks"}},
+				Properties: []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "replay"}}}}
+			if tc.faulty {
+				model.Faults = []manifest.Fault{{Name: "other-module", Patch: "patches/fault.patch", Violates: "agrees"}}
+			}
+			packages := &Packages{Root: root, Run: checker.Capture}
+			var stderr bytes.Buffer
+			if got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr); len(got) != tc.want || stderr.Len() != 0 {
+				t.Errorf("a change to %s selected %d models, want %d; stderr=%s", tc.path, len(got), tc.want, &stderr)
+			}
+		})
+	}
+}
+
 // A pin that is a link, other/go.mod -> ../pins/mid.mod -> other.mod, is read
 // by Go at its target, so a change there or to the link on the way selects the
 // model as a change to the pin does; the test's own module's pin is held to
