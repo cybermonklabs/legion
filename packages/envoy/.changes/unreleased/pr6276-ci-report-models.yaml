@@ -1,3 +1,0 @@
-kind: Changed
-body: |-
-  `ci-report` writes the result of a check of the spec files whose runner is `models` as it writes one of a `go` check: `specgraph.MatchTests` decides which entry of the report is the check's test for each runner it takes, so a check of a model property gets the verdict that `tests/models/models.py run --report` wrote for it, and a check of a runner `MatchTests` refuses has no result, with the refusal in its line.

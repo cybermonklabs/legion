@@ -185,7 +185,7 @@ var ruleKinds = [numRuleKinds]string{
 	ruleNoFailingExample:      "no-failing-example: the check has no failing example",
 	ruleBadClaim:              "bad-claim: a claim is one sentence",
 	ruleNoTest:                "no-test: a program check names its runner and its selector",
-	ruleBadSelector:           "bad-selector: a %s selector is %q",
+	ruleBadSelector:           `bad-selector: a go selector is "<import path> <TopLevelTestName>"`,
 	ruleNoJob:                 "no-job: a program check names the job that runs its test",
 	ruleBadComponent:          "bad-component: a component has a name and one sentence of purpose",
 	ruleComponentParent:       "bad-component: parent %q is no component",
@@ -304,19 +304,12 @@ func (v *validator) check(c Check) {
 		v.problem(c.Pos, c.ID, ruleBadClaim)
 	}
 	if c.Procedure == ProcedureProgram && c.Test != nil {
-		test := c.Test
 		switch {
-		case missing(test.Runner) || missing(test.Selector):
+		case missing(c.Test.Runner) || missing(c.Test.Selector):
 			v.problem(c.Pos, c.ID, ruleNoTest)
-		case test.Selector == "":
-			// An absent selector is the schema's problem.
-		case test.Runner == "go":
-			if _, _, err := ParseSelector(test.Selector); err != nil {
-				v.problem(c.Pos, c.ID, ruleBadSelector, "go", "<import path> <TopLevelTestName>")
-			}
-		case test.Runner == "models":
-			if _, _, err := ParseModelSelector(test.Selector); err != nil {
-				v.problem(c.Pos, c.ID, ruleBadSelector, "models", "<model id> <property>")
+		case c.Test.Runner == "go" && c.Test.Selector != "":
+			if _, _, err := ParseSelector(c.Test.Selector); err != nil {
+				v.problem(c.Pos, c.ID, ruleBadSelector)
 			}
 		}
 		if missing(c.Test.Job) {

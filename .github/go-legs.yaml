@@ -563,7 +563,5 @@ packages/envoy:
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
-    # The replay test requires the pinned Quint executable, which the Go legs do not install.
-    internal/modelreplay/fixturelock: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

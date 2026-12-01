@@ -110,7 +110,7 @@ func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 		}, ""},
 		{"a test of runner bun is absent, and the reason names the runner", "the-page-shows-the-claim", Planned{
 			Test: "packages/web/src/claims.test.ts", Outcome: "absent",
-			Why: whyBun,
+			Why: `the reporter reads go test reports only; this check's runner is bun`,
 		}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -175,54 +175,6 @@ func TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome(t *testing.T) {
 	}
 	if !recorded(want[0].Outcome) {
 		t.Errorf("a check whose test go test replayed from its cache is not recorded, want a result")
-	}
-}
-
-// TestAModelsCheckHasTheOutcomeOfItsProperty plans three checks of runner models over a report in
-// the models command's form (tests/models/README.md, "Command"): each property is test <property>
-// of package models:<model id>, so the check of each property the report holds gets that entry's
-// outcome and output, and the check of a property it does not hold is absent.
-func TestAModelsCheckHasTheOutcomeOfItsProperty(t *testing.T) {
-	t.Parallel()
-	// internal/dispatch/specgraph/testdata/models/report.jsonl, the command's report of the
-	// fixture model, with each verdict line cut after its result and bothEntered's made a failure.
-	report := strings.Join([]string{
-		`{"Package": "models:fixture", "Action": "start"}`,
-		`{"Package": "models:fixture", "Test": "mutex", "Action": "run"}`,
-		`{"Package": "models:fixture", "Test": "mutex", "Action": "output", "OutputType": "frame", "Output": "=== RUN   mutex\n"}`,
-		`{"Package": "models:fixture", "Test": "mutex", "Action": "output", "Output": "PASS fixture mutex simulate: no violation of mutex found\n"}`,
-		`{"Package": "models:fixture", "Test": "mutex", "Action": "output", "OutputType": "frame", "Output": "--- PASS: mutex (0.00s)\n"}`,
-		`{"Package": "models:fixture", "Test": "mutex", "Action": "pass", "Elapsed": 0}`,
-		`{"Package": "models:fixture", "Test": "bothEntered", "Action": "run"}`,
-		`{"Package": "models:fixture", "Test": "bothEntered", "Action": "output", "OutputType": "frame", "Output": "=== RUN   bothEntered\n"}`,
-		`{"Package": "models:fixture", "Test": "bothEntered", "Action": "output", "Output": "FAIL fixture bothEntered simulate: bothEntered was not observed\n"}`,
-		`{"Package": "models:fixture", "Test": "bothEntered", "Action": "output", "OutputType": "frame", "Output": "--- FAIL: bothEntered (0.00s)\n"}`,
-		`{"Package": "models:fixture", "Test": "bothEntered", "Action": "fail", "Elapsed": 0}`,
-		`{"Package": "models:fixture", "Action": "fail", "Elapsed": 0}`,
-	}, "\n") + "\n"
-	ran, err := specgraph.ReadGoTestJSON(strings.NewReader(report))
-	if err != nil {
-		t.Fatal(err)
-	}
-	check := func(id, selector string) specgraph.Check {
-		return specgraph.Check{ID: id, Procedure: specgraph.ProcedureProgram,
-			Test: &specgraph.Test{Runner: "models", Selector: selector, Job: "formal-models"}}
-	}
-	tree := specgraph.Tree{Checks: []specgraph.Check{
-		check("one-holder-at-a-time", "fixture mutex"),
-		check("both-can-enter-in-turn", "fixture bothEntered"),
-		check("the-lock-agrees-with-go", "fixture lockAgrees"),
-	}}
-	got := planReports(tree, "formal-models", ran)
-	want := []Planned{
-		{Check: "one-holder-at-a-time", Test: "fixture mutex", Outcome: "pass",
-			Observed: "=== RUN   mutex\nPASS fixture mutex simulate: no violation of mutex found\n--- PASS: mutex (0.00s)\n"},
-		{Check: "both-can-enter-in-turn", Test: "fixture bothEntered", Outcome: "fail",
-			Observed: "=== RUN   bothEntered\nFAIL fixture bothEntered simulate: bothEntered was not observed\n--- FAIL: bothEntered (0.00s)\n"},
-		{Check: "the-lock-agrees-with-go", Test: "fixture lockAgrees", Outcome: "absent", Why: whyNotRun},
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("planReports gives %+v\nwant %+v", got, want)
 	}
 }
 

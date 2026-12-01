@@ -76,12 +76,6 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 - This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
   Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
 
-- `.github/workflows/ci-results.yaml` runs the program checks of `.dispatch/spec` that name one of its jobs, and writes each result to Dispatch through the secrets broker.
-  It runs on a push of any branch but `main`, `gh-readonly-queue/**` and `dependabot/**`, and once a day on `main`, where only the job of the checks of model properties runs.
-  Each job of it that reports holds `id-token: write`, and no other workflow names its secret.
-  Its one repository secret is `CI_RESULTS_CONFIG`, a JSON object whose nine members are `tailnet_client_id`, `tailnet_audience`, `tailnet_tag`, `broker_audience`, `dispatch_url`, `broker_url`, `project`, `tailnet_schedule_client_id` and `tailnet_schedule_audience`; no file holds their values.
-  Its step `mask` hides each part of each member in the log before any step reads one.
-
 - Name neither the repository Legion is deployed from, nor the company that runs it, nor its Dispatch keys:
   write "the deployment repository" and a neutral key such as `ACME`.
   Legion's own names and `LEGION-<n>` keys are fine.

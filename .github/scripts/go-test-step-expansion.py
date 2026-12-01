@@ -160,7 +160,6 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-import json
 import re
 import shlex
 import subprocess
@@ -171,12 +170,11 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
 from ci_filter_coverage import as_go_test, called_workflows, script_lines, step_workdir
-from go_test_step_exceptions import EXCEPTIONS, MODELS_STEP, MODELS_WORKFLOW, Exception_
+from go_test_step_exceptions import EXCEPTIONS, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
 # Repository-relative, as the documents below are keyed and as every message names them.
 WORKFLOW = ".github/workflows/ci.yaml"
-MODELS_MANIFEST = "tests/models/manifest.json"
 # The three Go modules this check covers. packages/daemon joined them with the first pair of
 # steps in this repository that share a package through a `-run` and a `-skip` naming the same
 # three tests (ci-job-plugin-pack.yaml and ci-job-daemon-go.yaml's race step): the pairing is
@@ -333,22 +331,6 @@ def documents() -> dict:
     return found
 
 
-def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
-    """The model command reads Go packages and test filters from its manifest."""
-    if not re.search(r"(?m)^\s*python3 tests/models/models\.py run --all\b", script):
-        raise Refused(f"{path}'s {job} / {name}: expected the command to run the model manifest")
-    try:
-        models = json.loads((ROOT / MODELS_MANIFEST).read_text())["models"]
-        return [
-            Step(path, job, name, test["module"],
-                 shlex.join(["go", "test", "-json", "-count=1", "-run", test["run"], test["package"]]))
-            for model in models for test in model.get("go_tests", [])
-            if test["module"] in MODULE_DIRS and test["name"] in {p.get("go_test") for p in model["properties"]}
-        ]
-    except (KeyError, OSError, ValueError, TypeError) as exc:
-        raise Refused(f"{path}'s {job} / {name}: cannot read {MODELS_MANIFEST}: {exc}") from exc
-
-
 def steps_of(found: dict) -> list[Step]:
     """Every step of those documents whose run: holds a `go test`, or names an AUDITED_SCRIPTS
     script, and whose directory is one of the three modules. A step of a matrix job that writes a
@@ -365,9 +347,6 @@ def steps_of(found: dict) -> list[Step]:
                     continue
                 workdir = step_workdir(document, body, step)
                 name = step.get("name") or f"step {index + 1}"
-                if (path, name) == (MODELS_WORKFLOW, MODELS_STEP):
-                    steps.extend(model_steps(path, job, name, script))
-                    continue
                 # The one test of whether a run: names an audited script, which reading_of starts
                 # from too, so a step that reaches it here is one that test names.
                 audited = bool(names_audited(as_go_test(script)))

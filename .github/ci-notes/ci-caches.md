@@ -564,7 +564,7 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
@@ -740,13 +740,13 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-The elan home ci.yaml's formal-models job restores, the Lean toolchain that job's `lake build` needs.
+The elan home ci.yaml's airlock-lean job restores, the Lean toolchain that job's `lake build` needs.
 The elan job runs no setup-go and fills no Go family: the key is the runner's architecture, since
 elan and the toolchain are binaries of it, and the content of the lean-toolchain the model names,
 since that file is what decides which toolchain elan installs, so the entry is refreshed when the
 model moves to another Lean and at no other time. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner formal-models runs on at either depth.
+The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
 
 ## The two entries the changes job restores
 

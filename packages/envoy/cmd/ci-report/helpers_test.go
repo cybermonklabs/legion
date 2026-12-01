@@ -32,7 +32,7 @@ func envVar(name, value string) string { return name + "=" + value }
 const (
 	whyNotRun   = "the test did not run at this commit"
 	whyNotEnded = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
-	whyBun      = `the test did not run at this commit: specgraph: selector is not <import path> <TopLevelTestName> for runner go or <model id> <property> for runner models: runner "bun"`
+	whyBun      = `the reporter reads go test reports only; this check's runner is bun`
 )
 
 // recordedChecks are the checks of go-checks in testdata/spec whose test ran in

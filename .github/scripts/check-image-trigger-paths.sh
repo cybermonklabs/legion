@@ -753,7 +753,6 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
-    "tailscale/github-action",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
 # build using only these is fully described by its `context` and `file`. `build-contexts` is

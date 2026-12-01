@@ -403,8 +403,8 @@ func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 // judgeFiles is the judgment of tree over files in memory: notes.CheckSize of each file, then the
 // one reading of spec files that each of their readers shares, Parse and Validate with o, its
 // problems sorted (specgraph.Judge). A file above the bound is in oversize, and then no file is
-// parsed, as the importer refuses a set before it parses any. print and tree both use this
-// judgment and check the resulting tree's models selectors with modelPropertyProblems.
+// parsed, as the importer refuses a set before it parses any. print judges the files that a run
+// would leave with it, so print and tree judge by one rule.
 func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged {
 	j := judged{dir: dir, files: len(files)}
 	for _, name := range slices.Sorted(maps.Keys(files)) {

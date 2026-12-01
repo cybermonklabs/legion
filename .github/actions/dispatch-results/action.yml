@@ -31,8 +31,8 @@ inputs:
       command that makes it passes no -v and no -test.v but the -test.v=test2json that -json passes
       itself: under any other value a test can print a line that reads as its own pass, and such a
       report cannot be told from one made without -v, so rule 26 of
-      .github/scripts/check-ci-filters.sh holds a job that runs this action to a list of lines, a
-      go test line and the models command's line, none of whose go tests passes one.
+      .github/scripts/check-ci-filters.sh holds a job that runs this action to a list of go test
+      lines, none of which passes one.
     required: true
   project:
     description: The key of the Dispatch project that the results are for.

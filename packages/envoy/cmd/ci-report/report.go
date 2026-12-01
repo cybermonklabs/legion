@@ -9,11 +9,11 @@ import (
 // Planned is what the reporter does for one check whose test part names the job: the check's id,
 // its test's selector, the outcome, what the test wrote, and why the outcome is what it is when
 // that is not plain. Outcome is the test's own pass, fail, skip or could_not_run when the report
-// holds one run of the test (specgraph.TestOutcome); absent when it holds none, or when
-// specgraph.MatchTests refuses the check's runner or selector; two_tests when it holds two or more
-// runs of the test. A run of a package that go test replayed from its test cache keeps the outcome
-// go test replayed, and is recorded as a run is: a build tool's reuse of an unchanged run of the
-// test counts as a run at the commit (The Spec R48).
+// holds one run of the test (specgraph.TestOutcome); absent when it holds none, or when the
+// check's runner writes no go test report; two_tests when it holds two or more runs of the test.
+// A run of a package that go test replayed from its test cache keeps the outcome go test
+// replayed, and is recorded as a run is: a build tool's reuse of an unchanged run of the test
+// counts as a run at the commit (The Spec R48).
 type Planned struct {
 	Check, Test, Outcome, Observed, Why string
 }
@@ -36,12 +36,10 @@ func recorded(outcome string) bool {
 
 // planReports is what the reporter does for each check of tree that the job runs: each program
 // check whose test part names job, in the tree's order, with the outcome of its test in ran, the
-// job's report as specgraph.ReadGoTestJSON reads it: go test -json's, or the models command's
-// (tests/models/models.py run --report), whose go test -json lines hold each model property as
-// test <property> of package models:<model id>. specgraph.MatchTests decides which entries of ran
-// are the check's test for each runner it takes (go and models), the one rule the reporter and
-// Dispatch's reading of the files share, and refuses any other runner, whose check is absent. A
-// check of another job is not planned, since only the job its test part names writes its result.
+// job's go test report as specgraph.ReadGoTestJSON reads it. specgraph.MatchTests decides which
+// entries of ran are the check's test, the one rule the reporter and Dispatch's reading of the
+// files share. A check of another job is not planned, since only the job its test part names
+// writes its result.
 func planReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) []Planned {
 	var planned []Planned
 	for _, check := range tree.Checks {
@@ -49,6 +47,11 @@ func planReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) [
 			continue
 		}
 		p := Planned{Check: check.ID, Test: check.Test.Selector}
+		if check.Test.Runner != "go" {
+			p.Outcome, p.Why = outcomeAbsent, "the reporter reads go test reports only; this check's runner is "+check.Test.Runner
+			planned = append(planned, p)
+			continue
+		}
 		matched, err := specgraph.MatchTests(*check.Test, ran)
 		switch {
 		case err != nil:

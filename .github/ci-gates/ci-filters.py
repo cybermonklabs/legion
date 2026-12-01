@@ -62,11 +62,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                              "that adds it, check_cache_round_trip, which holds every restore of a filled family to "
                              "the fill's key, and ci_only_documents, which finds the files only ci.yaml calls; so does "
                              "ci_report_rule.py's check_report_steps, which holds a job of any of them that runs the "
-                             "results action to its list of lines, a go test line and the models command's line"),
-    (".dispatch/spec/*.yaml", "ci_workflow_rules.py's check_ci_results_workflow, rule 27 (m), reads each spec file "
-                              "directly in .dispatch/spec and holds the job each program check names to a job of "
-                              "ci-results.yaml that reports, so a check added, moved or renamed there changes this "
-                              "check's answer"),
+                             "results action to its list of go test lines"),
     # Every filter is computed from two sets this check reads in every Go file: the //ci: lines
     # of the tests, and the repository's Go test files the `!` patterns keep a filter off. A test
     # file added, deleted or given a //ci: line anywhere changes what the changes job computes, so

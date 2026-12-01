@@ -203,9 +203,6 @@ func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, 
 		}
 		refusals = append(refusals, line)
 	}
-	for _, line := range modelPropertyProblems(dir, j.tree) {
-		refusals = append(refusals, "print would leave "+line)
-	}
 	if len(refusals) > 0 {
 		return after, nil, refusals
 	}

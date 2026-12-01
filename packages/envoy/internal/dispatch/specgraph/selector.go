@@ -8,8 +8,8 @@ import (
 	"unicode"
 )
 
-// ErrSelector is the refusal of a selector that picks no one test or model property.
-var ErrSelector = errors.New("specgraph: selector is not <import path> <TopLevelTestName> for runner go or <model id> <property> for runner models")
+// ErrSelector is the refusal of a selector that picks no one test of the go runner.
+var ErrSelector = errors.New("specgraph: selector is not <import path> <TopLevelTestName> for runner go")
 
 // topLevelTestName is the name of a top-level Go test: Test, then nothing or an identifier that
 // does not start with a lower-case letter, as go test runs it. A subtest's "/" is not part of it.
@@ -26,21 +26,15 @@ func ParseSelector(selector string) (importPath, name string, err error) {
 	return path, test, nil
 }
 
-// MatchTests picks report entries with the exact package and test of a go selector or the
-// exact model and property of a models selector. An unknown runner or invalid selector
-// gives an error wrapping ErrSelector.
+// MatchTests is each entry of ran that the check's test part picks: the entries of exactly the
+// selector's package and top-level test, two when the name runs in both package p and package
+// p_test, none when the test did not run. A runner other than go, or a selector that ParseSelector
+// refuses, is an error wrapping ErrSelector.
 func MatchTests(t Test, ran []TestOutcome) ([]TestOutcome, error) {
-	var path, name string
-	var err error
-	switch t.Runner {
-	case "go":
-		path, name, err = ParseSelector(t.Selector)
-	case "models":
-		path, name, err = ParseModelSelector(t.Selector)
-		path = "models:" + path
-	default:
+	if t.Runner != "go" {
 		return nil, fmt.Errorf("%w: runner %q", ErrSelector, Cut(t.Runner))
 	}
+	path, name, err := ParseSelector(t.Selector)
 	if err != nil {
 		return nil, err
 	}
