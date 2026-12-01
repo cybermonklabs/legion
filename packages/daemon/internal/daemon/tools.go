@@ -12,11 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -271,33 +269,6 @@ func (t loopTools) String() string {
 		line += fmt.Sprintf("; %s: %s", absent[0], absent[1])
 	}
 	return line
-}
-
-// AnswersToolsLine reports the tools the configured answer loop can offer.
-func AnswersToolsLine(cfg config.Config, lookup func(string) (string, bool)) (string, bool) {
-	if cfg.Answers == nil {
-		return "", false
-	}
-	return loopToolsOf(answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall), *cfg.Answers).String(), true
-}
-
-// AnswersOMPLine reports the host release. Config check leaves the runner wait and the Kubernetes
-// worker image probe to boot, which checks the runner without ever running Oh My Pi locally.
-func AnswersOMPLine(ctx context.Context, cfg config.Config, getenv func(string) string) (string, bool) {
-	if cfg.Answers == nil {
-		return "", false
-	}
-	if socket := cfg.Answers.RunnerSocket; socket != "" {
-		return fmt.Sprintf("answers: boot checks Oh My Pi in the answer runner at %s", socket), true
-	}
-	host, err := answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, procgroup.NoReaper)
-	if err != nil {
-		return "answers: off: " + err.Error(), true
-	}
-	if cfg.Runtime.Name == "kubernetes" {
-		return fmt.Sprintf("answers: Oh My Pi %s (%s) on the daemon's host; the boot holds it to the worker image's release, which its image probe reads, and offers no answer loop when they differ", host.Release, host.Invocation), true
-	}
-	return fmt.Sprintf("answers: Oh My Pi %s (%s), the release every pane runs", host.Release, host.Invocation), true
 }
 
 // answersLeakCheck resolves the machine's check under tmux, or the deployment's

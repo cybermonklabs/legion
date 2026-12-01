@@ -789,14 +789,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	stopProxy := func() {}
 	if workflow != nil {
+		lookup := environLookup(o.environment())
 		getenv := o.getenv
 		if getenv == nil {
 			getenv = func(key string) string {
-				value, _ := envValue(o.environment(), key)
+				value, _ := lookup(key)
 				return value
 			}
 		}
-		workflow.checkAnswersHost(ctx, cfg, getenv, s.imageReport, o.answerLaunch)
+		workflow.checkAnswersHost(ctx, cfg, getenv, lookup, s.imageReport, o.answerLaunch)
 		if workflow.answers != nil {
 			var err error
 			cfg, plan.answers.backfillDSN, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
@@ -808,6 +809,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return err
 			}
 		}
+	} else if cfg.Answers != nil {
+		// A standalone daemon cannot offer the loop, but its log still reports what config
+		// check can learn about the configured answers.
+		status := CheckAnswerStatus(ctx, cfg, environLookup(o.environment()))
+		status.logMemory(log)
+		status.logTools(log)
+		why := status.releaseErr
+		if why == nil {
+			why = errors.New("the daemon has no configured workflow for the answer loop")
+		}
+		status.logOff(log, why)
 	}
 	defer stopProxy()
 	history = newConversationHistory(cfg, plan, st, o.environment(), workflow != nil && workflow.answers != nil, log)

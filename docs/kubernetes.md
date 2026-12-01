@@ -2021,10 +2021,14 @@ The daemon handles that exit as `omp_failed` rather than starting that answer ag
 For a stopped agent that was not released, the loop posts a fault reply and sends the question to the controller.
 For a released agent, the normal wake rule applies.
 
-Without `runner_socket`, the daemon starts Oh My Pi on its host.
+A daemon in a Kubernetes pod needs `runner_socket` to offer the answer loop.
+Without it, the daemon starts no Oh My Pi for answers and reports `answers: off` with the reason.
+The daemon detects a pod by `KUBERNETES_SERVICE_HOST`, not by the agents' `runtime` setting.
+
+A daemon on a host can answer without a runner.
 It probes a `systemd-run --user --scope` with `MemoryMax=2G` and `MemorySwapMax=0` (`probeAnswerMemory`).
 It uses that scope for each process only if the probe reads `2147483648` from `memory.max`.
-Otherwise it logs `answers: each answer's Oh My Pi shares the daemon's memory`, with the probe's reason.
+Otherwise it starts Oh My Pi directly and reports `answers: each answer's Oh My Pi shares the daemon's memory`, with the probe's reason.
 
 ### Check the release and tools
 
@@ -2035,14 +2039,14 @@ If the release check fails or the releases differ under Kubernetes, boot logs `a
 On success `answers: Oh My Pi` reports `release`, `invocation` and `dir`, plus `agents` under Kubernetes.
 
 Run `legion config check` before boot.
-Without a runner it prints `answers: Oh My Pi <release> (<invocation>)` with the runtime's release policy, or `answers: off: <reason>`.
-With a runner it prints `answers: boot checks Oh My Pi in the answer runner at <socket>`.
-Config check leaves socket readiness and the worker-image comparison to boot (`AnswersOMPLine`).
-Without a runner, it also reports the memory warning if the probe fails.
+Without a runner, a daemon on a host reports the release and invocation or why it cannot read them.
+It also reports the confirmed memory scope or why answers share the daemon's memory.
+With a runner it reports `answers: boot checks Oh My Pi in the answer runner at <socket>`.
+Config check leaves socket readiness and the worker-image comparison to boot.
 
-The `answers: tools` boot line lists the available tools and gives a reason for each omitted tool.
-Config check prints this list as `answers: tools [gh dispatch web_search]` when all three are available (`AnswersToolsLine`).
-The list reports configured tools, not whether the Oh My Pi release check will pass at boot.
+The boot log includes every answer line that config check prints.
+Structured records keep the same text in `line` when `msg` holds a short name such as `answers: off` or `answers: tools`.
+The tools line reports the configured tools and the reason for each omitted tool, even when the answer loop cannot start.
 
 ### How a question reaches it
 

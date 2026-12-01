@@ -271,7 +271,7 @@ func TestWithARunnerSocketTheEngineDirIsBesideItAndTheStarterIsTheRelay(t *testi
 	cfg := config.Config{StateDir: state, Runtime: config.Runtime{Name: "kubernetes"}, Answers: answersConfig("unused", "")}
 	cfg.Answers.RoutesFile, cfg.Answers.RunnerSocket = answerRoutesFile(t), socket
 	w := workflowRuntime{log: quietLogger(), dispatch: dispatch.New("https://dispatch.example", dispatch.BearerTransport("test", nil))}
-	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(omp), bootprobe.ImageReport{OmpVersion: fixtureOMPVersion}, answerLaunchOptions{legion: relayExecutable(t)})
+	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(omp), os.LookupEnv, bootprobe.ImageReport{OmpVersion: fixtureOMPVersion}, answerLaunchOptions{legion: relayExecutable(t)})
 	if w.answers == nil || w.answers.host.Release != fixtureOMPVersion {
 		t.Fatalf("boot did not read the release from the runner: %+v", w.answers)
 	}
@@ -340,7 +340,7 @@ func TestABootWaitsSixtySecondsForTheRunnerAndOffersNoLoopWhenItDoesNotAnswer(t 
 	cfg := config.Config{Answers: &config.Answers{RunnerSocket: socket}}
 	const budget = 75 * time.Millisecond
 	start := time.Now()
-	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), bootprobe.ImageReport{}, answerLaunchOptions{runnerWait: budget})
+	w.checkAnswersHost(t.Context(), cfg, answerTestEnv(answerOMPFixture(t)), os.LookupEnv, bootprobe.ImageReport{}, answerLaunchOptions{runnerWait: budget})
 	if err := testwait.Receive(t, "boot sending a readiness request", seen); err != nil {
 		t.Fatal(err)
 	}

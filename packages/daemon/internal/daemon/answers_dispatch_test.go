@@ -174,8 +174,8 @@ func TestTheBootLineNamesTheLoopsToolsAndADaemonWithNoDispatchOffersNone(t *test
 			if reason, named := lines[0]["dispatch"]; named != (c.found.absent != "") || named && reason != c.found.absent {
 				t.Errorf("the line names dispatch as %v (%t), want %q", reason, named, c.found.absent)
 			}
-			if got := loopToolsOf(c.found, *cfg.Answers).String(); got != c.line {
-				t.Errorf("legion config check's line is %q, want %q", got, c.line)
+			if got := lines[0]["line"]; got != c.line {
+				t.Errorf("boot's tools line is %q, want %q", got, c.line)
 			}
 
 			tools := w.answersLoop(cfg, p, &supervision{}, nil, nil, ghTools{}, nil).DispatchTools
@@ -211,15 +211,15 @@ func TestConfigCheckNamesTheLoopsToolsAsBootDoes(t *testing.T) {
 	shim := executable(t, dir, "dispatch")
 	binary(t, dir, "bun")
 	cfg := config.Config{Answers: &config.Answers{}, DispatchURL: "https://dispatch.internal.example", DispatchTokenFile: dispatchTokenFileOf(t)}
-	if line, ok := AnswersToolsLine(cfg, environLookup([]string{"PATH=" + dir, "LEGION_DISPATCH_PATH=" + shim})); !ok || line != "answers: tools [gh dispatch]"+noSearch {
+	if line, ok := CheckAnswerStatus(t.Context(), cfg, environLookup([]string{"PATH=" + dir, "LEGION_DISPATCH_PATH=" + shim, kubernetesServiceHost + "=fixture"})).AnswersToolsLine(); !ok || line != "answers: tools [gh dispatch]"+noSearch {
 		t.Errorf("AnswersToolsLine = %q, %t; want the line naming gh and dispatch", line, ok)
 	}
-	if line, ok := AnswersToolsLine(cfg, environLookup([]string{"PATH=" + t.TempDir(), "LEGION_DISPATCH_PATH=" + shim})); !ok ||
+	if line, ok := CheckAnswerStatus(t.Context(), cfg, environLookup([]string{"PATH=" + t.TempDir(), "LEGION_DISPATCH_PATH=" + shim, kubernetesServiceHost + "=fixture"})).AnswersToolsLine(); !ok ||
 		line != "answers: tools [gh]; dispatch: no bun for "+shim+", which runs on it (set LEGION_BUN_PATH, or put bun on PATH)"+noSearch {
 		t.Errorf("AnswersToolsLine with no bun = %q, %t; want the line naming why dispatch is not offered", line, ok)
 	}
 	cfg.Answers = nil
-	if line, ok := AnswersToolsLine(cfg, environLookup(nil)); ok {
+	if line, ok := CheckAnswerStatus(t.Context(), cfg, environLookup(nil)).AnswersToolsLine(); ok {
 		t.Errorf("AnswersToolsLine with no answers = %q; want none", line)
 	}
 }

@@ -288,19 +288,14 @@ func TestConfigCheckSaysTheLoopIsOffWithNoOhMyPiOnTheHost(t *testing.T) {
 	for _, name := range []string{"tmux", "kubernetes"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := config.Config{Answers: &config.Answers{}, Runtime: config.Runtime{Name: name}}
-			env := func(path string) func(string) string {
-				return func(key string) string {
-					if key == "LEGION_OMP_PATH" {
-						return path
-					}
-					return ""
-				}
+			env := func(path string) func(string) (string, bool) {
+				return environLookup([]string{"LEGION_OMP_PATH=" + path})
 			}
-			line, ok := AnswersOMPLine(t.Context(), cfg, env(filepath.Join(t.TempDir(), "missing")))
+			line, ok := CheckAnswerStatus(t.Context(), cfg, env(filepath.Join(t.TempDir(), "missing"))).AnswersOMPLine()
 			if !ok || !strings.HasPrefix(line, "answers: off: ") {
 				t.Fatalf("missing Oh My Pi: %q, %t", line, ok)
 			}
-			line, ok = AnswersOMPLine(t.Context(), cfg, env(answerOMPFixture(t)))
+			line, ok = CheckAnswerStatus(t.Context(), cfg, env(answerOMPFixture(t))).AnswersOMPLine()
 			if !ok || !strings.Contains(line, "answers: Oh My Pi "+fixtureOMPVersion+" (") {
 				t.Fatalf("installed Oh My Pi: %q, %t", line, ok)
 			}

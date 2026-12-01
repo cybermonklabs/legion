@@ -73,7 +73,7 @@ func TestTheBootLineNamesWebSearchOfferedOrWhyNot(t *testing.T) {
 			if reason, named := lines[0]["web_search"]; named != (c.why != "") || named && reason != c.why {
 				t.Errorf("the line names web_search as %v (%t), want %q", reason, named, c.why)
 			}
-			if line, ok := AnswersToolsLine(cfg, environLookup(nil)); !ok || line != c.line {
+			if line, ok := CheckAnswerStatus(t.Context(), cfg, environLookup([]string{kubernetesServiceHost + "=fixture"})).AnswersToolsLine(); !ok || line != c.line {
 				t.Errorf("legion config check's line is %q, %t; want %q", line, ok, c.line)
 			}
 

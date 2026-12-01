@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
@@ -32,6 +33,7 @@ func TestConfigCheckSaysTheLoopIsOffWithNoOhMyPiOnTheHost(t *testing.T) {
 // runnerCheckConfig stages a config check with an answers block and no Oh My Pi executable yet.
 func runnerCheckConfig(t *testing.T) (path, omp string) {
 	t.Helper()
+	fixtureenv.Unset(t, "KUBERNETES_SERVICE_HOST")
 	legionState(t)
 	path = kubernetesCheckConfig(t, `leak_check:
   repository: example-org/deployment
@@ -92,5 +94,32 @@ func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *tes
 				t.Fatalf("config check = %d, stdout %q, stderr %q; want one %q with %q", code, text, stderr.String(), line, row.why)
 			}
 		})
+	}
+}
+
+// TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner checks the public command
+// prints the pod refusal without running the host release check or probing systemd.
+func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T) {
+	// Not parallel: the fixture sets the process's environment for config check.
+	path, omp := runnerCheckConfig(t)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "fixture")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, executable := range []string{omp, filepath.Join(dir, "systemd-run")} {
+		body := "#!/bin/sh\nprintf '%s\\n' started > \"$0.started\"\nexit 1\n"
+		if err := os.WriteFile(executable, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"legion", "config", "check", "--config", path}, &stdout, &stderr)
+	const line = "answers: off: the daemon runs in a Kubernetes pod and needs the answer runner (set answers.runner_socket)"
+	if code != 0 || strings.Count(stdout.String(), line+"\n") != 1 {
+		t.Fatalf("config check = %d, stdout %q, stderr %q; want one %q", code, stdout.String(), stderr.String(), line)
+	}
+	for _, marker := range []string{omp + ".started", filepath.Join(dir, "systemd-run.started")} {
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("config check started an answer process: %s: %v", marker, err)
+		}
 	}
 }

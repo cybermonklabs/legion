@@ -23,6 +23,11 @@ const (
 	memoryProbeTimeout = 5 * time.Second
 	// answerMemoryShared is the warning at boot and in config check when the probe fails.
 	answerMemoryShared = "answers: each answer's Oh My Pi shares the daemon's memory"
+	// answerMemoryScoped is the line for a host whose probe proved the scope works.
+	answerMemoryScoped = "answers: each answer's Oh My Pi runs in a 2 GiB systemd user scope"
+	// kubernetesServiceHost is set by the kubelet in the daemon's container, independently of
+	// the runtime the daemon uses to start its agents.
+	kubernetesServiceHost = "KUBERNETES_SERVICE_HOST"
 )
 
 // answerLaunchOptions lets tests shorten the runner wait and provide an executable relay. Zero
@@ -37,8 +42,11 @@ type answerLaunchOptions struct {
 // starter chooses the sole starter used for the release check and all answers. A configured
 // runner must answer before it is used. Without one, a failed probe returns the plain starter
 // and the reason memory is shared.
-func (o answerLaunchOptions) starter(ctx context.Context, cfg config.Answers) (start procgroup.Starter, why string, err error) {
+func (o answerLaunchOptions) starter(ctx context.Context, cfg config.Answers, lookup func(string) (string, bool)) (start procgroup.Starter, why string, err error) {
 	if cfg.RunnerSocket == "" {
+		if err := answerPodRefusal(cfg, lookup); err != nil {
+			return nil, "", err
+		}
 		start, why = probeAnswerMemory(ctx)
 		return start, why, nil
 	}
@@ -57,6 +65,15 @@ func (o answerLaunchOptions) starter(ctx context.Context, cfg config.Answers) (s
 		return nil, "", err
 	}
 	return answerrunner.Starter(legion, cfg.RunnerSocket), "", nil
+}
+
+// answerPodRefusal is the reason a configured loop cannot run in a Kubernetes pod without a
+// runner. In a pod, an unscoped Oh My Pi would share the daemon container's memory limit.
+func answerPodRefusal(cfg config.Answers, lookup func(string) (string, bool)) error {
+	if _, inPod := lookup(kubernetesServiceHost); inPod && cfg.RunnerSocket == "" {
+		return fmt.Errorf("the daemon runs in a Kubernetes pod and needs the answer runner (set answers.runner_socket)")
+	}
+	return nil
 }
 
 // waitForAnswerRunner keeps trying until the socket answers a readiness request or the boot
@@ -147,17 +164,4 @@ func probeAnswerMemory(ctx context.Context) (procgroup.Starter, string) {
 		return procgroup.NoReaper, fmt.Sprintf("memory.max is %q, want 2147483648", value)
 	}
 	return start, ""
-}
-
-// AnswersMemoryLine reports config check's warning using the same probe as boot. A configured
-// runner needs no probe because Kubernetes supplies its memory limit.
-func AnswersMemoryLine(ctx context.Context, cfg config.Config) (string, bool) {
-	if cfg.Answers == nil || cfg.Answers.RunnerSocket != "" {
-		return "", false
-	}
-	_, why := probeAnswerMemory(ctx)
-	if why == "" {
-		return "", false
-	}
-	return answerMemoryShared + ": " + why, true
 }

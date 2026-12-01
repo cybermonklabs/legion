@@ -50,29 +50,31 @@ type answering struct {
 
 // checkAnswersHost chooses the starter and checks the release after the image probe, before any
 // consumer or machine starts. A failed check leaves no answer loop.
-func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Config, getenv func(string) string, report bootprobe.ImageReport, options answerLaunchOptions) {
+func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Config, getenv func(string) string, lookup func(string) (string, bool), report bootprobe.ImageReport, options answerLaunchOptions) {
 	if cfg.Answers == nil {
 		return
 	}
-	start, why, err := options.starter(ctx, *cfg.Answers)
+	status := AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+	start, why, err := options.starter(ctx, *cfg.Answers, lookup)
 	if err != nil {
-		w.log.Warn("answers: off", "why", err.Error())
+		status.releaseErr = err
+		status.logOff(w.log, err)
 		return
 	}
-	if why != "" {
-		w.log.Warn(answerMemoryShared, "why", why)
-	}
-	var host answer.HostOMP
-	if cfg.Runtime.Name == "kubernetes" {
-		host, err = answer.CheckHost(ctx, cfg.OmpInvocation, getenv, start, report.OmpVersion)
-	} else {
-		host, err = answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, start)
-	}
-	if err != nil {
-		w.log.Warn("answers: off", "why", err.Error())
+	status.memoryProbed, status.memoryWhy = cfg.Answers.RunnerSocket == "", why
+	status.logMemory(w.log)
+	status.host, status.releaseErr = answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, start)
+	if status.releaseErr != nil {
+		status.logOff(w.log, status.releaseErr)
 		return
 	}
-	w.answers = &answering{host: host, start: start}
+	if status.kubernetes {
+		if err := compareAnswerRelease(status.host, report.OmpVersion); err != nil {
+			status.logOff(w.log, err)
+			return
+		}
+	}
+	w.answers = &answering{host: status.host, start: start}
 }
 
 func (a *answering) run(ctx context.Context, connError func(error) error) error {
@@ -109,10 +111,15 @@ func (a *answering) close() {
 
 // attachAnswers builds the answer loop over its configuration (answersLoop), and under kubernetes
 // first installs the shared public leak check its gh tool's guard runs (answersTools), refusing
-// the boot only over a cause that is not GitHub's trouble (appTransient). It logs the loop's tools
-// in one line (answersToolsLine): gh, dispatch where boot found its command, and web_search where
-// answers configures it, or why not. stop joins the workers before closing the engine and tools.
+// the boot only over a cause that is not GitHub's trouble (appTransient). It reports the configured
+// tools even when the loop cannot start, as config check does. stop joins the workers before
+// closing the engine and tools.
 func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, p plan, s *supervision, st *store.Store, environ []string) (stop func(), err error) {
+	status := AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+	if cfg.Answers != nil {
+		status.tools = loopToolsOf(p.answers.dispatch, *cfg.Answers)
+	}
+	status.logTools(w.log)
 	if w.answers == nil {
 		return func() {}, nil
 	}
@@ -141,8 +148,9 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 	if cfg.Runtime.Name == "kubernetes" {
 		attrs = append(attrs, "agents", s.imageReport.OmpVersion)
 	}
-	w.log.Info("answers: Oh My Pi", attrs...)
-	w.log.Info(answersToolsLine, loopToolsOf(p.answers.dispatch, *cfg.Answers).attrs()...)
+	status.host = a.host
+	line, _ := status.AnswersOMPLine()
+	w.log.Info(answersOMPMessage, append(attrs, "line", line)...)
 	a.loop = answerloop.New(w.answersLoop(cfg, p, s, st, client, tools, engine.Answer))
 	return func() { a.close(); stopTools() }, nil
 }

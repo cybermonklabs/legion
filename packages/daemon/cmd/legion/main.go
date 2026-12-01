@@ -362,13 +362,14 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
 		fmt.Fprintln(stdout, line)
 	}
-	if line, ok := daemon.AnswersOMPLine(context.Background(), cfg, os.Getenv); ok {
+	answerStatus := daemon.CheckAnswerStatus(context.Background(), cfg, os.LookupEnv)
+	if line, ok := answerStatus.AnswersOMPLine(); ok {
 		fmt.Fprintln(stdout, line)
 	}
-	if line, ok := daemon.AnswersMemoryLine(context.Background(), cfg); ok {
+	if line, ok := answerStatus.AnswersMemoryLine(); ok {
 		fmt.Fprintln(stdout, line)
 	}
-	if line, ok := daemon.AnswersToolsLine(cfg, os.LookupEnv); ok {
+	if line, ok := answerStatus.AnswersToolsLine(); ok {
 		fmt.Fprintln(stdout, line)
 	}
 	if cfg.Runtime.Name == "kubernetes" {

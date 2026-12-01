@@ -1090,13 +1090,16 @@ What each part is for:
   Under Kubernetes, set `conversation_store.dsn_file` for `postgres`, or `conversation_store.user` for `cloudsql-iam`.
   Under tmux, the daemon uses the pane's session store instead.
   With `answers.runner_socket` set, the daemon starts each answer's Oh My Pi in the runner through that absolute Unix socket path.
-  Without it, the daemon starts Oh My Pi on its own host.
+  A daemon in a Kubernetes pod without `answers.runner_socket` reports `answers: off` and does not start Oh My Pi for answers.
+  A daemon on a host without a runner uses a 2 GiB systemd user scope when its probe confirms that limit.
+  If the probe fails, it starts Oh My Pi directly and reports that each answer shares the daemon's memory.
   `bounds` controls time, tokens, calls, concurrency and daily spend.
   `web_search` configures the optional search tool.
 
   The loop stays off without providers, without a configured Kubernetes conversation store, or with `dispatch_token_broker: true`.
-  Check `legion config check` for the Oh My Pi release and available tools.
-  At Kubernetes boot, the daemon compares the answering process's release with the worker image's release.
+  `legion config check` reports the configured tools, where Oh My Pi runs, and the release when it can read it.
+  Boot logs the same answer lines.
+  When agents run on Kubernetes, boot also compares the answering release with the worker image's release.
   See the repository's `docs/kubernetes.md`, “The answer loop”, for the runner, store and tool requirements.
 
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,

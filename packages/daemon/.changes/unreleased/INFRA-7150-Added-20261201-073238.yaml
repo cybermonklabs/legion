@@ -1,9 +1,9 @@
 kind: Added
 body: |-
   Set `answers` to let the daemon answer for stopped Oh My Pi agents on their own sessions.
-  On Kubernetes, `answers.runner_socket` runs their answering Oh My Pi processes in a sidecar. Without a runner, the daemon uses a 2 GiB memory scope if the host probe confirms the limit.
-  Boot logs `answers: Oh My Pi` and `answers: tools` when the loop starts, or `answers: off` if the runner or release check fails.
-  `legion config check` reports the local Oh My Pi release or the runner socket to be checked at boot, plus the available tools.
+  `answers.runner_socket` runs answering Oh My Pi processes in a sidecar. A daemon in a Kubernetes pod needs a runner to offer answers.
+  A daemon on a host without a runner uses a 2 GiB systemd user scope if its probe confirms the limit. Otherwise answers share its memory.
+  Boot logs the same answer lines as `legion config check`: the configured tools, where Oh My Pi runs, and its release or the reason it cannot run.
   Under tmux, `runtime.tmux.session_store: postgres` now passes the session database connection file to the panes.
   `legion state` lists questions passed to the controller in the last seven days, up to 100. Daemon API entry `20261201073238` (`questions-for-controller`) adds `questionsForController` to the JSON state.
   Before rolling back below this release, stop every daemon using the database and run the rollback transaction in `20261130084008_outbox_kinds_with_the_agent_message.up.sql`. It deletes queued `agent_message` rows, restores the previous kind check and removes the migration's version record before the older image starts.

@@ -183,9 +183,12 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 		return bootReads{}, err
 	}
 	if cfg.Answers != nil {
-		r.answers, err = readAnswersBoot(*cfg.Answers, cfg.Runtime.Name, cfg.LeakCheck, r.tmux, lookup)
-		if err != nil {
-			return bootReads{}, err
+		// A pod without a runner needs none of the answer loop's boot dependencies.
+		if answerPodRefusal(*cfg.Answers, lookup) == nil {
+			r.answers, err = readAnswersBoot(*cfg.Answers, cfg.Runtime.Name, cfg.LeakCheck, r.tmux, lookup)
+			if err != nil {
+				return bootReads{}, err
+			}
 		}
 		r.answers.dispatch = answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall)
 	}
