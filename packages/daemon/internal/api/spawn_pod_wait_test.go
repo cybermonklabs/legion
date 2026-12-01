@@ -21,8 +21,7 @@ import (
 // the two ways it refuses one: the spawn of the checker, a role the deployment defines, into a
 // pod built before the deployment defined it (runtime.AwaitsPodUpdate); and the spawn of the
 // implementer into a pod that carries no exchange identity under dispatch_token_broker with no
-// transition token (the Sandbox runtime's dispatchCredential), a path main had before this branch,
-// where the route answered the refusal 500 and dropped the task. The machine charges nothing and
+// transition token (the Sandbox runtime's dispatchCredential). The machine charges nothing and
 // tries the launch again every minute. The route answers that wait as a start that waits, 201
 // with the claim launching on the pod it waits on, and queues the spawn's task on that claim. A
 // second spawn of it finds the claim launching. Once the pod can run the role, the minute's retry

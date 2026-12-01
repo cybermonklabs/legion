@@ -1201,6 +1201,45 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if fact.Role == claim.RoleArchitect {
 		return refused("ACCEPTANCE_IS_SIGN_OFF", fmt.Sprintf("the architect accepts %s with sign_off, not handoff_complete; this completion changed nothing", issue.Key)), nil
 	}
+	// The route judged the entry this completion is of on its own read of the role's row, before
+	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
+	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
+	// the old turn's report as the new entry's: the transition below acts on the row as it stands
+	// now, a step, a retro and a merge end with no record that says which entry's work a completion
+	// is (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
+	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
+	// stopped since would be refused as late with its record written as the row's last one
+	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
+	// the generation's and the architect's refusals, before any answer that writes, on the row and
+	// the pull request this transaction reads. A completion level with its row is none of the
+	// rule's (record.EntriesDiffer), and goes on as before.
+	//
+	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
+	// later call under that key is judged by the fence again.
+	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	// Two claims of one issue can hold one role — the agent of a key on a step of another role,
+	// beside that role's own claim of an earlier version of the plan — and the role's row names the
+	// one that works its step (record.WorkerClaim). A completion from the other is no report of
+	// the step: taken, it would move the issue and write its own claim on the row, and every later
+	// start and message of the step would reach it. It is refused before anything is written, and
+	// left unspent, so the same report applies should a later entry of the step give it to that
+	// claim. A row that runs no step of the plan names no worker, and a completion that names no
+	// claim, from a route before the claim was carried, is judged by its role as before.
+	if row.StepTask != "" && row.Claim != "" && fact.Claim != "" && fact.Claim != row.Claim {
+		return intake.Result{Refusal: refused("HANDOFF_NOT_THE_STEPS_WORKER", fmt.Sprintf(
+			"%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing",
+			fact.Claim, fact.Role, issue.Key, row.Claim)).Refusal, Unspent: true}, nil
+	}
+	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil); refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
 	// on, so a reviewer's own request for changes starts the implementer before the reviewer's
 	// handoff lands. Its completion is recorded on its own row and moves nothing (leftItsPhase),
@@ -1231,7 +1270,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
 	}
 	if late != nil {
-		if err := e.spendLateHandoff(ctx, tx, fact); err != nil {
+		if err := e.spendLateHandoff(ctx, tx, fact, row); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{Refusal: late}, nil
@@ -1239,41 +1278,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	returnTo, refusal, err := e.returnToOf(ctx, tx, *issue, fact, reported, current)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
-	}
-	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	// Two claims of one issue can hold one role — the agent of a key on a step of another role,
-	// beside that role's own claim of an earlier version of the plan — and the role's row names the
-	// one that works its step (record.WorkerClaim). A completion from the other is no report of
-	// the step: taken, it would move the issue and write its own claim on the row, and every later
-	// start and message of the step would reach it. It is refused before anything is written, and
-	// left unspent, so the same report applies should a later entry of the step give it to that
-	// claim. A row that runs no step of the plan names no worker, and a completion that names no
-	// claim, from a route before the claim was carried, is judged by its role as before.
-	if row.StepTask != "" && row.Claim != "" && fact.Claim != "" && fact.Claim != row.Claim {
-		return intake.Result{Refusal: refused("HANDOFF_NOT_THE_STEPS_WORKER", fmt.Sprintf(
-			"%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing",
-			fact.Claim, fact.Role, issue.Key, row.Claim)).Refusal, Unspent: true}, nil
-	}
-	// The route judged the entry this completion is of on its own read of the role's row, before
-	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
-	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
-	// the old turn's report as the new entry's: the transition below acts on the row as it stands
-	// now, a step, a retro and a merge end with no record that says which entry's work a completion
-	// is (HANDOFF_NOT_NEW holds only the phases with one), and a completion of a phase the role has
-	// left since would be recorded on the row over the run it stands on (leftItsPhase). So the
-	// route's one rule (intake.EntryFence) is judged again here, on the row and the pull request
-	// this transaction read, before anything is written, and its refusal is left unspent, as the
-	// route's writes nothing, so the same report applies once it is the work of the entry that
-	// stands.
-	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil); refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
@@ -3087,9 +3091,11 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// again after the work went back, while that turn still ran — is work that turn never saw, and
 	// the move would send it back on a reason written about the work before it. So the move is
 	// judged here, on the row this transaction reads, before anything is written, and refused
-	// unspent where the row stands on a later entry.
+	// where the row stands on a later entry. The refusal is spent: each request of `phase/backward`
+	// is a fact of its own id (api's requestFactID), so no later call is answered under the refused
+	// one's.
 	if fact.PhaseEntry != 0 && fact.PhaseEntry < row.Entry {
-		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry), Unspent: true}, nil
+		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
 	// A phase worker's move is its step's worker's decision: two claims of one issue can hold one
 	// role — the agent of a key on a step of another role, beside that role's own claim of an
@@ -3491,12 +3497,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
 	// move back asks for its work to be done again, and the completion of the entry before it
 	// does not answer for that however its commit reads (record.PhaseRow.EntryMovedBack,
-	// api/handoff.go). It is read here and not below because issue.Phase is moved onto row.To a
-	// few lines down, which would leave the start comparing a phase with itself; the start is
-	// handed it with the phase the move left (enter). A move back is one by the order of the walk's
-	// task (Walk.MovesBack), its places for an issue with plan rows, so a task in another order than
-	// today's counts its own moves back, a move from one step that runs as step back to another
-	// counts as one, and an issue with no plan rows counts by today's line.
+	// intake.EntryFence, which the completion route and the workflow's handoff both judge). It is
+	// read here and not below because issue.Phase is moved onto row.To a few lines down, which
+	// would leave the start comparing a phase with itself; the start is handed it with the phase
+	// the move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
+	// its places for an issue with plan rows, so a task in another order than today's counts its
+	// own moves back, a move from one step that runs as step back to another counts as one, and an
+	// issue with no plan rows counts by today's line.
 	//
 	// A parent with an open Dispatch child starts no phase of planning through accepting
 	// (dispatch://INFRA-3320 R9): the guard reads its open children after the row is chosen

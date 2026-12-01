@@ -51,9 +51,11 @@ var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // other host, or no host, gives no line.
 //
 // Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on (claim.IsRole: any
-// role of the role grammar, so a role a deployment defines too) or the controller's role: the rule
-// of the jj overlay's line (packages/pi-shared/src/jj-attribution.ts, isTrailerRole), so the two
-// writers of the trailer name the same roles.
+// role of the role grammar but the sub-owner's, so a role a deployment defines too) or the
+// controller's role. The jj overlay's line (packages/pi-shared/src/jj-attribution.ts,
+// isTrailerRole, through isStepRole in packages/contracts/src/legion-roles.ts) reads the same
+// grammar and takes sub-owner too, which claim.IsRole refuses, so of the two writers of the
+// trailer only the overlay names the sub-owner.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
 	host := env["DISPATCH_HOST"]

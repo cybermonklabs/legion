@@ -79,23 +79,26 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 // The completion route judges the entry a completion is of on its own read, before the fact's
 // lock (api's answerCompletion); the workflow judges it again on the role's phases row its own
 // transaction reads, with the route's one rule (intake.EntryFence), so a completion of an entry
-// raised in between moves nothing. Here the route read the role's row on entry `first` and passed
-// the completion; then a move back the role did not make sent the work back to implementing while
-// that turn still ran, and the implementer's completion entered the role's step again on entry
-// `second`. The completion carries entry `first`, as the route builds it.
+// raised in between moves nothing. Here, on the plan `implementer tester reviewer`, the route read
+// the tester's row on entry `first` and passed the completion; then, while that turn still ran,
+// the tester's step was entered again on entry `second`, in one of two ways. Forward: a move back
+// the tester did not make sent the work back to implementing, and the implementer's completion
+// entered testing again. Back: the issue moved on to reviewing, and the reviewer's move back to
+// testing entered it again, which marks the entry as raised by a move back
+// (record.PhaseRow.EntryMovedBack). The completion carries entry `first`, as the route builds it.
 //
-// The checker, a role of the deployment, runs as step, which ends with no handoff record: its
-// completion of entry `first` is refused HANDOFF_STALE_ENTRY whatever commit it names, records
-// nothing on the row, and leaves the fact unspent; the issue stays at step 2. The tester's testing
-// ends with a record: its behind completion is refused at a commit the pull request has left, and
-// taken at the head the pull request is at, as the route takes it. Each control is the completion
-// of the entry that stands, which moves the issue on.
+// The tester's testing ends with a record: its behind completion is refused at a commit the pull
+// request has left. At the head the pull request is at, it is taken after the forward entry, as
+// the route takes it, and refused after the move back, which asks for testing's work to be done
+// again at the head already there. Each refusal is unspent and writes nothing on the row. The
+// controls are the completions of the entry that stands, which move the issue on to reviewing.
 func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		role   claim.Role
-		record string
+		name string
+		// back is whether the reviewer's move back enters testing again, rather than the
+		// implementer's completion after a move back to implementing.
+		back   bool
 		stale  bool
 		commit string
 		// refused is the refusal's code, "" for a completion that is taken.
@@ -103,61 +106,194 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 		// then is the phase the issue stands in after the completion.
 		then phase.Phase
 	}{
-		{"the checker's pass of the entry the move back left", "checker", "", true, stepHead, "HANDOFF_STALE_ENTRY", phase.Step},
-		{"the control: the checker's pass of the entry that stands", "checker", "", false, stepHead, "", phase.Retro},
-		{"the tester's pass of the entry the move back left, at a commit the pull request left", claim.RoleTester, "test-2", true, stepHead, "HANDOFF_STALE_ENTRY", phase.Testing},
-		{"the tester's pass of the entry the move back left, at the pull request's head", claim.RoleTester, "test-2", true, "head", "", phase.Retro},
-		{"the control: the tester's pass of the entry that stands", claim.RoleTester, "test-2", false, stepHead, "", phase.Retro},
+		{"the tester's pass of the entry the forward entry left, at a commit the pull request left", false, true, stepHead, "HANDOFF_STALE_ENTRY", phase.Testing},
+		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, "head", "", phase.Reviewing},
+		{"the control: the tester's pass of the entry the forward entry raised", false, false, stepHead, "", phase.Reviewing},
+		{"the tester's pass of the entry the reviewer's move back left, at the pull request's head", true, true, "head", "HANDOFF_STALE_ENTRY", phase.Testing},
+		{"the control: the tester's pass of the entry the reviewer's move back raised, at the pull request's head", true, false, "head", "", phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(tc.role))
-			at, version := phase.Testing, 1
-			if tc.role != claim.RoleTester {
-				at, version = phase.Step, 0
-				if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
-					t.Fatalf("store the type of %s: %v", tc.role, err)
-				}
-			}
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "built", "impl-1", 0)
-			assertWalksAt(t, pool, engine, root.Key, at, stepPlace(2))
-			first := roleRowOf(t, pool, engine, root.Key, tc.role).Entry
+			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 
-			// A move back the role did not make, while its turn of entry `first` still runs; then
-			// the implementer's fix enters step 2 again.
-			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
-			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
-			assertWalksAt(t, pool, engine, root.Key, at, stepPlace(2))
-			second := roleRowOf(t, pool, engine, root.Key, tc.role)
-			if second.Entry <= first {
-				t.Fatalf("the %s stands on entry %d after the re-entry, want one above %d", tc.role, second.Entry, first)
+			// While the tester's turn of entry `first` still runs, step 2 is entered again.
+			if tc.back {
+				move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+				assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(3))
+				move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
+			} else {
+				move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
+			}
+			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+			second := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
+			if second.Entry <= first || second.EntryMovedBack != tc.back {
+				t.Fatalf("the tester stands on entry %d, raised by a move back %t, after the re-entry; want one above %d, raised by a move back %t",
+					second.Entry, second.EntryMovedBack, first, tc.back)
 			}
 
 			entry := second.Entry
 			if tc.stale {
 				entry = first
 			}
-			result := applyFacts(t, pool, engine)(string(tc.role)+"-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: tc.role,
+			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
 				Claim: second.Claim, Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
-				HandoffRecord: tc.record, HandoffVersion: version})
+				HandoffRecord: "test-2", HandoffVersion: 1})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
-				t.Fatalf("the %s's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",
-					tc.role, entry, tc.commit, second.Entry, result.Refusal, root.Key, got.Phase, tc.refused, tc.then)
+				t.Fatalf("the tester's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",
+					entry, tc.commit, second.Entry, result.Refusal, root.Key, got.Phase, tc.refused, tc.then)
 			}
 			if tc.refused == "" {
 				return
 			}
 			if !result.Unspent {
-				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent so the same report can apply once it is the work of the entry that stands", entry)
+				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, as the route's refusal of the same rule records nothing under the completion's key", entry)
 			}
-			if after := roleRowOf(t, pool, engine, root.Key, tc.role); after.Verdict != second.Verdict || !after.CompletedAt.Equal(second.CompletedAt) ||
-				after.HandoffRecord != second.HandoffRecord || after.Entry != second.Entry {
-				t.Fatalf("the refused completion wrote the %s's row: %+v, want it as it stood: %+v", tc.role, after, second)
+			if after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); after.Verdict != second.Verdict || !after.CompletedAt.Equal(second.CompletedAt) ||
+				after.HandoffRecord != second.HandoffRecord || after.LastHandoff != second.LastHandoff || after.Entry != second.Entry {
+				t.Fatalf("the refused completion wrote the tester's row: %+v, want it as it stood: %+v", after, second)
+			}
+		})
+	}
+}
+
+// The checker, a role of the deployment, runs as step, which ends with no handoff record: its
+// completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
+// commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
+// step 2. The control is the completion of the entry that stands, which moves the issue on.
+func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stale   bool
+		refused string
+		then    phase.Phase
+	}{
+		{"the checker's pass of the entry the move back left", true, "HANDOFF_STALE_ENTRY", phase.Step},
+		{"the control: the checker's pass of the entry that stands", false, "", phase.Retro},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+				t.Fatalf("store the type of checker: %v", err)
+			}
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "built", "impl-1", 0)
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			first := roleRowOf(t, pool, engine, root.Key, "checker").Entry
+
+			// A move back the checker did not make, while its turn of entry `first` still runs;
+			// then the implementer's fix enters step 2 again.
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			second := roleRowOf(t, pool, engine, root.Key, "checker")
+			if second.Entry <= first {
+				t.Fatalf("the checker stands on entry %d after the re-entry, want one above %d", second.Entry, first)
+			}
+
+			entry := second.Entry
+			if tc.stale {
+				entry = first
+			}
+			result := applyFacts(t, pool, engine)("checker-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker",
+				Claim: second.Claim, Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: entry})
+			got := issueOf(t, pool, engine, root.Key)
+			if refusalCode(result) != tc.refused || got.Phase != tc.then {
+				t.Fatalf("the checker's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",
+					entry, stepHead, second.Entry, result.Refusal, root.Key, got.Phase, tc.refused, tc.then)
+			}
+			if tc.refused == "" {
+				return
+			}
+			if !result.Unspent {
+				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, as the route's refusal of the same rule records nothing under the completion's key", entry)
+			}
+			if after := roleRowOf(t, pool, engine, root.Key, "checker"); after.Verdict != second.Verdict || !after.CompletedAt.Equal(second.CompletedAt) ||
+				after.HandoffRecord != second.HandoffRecord || after.LastHandoff != second.LastHandoff || after.Entry != second.Entry {
+				t.Fatalf("the refused completion wrote the checker's row: %+v, want it as it stood: %+v", after, second)
+			}
+		})
+	}
+}
+
+// The workflow judges a completion's entry after the generation's and the architect's refusals,
+// before any answer that writes, so a completion of an entry raised after the route's read is
+// refused by the entry fence, and not answered by any rule after it. Here, on the plan
+// `implementer tester`, the route read the tester's row on entry `first` and passed the
+// completion, which names the handoff record test-1; then, while that turn still ran, a move back
+// the tester did not make sent the work back, the ready transition of implementing
+// (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
+// task at step 2. The issue is held for its stopped task, where the tester works no phase, so the
+// tester's completion of entry `first` is refused HANDOFF_NOT_CURRENT_PHASE, unspent, and writes
+// nothing: not the TASK_STOPPED a late report of the step the stop ended is answered with, which
+// is spent and writes the report's record as the row's last one (spendLateHandoff) over the run
+// of entry `second`. The controls, the completion of entry `second` and one of no entry, are the
+// late reports of the step the stop ended, and are answered so.
+func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *testing.T) {
+	t.Parallel()
+	const stopped = "task a of LEGION-208 was stopped by its owner. Step 2 (tester) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."
+	for _, tc := range []struct {
+		name  string
+		entry func(first, second int64) int64
+		late  bool
+	}{
+		{"the tester's completion of the entry the move back left", func(first, _ int64) int64 { return first }, false},
+		{"the control: the tester's completion of the entry the stop ended", func(_, second int64) int64 { return second }, true},
+		{"the control: a completion of no entry", func(int64, int64) int64 { return 0 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
+
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+			apply := applyFacts(t, pool, engine)
+			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+			}
+			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
+				t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task", root.Key, held.Phase, held.Hold)
+			}
+			second := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
+			if second <= first {
+				t.Fatalf("the tester stands on entry %d after the re-entry, want one above %d", second, first)
+			}
+
+			before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
+			report := reportOf(claim.RoleTester, tester, "test-1")
+			report.Entry = tc.entry(first, second)
+			result := apply("late", report)
+			if tc.late {
+				assertLateReport(t, pool, engine, claim.RoleTester, result, "TASK_STOPPED", stopped+usedTail, "test-1", before)
+				if result.Unspent {
+					t.Fatalf("the late report of entry %d, the stop's entry %d, was left unspent, want it spent", report.Entry, second)
+				}
+				return
+			}
+			assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE",
+				"the tester does not run phase held of LEGION-208; this completion changed nothing", "", before)
+			if !result.Unspent {
+				t.Fatalf("the refused completion of entry %d, the stop's entry %d, was spent, want it unspent", report.Entry, second)
 			}
 		})
 	}

@@ -861,7 +861,7 @@ func (r *pauseDaemonRig) replacedPods(issue string) int {
 // the wake pacing gave its launch where the pacing holds it.
 func (r *pauseDaemonRig) awaitLaunch(token claim.Token, want int) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("launch %d of %s", want, token), func() bool {
+	r.eventually(fmt.Sprintf("launch %d of %s", want, token), func() bool {
 		if len(r.rt.launchesOf(token)) >= want {
 			return true
 		}

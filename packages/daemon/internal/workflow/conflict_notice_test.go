@@ -197,60 +197,19 @@ func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine
 func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	const checker, linter claim.Role = "checker", "linter"
-	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
-	seedStepsPlan(t, pool, key, 1, "implementer", string(checker), string(linter))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, 1, "a", stepPlace(2), record.TaskRunning)
-	})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: "checker-claim", Entry: 1})
-
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	pr := recordedPR(t, pool, key)
+	pool, pr, toChecker := conflictAtTheCheckersStep(t)
 	if pr.MergeForward != nil {
 		t.Fatalf("the confirmed conflict asked a merge forward %+v, want none: the one required check is green", pr.MergeForward)
 	}
-	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, checker), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
 
 	engine := readsAfter(conflictConfirmWait + time.Minute)
-	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: checker,
-		Claim: "checker-claim", Summary: "checked", Verdict: "pass", Commit: conflictHead})
-	if result.Refusal != nil {
-		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)
-	}
-	assertWalksAt(t, pool, engine, key, phase.Step, stepPlace(3))
-	toLinter := record.RoleMessage{Role: treeRoleToken(t, key, linter), Body: record.ConflictNotice(&pr)}
+	checkersPass(t, pool, engine)
+	toLinter := record.RoleMessage{Role: treeRoleToken(t, key, conflictLinter), Body: record.ConflictNotice(&pr)}
 	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker, toLinter})
 	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toLinter.Role || state.Delivered {
 		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it addressed to %s and not delivered", state, toLinter.Role)
 	}
-
-	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 and issue = $2 and payload->'conflict' is not null order by id`,
-		string(record.OutboxKindRoleMessage), key)
-	if err != nil {
-		t.Fatalf("read the conflict notice rows: %v", err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the conflict notice rows: %v", err)
-	}
-	delivers := map[string]bool{}
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		for _, payload := range payloads {
-			var row record.RoleMessage
-			if err := json.Unmarshal(payload, &row); err != nil {
-				return err
-			}
-			issue, _, err := ConflictNoticeAt(ctx, engine.store, tx, key, *row.Conflict, claim.Token(row.Role))
-			if err != nil {
-				return err
-			}
-			delivers[row.Role] = issue != nil
-		}
-		return nil
-	})
-	if want := map[string]bool{toChecker.Role: false, toLinter.Role: true}; !reflect.DeepEqual(delivers, want) {
+	if delivers, want := conflictNoticeRowsDeliver(t, pool, engine), map[string]bool{toChecker.Role: false, toLinter.Role: true}; !reflect.DeepEqual(delivers, want) {
 		t.Fatalf("the executor delivers the rows %v, want %v: the checker's step has ended, and the linter's runs", delivers, want)
 	}
 }
@@ -331,49 +290,89 @@ func TestAConflictNoticeAtStepStaysWithTheAgentOfAKey(t *testing.T) {
 func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	const checker, linter claim.Role = "checker", "linter"
-	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
-	seedStepsPlan(t, pool, key, 1, "implementer", string(checker), string(linter))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, 1, "a", stepPlace(2), record.TaskRunning)
-	})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: "checker-claim", Entry: 1})
-
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	pr := recordedPR(t, pool, key)
-	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, checker), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	pool, _, toChecker := conflictAtTheCheckersStep(t)
 	conflictNoticeRowDelivered(t, pool, readsAfter(conflictConfirmWait+time.Minute))
 
 	engine := readsAfter(conflictConfirmWait + 2*time.Minute)
-	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: checker,
+	checkersPass(t, pool, engine)
+	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toChecker.Role || !state.Delivered {
+		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it the checker's, delivered", state)
+	}
+
+	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: conflictChecker, Launch: 2})
+	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	if delivers := conflictNoticeRowsDeliver(t, pool, engine); delivers[toChecker.Role] {
+		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
+	}
+}
+
+// conflictChecker and conflictLinter are the roles of the deployment whose steps follow the
+// implementer's on LEGION-208's task in the tests of a conflict notice at step
+// (conflictAtTheCheckersStep).
+const conflictChecker, conflictLinter claim.Role = "checker", "linter"
+
+// conflictAtTheCheckersStep seeds LEGION-208 at step on the task `implementer checker linter`,
+// its task at the checker's step with the checker's phase row, and confirms a conflict that needs
+// no merge (the one required check is green), which queues one conflict notice, to the checker
+// (conflictNoticeRole). It answers the pool, the recorded pull request and that notice.
+func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
+	t.Helper()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
+	seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, key, 1, "a", stepPlace(2), record.TaskRunning)
+	})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker, Claim: "checker-claim", Entry: 1})
+	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	pr := recordedPR(t, pool, key)
+	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, conflictChecker), Body: record.ConflictNotice(&pr)}
+	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	return pool, pr, toChecker
+}
+
+// checkersPass applies the checker's pass of its step on LEGION-208, as engine reads the record,
+// and holds the task to the linter's step after it.
+func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	const key = "LEGION-208"
+	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
 		Claim: "checker-claim", Summary: "checked", Verdict: "pass", Commit: conflictHead})
 	if result.Refusal != nil {
 		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, key, phase.Step, stepPlace(3))
-	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toChecker.Role || !state.Delivered {
-		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it the checker's, delivered", state)
-	}
+}
 
-	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: checker, Launch: 2})
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
-	var payload []byte
-	if err := pool.QueryRow(t.Context(), `select payload from outbox where kind = $1 and issue = $2 and payload->'conflict' is not null`,
-		string(record.OutboxKindRoleMessage), key).Scan(&payload); err != nil {
-		t.Fatalf("read the conflict notice row the checker's launch queued: %v", err)
+// conflictNoticeRowsDeliver is, by the claim each conflict notice LEGION-208's outbox holds is
+// addressed to, whether the daemon's executor delivers that row as engine reads the record
+// (ConflictNoticeAt).
+func conflictNoticeRowsDeliver(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[string]bool {
+	t.Helper()
+	const key = "LEGION-208"
+	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 and issue = $2 and payload->'conflict' is not null order by id`,
+		string(record.OutboxKindRoleMessage), key)
+	if err != nil {
+		t.Fatalf("read the conflict notice rows: %v", err)
 	}
-	var row record.RoleMessage
-	if err := json.Unmarshal(payload, &row); err != nil {
-		t.Fatalf("decode the conflict notice row: %v", err)
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the conflict notice rows: %v", err)
 	}
-	var delivers bool
+	delivers := map[string]bool{}
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, _, err := ConflictNoticeAt(ctx, engine.store, tx, key, *row.Conflict, claim.Token(row.Role))
-		delivers = issue != nil
-		return err
+		for _, payload := range payloads {
+			var row record.RoleMessage
+			if err := json.Unmarshal(payload, &row); err != nil {
+				return err
+			}
+			issue, _, err := ConflictNoticeAt(ctx, engine.store, tx, key, *row.Conflict, claim.Token(row.Role))
+			if err != nil {
+				return err
+			}
+			delivers[row.Role] = issue != nil
+		}
+		return nil
 	})
-	if delivers {
-		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
-	}
+	return delivers
 }
