@@ -406,9 +406,10 @@ export class OneRequestPerWriteError extends Error {
  * out under it before this call, and then the request of this call's own first attempt, told as it
  * goes out. A key that has carried nothing stops nothing, however old it is, and neither does one
  * a `PUT` or a `DELETE` went under, since those send no key at all. When `repeatOnce` returns true
- * for a 2xx answer, the same request is tried once more under the same key and the repeat's 2xx
- * answer replaces the first; on any other end of the repeat (a refusal, a stop, a spent key or an
- * unanswered landing) the first answer stands, while `OneRequestPerWriteError` still rejects.
+ * for a 2xx answer and `signal` has not stopped the trying, the same request is tried once more
+ * under the same key, as any attempt is, and the repeat's 2xx answer replaces the first; on any
+ * other end of the repeat (a refusal, a stop, a spent key or an unanswered landing) the first
+ * answer stands, while `OneRequestPerWriteError` still rejects.
  */
 export async function writeUnderKey<T>(
   attempt: (bounds: WriteBounds) => Promise<T>,
@@ -425,12 +426,18 @@ export async function writeUnderKey<T>(
     uploading,
   }: KeyedWriteOptions<T>
 ): Promise<T | null> {
+  let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
   // What has gone out under this write's key: what the caller knows went out before this call,
   // and then this call's own attempts, each told as it goes out. A request told here may not
   // have reached Dispatch - the connection can fail after it leaves - which is the point: from
   // then on the key may name something there, and its age decides the write.
   let underKey: WriteMethod | null = carried;
+  // Whether an attempt went out that the page has no answer to, or one that can come after
+  // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds the
+  // thing already gone, and a refusal after it, or after an earlier try that sent under the key
+  // (`carried`), says nothing of that attempt (`refusedByDispatch`).
+  let unanswered = false;
   const told = (request: WriteRequest) => {
     if (first === undefined) first = request;
     else if (request.method !== first.method || request.path !== first.path) {
@@ -451,33 +458,44 @@ export async function writeUnderKey<T>(
   const stopListening = onReachable((how, route) => {
     if (ownRoute(how, route)) regained = true;
   });
-  const untilDecided = async (): Promise<T | null> => {
-    let backoff = FIRST_BACKOFF_MS;
-    // Whether an attempt went out that the page has no answer to, or one that can come after
-    // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds
-    // the thing already gone, and a refusal after it, or after an earlier try that sent under the
-    // key (`carried`), says nothing of that attempt (`refusedByDispatch`).
-    let unanswered = false;
-    // Whether the last attempt was answered `401` although the sign-in check, read again, still
-    // named the person: a second such answer is Dispatch's refusal, not a lapse.
-    let unauthorizedWhileSignedIn = false;
+  // Whether the last attempt was answered `401` although the sign-in check, read again, still
+  // named the person: a second such answer is Dispatch's refusal, not a lapse.
+  let unauthorizedWhileSignedIn = false;
+  // The first 2xx answer, once `repeatOnce` asked for its request again: what the write resolves
+  // with on every end of the repeat but the repeat's own 2xx and `OneRequestPerWriteError`.
+  let standing: { readonly value: T } | undefined;
+  try {
     for (;;) {
       // Dispatch keeps a key a day from its first request: once it has forgotten a key something
       // has already gone out under, another request under it would be a second write of the
       // person's action rather than a repeat (`keySpent`).
       if (keySpent(underKey, key, Date.now())) throw new SendExpiredError();
       try {
-        return await attempt({
+        const answer = await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
           key,
           login,
           progress: uploading,
           sent: told,
         });
+        if (standing !== undefined || repeatOnce?.(answer) !== true || signal?.aborted === true) {
+          return answer;
+        }
+        // The repeat starts as the write's first attempt did, under the same key.
+        standing = { value: answer };
+        backoff = FIRST_BACKOFF_MS;
+        unauthorizedWhileSignedIn = false;
       } catch (error) {
-        if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
         const gone = error instanceof ApiError && error.status === 404;
-        if (gone && unanswered && first?.method === "DELETE") return null;
+        // A write that landed with no answer to give: nothing to resolve with, or, in a repeat,
+        // the first answer.
+        if (
+          isKeyCommitted(error) ||
+          error instanceof AnswerNotKeptError ||
+          (gone && unanswered && first?.method === "DELETE")
+        ) {
+          return standing === undefined ? null : standing.value;
+        }
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;
@@ -499,17 +517,9 @@ export async function writeUnderKey<T>(
         if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     }
-  };
-  try {
-    const answer = await untilDecided();
-    if (answer === null || repeatOnce?.(answer) !== true) return answer;
-    if (signal?.aborted === true) return answer;
-    try {
-      return (await untilDecided()) ?? answer;
-    } catch (error) {
-      if (error instanceof OneRequestPerWriteError) throw error;
-      return answer;
-    }
+  } catch (error) {
+    if (standing === undefined || error instanceof OneRequestPerWriteError) throw error;
+    return standing.value;
   } finally {
     stopListening();
   }
