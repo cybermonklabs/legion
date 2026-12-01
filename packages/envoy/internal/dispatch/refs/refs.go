@@ -433,8 +433,10 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	// resolveIssueTargets answers which keys name an issue, the set Reader.Issues reads as well;
-	// an issue is named as itself, and is no issue's content.
+	// resolveIssueTargets answers the keys that name an issue the caller sees under q, unlike
+	// Reader.Issues, which reads existence as the owner (resolveIssueExistenceAsOwner): that
+	// difference keeps a hidden key out of the write's answer and its events. An issue is named
+	// as itself, and is no issue's content.
 	issues := make(map[string]resolvedTarget, len(issueKeys))
 	for key := range issueKeys {
 		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}

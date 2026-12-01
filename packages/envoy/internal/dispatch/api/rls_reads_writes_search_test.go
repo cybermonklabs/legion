@@ -964,6 +964,112 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("a_row_of_githubs_reads_of_a_pull_request_is_read_by_its_repository_or_the_issue_it_is_of", func(t *testing.T) {
+		// The four tables of GitHub's reads of a pull request (class R-repo). HUSH's default
+		// repository is acme/widgets, and no issue or project names acme/elsewhere, which every
+		// open viewer reads. Pull request 83 of acme/widgets is of no issue and 86 has no head
+		// row, so their rows go by the repository. 84 of acme/elsewhere is HUSH-1's and 85 of
+		// acme/widgets is OPEN-1's: the texts and the owed read of each go by the issue its head
+		// row names, and a queued move by each issue it names. alice sees every project; bob, an
+		// unlisted open viewer while HUSH is private, sees OPEN; lena, a limited member HUSH
+		// lists, sees HUSH alone.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key) values
+			('acme/widgets', 83, 'head-83', 'feature/83', 'main', 'open', null),
+			('acme/elsewhere', 84, 'head-84', 'feature/84', 'main', 'open', $1),
+			('acme/widgets', 85, 'head-85', 'feature/85', 'main', 'open', $2)`, hush.issue, open.issue)
+		seed(t, `insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body)
+			select repo, number, head_sha, head_ref, repo, base_ref, 'Pull request ' || number, 'Its body.' from pull_request_heads
+			where (repo, number) in (('acme/widgets', 83), ('acme/elsewhere', 84), ('acme/widgets', 85))`)
+		seed(t, `insert into pull_request_reads_owed (repo, number, reason) values
+			('acme/widgets', 83, 'failure'), ('acme/elsewhere', 84, 'failure'), ('acme/widgets', 85, 'failure'), ('acme/widgets', 86, 'refusal')`)
+		seed(t, `insert into pull_request_attribution_moves (repo, number, from_key, to_key, source) values
+			('acme/widgets', 83, null, null, 'none'), ('acme/elsewhere', 84, $2, $1, 'branch'), ('acme/widgets', 85, null, $2, 'branch')`,
+			hush.issue, open.issue)
+		seed(t, `insert into commit_pull_reads (repo, sha, not_before) values
+			('acme/widgets', 'head-83', now()), ('acme/elsewhere', 'head-84', now())`)
+		pull := func(table, repo string, number int) string {
+			return fmt.Sprintf(`select count(*) from %s where repo = '%s' and number = %d`, table, repo, number)
+		}
+		rows := []struct{ name, count string }{
+			{"commit_pull_reads of acme/widgets", `select count(*) from commit_pull_reads where repo = 'acme/widgets' and sha = 'head-83'`},
+			{"commit_pull_reads of acme/elsewhere", `select count(*) from commit_pull_reads where repo = 'acme/elsewhere' and sha = 'head-84'`},
+			{"pull_request_texts 83", pull("pull_request_texts", "acme/widgets", 83)},
+			{"pull_request_texts 84", pull("pull_request_texts", "acme/elsewhere", 84)},
+			{"pull_request_texts 85", pull("pull_request_texts", "acme/widgets", 85)},
+			{"pull_request_reads_owed 83", pull("pull_request_reads_owed", "acme/widgets", 83)},
+			{"pull_request_reads_owed 84", pull("pull_request_reads_owed", "acme/elsewhere", 84)},
+			{"pull_request_reads_owed 85", pull("pull_request_reads_owed", "acme/widgets", 85)},
+			{"pull_request_reads_owed 86", pull("pull_request_reads_owed", "acme/widgets", 86)},
+			{"pull_request_attribution_moves 83", pull("pull_request_attribution_moves", "acme/widgets", 83)},
+			{"pull_request_attribution_moves 84", pull("pull_request_attribution_moves", "acme/elsewhere", 84)},
+			{"pull_request_attribution_moves 85", pull("pull_request_attribution_moves", "acme/widgets", 85)},
+		}
+		readBy := func(viewer model.Viewer) []string {
+			read := []string{}
+			for _, row := range rows {
+				if countAs(t, viewer, row.count) == 1 {
+					read = append(read, row.name)
+				}
+			}
+			return read
+		}
+		every := make([]string, len(rows))
+		for i, row := range rows {
+			every[i] = row.name
+		}
+		if read := readBy(aliceSees); !slices.Equal(read, every) {
+			t.Errorf("alice, who sees every project, reads %v, want every row: %v", read, every)
+		}
+		// bob reads acme/elsewhere and not acme/widgets, and OPEN-1 and not HUSH-1: of HUSH's
+		// repository he reads only the rows of 85, OPEN-1's pull request, and of acme/elsewhere
+		// no row of 84, HUSH-1's.
+		bobs := []string{"commit_pull_reads of acme/elsewhere", "pull_request_texts 85", "pull_request_reads_owed 85", "pull_request_attribution_moves 85"}
+		if read := readBy(bobSees); !slices.Equal(read, bobs) {
+			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %v, want %v", read, bobs)
+		}
+		// lena reads acme/widgets and HUSH-1, and neither acme/elsewhere nor OPEN-1: the move of
+		// 84 names OPEN-1 too, so she does not read it.
+		lenas := []string{"commit_pull_reads of acme/widgets", "pull_request_texts 83", "pull_request_texts 84",
+			"pull_request_reads_owed 83", "pull_request_reads_owed 84", "pull_request_reads_owed 86", "pull_request_attribution_moves 83"}
+		if read := readBy(personViewer(t, w.database, rlsGrouped)); !slices.Equal(read, lenas) {
+			t.Errorf("lena, a limited member HUSH lists, reads %v, want %v", read, lenas)
+		}
+	})
+
+	t.Run("a_head_write_the_viewer_reads_by_its_issue_owes_its_read_under_the_request_role", func(t *testing.T) {
+		// The triggers of pull_request_heads owe a read, a row of pull_request_reads_owed, as
+		// their invoker. Pull request 87 of acme/widgets, HUSH's repository, is OPEN-1's, and a
+		// read of GitHub answered for it: bob reads its head row by its issue and not by its
+		// repository, so the read his write owes passes pull_request_reads_owed's policy only by
+		// the rule of that head row. The first trigger inserts the owed row and the second owes it
+		// again, an update of that row.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, event_at, github_read_at)
+			values ('acme/widgets', 87, 'head-87', 'feature/87', 'main', 'open', $1, 'As GitHub read it', now(), now())`, open.issue)
+		const head = `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 87`
+		if byRepository, byIssue := countAs(t, bobSees, `select dispatch_repo_visible('acme/widgets')::int`), countAs(t, bobSees, head); byRepository != 0 || byIssue != 1 {
+			t.Fatalf("bob reads acme/widgets by the repository rule %d times (want 0) and the head of its pull request 87, %s's, %d times (want 1), so his write proves nothing",
+				byRepository, open.issue, byIssue)
+		}
+		tag, err := w.deps.Store.Pool.Exec(store.WithViewer(ctx, bobSees), `update pull_request_heads set title = 'As a later write has it' where repo = 'acme/widgets' and number = 87`)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("bob's write of the head of acme/widgets#87, %s's pull request: %v, %d rows; want 1 row and no refusal of the read it owes", open.issue, err, tag.RowsAffected())
+		}
+		var owed int
+		var unread bool
+		if err := w.database.Pool.QueryRow(ctx, `select (select count(*) from pull_request_reads_owed where repo = 'acme/widgets' and number = 87 and reason = 'failure'),
+			(select github_read_at is null from pull_request_heads where repo = 'acme/widgets' and number = 87)`).Scan(&owed, &unread); err != nil {
+			t.Fatal(err)
+		}
+		if owed != 1 || !unread {
+			t.Errorf("after bob's write the stored rows hold %d owed reads of acme/widgets#87 (want 1) and its head unread: %t (want true): the triggers did not run, so the write proves nothing", owed, unread)
+		}
+		if read := countAs(t, bobSees, `select count(*) from pull_request_reads_owed where repo = 'acme/widgets' and number = 87`); read != 1 {
+			t.Errorf("bob reads the read his own write owes %d times, want 1", read)
+		}
+	})
+
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
 		// lena, a limited member HUSH lists, cites a component of HUSH in a remark on HUSH-1: the
 		// write answers 201 and she reads the reference back.
@@ -1513,10 +1619,17 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		); diff != "" {
 			t.Errorf("bob's write answer for bare %s differs from bare %s: %s", hush.issue, nonexistent, diff)
 		}
-		// Bob reads back each comment, its outbound references, the issue's references, and the
-		// issue's events (including reference_changes) — each must match.
-		bareRead := bob(t, http.MethodGet, "/api/v1/comments/"+bareID, nil)
-		missingRead := bob(t, http.MethodGet, "/api/v1/comments/"+missingID, nil)
+		// Bob reads back each comment and its outbound references, each the same for either key,
+		// and the issue's references and events, which name nothing hidden. Among those events,
+		// each comment's comment.created is the same for either key, references_changed included:
+		// the write names the issue a bare key cites only when bob sees that issue. Every read must
+		// answer 200, since normalize answers 200 for any body.
+		readOK := func(target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK)
+		}
+		bareRead := readOK("/api/v1/comments/" + bareID)
+		missingRead := readOK("/api/v1/comments/" + missingID)
 		if diff := allPublicDifference(
 			normalize(bareRead.Body.String(), bareID, hush.issue),
 			normalize(missingRead.Body.String(), missingID, nonexistent),
@@ -1524,8 +1637,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		); diff != "" {
 			t.Errorf("bob's read of his bare %s comment differs from bare %s: %s", hush.issue, nonexistent, diff)
 		}
-		bareOut := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape("dispatch://"+open.issue+"/comment/"+bareID), nil)
-		missingOut := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape("dispatch://"+open.issue+"/comment/"+missingID), nil)
+		bareOut := readOK("/api/v1/references?from=" + url.QueryEscape("dispatch://"+open.issue+"/comment/"+bareID))
+		missingOut := readOK("/api/v1/references?from=" + url.QueryEscape("dispatch://"+open.issue+"/comment/"+missingID))
 		if diff := allPublicDifference(
 			normalize(bareOut.Body.String(), bareID, hush.issue),
 			normalize(missingOut.Body.String(), missingID, nonexistent),
@@ -1533,10 +1646,47 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		); diff != "" {
 			t.Errorf("bob's outbound references for bare %s differ from bare %s: %s", hush.issue, nonexistent, diff)
 		}
-		bareRefs := bob(t, http.MethodGet, "/api/v1/issues/"+open.issue+"/references", nil)
+		bareRefs := readOK("/api/v1/issues/" + open.issue + "/references")
 		requireNothingHidden(t, "bob's issue references after bare "+hush.issue, bareRefs.Body.String(), hidden)
-		eventsRead := bob(t, http.MethodGet, "/api/v1/issues/"+open.issue+"/events", nil)
+		// The newest events first, so the page holds the two comments' events however long the
+		// issue's log has grown.
+		eventsRead := readOK("/api/v1/issues/" + open.issue + "/events?order=desc")
 		requireNothingHidden(t, "bob's issue events after bare "+hush.issue, eventsRead.Body.String(), hidden)
+		issueEvents := decodeBody[[]json.RawMessage](t, eventsRead)
+		// createdEvent is commentID's comment.created among bob's events.
+		createdEvent := func(commentID string) string {
+			t.Helper()
+			for _, event := range issueEvents {
+				var head struct {
+					Type    string `json:"type"`
+					Payload struct {
+						ID string `json:"id"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal(event, &head); err != nil {
+					t.Fatalf("decode an event of %s: %v", open.issue, err)
+				}
+				if head.Type == "comment.created" && head.Payload.ID == commentID {
+					return string(event)
+				}
+			}
+			t.Fatalf("bob's events of %s hold no comment.created of %s: %s", open.issue, commentID, cutBody(eventsRead.Body.String()))
+			return ""
+		}
+		bareEvent, missingEvent := createdEvent(bareID), createdEvent(missingID)
+		if diff := allPublicDifference(
+			normalize(bareEvent, bareID, hush.issue),
+			normalize(missingEvent, missingID, nonexistent),
+			[]volatileMember{
+				{"id", "distinct events"},
+				{"seq", "distinct places in the issue's log"},
+				{"created_at", "distinct write times"},
+				{"payload.created_at", "distinct write times"},
+				{"payload.updated_at", "distinct write times"},
+			},
+		); diff != "" {
+			t.Errorf("bob's comment.created for bare %s differs from bare %s: %s\nthe event for bare %s: %s", hush.issue, nonexistent, diff, hush.issue, cutBody(bareEvent))
+		}
 	})
 }
 

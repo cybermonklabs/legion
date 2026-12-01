@@ -879,6 +879,12 @@ var indexDisposition = map[string]indexUse{
 	"doc_ask_block_authors_block":    {group: "H", systemOnly: "read and written by the docs package (docs/ask_authors.go) on the system store"},
 	"block_refs_naming_no_node":      {group: "H", systemOnly: "read by the graph census's backfill (graphcensus/backfill_block_refs.go), a background job on the system store"},
 	"document_blocks_naming_no_node": {group: "H", systemOnly: "read by the graph census's backfill and the docs package's block index roll, on the system store"},
+	// The tables of GitHub's reads of a pull request (main's #6482, 20261130131123 to
+	// 20261130131134): no statement of the request packages names pull_request_reads_owed or
+	// pull_request_texts, so no request read keys an index of either.
+	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
+	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts: main's #6482 made the table and this index for a reader no release holds yet"},
+	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts: main's #6482 made the table and this index for a reader no release holds yet"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
