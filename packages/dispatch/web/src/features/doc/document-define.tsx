@@ -75,6 +75,7 @@ export function useDocumentDefine(
           column={shown.words.column}
           onClose={() => setShown(undefined)}
           place={shown.place}
+          range={shown.words.range}
           rect={shown.words.rect}
           retryKey={retryKey}
           words={shown.words.words}

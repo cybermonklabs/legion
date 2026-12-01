@@ -1,6 +1,6 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -32,10 +32,14 @@ function definitionOf(words: string, meaning: string): Definition {
 }
 
 function renderPopover({
+  onClose = () => {},
   place = { ask_id: "ask-1" },
+  range = document.createRange(),
   retryKey,
 }: {
+  onClose?: () => void;
   place?: { readonly ask_id: string } | { readonly document: string };
+  range?: Range;
   retryKey?: string;
 } = {}) {
   const client = new QueryClient({
@@ -46,8 +50,9 @@ function renderPopover({
       <QueryClientProvider client={client}>
         <DefinePopover
           column={{ left: 0, right: 800 }}
-          onClose={() => {}}
+          onClose={onClose}
           place={place}
+          range={range}
           rect={new DOMRect(40, 40, 80, 20)}
           retryKey={retryKey}
           words="lease"
@@ -104,4 +109,40 @@ test("without a retryKey, a failed definition offers a Try again button that ret
   await user.click(retry);
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
   expect(defineWords).toHaveBeenCalledTimes(2);
+});
+
+test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  // happy-dom lays nothing out, so the words' range is a stub that stands where the page has
+  // scrolled them, at first where Define was pressed.
+  let words = new DOMRect(40, 40, 80, 20);
+  const range = {
+    commonAncestorContainer: document.body,
+    getBoundingClientRect: () => words,
+  } as unknown as Range;
+  const onClose = mock(() => {});
+  renderPopover({ onClose, range });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
+  const placed = () => [dialog.style.left, dialog.style.top];
+  // On the column's left edge, 6 px under the words.
+  expect(placed()).toEqual(["16px", "66px"]);
+
+  // The page scrolls by itself, and the words stay in view: the popover follows them.
+  words = new DOMRect(200, 300, 80, 20);
+  act(() => {
+    window.dispatchEvent(new Event("scroll"));
+  });
+  expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
+  expect(placed()).toEqual(["200px", "326px"]);
+  expect(onClose).not.toHaveBeenCalled();
+
+  // A scroll that takes the words above the window closes it.
+  words = new DOMRect(200, -60, 80, 20);
+  act(() => {
+    window.dispatchEvent(new Event("scroll"));
+  });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

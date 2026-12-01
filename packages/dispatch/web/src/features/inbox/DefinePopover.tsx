@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { CLIPPING_OVERFLOW } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import {
   borderDefault,
@@ -64,10 +65,12 @@ const GAP = 6;
  *  so no sliver of the text it covers shows to its left. */
 const SNAP = 120;
 
-/** Where a selection stands: its words, its box, and the box of the text column it is in (the
- *  root's content box, inside its padding and border), all in viewport coordinates. */
+/** Where a selection stands: its words, a copy of its range, which stays on those words when the
+ *  reader selects others, its box, and the box of the text column it is in (the root's content
+ *  box, inside its padding and border), the boxes in viewport coordinates. */
 export interface SelectedWords {
   words: string;
+  range: Range;
   rect: DOMRect;
   column: { left: number; right: number };
 }
@@ -89,9 +92,36 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
     (Number.parseFloat(style[`border${side}Width`]) || 0);
   return {
     words,
+    range: range.cloneRange(),
     rect: range.getBoundingClientRect(),
     column: { left: box.left + inset("Left"), right: box.right - inset("Right") },
   };
+}
+
+/** Where the words of `range` stand now, or null once the reader can see none of them: their
+ *  box is empty (no width and no height, as a range whose words left the page or collapsed
+ *  gives), or lies outside the window, or outside a box around them whose overflow clips
+ *  (`CLIPPING_OVERFLOW`), short of the body and the root, whose overflow is the window's. */
+function shownBox(range: Range): DOMRect | null {
+  const box = range.getBoundingClientRect();
+  const outside = (edges: DOMRect) =>
+    box.bottom <= edges.top ||
+    box.top >= edges.bottom ||
+    box.right <= edges.left ||
+    box.left >= edges.right;
+  if (box.width === 0 && box.height === 0) return null;
+  if (outside(new DOMRect(0, 0, window.innerWidth, window.innerHeight))) return null;
+  const start = range.commonAncestorContainer;
+  for (
+    let element = start instanceof Element ? start : start.parentElement;
+    element !== null && element !== document.body && element !== document.documentElement;
+    element = element.parentElement
+  ) {
+    const { overflowX, overflowY } = getComputedStyle(element);
+    const clips = CLIPPING_OVERFLOW[overflowX] === true || CLIPPING_OVERFLOW[overflowY] === true;
+    if (clips && outside(element.getBoundingClientRect())) return null;
+  }
+  return box;
 }
 
 /** Whether the asking session's answer may still come: its side question waits, and its time
@@ -191,13 +221,15 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
  *
  * Each press of Define is one definition (a new `rect`, the selection's box as it was pressed),
  * which Dispatch records as the reader's question about those words. The popover takes no focus,
- * so the selection stays drawn under it, and it closes on Escape, on a press anywhere outside
- * it, and when the page scrolls the words away.
+ * so the selection stays drawn under it, and it closes on Escape and on a press anywhere outside
+ * it. While the page scrolls it follows the words, and it closes once they are scrolled out of
+ * view (`shownBox`).
  */
 export function DefinePopover({
   column,
   onClose,
   place,
+  range,
   rect,
   retryKey,
   words,
@@ -206,7 +238,10 @@ export function DefinePopover({
   column: SelectedWords["column"];
   onClose: () => void;
   place: DefinitionPlace;
-  /** The selection's box when Define was pressed, in viewport coordinates. */
+  /** The selection's range when Define was pressed: where the words stand as the page scrolls. */
+  range: Range;
+  /** The selection's box when Define was pressed, in viewport coordinates: the press itself, and
+   *  the box the popover is first placed beside. */
   rect: DOMRect;
   /** The key that opens Define where this popover was opened (`d`, or `Ctrl+Alt+Y` in an
    *  editable document). When omitted, a failed definition offers a Try again button instead. */
@@ -249,6 +284,11 @@ export function DefinePopover({
     agent?.session !== undefined &&
     (agent.state === "answered" || agentAnswerDue(definition, openedAt));
 
+  // Where the words stood at the last scroll that left them in view, with the press they were
+  // scrolled after: the popover stands beside them there, and a new press places it from its
+  // own box again.
+  const [scrolled, setScrolled] = useState<{ box: DOMRect; press: DOMRect } | null>(null);
+  const at = scrolled?.press === rect ? scrolled.box : rect;
   const [position, setPosition] = useState({ left: rect.left, top: rect.bottom + GAP });
   useLayoutEffect(() => {
     const height = panelRef.current?.offsetHeight ?? 0;
@@ -258,14 +298,14 @@ export function DefinePopover({
     const high = Math.min(window.innerWidth - 16, column.right) - width;
     const left =
       high < low
-        ? Math.max(16, Math.min(rect.left, window.innerWidth - width - 16))
-        : rect.left - low < SNAP
+        ? Math.max(16, Math.min(at.left, window.innerWidth - width - 16))
+        : at.left - low < SNAP
           ? low
-          : Math.min(rect.left, high);
-    const below = rect.bottom + GAP;
+          : Math.min(at.left, high);
+    const below = at.bottom + GAP;
     const top =
-      below + height > window.innerHeight - 8 && rect.top - GAP - height >= 8
-        ? rect.top - GAP - height
+      below + height > window.innerHeight - 8 && at.top - GAP - height >= 8
+        ? at.top - GAP - height
         : below;
     setPosition((current) =>
       current.left === left && current.top === top ? current : { left, top }
@@ -285,19 +325,26 @@ export function DefinePopover({
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       close.current();
     };
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
-      close.current();
-    };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
-    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer, true);
-      window.removeEventListener("scroll", onScroll, true);
     };
   }, []);
+  // A scroll outside the popover moves the words, the reader's scroll or one the page makes by
+  // itself, as when an image above them loads or fails to: the popover follows them while the
+  // reader can still see them.
+  useEffect(() => {
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+      const box = shownBox(range);
+      if (box === null) close.current();
+      else setScrolled({ box, press: rect });
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
+  }, [range, rect]);
 
   const tooltips = useTooltips();
   const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;

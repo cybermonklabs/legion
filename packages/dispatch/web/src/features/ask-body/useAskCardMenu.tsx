@@ -278,6 +278,7 @@ export function useAskCardMenu({
           column={definition.column}
           onClose={() => setDefinition(null)}
           place={{ ask_id: displayedAsk.id }}
+          range={definition.range}
           rect={definition.rect}
           retryKey="d"
           words={definition.words}
