@@ -1222,6 +1222,42 @@ test("the report of a retro beside the merge posts the rating with no commit and
   expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
 });
 
+// The retro beside the merge goes on while its issue is held from merging: the daemon still gives
+// and fences its task there (record.RetroTaskHolds, "held from merging included: a merger whose
+// claim failed holds the issue there until a retry starts the merger again, and the retro beside
+// it goes on"), and the record route answers such an issue at `phase: held` with `heldFrom:
+// merging`. Its report is the same report as in merging, so the tool looks nothing up and posts
+// no commit and no handoff record. The step path would find the implementer's own implement
+// record there (handoff-record's completedPhase reads `held` as implementing, REPORT), and the
+// daemon refuses a retro's report that names a handoff record (HANDOFF_RECORD_MISMATCH in
+// retroReport), so the retro could not be reported until the hold ends, and a hold past its
+// bound ends it with no rating.
+test("the report of a retro beside the merge posts no handoff and no commit while its issue is held from merging", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const { ops, lookups, posted } = runtime(
+    implementer,
+    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" }),
+    undefined,
+    REPORT
+  );
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    planRating: 4,
+    planReason: reason,
+  });
+});
+
 // Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no
 // retro report and no check report: it follows the step completion path, looking up its handoff
 // report and posting to the daemon, which refuses it PLAN_RATING_REQUIRED from the agent of an open
