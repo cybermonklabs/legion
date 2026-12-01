@@ -27,7 +27,7 @@ import (
 // control: it passes at the head where the other two fail.
 //
 // The urgency is read as the daemon's publish reads it (daemon's noticeUrgency): texts.UrgencyOf
-// with the notice's role, phase, to, change and hold.
+// with the notice's variant, record.Notice.UrgencyVariant.
 func TestAMoveIntoAcceptingIsMedForTheArchitect(t *testing.T) {
 	t.Parallel()
 	type later struct {
@@ -86,8 +86,7 @@ func TestAMoveIntoAcceptingIsMedForTheArchitect(t *testing.T) {
 				t.Fatalf("%s's outbox holds %d phase-finished notices of the %s's move into accepting, want 1: %+v", root.Key, len(into), c.from, into)
 			}
 			notice := into[0]
-			got := texts.UrgencyOf(texts.Kind(notice.Kind), claim.RoleArchitect,
-				texts.Variant{Role: notice.Role, Phase: notice.Phase, To: notice.To, Change: notice.Change, Hold: notice.Hold})
+			got := texts.UrgencyOf(texts.Kind(notice.Kind), claim.RoleArchitect, notice.UrgencyVariant())
 			t.Logf("the %s's phase-finished out of %s into %s goes to the architect at %s", notice.Role, notice.Phase, notice.To, got)
 			if got != texts.Med {
 				t.Fatalf("the %s's phase-finished that moves %s into accepting goes to the architect at %s, want med: "+

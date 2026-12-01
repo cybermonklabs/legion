@@ -24,8 +24,8 @@ import (
 // merging as standing there, and the base push and the per-issue read both read its merge state.
 //
 // So the checks-red that conflict writes is med for the architect. The notice's urgency is read
-// here as the daemon's publish reads it (daemon's noticeUrgency): texts.UrgencyOf with the variant
-// that the notice's own payload carries (texts.Variant, whose json names are the payload's keys).
+// here as the daemon's publish reads it (daemon's noticeUrgency): texts.UrgencyOf with the
+// notice's variant, record.Notice.UrgencyVariant.
 func TestAChecksRedOfAnIssueNoWorkerHoldsIsMedForTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := confirmedConflictOnIssueHeldFrom(t, phase.Merging)
@@ -38,11 +38,7 @@ func TestAChecksRedOfAnIssueNoWorkerHoldsIsMedForTheArchitect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the checks-red notice: %v", err)
 	}
-	var variant texts.Variant
-	if err := json.Unmarshal(raw, &variant); err != nil {
-		t.Fatalf("read the variant of %s: %v", raw, err)
-	}
-	got := texts.UrgencyOf(red.Kind, claim.RoleArchitect, variant)
+	got := texts.UrgencyOf(red.Kind, claim.RoleArchitect, red.UrgencyVariant())
 	t.Logf("issue held from merging, phase %s: checks-red %s goes to the architect at %s", issuePhase(t, pool), raw, got)
 	if got != texts.Med {
 		t.Fatalf("the checks-red of an issue held from merging goes to the architect at %s, want med: no worker holds the phase the issue stays in (it is held), so the architect's act cannot wait for a turn a worker's news would bring", got)

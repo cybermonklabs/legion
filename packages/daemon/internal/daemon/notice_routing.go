@@ -189,8 +189,8 @@ func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
 // answered here, of the gates what is told is composed from and in the same snapshot, so the
 // answer is this attempt's own, and the delivery marks it before that is published (withheldKept,
 // which says why the mark cannot wait for the answer). A catch-up an earlier release queued with
-// Decided and no Kept is told as its row holds it. It is nil for every other notice. The
-// transaction stays read-only.
+// Decided and no Kept keeps its Decided as its row holds it (told). It is nil for every other
+// notice. The transaction stays read-only.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot
