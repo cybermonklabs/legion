@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -81,13 +82,13 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	mergedAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base, MergedAt: mergedAt}
 
-	const checkOnBase = "production_check_on_the_base_merge"
-	for _, name := range []string{"in_merging", "after_a_restart", "before_merging", checkOnBase} {
+	const checkOnBase, checkOff = "production_check_on_the_base_merge", "no_production_check_names_none"
+	for _, name := range []string{"in_merging", "after_a_restart", "before_merging", checkOnBase, checkOff} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}
-			if name == checkOnBase {
+			if name != checkOff {
 				cfg.ProductionCheckRole, cfg.ProductionCheckBound = claim.RoleTester, checkBound
 			}
 			engine := New(record.NewStore(), cfg, nil)
@@ -107,7 +108,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
 			issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
-			if name != "in_merging" && name != checkOnBase {
+			if name == "after_a_restart" || name == "before_merging" {
 				issue.Phase, issue.Status = phase.Reviewing, "needs_review"
 			}
 			seedIssue(t, pool, issue)
@@ -163,13 +164,36 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			}
 			notice := assertStackedMergeNotice(t, pool, issue)
-			for _, want := range []string{"#43 merged into `" + base + "`", "production check waits for `" + base + "` to merge into the default branch `main`", endChildWords} {
+			for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base, endChildWords} {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
 				}
 			}
+			waitClause := stackedCheckClause(issue.DefaultBranch, stackedCheckPath{waitFor: base})
+			if got, want := strings.Contains(notice.Reason, waitClause), name != checkOff; got != want {
+				t.Fatalf("merge notice contains the check clause: %t, want %t: %q", got, want, notice.Reason)
+			}
 
-			if name != checkOnBase {
+			if name != checkOnBase && name != checkOff {
+				return
+			}
+			done := intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
+				Title: issue.Title, Parent: root, Rank: issue.Rank, ActorSession: "session-" + root}
+			// The admission stub does not record the observed status.
+			if name == checkOff {
+				apply("dispatch", "child-done", done)
+				assertStanding(phase.Done, issue.Status)
+				var waitBase string
+				var waitAfter *time.Time
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return tx.QueryRow(t.Context(), `select stacked_check_base, stacked_check_after from pull_requests where issue = $1`, child).Scan(&waitBase, &waitAfter)
+				})
+				if waitBase != "" || waitAfter != nil {
+					t.Fatalf("stacked check wait with checking off = %q after %v, want none", waitBase, waitAfter)
+				}
+				if check := productionCheck(t, pool, child); check != nil {
+					t.Fatalf("production check with checking off = %+v, want none", check)
+				}
 				return
 			}
 			carrier := intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head-42", MergeSHA: "merge-42", Base: "main", MergedAt: mergedAt.Add(time.Minute)}
@@ -179,10 +203,8 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			if check := productionCheck(t, pool, child); check != nil {
 				t.Fatalf("production check before the child's close = %+v, want no check", check)
 			}
-			done := intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
-				Title: issue.Title, Parent: root, Rank: issue.Rank, ActorSession: "session-" + root}
 			apply("dispatch", "child-done", done)
-			assertStanding(phase.Done, issue.Status) // The admission stub does not record the observed status.
+			assertStanding(phase.Done, issue.Status)
 			check := productionCheck(t, pool, child)
 			if check == nil {
 				t.Fatal("production check after the child's close = nil, want an open check")
