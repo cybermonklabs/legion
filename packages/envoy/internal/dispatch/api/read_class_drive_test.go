@@ -92,6 +92,13 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 // caller's part stores nothing.
 const landingResultsStore = "the writer's results part stores the pull request head GitHub names and its attribution event beside the issue's read, which the read-only caller's stores nothing of"
 
+// landingResultsBound is why a landing's results part is no part of its drive's comparison: it is
+// a service part, read under landingServiceBound, and null on either side when its read passes
+// that bound, as a loaded run can. What it carries is compared all the same: the results route's
+// own row compares its body for both credentials (GET /api/v1/issues/{key}/results), and
+// TestLandingAnswersWhatThePerResourceRoutesAnswer compares the part with that route's body.
+const landingResultsBound = "a service part, null on either side when its read passes landingServiceBound, as a loaded run can; the results route's own row compares its body for both credentials, and TestLandingAnswersWhatThePerResourceRoutesAnswer compares the part with its route"
+
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
 // not write and answers a read-only token as it answers that token's writer.
@@ -146,14 +153,13 @@ var readRowDrives = map[string]rowDrive{
 		holds:   holdsReadAndNotApprove,
 	}},
 	// The issue page's landing: its issue part reads the issue as GET /api/v1/issues/{key} does,
-	// its threads part is GET /api/v1/me/replies's answer, as_of and all, and its results part is
-	// GET /api/v1/issues/{key}/results's, with the moments that row's read learns from GitHub.
+	// and its threads part is GET /api/v1/me/replies's answer, as_of and all. Its results part is
+	// left out of the comparison whole (landingResultsBound), which leaves out the moments its read
+	// learns from GitHub with it.
 	"GET /api/v1/landing": {target: "/api/v1/landing?page=issue&key=$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`),
 		volatile: []volatileMember{
 			{"page.issue.threads.as_of", readTime},
-			{"page.issue.results.checks.*.compared_with.*.learned_at.at", "the moment the results part learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},
-			{"page.issue.results.checks.*.results.*.commit_stands.basis.learned_at.at", "the same moment, on the basis each result stands at"},
-			{"page.issue.results.checks.*.pass_stands.subjects.*.basis.learned_at.at", "the same moment, on the basis each subject's pass stands at"},
+			{"page.issue.results", landingResultsBound},
 			{"page.issue.issue.last_seq", landingResultsStore},
 			{"page.issue.issue.updated_at", landingResultsStore},
 			{"page.issue.issue.pull_request", landingResultsStore},
