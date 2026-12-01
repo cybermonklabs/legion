@@ -18,13 +18,14 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Issue,
   IssueDetails,
   StatusChangeAnswer,
+  Subscriber,
   UserIssueState,
   UserState,
 } from "../../api/types";
@@ -141,12 +142,12 @@ function PageHeader(): ReactNode {
 
 /** `ui` on `client`, signed in as alice, with every read of the viewer's state (`getMyState`) and
  *  the pin's PUT (`pinSave`) held until the test answers it. The header's other reads find no
- *  project default repository, architecture source or subscriber. */
-function renderHeader(client: QueryClient, ui: ReactNode) {
+ *  project default repository or architecture source. */
+function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Subscriber[] = []) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
   const architectureSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue(initialSubscribers);
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
     const read = Promise.withResolvers<UserState>();
@@ -167,6 +168,7 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
   return {
     getMyState,
     pinSave,
+    subscribers,
     putIssueState,
     q: within(view.container),
     reads,
@@ -224,6 +226,147 @@ test.each([
     expect(view.patch).toHaveBeenCalledWith(issue.key, { status }, keyedAttempt);
   } finally {
     await view.finish();
+  }
+});
+
+test.each([
+  ["Close issue", issue, { closed_at: issue.updated_at, status: "done" }],
+  [
+    "Reopen issue",
+    { ...issue, closed_at: issue.updated_at, status: "done" },
+    {
+      closed_at: null,
+      status: "backlog",
+    },
+  ],
+  ["Release", { ...issue, claim: sessionClaim }, { claim: null }],
+] as const)("%s hands the focus on once its write lands", async (name, shown, change) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const saved = Promise.withResolvers<IssueDetails>();
+  const read = Promise.withResolvers<IssueDetails>();
+  const landed = { ...shown, ...change, last_seq: 2 };
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(read.promise);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const write =
+    name === "Release"
+      ? spyOn(api, "releaseIssueClaim").mockReturnValue(saved.promise)
+      : answerIssuePatches().mockReturnValue(saved.promise);
+  function Page() {
+    const { data } = useQuery({
+      initialData: shown,
+      queryFn: () => api.getIssue(issue.key),
+      queryKey: ["issue", issue.key],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    // The shell draws the issue inside main.
+    return (
+      <main>
+        <Header shown={data} state={unpinnedState} />
+      </main>
+    );
+  }
+  const view = renderHeader(client, <Page />);
+  const stopFixup = emulateChromiumFocusFixup();
+  let notifications: HeldNotifications | undefined;
+  try {
+    const control = view.q.getByRole("button", {
+      name: name === "Release" ? `Release the claim on ${issue.key}` : name,
+    });
+    act(() => control.focus());
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await act(async () =>
+      saved.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
+    );
+    // The write answered before the read. Let an unheld press expire before the read answers.
+    await afterFrameAndTasks();
+    expect(getIssue).toHaveBeenCalled();
+    expect(document.activeElement).toBe(control);
+    notifications = holdNotifications();
+    await act(async () => read.resolve(landed));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(control).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      name === "Reopen issue"
+        ? view.q.getByRole("button", { name: /^Copy issue key CORE-1/ })
+        : view.q.getByRole("button", { name: name === "Release" ? "Edit labels" : "Details" })
+    );
+  } finally {
+    notifications?.tell();
+    await act(async () => {
+      saved.resolve(landed);
+      read.resolve(landed);
+    });
+    stopFixup();
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    agents.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("Unsubscribe hands the focus on once its write lands", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const subscriber: Subscriber = {
+    last_seen: 1,
+    live: false,
+    removable: true,
+    session_id: "0123456789abcdef",
+    title: "Planner",
+    topics: [],
+  };
+  const saved = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<Subscriber[]>();
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockReturnValue(saved.promise);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  // The shell draws the issue inside main.
+  const view = renderHeader(
+    client,
+    <main>
+      <Header state={unpinnedState} />
+    </main>,
+    [subscriber]
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  let notifications: HeldNotifications | undefined;
+  try {
+    const details = view.q.getByRole("button", { name: "Details" });
+    if (details.getAttribute("aria-expanded") === "false") await view.user.click(details);
+    await view.user.click(await view.q.findByRole("button", { name: "Subscribers: 1" }));
+    const opener = view.q.getByRole("button", { name: "Unsubscribe" });
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(opener);
+    const readsBefore = view.subscribers.mock.calls.length;
+    view.subscribers.mockReturnValue(read.promise);
+    await act(async () => saved.resolve());
+    await waitFor(() => expect(view.subscribers).toHaveBeenCalledTimes(readsBefore + 1));
+    await afterFrameAndTasks();
+    notifications = holdNotifications();
+    await act(async () => read.resolve([]));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(view.q.getByRole("link", { name: "Add one in Settings" }));
+  } finally {
+    notifications?.tell();
+    await act(async () => {
+      saved.resolve();
+      read.resolve([]);
+    });
+    stopFixup();
+    view.unmount();
+    client.clear();
+    unsubscribe.mockRestore();
+    agents.mockRestore();
   }
 });
 
@@ -562,6 +705,22 @@ test("a read of the state asked while the header's pin is out waits for its answ
   } finally {
     view.unmount();
     stopListening();
+  }
+});
+
+test("Issue title hands the focus on at its press", async () => {
+  const view = renderHeldPatch();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    act(() => view.q.getByRole("heading", { level: 1, name: issue.title }).focus());
+    const title = view.q.getByRole("textbox", { name: "Issue title" });
+    await view.user.keyboard(" revised{Enter}");
+    expect(title).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(view.q.getByRole("heading", { level: 1, name: /revised/ }));
+    await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+  } finally {
+    stopFixup();
+    await view.finish();
   }
 });
 

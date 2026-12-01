@@ -9,8 +9,10 @@ import {
   stepBeforeEffects,
 } from "../../__tests__/before-effects";
 import { jump, onFakeClock, realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
 import { createApiClient, priorityPatchRequest } from "../../api/client";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { WriteAnswer } from "./field-arrival";
 import { InPlaceField, SAVE_AFTER_MS } from "./InPlaceField";
 
@@ -72,6 +74,89 @@ test("a text written elsewhere replaces what a field the reader is not holding s
     "Written elsewhere"
   );
   view.unmount();
+});
+
+test.each([
+  ["Title", "heading"],
+  ["Owner", "chip"],
+] as const)("%s hands the focus on at its press", async (label, closed) => {
+  const user = userEvent.setup({ delay: null });
+  const writes: string[] = [];
+  const view = render(
+    <InPlaceField
+      closed={closed}
+      label={label}
+      onSave={(text) => {
+        writes.push(text);
+      }}
+      value="Old"
+    />
+  );
+  const page = within(view.container);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    if (closed === "heading") {
+      act(() => page.getByRole("heading", { name: "Old" }).focus());
+    } else {
+      act(() => page.getByRole("button", { name: "Owner Old" }).focus());
+      await user.keyboard("{Enter}");
+    }
+    const field = page.getByRole("textbox", { name: label });
+    expect(document.activeElement).toBe(field);
+    await user.keyboard(" updated{Enter}");
+    expect(field).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      closed === "heading"
+        ? page.getByRole("heading", { name: "Old updated" })
+        : page.getByRole("button", { name: "Owner Old updated" })
+    );
+    expect(writes).toEqual(["Old updated"]);
+  } finally {
+    stopFixup();
+    view.unmount();
+  }
+});
+
+test.each([
+  ["Use my text", ["Mine"], ["Mine"]],
+  ["Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],
+  ["Keep their text", ["Mine"], []],
+] as const)("%s hands the focus on at its press", async (name, initialKept, expected) => {
+  const user = userEvent.setup();
+  const writes: string[] = [];
+  function Page() {
+    const [kept, setKept] = useState<readonly string[]>(initialKept);
+    // The shell draws priorities inside main.
+    return (
+      <main>
+        <button type="button">Back</button>
+        <InPlaceField
+          kept={kept}
+          label="Title"
+          onKeptChange={setKept}
+          onSave={(text) => {
+            writes.push(text);
+          }}
+          value="Theirs"
+        />
+      </main>
+    );
+  }
+  const view = render(<Page />);
+  const page = within(view.container);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const choices = page.getAllByRole("button", { name });
+    act(() => choices.at(-1)?.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(page.queryByRole("alert")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Back" }));
+    expect(writes).toEqual([...expected]);
+  } finally {
+    stopFixup();
+    view.unmount();
+  }
 });
 
 // The rest and the leaving are each a moment of their own here: the clock is held, so the rest

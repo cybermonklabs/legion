@@ -560,13 +560,9 @@ export function RepoControl({
                         }
                   }
                   onClick={() => {
-                    // Inside `NoTooltips` the focus goes into the box first, where a pointer
-                    // press leaves it (`onMouseDown`), so a press from the keyboard does not
-                    // leave it on the body when the write's optimistic value takes this control
-                    // off the page; once the write lands the box hands it to the row's text.
-                    if (page !== null) {
-                      box.current?.focus();
-                    }
+                    // A keyboard press moves into the box before the optimistic clear removes
+                    // this button. A pointer press leaves focus in the box (`onMouseDown`).
+                    box.current?.focus();
                     restore();
                     write.submit(null);
                     setOpened(false);

@@ -1,12 +1,14 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { holdNotifications } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -15,6 +17,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, GraphEdge, Subscriber } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -78,9 +81,12 @@ function renderDocumentPage(beside: ReactNode = null) {
         <DocumentRuntime.Provider value={runtime.runtime}>
           <MarginProvider>
             {beside}
-            <Routes>
-              <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-            </Routes>
+            {/* The shell draws the document inside main. */}
+            <main>
+              <Routes>
+                <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+              </Routes>
+            </main>
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
@@ -349,6 +355,9 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
       topics: [],
     },
   ];
+  const getSubscribers = spyOn(api, "getArtifactSubscribers").mockImplementation(async () => [
+    ...subscribers,
+  ]);
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
     spyOn(api, "getArtifact").mockResolvedValue(artifact),
@@ -358,7 +367,7 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
       unsettled: false,
       token: "sha256:design-notes",
     }),
-    spyOn(api, "getArtifactSubscribers").mockImplementation(async () => [...subscribers]),
+    getSubscribers,
     spyOn(api, "unsubscribeArtifactSession").mockImplementation(() => unsubscribe(subscribers)),
     spyOn(api, "listAgents").mockResolvedValue([]),
   ];
@@ -367,15 +376,19 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
   await waitFor(() => expect(runtime.connections).toHaveLength(1));
   runtime.sync();
   const subscribed = await screen.findByRole("region", { name: "Subscribed agents" });
-  await userEvent
-    .setup()
-    .click(await within(subscribed).findByRole("button", { name: "Unsubscribe" }));
+  const user = userEvent.setup();
+  const opener = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+  act(() => opener.focus());
+  await user.keyboard("{Enter}");
   const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
     name: "Confirm",
   });
   return {
     confirm,
+    getSubscribers,
+    opener,
     queryClient,
+    user,
     restore: () => {
       view.unmount();
       queryClient.clear();
@@ -422,6 +435,40 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
+    page.restore();
+  }
+});
+
+test("Unsubscribe hands the focus on once its write lands", async () => {
+  const saved = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<Subscriber[]>();
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = await unsubscribing(() => saved.promise);
+  const readsBefore = page.getSubscribers.mock.calls.length;
+  page.getSubscribers.mockReturnValue(read.promise);
+  try {
+    act(() => page.confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(page.opener);
+    await act(async () => saved.resolve());
+    await waitFor(() => expect(page.getSubscribers).toHaveBeenCalledTimes(readsBefore + 1));
+    await afterFrameAndTasks();
+    const drawing = holdNotifications();
+    try {
+      await act(async () => read.resolve([]));
+    } finally {
+      drawing.tell();
+    }
+    await afterFrameAndTasks();
+    expect(page.opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Name version" }));
+  } finally {
+    await act(async () => {
+      saved.resolve();
+      read.resolve([]);
+    });
+    stopFixup();
     page.restore();
   }
 });

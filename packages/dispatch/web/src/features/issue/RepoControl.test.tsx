@@ -13,6 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -300,6 +301,26 @@ test("RepoControl sends null for the clear control", async () => {
   } finally {
     unmount();
     patchIssue.mockRestore();
+  }
+});
+
+test("Clear × hands the focus on at its press", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockReturnValue(answer.promise);
+  const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const clear = screen.getByRole("button", { name: "Clear the repository of CORE-1" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    expect(clear).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(box());
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt));
+  } finally {
+    await act(async () => answer.resolve(issue));
+    stopFixup();
+    unmount();
+    patch.mockRestore();
   }
 });
 

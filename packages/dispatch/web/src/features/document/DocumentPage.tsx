@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/classes";
@@ -55,7 +56,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       );
     },
     onSuccess: (_result, { artifactId }) =>
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] }),
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] })),
   });
 
   return (
@@ -66,6 +67,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
         }
         ownerLabel={`${artifact.project}/${artifact.slug}`}
         subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        unsubscribing={unsubscribe.isPending ? unsubscribe.variables?.sessionId : undefined}
       />
       {subscribers.isError ? (
         <QueryError
