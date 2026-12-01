@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // TestEachCredentialSourceMintsWithTheAccountsAccessToken: a credential file of the url kind (the
@@ -35,6 +36,7 @@ import (
 // one whose impersonation key is spelt in another case, which Go's JSON decoder, and so Google's
 // library, reads as the same key.
 func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
+	// Not parallel: t.Setenv of credentialsFileVar, GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES and the `AWS_*` variables
 	impersonationKey := "service_account_impersonation_url"
 	for _, row := range []struct {
 		name        string
@@ -63,7 +65,7 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			command := filepath.Join(t.TempDir(), "subject-token")
 			script := "#!/bin/sh\nif [ \"$GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL\" = robot@example.iam.gserviceaccount.com ]; then\n" +
 				"printf '%s' '" + answer + "'\nelse\nprintf '%s' '" + refusal + "'\nfi\n"
-			if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
+			if err := testexec.WriteFile(command, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			return map[string]any{"executable": map[string]any{"command": command, "timeout_millis": 5000}}
@@ -191,6 +193,7 @@ func iamCredentialsAt(t *testing.T, base string) *http.Client {
 // access token is refused before generateIdToken, as a workload identity pool's is, rather than
 // spending no credential there and blaming IAM Credentials.
 func TestAnExchangeThatAnswersNoAccessTokenMintsNothing(t *testing.T) {
+	t.Parallel()
 	sts := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"` + accessField + `":"","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
@@ -201,7 +204,7 @@ func TestAnExchangeThatAnswersNoAccessTokenMintsNothing(t *testing.T) {
 		http.Error(w, "no credential", http.StatusUnauthorized)
 	})
 	identity := &ExternalAccountIdentity{CredentialsJSON: externalAccountJSON(t, sts, map[string]any{"file": subjectTokenFile(t, "file-subject-token")}),
-		ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: HTTPClient(), IAMCredentialsURL: iam}
+		ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: ownHTTPClient(t), IAMCredentialsURL: iam}
 	_, _, err := identity.Token(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "the exchange answered no access token") {
 		t.Fatalf("Token: %v; want the empty access_token named", err)

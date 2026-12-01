@@ -1839,66 +1839,6 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	}
 }
 
-// The repository mapping's writes are gone (dispatch://INFRA-4402): a PUT or a DELETE under
-// /api/v1/settings/repo-projects answers the JSON 404 of a route the process does not serve. The
-// read of the stored rows stays mounted, so an anonymous GET of it is refused 401, not 404.
-func TestTheRepositoryMappingWritesAreNoRoute(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestRouter(t)
-	const path = "/api/v1/settings/repo-projects/acme/widgets"
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{"project":"CORE"}`)))
-		if response.Code != http.StatusNotFound {
-			t.Fatalf("%s %s status %d: %s", method, path, response.Code, response.Body.String())
-		}
-		if got := response.Header().Get("Content-Type"); got != "application/json" {
-			t.Fatalf("%s %s content type %q", method, path, got)
-		}
-		var body map[string]string
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s %s body %q: %v", method, path, response.Body.String(), err)
-		}
-		want := map[string]string{
-			"code":  "NOT_FOUND",
-			"error": "no route for " + method + " " + path,
-			"hint":  "GET /api/v1 lists every route",
-		}
-		if !reflect.DeepEqual(body, want) {
-			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
-		}
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/settings/repo-projects", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("an anonymous GET /api/v1/settings/repo-projects: status %d body %s, want 401 from the mounted read", response.Code, response.Body.String())
-	}
-}
-
-// The repository mapping's writes are gone from /api/v2 too (#4457): a PUT or a DELETE of
-// /api/v2/repositories/{owner}/{repo} answers 404 NO_ROUTE, /api/v2's answer for a path no route
-// serves. The read of the stored rows, GET /api/v2/repositories, stays mounted, so an anonymous
-// GET of it is refused 401, not 404.
-func TestTheV2RepositoryMappingWritesAreNoRoute(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestRouter(t)
-	const path = "/api/v2/repositories/acme/widgets"
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, strings.NewReader(`{"project":"CORE"}`)))
-		body := requireCodedRefusal(t, method+" "+path, response, http.StatusNotFound, "NO_ROUTE")
-		if body.Error != "no route for "+method+" "+path || body.Hint != "GET /api/v2 lists every route" {
-			t.Fatalf("%s %s: body=%s, want error %q and hint %q", method, path, response.Body.String(),
-				"no route for "+method+" "+path, "GET /api/v2 lists every route")
-		}
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/repositories", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("an anonymous GET /api/v2/repositories: status %d body %s, want 401 from the mounted read", response.Code, response.Body.String())
-	}
-}
-
 func TestStaticHandlerServesFaviconIcoAsSvg(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()

@@ -1,8 +1,3 @@
-// push.go holds what a push of a branch starts: Pushed, which records the push against every
-// enabled source on that repository and branch, and each source's push worker, which imports the
-// source until no push it holds is newer than its last import's head lookup. The Importer fields
-// that hold this state stay in importer.go with the rest of the type.
-
 package architecture
 
 import (
@@ -19,8 +14,6 @@ import (
 
 // Every line push.go logs: each message is held once, here, for the code and the tests alike.
 const (
-	// pushAfterCloseMessage is Pushed's WARN line for a push that reached the importer once its
-	// Close had begun, logged before Pushed reads a source.
 	pushAfterCloseMessage = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again at its next five-minute pass"
 	// pushRefusedMessage is recordPush's WARN line for a push of a source whose worker the count
 	// refused, because Close had begun.
@@ -39,8 +32,6 @@ const (
 // Importer.pushes exists exactly while the source's push worker runs: a push that finds the entry
 // is that worker's to cover, and a push that finds none starts a worker.
 type pushedSource struct {
-	// branch is the branch the latest push named, which is the source's own; the worker's log
-	// lines name it.
 	branch string
 	// at holds when each push not yet covered was recorded, oldest first. Each is stamped under
 	// Importer.pushMu, so they are in order.
@@ -179,7 +170,6 @@ func (i *Importer) importPushes(source EnabledSource) {
 	}
 }
 
-// pushLogger is slog's default logger, read now, with source's project and repo and branch.
 func pushLogger(source EnabledSource, branch string) *slog.Logger {
 	return slog.With("project", source.Project,
 		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch))

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,11 @@ import (
 // runs a pass of that loop for the whole of it. It needs every one of those 300 attempts to meet a
 // take-over; a pass with nothing owed ends in five reads.
 const deliverySweepBatch = 100
+
+// sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch
+// on every server the deployment builds, since register sets no sweepBatch, and whatever a test
+// set otherwise.
+func (s *server) sweepBatchSize() int { return cmp.Or(s.sweepBatch, deliverySweepBatch) }
 
 // The causes an owed attempt nothing can send is settled with (settleUndeliverable).
 const (
@@ -293,7 +299,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 		where `+owedMessageAttempt+`
 		order by d.created_at
 		limit $2
-	`, window, deliverySweepBatch)
+	`, window, s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the owed message attempts: %w", err)
 	}
@@ -317,7 +323,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	owed = append(owed, messages...)
 
 	rows, err = s.workStore(ctx).Pool.Query(ctx, owedKeyedSendsQuery,
-		s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), deliverySweepBatch)
+		s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the keyed sends with no attempt: %w", err)
 	}
@@ -338,7 +344,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 		  and not `+commentAttemptMentionGone+` and not `+commentAttemptDocumentGone+`
 		order by d.created_at
 		limit $1
-	`, deliverySweepBatch)
+	`, s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the owed comment mention attempts: %w", err)
 	}
@@ -362,7 +368,7 @@ type undeliverableAttempt struct {
 	cause     string
 }
 
-// settleUndeliverable settles every owed attempt nothing can send, reading deliverySweepBatch of
+// settleUndeliverable settles every owed attempt nothing can send, reading a batch (sweepBatchSize) of
 // them at a time until a read comes back short, or a round settles none of what it read. An
 // attempt it cannot settle is logged and left out of what the pass sends all the same.
 func (s *server) settleUndeliverable(ctx context.Context) error {
@@ -396,7 +402,7 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 
 // settleSupersededMentions settles superseded every pending mention attempt a later attempt of
 // its mention has already delivered the comment in the place of and no sender holds
-// (supersededCommentAttempt), reading deliverySweepBatch at a time until a read comes back short
+// (supersededCommentAttempt), reading a batch (sweepBatchSize) at a time until a read comes back short
 // or a round settles none of what it read. Three paths leave one: a lane that stood down from an
 // attempt while a Retry was in flight that then landed, the sender of that Retry failing to
 // settle it (supersedeOvertakenAttempts), and a reply that turned that Retry's failed attempt
@@ -413,7 +419,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 			where `+supersededCommentAttempt+`
 			order by d.created_at
 			limit $1
-		`, deliverySweepBatch)
+		`, s.sweepBatchSize())
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
@@ -436,7 +442,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 			}
 		}
 		total += settled
-		if len(overtaken) < deliverySweepBatch || settled == 0 {
+		if len(overtaken) < s.sweepBatchSize() || settled == 0 {
 			if total > 0 {
 				slog.Info("dispatch: settled comment mention attempts a later attempt superseded", "attempts", total)
 			}
@@ -462,7 +468,7 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	return settled.State != "pending", nil
 }
 
-// undeliverableDeliveries reads, oldest first, up to deliverySweepBatch of the owed comment
+// undeliverableDeliveries reads, oldest first, up to a batch (sweepBatchSize) of the owed comment
 // mention attempts nothing can send, and whether that read filled its batch.
 func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAttempt, bool, error) {
 	rows, err := s.workStore(ctx).Pool.Query(ctx, `
@@ -472,7 +478,7 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		order by d.created_at
 		limit $1
-	`, deliverySweepBatch)
+	`, s.sweepBatchSize())
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
@@ -491,7 +497,7 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
-	return mentions, len(mentions) == deliverySweepBatch, nil
+	return mentions, len(mentions) == s.sweepBatchSize(), nil
 }
 
 // settleUndeliverableMention settles one owed mention attempt nothing can send, failed with its

@@ -9683,7 +9683,7 @@
     },
     "/api/v2/issues/{key}": {
       "get": {
-        "description": "Read one issue: its own fields, and artifacts, its documents, files and images in creation order as GET /api/v2/issues/{key}/artifacts lists them. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. include= adds, each as a member of its name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no artifact=, 0 when it holds none; progress, its spec's task-list items and its direct children, each null when it has none; open_asks, its open asks, oldest first, each as GET /api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null where the daemon said nothing, in step order; reach, where its route reaches now and what state the session holding its claim is in, read from the Envoy listener, each null where there is none; where the listener did not answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; referenced_by_count, how many references to it stand; and legion, its Legion state from what the Legion intake recorded of the daemon of its project, the body a /ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET /api/v1/issues/{key}/legion answers it, read is the newest read of the daemon or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no run, and grows with each write of a run that stores something new. A project that names no daemon is not refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "Read one issue: its own fields, and artifacts, its documents, files and images in creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts out: the answer is then the issue's own fields and the members include= names, read with no statement on the issue's documents. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. include= adds, each as a member of its name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no artifact=, 0 when it holds none; progress, its spec's task-list items and its direct children, each null when it has none; open_asks, its open asks, oldest first, each as GET /api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null where the daemon said nothing, in step order; reach, where its route reaches now and what state the session holding its claim is in, read from the Envoy listener, each null where there is none; where the listener did not answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; referenced_by_count, how many references to it stand; and legion, its Legion state from what the Legion intake recorded of the daemon of its project, the body a /ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET /api/v1/issues/{key}/legion answers it, read is the newest read of the daemon or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no run, and grows with each write of a run that stores something new. A project that names no daemon is not refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKey",
         "parameters": [
           {
@@ -9709,6 +9709,20 @@
                   "reach",
                   "referenced_by_count",
                   "legion"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "x-comma-list": true
+          },
+          {
+            "name": "exclude",
+            "in": "query",
+            "schema": {
+              "items": {
+                "enum": [
+                  "artifacts"
                 ],
                 "type": "string"
               },
@@ -21046,122 +21060,6 @@
         "x-time-fields": [
           "created_at"
         ]
-      }
-    },
-    "/api/v2/repositories": {
-      "get": {
-        "description": "Read only: the GitHub repository to project mappings as the last release left them, by repository: default whether it was its project's default repository and renamed_to the owner/name it is called today, null for one that was never renamed. PATCH /api/v2/projects/{key} sets a project's default repository (default_repository). project=\u003ckey\u003e, repeatable, keeps the mappings of those projects, with no default project. limit 1 to 200 (default 50) and offset.",
-        "operationId": "getApiV2Repositories",
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "schema": {
-              "default": 0,
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "schema": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PageOfRepoProject"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorBody"
-                    }
-                  ]
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-list": {
-          "default_limit": 50,
-          "max_limit": 200,
-          "min_limit": 1
-        },
-        "x-refusal-codes": {
-          "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
-          "BROKER_TOKEN_KEY_MISMATCH": 401,
-          "BROKER_TOKEN_NOT_ACTIVE": 401,
-          "BROKER_TOKEN_NOT_A_SESSION": 401,
-          "BROKER_TOKEN_PROOF_INVALID": 401,
-          "BROKER_TOKEN_RATE_LIMITED": 429,
-          "BROKER_UNAVAILABLE": 503,
-          "DATABASE_BUSY": 503,
-          "IDENTITY_ERROR": 500,
-          "INTERNAL": 500,
-          "INVALID_LIMIT": 400,
-          "INVALID_OFFSET": 400,
-          "INVALID_QUERY": 400,
-          "INVALID_UTF8": 400,
-          "NO_IDENTITY": 401,
-          "NUL_CHARACTER": 400,
-          "OIDC_ISSUER_UNAVAILABLE": 503,
-          "OIDC_TOKEN_INVALID": 401,
-          "QUERY_KEY_UNKNOWN": 400,
-          "RESULTS_ONLY_TOKEN": 403,
-          "SIGNIN_UNAVAILABLE": 503,
-          "TOKEN_REVOKED": 401,
-          "UNAUTHORIZED": 401
-        }
       }
     },
     "/api/v2/repositories/{owner}/{repo}/app-installation": {
@@ -33580,10 +33478,7 @@
             "items": {
               "$ref": "#/components/schemas/ArtifactV2"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "assignee": {
             "type": [
@@ -33814,8 +33709,7 @@
           "verification_artifact_id",
           "plan_artifact_id",
           "decisions_artifact_id",
-          "last_seq",
-          "artifacts"
+          "last_seq"
         ],
         "type": "object"
       },
@@ -38153,36 +38047,6 @@
         ],
         "type": "object"
       },
-      "PageOfRepoProject": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/RepoProject"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "limit": {
-            "type": "integer"
-          },
-          "offset": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "type": "object"
-      },
       "PageOfShapedComment": {
         "additionalProperties": false,
         "properties": {
@@ -40371,42 +40235,6 @@
           "block_id",
           "text",
           "removed"
-        ],
-        "type": "object"
-      },
-      "RepoProject": {
-        "additionalProperties": false,
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_by": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "default": {
-            "type": "boolean"
-          },
-          "project": {
-            "type": "string"
-          },
-          "renamed_to": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "repo": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "repo",
-          "project",
-          "default",
-          "renamed_to",
-          "created_by",
-          "created_at"
         ],
         "type": "object"
       },

@@ -11,17 +11,79 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// restampAtFirstRead is a tracer of the server's pool (testServerOptions.tracer) that, once the
+// test arms it, runs a restamp of the test's rows on the first statement whose text names table,
+// before that statement goes to the database: in the moment the code under test first reads those
+// rows. A claim or an opening the restamp dates from the database's now() is that old when the code
+// reads it, however long a loaded machine took to bring the test to that read; seeded or left as
+// the code wrote it, it would have aged since, and past model.DeliveryClaimLapse the code would read
+// it as lapsed. The restamp runs on the goroutine of the code under test, in a statement of its own
+// on a connection of its own (a context of no request's, so the pool's one-connection mark of a
+// read refuses it nothing), which commits before the traced statement starts; the tracer is
+// disarmed before it runs, so its own statement is not restamped again.
+type restampAtFirstRead struct {
+	table   string
+	restamp func(ctx context.Context) (int64, error)
+	armed   atomic.Bool
+	// done is closed once the restamp has run, after rows and err are set.
+	done chan struct{}
+	rows int64
+	err  error
+}
+
+func newRestampAtFirstRead(table string) *restampAtFirstRead {
+	return &restampAtFirstRead{table: table, done: make(chan struct{})}
+}
+
+// arm sets restamp to run at the next statement that names the tracer's table.
+func (r *restampAtFirstRead) arm(restamp func(ctx context.Context) (int64, error)) {
+	r.restamp = restamp
+	r.armed.Store(true)
+}
+
+func (r *restampAtFirstRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, r.table) && r.armed.CompareAndSwap(true, false) {
+		r.rows, r.err = r.restamp(context.Background())
+		close(r.done)
+	}
+	return ctx
+}
+
+func (r *restampAtFirstRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// disarm stops the tracer and reports whether a statement took the restamp before it did.
+func (r *restampAtFirstRead) disarm() bool { return !r.armed.CompareAndSwap(true, false) }
+
+// requireRestamped fails t unless the restamp ran during what, without an error, on want rows. A
+// statement that took the restamp may still be running it on its own goroutine, so the wait for its
+// end is the shared wait's.
+func (r *restampAtFirstRead) requireRestamped(t *testing.T, what string, want int64) {
+	t.Helper()
+	if !r.disarm() {
+		t.Fatalf("%s ran no statement naming %s, so the rows it read kept the ages they had before it", what, r.table)
+	}
+	testwait.Receive(t, "the restamp of "+r.table+" at the first read of "+what+" to return", r.done)
+	if r.err != nil {
+		t.Fatalf("date the rows of %s from the database's now() at the first read of %s: %v", r.table, what, r.err)
+	}
+	if r.rows != want {
+		t.Fatalf("the first read of %s by %s dated %d rows from the database's now(), want %d", r.table, what, r.rows, want)
+	}
+}
 
 // holdingListener is a fake Envoy listener that holds the first send of every idempotency key
 // unanswered until the test releases it: the send a process made just before it died, whose frame
@@ -147,12 +209,31 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 	t.Parallel()
 	for name, route := range sweepRoutes {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			listener := newHoldingListener(t)
+			// The server's clock moves only where the test moves it. The listener client's call
+			// window runs on it, so the send the stand-in holds is never cut off however long the
+			// row takes. The take-over backoff the dead sender waits out once its held send is
+			// answered at last runs on it too, and passes only when the test moves the clock.
+			clock := clocktest.New(time.Now())
+			start := clock.Now()
+			table, column := "message_deliveries", "message_id"
+			if route.comment {
+				table, column = "comment_deliveries", "comment_id"
+			}
+			// The repeat below must find the claim the held send took live; the tracer dates that
+			// claim from the database's now() at the repeat's first read of the attempts.
+			fresh := newRestampAtFirstRead(table)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.url, envoyTimeout: time.Minute,
+				envoyURL: listener.url, clock: clock, tracer: fresh,
 			})
-			// The lease of a run that died is not renewed again; this test ages it itself.
-			served.requestKeyRenewal = time.Hour
+			// The lease of a run that died is not renewed again: this test ages it itself. A keyed
+			// handler renews its lease on a ticker of the server's clock (renewRequestKeyLease), the
+			// fake the row moves only through the take-over backoff, far short of a renewal
+			// (keyedLeaseRenewal), so the row leaves the renewal as it is. A broadcast reads its
+			// recipient under a budget of the wall clock (resolveBroadcastSessions), which a loaded
+			// machine must not end before the stand-in's answer: the row sets it past the run.
+			served.broadcastResolveBudget = pastTheRun
 			issue := createTestIssue(t, handler, "SWEEP", "Swept deliveries")
 			document := createProjectDocument(t, handler, "SWEEP", "Runbook", "# Runbook\n\nStep one.\n").ID
 			path := route.path(issue, document)
@@ -160,7 +241,23 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// The hold first: closing the server waits for the held handler.
 			t.Cleanup(func() {
 				listener.release()
-				server.Close()
+				testwait.Returns(t, "the test server's requests to end once the held send was released", server.Close)
+			})
+			// A row that fails before its release leaves the write's sender held, and once the
+			// cleanup above releases it, that sender waits out a take-over backoff on this clock,
+			// which nothing else moves: closing the server and the server's own cleanup would wait
+			// for it until the shared wait gives up. So this cleanup, which runs first, moves the
+			// clock past every timer armed on it and past the take-over window of every sender's
+			// first try: a held send's call window runs out, and a try that fails after the move
+			// starts no backoff (takeoverRetry.again). A row that passed leaves no sender waiting.
+			t.Cleanup(func() {
+				clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+					past := start.Add(listenerTakeoverWindow)
+					if n := len(armed); n > 0 && armed[n-1].After(past) {
+						past = armed[n-1]
+					}
+					return past, true
+				})
 			})
 
 			ctx, abort := context.WithCancel(context.Background())
@@ -189,12 +286,12 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			key := testwait.Receive(t, "the write's attempt sent to the listener", listener.started)
 			owner, _, _ := strings.Cut(key, ":")
 			if route.atCommit {
-				if status := <-answered; status != http.StatusCreated {
+				if status := testwait.Receive(t, "the write's answer at its commit", answered); status != http.StatusCreated {
 					t.Fatalf("the broadcast answered %d, want 201 at its commit", status)
 				}
 			} else {
 				abort()
-				if status := <-answered; status != 0 {
+				if status := testwait.Receive(t, "the aborted write's client to give up", answered); status != 0 {
 					t.Fatalf("the aborted write answered %d, want the client's own giving up", status)
 				}
 				// The dead process's key: no answer, its lease lapsed.
@@ -205,7 +302,20 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			}
 
 			// A repeat inside the attempt's claim: the write is answered as made, nothing is sent.
+			// The claim the held send took is dated from the database's now() at the repeat's first
+			// read of the attempts (restampAtFirstRead), so the repeat reads a claim that fresh
+			// however long the row took since the send claimed it: one dated at the send would
+			// lapse model.DeliveryClaimLapse after it, and a repeat that read it lapsed would take
+			// the attempt over and send it. A repeat that took a fresh claim for lapsed sends it too.
+			fresh.arm(func(ctx context.Context) (int64, error) {
+				tag, err := database.Pool.Exec(ctx, `update `+table+` set claimed_at = now()
+					where `+column+` = $1 and claimed_at is not null`, owner)
+				return tag.RowsAffected(), err
+			})
 			repeat := keyedRequest(t, handler, http.MethodPost, path, route.body, "alice", "swept")
+			if fresh.disarm() {
+				fresh.requireRestamped(t, "the repeat inside the claim", 1)
+			}
 			if repeat.Code != http.StatusCreated || !replayed(repeat) {
 				t.Fatalf("a repeat inside the claim: status=%d body=%s, want the made write replayed", repeat.Code, repeat.Body.String())
 			}
@@ -214,10 +324,6 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			}
 
 			// The claim lapses with nobody asking again: the sweep sends the attempt, once.
-			table, column := "message_deliveries", "message_id"
-			if route.comment {
-				table, column = "comment_deliveries", "comment_id"
-			}
 			if _, err := database.Pool.Exec(context.Background(), `update `+table+`
 				set claimed_at = now() - interval '2 minutes', created_at = now() - interval '2 minutes'
 				where `+column+` = $1`, owner); err != nil {
@@ -232,9 +338,26 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				}
 			}
 
-			// The dead sender's own outcome, arriving late, is no longer its to record.
+			// The dead sender's own outcome, arriving late, is no longer its to record. The held send
+			// is answered 503 at last, a listener take-over's answer, so its sender waits out the
+			// take-over's first backoff on the server's clock before it tries again (takeoverRetry):
+			// the clock has not moved since that sender's first try, and the test moves it through
+			// the backoff once the sender has armed it. Its renewal then finds the claim the sweep
+			// took, so it settles nothing and sends nothing more.
 			listener.release()
-			served.detached.wait()
+			backoff := start.Add(takeoverFirstBackoff)
+			clock.AwaitArmedAt(t, "the dead sender's take-over backoff after its held send's late 503", backoff)
+			clock.Set(backoff)
+			// The dead sender is the write's keyed handler or the broadcast's delivery, both the
+			// server's detached work, or a comment's lane on the mention sender, which this stops:
+			// the row writes nothing more. Each join waits on work whose windows run on the clock,
+			// which nothing moves past the backoff, so a sender that armed a second backoff, or
+			// waits on a window, fails the row naming the join.
+			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.wait)
+			testwait.Returns(t, "the dead sender's mention lanes to end once its take-over backoff passed", served.mentions.wait)
+			if sent := listener.answered(key); sent != 1 {
+				t.Fatalf("after the dead sender's late outcome the listener answered %d sends under %s, want the one resume", sent, key)
+			}
 			var attempts int
 			var state string
 			if err := database.Pool.QueryRow(context.Background(),
@@ -270,6 +393,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 		"a document comment": sweepRoutes["a document comment's mention"].path,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			sending, proceed := make(chan struct{}), make(chan struct{})
 			letProceed := sync.OnceFunc(func() { close(proceed) })
 			var once sync.Once
@@ -282,13 +406,19 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				}
 				return false
 			})
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			// The server runs on a held clock, on which the listener client's call window runs and
+			// which nothing moves, so the send the stand-in holds is never cut off however long the
+			// hold lasts on a loaded machine. No other timer of the server has to fire for the row:
+			// the stand-in answers every lookup at once, and the send it holds once it is let go.
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: clocktest.Held(),
+			})
 			issue := createTestIssue(t, handler, "GONE", "Clients that give up")
 			document := createProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
 			server := httptest.NewServer(handler)
 			t.Cleanup(func() {
 				letProceed()
-				server.Close()
+				testwait.Returns(t, "the test server's requests to end once the held send was let go", server.Close)
 			})
 			data, err := json.Marshal(sweepRoutes["a comment's mention"].body)
 			if err != nil {
@@ -311,13 +441,13 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			}()
 			// The comment is answered as soon as it commits, with its attempt pending; the send
 			// that reaches the listener is the mention sender's, behind that answer.
-			if err := <-gaveUp; err != nil {
+			if err := testwait.Receive(t, "the comment's answer to its client", gaveUp); err != nil {
 				t.Fatalf("the comment was not answered before its mention's send: %v", err)
 			}
-			<-sending
+			testwait.Receive(t, "the mention sender's send to reach the listener", sending)
 			abort()
 			letProceed()
-			state := testwait.UntilPolling(t, 20*time.Millisecond, "the mention's attempt to settle sent (its state)", func() (string, bool) {
+			state := testwait.Until(t, "the mention's attempt to settle sent (its state)", func() (string, bool) {
 				var state string
 				if err := database.Pool.QueryRow(context.Background(),
 					`select coalesce(min(state), '') from comment_deliveries`).Scan(&state); err != nil {
@@ -325,8 +455,8 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				}
 				return state, state == "sent"
 			})
-			server.Close()
-			served.detached.wait()
+			testwait.Returns(t, "the test server's requests to end once the mention's attempt settled", server.Close)
+			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.wait)
 			if state != "sent" || len(keysOf(sends)) != 1 {
 				t.Fatalf("the mention's attempt is %q after %d sends, want it sent once though the client gave up", state, len(keysOf(sends)))
 			}
@@ -336,11 +466,19 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 
 // The sweep resumes only what a dead process owed: an attempt its live sender still holds, one a
 // later retry overtook, one opened inside the last minute that its writer has not claimed yet, and
-// one past the window a repeat is recognised in are each left alone.
+// one past the window a repeat is recognised in are each left alone. The live claim (10 seconds
+// old), the overtaking retry's claim (1 second old) and the unclaimed attempt's opening (now) are
+// dated from the database's now() at the pass's first read of the attempts (restampAtFirstRead),
+// so the pass reads them at those ages however long a loaded machine took to bring the row there:
+// seeded at those ages, they would have aged since, and past model.DeliveryClaimLapse the pass
+// would read them as owed.
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	at := newRestampAtFirstRead("message_deliveries")
+	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
+	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -374,9 +512,24 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 	old := message("5 days/5 days")
 	owed := message("5 minutes/5 minutes")
+	at.arm(func(ctx context.Context) (int64, error) {
+		tag, err := database.Pool.Exec(ctx, `
+			update message_deliveries d set claimed_at = case
+					when d.message_id = $1 then now() - interval '10 seconds'
+					when d.message_id = $2 then now() - interval '1 second'
+					else d.claimed_at end,
+				created_at = case
+					when d.message_id = $1 then now() - interval '2 minutes'
+					when d.message_id = $2 then now() - interval '1 minute'
+					else now() end
+			where (d.message_id = $1 and d.attempt = 1) or (d.message_id = $2 and d.attempt = 2) or (d.message_id = $3 and d.attempt = 1)
+		`, live, overtaken, unclaimed)
+		return tag.RowsAffected(), err
+	})
 	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	at.requireRestamped(t, "the sweep's pass", 3)
 	if keys := keysOf(sends); !equalStrings(keys, []string{owed + ":steer"}) {
 		t.Fatalf("the sweep sent %v, want only the owed %s (live %s, overtaken %s, unclaimed %s, old %s)",
 			keys, owed, live, overtaken, unclaimed, old)
@@ -388,7 +541,9 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
+	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -404,16 +559,27 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	`, author).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	ticks := clocktest.New(start)
+	// The lease pool is opened here, on the test goroutine, where its failure may stop the test.
+	leases := sweepLeases(t, database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunMaintenanceSweep(ctx, database.Pool, 50*time.Millisecond, sweepLeases(t, database), served.resumeOwedDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 	}()
-	waitUntil(t, "the maintenance loop's send of the owed attempt", func() bool { return len(keysOf(sends)) > 0 })
+	// The loop's first pass is one interval after its start, on the clock the test moves.
+	first := start.Add(MaintenanceSweepInterval)
+	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	ticks.Set(first)
+	testwait.Until(t, "the maintenance loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
+		keys := keysOf(sends)
+		return keys, len(keys) > 0
+	})
 	stop()
-	<-done
-	served.detached.wait()
+	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}
@@ -626,12 +792,18 @@ func (rig sweepRig) strandMentionAttempts(rows pgx.Rows, ago string, mentioned b
 func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
+	// machine cannot cut off a send to the stand-in, which answers each at once.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	// A batch of three proves what a hundred would: one more unsendable attempt than a batch holds
+	// makes the settle read again after a full read, and the document-gone attempts it leaves
+	// still fill a read. A hundred of each kind cost the row seconds of rows and receipts.
+	served.sweepBatch = 3
 	rig := sweepRig{t: t, database: database}
 	closed := createTestIssue(t, handler, "STUCK", "Closed under its deliveries")
 	open := createTestIssue(t, handler, "OPEN", "Still open")
 	document := createProjectDocument(t, handler, "OPEN", "Project runbook", "# Runbook\n\nStep one.\n").ID
-	unsendable := deliverySweepBatch + 1
+	unsendable := served.sweepBatchSize() + 1
 
 	goneMentions := rig.strandMentions(open, unsendable, "10 minutes", false)
 	documentMentions := rig.strandDocumentMentions(document, unsendable, "9 minutes")
@@ -727,9 +899,9 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	for _, attempt := range undeliverable {
 		causes[attempt.cause]++
 	}
-	if !full || !maps.Equal(causes, map[string]int{undeliverableDocumentGone: deliverySweepBatch}) {
+	if !full || !maps.Equal(causes, map[string]int{undeliverableDocumentGone: served.sweepBatchSize()}) {
 		t.Fatalf("the pass reads %v with a full batch=%v, want %d attempts, each %q",
-			causes, full, deliverySweepBatch, undeliverableDocumentGone)
+			causes, full, served.sweepBatchSize(), undeliverableDocumentGone)
 	}
 }
 
@@ -742,8 +914,11 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 	t.Parallel()
 	t.Run("a comment's mention", func(t *testing.T) {
+		t.Parallel()
 		listener, sends := newBroadcastListener(t, agentSessions)
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		// The listener client's call window runs on a held clock, which nothing moves, so a loaded
+		// machine cannot cut off a send to the stand-in, which answers each at once.
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 		rig := sweepRig{t: t, database: database}
 		issue := createTestIssue(t, handler, "BOUND", "Overtaken mentions")
 		posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
@@ -790,8 +965,10 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 		}
 	})
 	t.Run("a message", func(t *testing.T) {
+		t.Parallel()
 		listener, sends := newBroadcastListener(t, agentSessions)
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		// The listener client's call window runs on a held clock, as in the subtest above.
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 		rig := sweepRig{t: t, database: database}
 		issue := createTestIssue(t, handler, "BOUND", "An overtaken message")
 		var message string
