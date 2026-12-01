@@ -38,6 +38,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	cmd.Dir = abs
+	cmd.Env = environment(nil)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, gitErr := cmd.Output()
@@ -83,28 +84,28 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// inheritedGit is the part of the caller's environment that would point git at another store,
-// index or configuration than this Repo's: the runner sets each of these itself or leaves it out.
-var inheritedGit = []string{
-	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-	"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-}
+// keptGit are the prefixes of the caller's GIT_* variables a git command of the carry keeps: how
+// to reach a remote (a lazy fetch in a partial clone), tracing, and an identity. Every other GIT_*
+// variable could point git at another store, index or configuration, or change what a pathspec
+// or an object name means (GIT_LITERAL_PATHSPECS, GIT_REPLACE_REF_BASE), so it is dropped.
+var keptGit = []string{"GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_TRACE", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
-// environment is what every git command of the carry runs with. No system or global
-// configuration and no system or global attributes file, so a merge driver, a rename setting or
-// a conflict style of the person's own cannot change what the carry computes; C messages, so
-// what git prints parses the same everywhere. The repository's own configuration and
-// .gitattributes still apply: they are the repository's, and reviewed.
+// environment is what every git command of the carry runs with: the caller's environment with
+// only the GIT_* variables keptGit names; no system or global configuration and no system or
+// global attributes file, so a merge driver, a rename setting or a conflict style of the person's
+// own cannot change what the carry computes; no replace refs; and C messages, so what git prints
+// parses the same everywhere. The repository's own configuration and .gitattributes still apply:
+// they are the repository's, and reviewed.
 func environment(extra []string) []string {
-	env := make([]string, 0, len(os.Environ())+len(extra)+4)
+	env := make([]string, 0, len(os.Environ())+len(extra)+5)
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(inheritedGit, name) || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		if strings.HasPrefix(name, "GIT_") && !slices.ContainsFunc(keptGit, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C")
+	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "LC_ALL=C")
 	return append(env, extra...)
 }
 

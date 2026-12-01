@@ -8,8 +8,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -99,11 +101,21 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 	return &gitCheckout{root: repo.Dir, repo: repo}, nil
 }
 
+// pointing are the caller's GIT_* variables that would point a command at another store, work
+// tree or index than the checkout's: run drops them.
+var pointing = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+
 // run runs a program in dir with the caller's own environment, as the person would run it: their
-// identity, their hooks and their filters apply. It returns standard output.
+// identity, their hooks and their filters apply; only the variables of pointing are dropped. It
+// returns standard output.
 func run(ctx context.Context, dir string, program string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(pointing, name) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

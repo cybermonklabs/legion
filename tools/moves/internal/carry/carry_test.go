@@ -2,6 +2,7 @@ package carry_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,72 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
+
+// The caller's GIT_* variables do not change what the carry computes or where it writes:
+// GIT_LITERAL_PATHSPECS would hide every Go file from the import rewrite, and GIT_DIR and
+// GIT_INDEX_FILE would point git at another store and index.
+func TestCarryIgnoresTheCallersGitEnvironment(t *testing.T) {
+	testrepo.Isolate(t)
+	h := newRename(t, branchWork())
+	for name, value := range map[string]string{
+		"GIT_LITERAL_PATHSPECS": "1",
+		"GIT_DIR":               filepath.Join(t.TempDir(), "elsewhere.git"),
+		"GIT_INDEX_FILE":        filepath.Join(t.TempDir(), "elsewhere-index"),
+	} {
+		t.Setenv(name, value)
+	}
+	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+	for _, name := range []string{"GIT_LITERAL_PATHSPECS", "GIT_DIR", "GIT_INDEX_FILE"} {
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if o.err != nil || o.code != 0 {
+		t.Fatalf("the carry did not carry clean with the caller's GIT_* variables set:\n%s", o)
+	}
+	checkCarried(t, h.dir, "HEAD")
+}
+
+// A global git configuration that changes merge results does not change the carry's merge: it
+// defines a merge driver that fails every file, named by the repository's own .gitattributes and
+// by a global attributes file, and the carry gives the same tree and exit as an isolated run.
+func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
+	testrepo.Isolate(t)
+	history := func(t *testing.T) rename {
+		dir := testrepo.Init(t, map[string]string{".gitattributes": "f.txt merge=evil\n", "f.txt": "a\nb\nc\nd\ne\n"})
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		upstream := testrepo.Commit(t, dir, map[string]string{"f.txt": "A\nb\nc\nd\ne\n"}, nil, "main edits line 1")
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+		head := testrepo.Commit(t, dir, map[string]string{"f.txt": "a\nb\nc\nd\nE\n"}, nil, "the branch edits line 5")
+		return rename{dir: dir, base: base, upstream: upstream, head: head}
+	}
+	isolated := history(t)
+	if o := runCarry(t, carry.Options{Dir: isolated.dir, Target: "main"}); o.err != nil || o.code != 0 {
+		t.Fatalf("the isolated carry did not carry clean:\n%s", o)
+	}
+	hostile := history(t)
+	scratch := t.TempDir()
+	attributes := filepath.Join(scratch, "hostile.attributes")
+	config := filepath.Join(scratch, "hostile.gitconfig")
+	testrepo.Write(t, scratch, map[string]string{
+		"hostile.attributes": "* merge=evil\n",
+		"hostile.gitconfig":  "[core]\n\tattributesFile = " + attributes + "\n[merge \"evil\"]\n\tdriver = false\n",
+	})
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	if out, err := testrepo.Try(hostile.dir, "git", "merge-tree", "--write-tree", hostile.head, hostile.upstream); err == nil {
+		t.Fatalf("plain git merge-tree merged clean under the hostile configuration, so it changes nothing here:\n%s", out)
+	}
+	o := runCarry(t, carry.Options{Dir: hostile.dir, Target: "main"})
+	if o.err != nil || o.code != 0 {
+		t.Fatalf("the carry under a hostile global git configuration did not carry clean:\n%s", o)
+	}
+	if want, got := testrepo.Git(t, isolated.dir, "rev-parse", "HEAD^{tree}"), testrepo.Git(t, hostile.dir, "rev-parse", "HEAD^{tree}"); got != want {
+		t.Fatalf("the hostile run's tree is %s, the isolated run's %s", got, want)
+	}
+	if content := testrepo.Show(t, hostile.dir, "HEAD", "f.txt"); content != "A\nb\nc\nd\nE" {
+		t.Fatalf("f.txt is %q, want both edits", content)
+	}
+}
 
 // checkCarried holds the tree of rev, in the store dir reads, to the rename carried: nothing left
 // under the old directory, the branch's edit and new file at the new one, every import on the new
