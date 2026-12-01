@@ -1113,6 +1113,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-reconcilesh-and
       - name: Name each Go test that passed only on its retry
         if: ${{ !cancelled() }}
+        timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/ci-ok-retries
 

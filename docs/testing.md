@@ -1152,6 +1152,7 @@ Set on the go command itself, `GODEBUG` makes the go tool run the detector too, 
 
 The race run prints the test binary's own output (gotestsum's standard-verbose format, over `go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
+A service still alive fails the run, and the check then prints `TestMain check failed: docs: a service a test built is still alive after the tests` as well; the count line, which it prints on every run, carries no such mark ("A TestMain check marks its failure", below).
 A test that builds a `*Service` registers a cleanup that shuts it down, with `testcleanup.Add`.
 A service a test left running holds its rooms, and their documents, for the rest of the binary's run.
 A service that was shut down is still alive at the end of the run when a callback of one of its stopped timers holds it.
@@ -1161,6 +1162,14 @@ A settlement timer's callback therefore holds the service and the room's state w
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:
 `grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
 A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `-exec 'env GODEBUG=checkfinalizers=1'` on the go test line that already runs that package's tests, in the same pull request, rather than a job that runs them again; `.github/scripts/ci_job_reads.py`'s `CLEANUP_DETECTOR` is that text and its `CLEANUP_DETECTOR_PACKAGES` names the packages whose lines carry it.
+
+## A TestMain check marks its failure
+
+A `TestMain` check that fails a package after its tests prints one line that starts with `TestMain check failed: `, then what failed, on the path where it fails, beside the message it prints already.
+In a merge group `.github/scripts/go-test.sh` reruns a failed test once, alone from its root test, and a check that judges what the tests did would then run without the tests it judged and pass: go-test.sh reads the mark in the run's events and reruns no test of that run, so the step fails as it does on a pull request.
+A line a `TestMain` prints on every run, as `internal/dispatch/docs`' count of services, carries no mark, so a failed test of a run whose check passed still runs once more; a check that fails without the mark is rerun as any failed test is, and a rerun of its failed tests alone can pass it.
+The checks that print the mark are, in `packages/envoy`, `internal/dispatch/docs`' report of a service still alive (`reportLeakedServices`), `storetest.Run`'s failed drops (`withDropFails`), `internal/dispatch/store`'s failed template drops, `testnats.MainRun`'s failed cleanup of the shared server, and `cmdtest.Run`'s and `pulumitest.Main`'s failed removals; in `packages/daemon`, `testdb.Template.Main`'s failed drops (under `testpg.Main`), `testnats.Main`'s failed teardown, `testbuild.Main`'s failed removal and `internal/api`'s route census (`withRouteCensus`).
+A new check that can fail a package after `m.Run` prints the mark the same way.
 
 ## The server `LEGION_TEST_PG_DSN` names
 

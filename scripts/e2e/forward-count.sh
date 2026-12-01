@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# legion: tool - counts the returns of the retro and the merge over a window of days from a deployed Dispatch, GitHub and the transcript store, for a person who reads them; it writes to none of them.
+# legion: tool - counts the returns of the retro and the merge from Dispatch, GitHub and the transcript store for a person who runs INFRA-5581's checks c-forward-count-history and v-forward-count
 # Count the returns of the retro and the merge over a window of days and the projects a Legion
 # daemon runs (checks `c-forward-count-history` and `v-forward-count`). The count has two phases:
 #

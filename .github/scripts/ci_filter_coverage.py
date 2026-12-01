@@ -2119,10 +2119,10 @@ ENV_ALLOWED = frozenset({
     # land in a directory of their own, which the go-envoy-darwin-vet cache family holds.
     "GOCACHE",
     "GOPROXY",
-    # Read by .github/scripts/go-test.sh alone: whether a failed test runs once more, and how many
-    # failed root tests stop that rerun. A rerun runs the same compiled test binary again, so go
-    # compiles the same files with them set as without. go reads neither.
-    "GO_TEST_RERUN_MAX_FAILURES", "GO_TEST_RETRY",
+    # Read by .github/scripts/go-test.sh alone: whether a failed test runs once more. A rerun runs
+    # the same compiled test binary again, so go compiles the same files with it set as without.
+    # go reads it nowhere.
+    "GO_TEST_RETRY",
     # The job's state, success, failure or cancelled, which the step "Wait for the script
     # harnesses and judge them" of envoy-go-checks and envoy-session-stall hands
     # .github/scripts/harness-pool.sh to choose --allow-none. go reads it nowhere.

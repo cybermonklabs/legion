@@ -25,7 +25,8 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     script_run("packages/envoy-client/test/ci-results-stack.ts",
                'const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {',
                f"buildAgentSecrets, the results-grant producer that rig builds as agent-secrets, run by "
-               f"{at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)}, {at(STALL_LEGS, CI_RESULTS_REFUSAL_STEP, STALL_FILE)} and {at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
+               f"{at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)}, {at(STALL_LEGS, CI_RESULTS_REFUSAL_STEP, STALL_FILE)} and "
+               f"{at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
                ENVOY, ["./cmd/cipher"], mode="build"),
     script_run("packages/envoy-client/src/__tests__/ci-report.live.test.ts",
                'packages: ["./cmd/ci-report", "./cmd/spec-check"],',

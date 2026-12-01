@@ -456,6 +456,8 @@ func Run(run func() int) int {
 }
 
 // withDropFails prints each drop that failed and answers code, or 1 where code is 0 and one did.
+// Where one did, it prints a line that starts with `TestMain check failed: ` too, which keeps a
+// merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
 func withDropFails(code int) int {
 	shared.dropMu.Lock()
 	defer shared.dropMu.Unlock()
@@ -464,6 +466,9 @@ func withDropFails(code int) int {
 		if code == 0 {
 			code = 1
 		}
+	}
+	if len(shared.dropFails) > 0 {
+		fmt.Fprintf(os.Stderr, "TestMain check failed: storetest: %d of the tests' database drops failed\n", len(shared.dropFails))
 	}
 	return code
 }

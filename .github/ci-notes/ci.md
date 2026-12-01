@@ -1803,7 +1803,7 @@ The job `broker-client`: The secrets broker's TypeScript client, which packages/
 
 The job `worker-image`: The worker image's pull-request build: worker-image.yaml builds the head and publishes its sha- tag only. Main's image builds are release.yaml's call of the same workflow.
 
-The `ci-ok` job's `timeout-minutes: 188`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with three over for the checkout, the two refusals and the step that names each Go test that passed only on its retry, which has no timeout-minutes of its own.
+The `ci-ok` job's `timeout-minutes: 188`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with three over for the checkout, the two refusals and the step that names each Go test that passed only on its retry. That step's own `timeout-minutes: 3` holds it to those three, so a stalled download of the Go jobs' test events ends there rather than using the job's whole budget; the checkout and the two refusals take seconds.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
@@ -4242,10 +4242,11 @@ design-gate advice 13.8 s, the keyed resend 12.5 s, the moved-approval advice 11
 result-role suite 9.6 s. Leg 1 holds the six suites that start only test/envoy-stack.ts's
 listener and natsd (the smoke, the three stalls of the client, claude-envoy and pi-envoy, the
 session state rig and the role topics), which the go-envoy cache builds, so it skips the build of
-the six commands: its four longest fill the runner's four cores and the two others the cores the
-shorter free, about 121 s of pool after a rig of about 40 s. Leg 2 holds the eight that start a
-Dispatch server, the NATS auth service or the CI-result stack, and alone pays that build, about
-80 s, before about 60 s of pool. Each suite is in exactly one leg, by its step's
+the eight commands: its four longest fill the runner's four cores and the two others the cores the
+shorter free, about 121 s of pool after a rig of about 40 s. Leg 2 holds the nine that start a
+Dispatch server, the NATS auth service or the CI-result stack, the fixture CI job's suite among
+them, and alone pays that build, about 80 s with six commands, before about 60 s of pool without
+that suite. Each suite is in exactly one leg, by its step's
 `if: matrix.leg`, and each leg queues its own longest first.
 
 ## What the refill live proof shows
@@ -4292,16 +4293,26 @@ test that fails once fails its step. gotestsum reruns nothing after a data race,
 passed -timeout, a build error, more than 10 failed tests, or an error line of go test's own.
 Where a test binary ended inside a test (an os.Exit, a log.Fatal or a kill), go-test.sh, as the go
 gotestsum runs, writes such a line, since a rerun of that test alone would not run the tests after
-it. go-test.sh also fails a package that failed with no test failing whatever a rerun did.
+it. It writes one too where a test of a package failed and the package printed a line that starts
+with `TestMain check failed: `: a TestMain check that fails after the tests prints that line on
+the path where it fails (docs/testing.md#a-testmain-check-marks-its-failure), since a rerun of the
+failed tests alone would run the check without the tests it judged. A line a TestMain prints on
+every run, as packages/envoy/internal/dispatch/docs' count of services, carries no such mark, so
+a failed test of a run whose check passed runs once more; a check that fails without the mark is
+rerun as any failed test is.
+go-test.sh also fails a package that failed with no test failing whatever a rerun did.
 GO_TEST_RETRY=off is the switch that takes the retry away from a run whose expected result is a
 failure (airlock-mutants.sh against a mutant) or whose -run a rerun of the root test would widen
 (kind's runtime legs), where a job runs such a run under go-test.sh. No workflow sets
 GO_TEST_RETRY: CI runs airlock-mutants.sh only in its harness, over a fixture tree and a stand-in
-go, and kind's runtime legs are no job of ci.yaml. Beside go-test.sh's own harness, which sets the
-event and GO_TEST_RETRY each case needs, the only runs CI makes under go-test.sh whose expected
-result is a failure are the planted failures of packages/envoy/scripts/database-skips.test.sh
-(envoy-go-skips), through database-skips.sh: each fails on every attempt or panics on its
--timeout, so a merge group's rerun changes no verdict. The command keeps its own words, so
+go, and kind's runtime legs are no job of ci.yaml. packages/envoy/scripts/forced-order.test.sh sets
+it off for every run of forced-order.sh it makes, since its fixtures fail on purpose and each case
+reads one attempt. Beside that harness and go-test.sh's own, which sets the event and
+GO_TEST_RETRY each case needs, the runs CI makes under go-test.sh whose expected result is a
+failure are those of packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through
+database-skips.sh: each planted test fails on every attempt or panics on its -timeout, and its
+stand-in gotestsum writes no jsonfile on any event, so a merge group's rerun changes no verdict.
+The command keeps its own words, so
 check-ci-filters.sh, the test-reach search and go-test-step-expansion.py read it with the
 wrapper taken off.
 

@@ -12,7 +12,7 @@ name: CI job envoy-session-stall
 # steps' `if: matrix.leg == <n>` give it, so each suite runs in exactly one leg, and each leg
 # queues its suites through .github/scripts/harness-pool.sh and judges them in its own wait step.
 # Leg 1 holds the six suites that start only test/envoy-stack.ts's listener and natsd, which the
-# go-envoy cache builds; leg 2 holds the eight that start a Dispatch server, the NATS auth service
+# go-envoy cache builds; leg 2 holds the nine that start a Dispatch server, the NATS auth service
 # or the CI-result stack, and alone compiles those commands first
 # (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
 # gives each suite's time and why the split is this one). The job envoy-session-stall waits for
@@ -115,10 +115,10 @@ jobs:
       # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
       # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
       # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
-      # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite
-      # compiles one beside rows that read real clocks; each suite then links what it builds from
-      # this run's build cache. A go build of more than one main package links each and writes no
-      # binary. Every suite that builds one of them is in leg 2, so leg 1 skips the build.
+      # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
+      # beside rows that read real clocks; each suite then links what it builds from this run's
+      # build cache. A go build of more than one main package links each and writes no binary. Every
+      # suite that builds one of them is in leg 2, so leg 1 skips the build.
       - name: Build once the Go commands the suites below build
         if: matrix.leg == 2
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
