@@ -19,7 +19,9 @@ otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
 build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
 releases, the image builds /usr/local/bin/envoy-infra from its module and workspace files and its Go
-sources but its tests, the files that ignore file lets in.
+sources but its tests, the files that ignore file lets in. The root .dockerignore stays on the list
+for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
+also builds from the root context and which has no ignore file of its own.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 

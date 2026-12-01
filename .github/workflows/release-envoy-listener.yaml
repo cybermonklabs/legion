@@ -29,6 +29,7 @@ on:
       - "packages/claude-envoy/package.json"
       - "packages/test-fixtures/package.json"
       - "docs/site/package.json"
+      - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
       # The image's and the binaries' third-party notices, and the archives' target list.
