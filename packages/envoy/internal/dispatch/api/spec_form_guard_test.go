@@ -495,16 +495,16 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 	}{
 		{name: "a second caller of a person's review", names: "plantedApprove",
 			code: "func plantedApprove(b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n" +
-				"\treturn docs.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPerson, actor, nil, nil, nil, nil)\n}\n"},
+				"\treturn docs.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPerson, actor, nil, nil, nil)\n}\n"},
 		{name: "a second caller of a person's review through a ledger", names: "plantedLedgerApprove",
 			code: "func plantedLedgerApprove(ledger *docs.Ledger, b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n" +
-				"\treturn ledger.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPerson, actor, nil, nil, nil, nil)\n}\n"},
+				"\treturn ledger.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPerson, actor, nil, nil, nil)\n}\n"},
 		{name: "a second restore of withdrawn asks", names: "plantedRestoreAll",
 			code: "func plantedRestoreAll(ctx context.Context, tx pgx.Tx, asks []model.Ask) error {\n" +
 				"\treturn docs.WriteRestoredAsks(ctx, tx, asks)\n}\n"},
 		{name: "a plan review's approval, which is no person's",
 			code: "func plantedPlanReview(b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n" +
-				"\treturn docs.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPlanReview, actor, nil, nil, nil, nil)\n}\n"},
+				"\treturn docs.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPlanReview, actor, nil, nil, nil)\n}\n"},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
 			problems := approvalCallerProblems(append(slices.Clone(sources), plantedSource(t, control.code)))
@@ -522,7 +522,7 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		file, err := parser.ParseFile(positions, planted, "package docs\n\n"+
 			"func plantedCarry(b *store.WriteBatch, artifact model.Artifact, review model.ArtifactReview) error {\n"+
 			"\tkind := cmp.Or(review.Kind, ReviewKindPerson)\n"+
-			"\treturn QueueReview(b, nil, artifact, 2, \"approved\", kind, review.Actor, nil, nil, nil, nil)\n}\n", 0)
+			"\treturn QueueReview(b, nil, artifact, 2, \"approved\", kind, review.Actor, nil, nil, nil)\n}\n", 0)
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}
@@ -550,7 +550,7 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		file, err := parser.ParseFile(positions, planted, "package docs\n\n"+
 			"func plantedLedgerCarry(ledger *Ledger, b *store.WriteBatch, artifact model.Artifact, review model.ArtifactReview) error {\n"+
 			"\tkind := cmp.Or(review.Kind, ReviewKindPerson)\n"+
-			"\treturn ledger.QueueReview(b, nil, artifact, 2, \"approved\", kind, review.Actor, nil, nil, nil, nil)\n}\n", 0)
+			"\treturn ledger.QueueReview(b, nil, artifact, 2, \"approved\", kind, review.Actor, nil, nil, nil)\n}\n", 0)
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}

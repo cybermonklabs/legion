@@ -86,9 +86,9 @@ func refusedForDispatchPost(t *testing.T, what string, response *httptest.Respon
 // listener that names no Dispatch principal are each answered 403 naming dispatch_post, and
 // nothing is kept for any of them. The same publish from Dispatch's principal with no post, under
 // source dispatch, is the 400 naming source that every publish under that source gets
-// (publisherSourceRefusal), and keeps nothing. The control is #5412's rule for everyone else: a
-// publish from Dispatch's principal under source agent, with no post and naming no source session,
-// is answered 404 and nothing is kept.
+// (publisherSourceRefusal), and keeps nothing. The control is the rule for every publish that
+// names no post: a publish that names no post and no source session is answered 404, and nothing
+// is kept, here Dispatch's principal's under source agent.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -153,8 +153,8 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	requireRefusalNaming(t, "Dispatch's publish under source dispatch naming no post", refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 	assertNothingKept(t, client, control)
 
-	// Control: #5412's rule stands for a publish that names no post: Dispatch's principal, under
-	// source agent, no source session, no post, and nothing is kept.
+	// Control: a publish that names no post and no source session is answered 404, and nothing is
+	// kept, here Dispatch's principal's under source agent.
 	unnamed.Source = "agent"
 	asAgent, err := json.Marshal(unnamed)
 	if err != nil {

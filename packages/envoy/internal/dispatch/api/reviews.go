@@ -611,7 +611,7 @@ func (s *server) queueApprovalReviews(
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
-				actor, reason, askID, nil, func(written model.ArtifactReview, event model.Event) {
+				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event
 				})
 		}); err != nil {
@@ -1377,7 +1377,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	reviewEvent := new(model.Event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return ledger.QueueReview(b, s.deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
-			actor, nil, nil, nil, func(written model.ArtifactReview, event model.Event) {
+			actor, nil, nil, func(written model.ArtifactReview, event model.Event) {
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {

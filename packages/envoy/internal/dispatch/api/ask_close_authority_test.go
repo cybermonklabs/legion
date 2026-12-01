@@ -1,10 +1,9 @@
-// ask_close_authority_test.go holds R1 of INFRA-6844 (dispatch://INFRA-3911/spec#b-r5): a resolve or
-// a retract of an open approval request, on /api/v1 and on /api/v2, by a session that is not the
-// request's author and holds no person scope, is refused 403 NOT_AUTHOR inside the transition
-// (recordResolution's Apply) and writes nothing, so the request stays in the person's Inbox. The
-// author still retracts its own request, a person and a person's own credential still close one, a
-// credential of another project is refused as it was, and an ask that is no approval request is
-// closed by any caller as before.
+// ask_close_authority_test.go holds the rule that a resolve or a retract of an open approval
+// request, on /api/v1 and on /api/v2, by a session that is not the request's author and holds no
+// person scope, is refused 403 NOT_AUTHOR inside the transition (recordResolution's Apply) and
+// writes nothing, so the request stays in the person's Inbox. The author still retracts its own
+// request, a person and a person's own credential still close one, a credential of another project
+// is refused as it was, and an ask that is no approval request is closed by any caller as before.
 package api
 
 import (

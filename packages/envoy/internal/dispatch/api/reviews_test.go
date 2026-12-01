@@ -33,8 +33,8 @@ type approvalRead struct {
 		By            *struct {
 			ID string `json:"id"`
 		} `json:"by"`
-		// CarriesVersion is the latest review's carries_version: the version of the review
-		// Dispatch carried it from, nil where it is no carry.
+		// CarriesVersion is the latest review's carries_version: the version of the approval the
+		// person gave that Dispatch carried to it, nil where it is no carry.
 		CarriesVersion *int `json:"carries_version"`
 	} `json:"approval"`
 }
@@ -964,7 +964,7 @@ func writeReviewInTx(
 	var review model.ArtifactReview
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return docs.QueueReview(b, broker, artifact, version, state, kind, actor, reason, askID, nil, func(written model.ArtifactReview, appended model.Event) {
+		return docs.QueueReview(b, broker, artifact, version, state, kind, actor, reason, askID, func(written model.ArtifactReview, appended model.Event) {
 			review, event = written, appended
 		})
 	}); err != nil {

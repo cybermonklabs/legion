@@ -854,10 +854,10 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	return artifactID, approval.Version, reviews[0].Version
 }
 
-// A carry the previous build writes, on a database this build migrated, is recorded as a carry
-// (R2 of dispatch://INFRA-6844): the previous build's insert of the carried review names no
-// carries_version, so the row takes the column's default, and the insert trigger of migration
-// 20261130181700 gives it the version of the approval it carries; this build's reviews read then
+// A carry the previous build writes, on a database this build migrated, is recorded as a carry:
+// the previous build's insert of the carried review names no carries_version, so the row takes
+// the column's default, and the insert trigger of migration 20261130181700 gives it the version of
+// the approval it carries, the one the person approved; this build's reviews read then
 // serves that version. This build writes and approves a version holding a decision block, and the
 // previous build's answer to the block writes the next version and carries the approval, as
 // requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own

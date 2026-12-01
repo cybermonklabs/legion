@@ -79,7 +79,7 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 			ledger := ledgerFrom(ctx)
 			return ledger.Queue(func(b *store.WriteBatch) error {
 				return ledger.QueueReview(b, service.events, artifact, unstored, "approved", ReviewKindPerson,
-					model.Actor{Kind: "user", ID: "alice"}, nil, nil, nil, func(written model.ArtifactReview, _ model.Event) {
+					model.Actor{Kind: "user", ID: "alice"}, nil, nil, func(written model.ArtifactReview, _ model.Event) {
 						review = written
 					})
 			})
