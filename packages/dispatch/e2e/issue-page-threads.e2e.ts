@@ -204,8 +204,8 @@ async function viewRowNames(page: Page): Promise<string[]> {
   return names;
 }
 
-/** Fails unless the Threads control carries `count` in R1's words: as its description from
- *  1280 px up, and in its menu item's name below. */
+/** Fails unless the Threads control carries `count` alone: as its description from 1280 px up,
+ *  and in its menu item's name below. */
 async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
   const at = `at ${width} px`;
   if (width >= TOOLBAR_FROM) {
@@ -215,14 +215,14 @@ async function expectThreadsCount(page: Page, width: number, count: number): Pro
     await expect(
       threadsToggle(page),
       `the Threads control's count ${at} is not the rows of Waiting on me`
-    ).toHaveAccessibleDescription(`${count} ${NEW_REPLIES}`);
+    ).toHaveAccessibleDescription(String(count));
     return;
   }
   await presetChooser(page).click();
   await expect(
     threadsMenuItem(page),
     `the Threads item's count ${at} is not the rows of Waiting on me`
-  ).toHaveAccessibleName(`${THREADS} ${count} ${NEW_REPLIES}`);
+  ).toHaveAccessibleName(`${THREADS} ${count}`);
   await page.keyboard.press("Escape");
   await expect(openMenu(page)).toHaveCount(0);
 }

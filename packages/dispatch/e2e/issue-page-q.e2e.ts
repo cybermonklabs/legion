@@ -178,7 +178,9 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         await page.evaluate(() => {
           const body = document.querySelector("[data-decisions-body]")?.cloneNode(true);
           if (!(body instanceof Element)) return null;
-          for (const row of body.querySelectorAll("[data-node-row]")) row.remove();
+          for (const row of body.querySelectorAll("[data-node-row], [data-view-signal-head]")) {
+            row.remove();
+          }
           return {
             paragraphs: body.querySelectorAll("p").length,
             text: (body.textContent ?? "").replace(/\s+/gu, ""),
@@ -340,9 +342,8 @@ test("only a decision that changed a statement waits for review @phone", async (
           `${block} draws no Keep and Change ${at}`
         ).toHaveText([CONTROL_LABELS.keep_decision, CONTROL_LABELS.change_decision]);
       }
-      // The Decisions control's flag holds those two and neither other decision, where the
-      // controls stand apart (part D's view row, from 1280 px up).
-      if (size === DESKTOP) await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
+      // The Decisions header's flag holds those two and neither other decision.
+      await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
       // The other two are in the filter's foot, with no Keep and no Change.
       expect(
         await decisionsPartRows(page, "agents"),
@@ -385,7 +386,6 @@ test("only a decision that changed a statement waits for review @phone", async (
         `${block} draws a Keep or a Change in the outline`
       ).toHaveCount(0);
     }
-    await expect(reviewFlag(page)).toHaveText("2");
   });
 });
 
@@ -520,7 +520,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       });
     const outlined = await focusRow(page, changed);
     await expect(outlined.locator("button[data-row-action]")).toHaveCount(0);
-    await expect(reviewFlag(page)).toHaveText("1");
   });
 });
 

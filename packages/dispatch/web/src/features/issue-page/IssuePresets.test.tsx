@@ -18,7 +18,13 @@ import { IssuePresets, WORDS_BOX, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets"
 import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { DETAILS_ATTRIBUTE, MarginSlotProvider } from "./margin-slot";
-import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
+import {
+  CONTROL_LABELS,
+  FILTER_SIGNAL_WORDS,
+  PRESET_NAMES,
+  PRESET_ORDER,
+  type Preset,
+} from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { IN_MORE, ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE } from "./row-fit";
 import { ShortcutHelpOpener } from "./shortcut-help-opener";
@@ -391,19 +397,16 @@ function signalRoom(
       };
 }
 
-// On a large issue the counts arrive seconds after the row, once every read has answered
-// (`slots/view-row.tsx`), and a control that grew then moved every control after it under a press
-// aimed at one of them. So each filter control holds its signal's room from its first draw: drawn
-// empty and hidden from assistive technology until the signal is known, with the class that sizes
-// it, which it keeps once the signal is in it. Dashboard, Conversation and Documents draw no
-// signal and hold no room, and Threads, which draws its count only where it has one
-// (`IssuePresets`'s `threads`), holds none either. From 1280 px the signal describes its toggle,
-// so no toggle's name changes as it arrives; below 1280 px the one control and each item of its
-// menu are named by the signal beside their name (WCAG 2.5.3), so each is named by its view's name
-// alone before it and by that name first after it. The case draws the row of eight at 1440 px
-// (`DESKTOP_WIDTH`) and the one control and its menu at 390 px (`PHONE_WIDTH`).
+// Before the counts arrive no control reserves empty room for a signal, and once they arrive each
+// filter control draws its count alone with no reserved width; Dashboard, Conversation, Threads
+// (with no count) and Documents draw neither a signal nor its label. From 1280 px the count
+// describes its toggle, so no toggle's name changes as it arrives; below 1280 px the one control
+// and each item of its menu are named by the count beside their name (WCAG 2.5.3), so each is
+// named by its view's name alone before it and by that name then its count after it. The case
+// draws the row of eight at 1440 px (`DESKTOP_WIDTH`) and the one control and its menu at 390 px
+// (`PHONE_WIDTH`).
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation, Threads and Documents hold none, and no name changes but by the signal (width %i)",
+  "before the counts arrive no control holds a signal room, once they do each filter draws its count alone with no reserved width, Dashboard, Conversation, Threads and Documents draw none, and no name changes but by the count (width %i)",
   async (width) => {
     const user = userEvent.setup();
     const restoreMatchMedia = stubViewport(width);
@@ -416,9 +419,6 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
     try {
       const row = width === DESKTOP_WIDTH;
       if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
-      // Each control by what it is and the view it is drawn for, found by `named`, its name: the
-      // row's eight toggles, each read in the box it stands in with its signal's label, or the one
-      // control, which draws the view that is on, and each item of its menu.
       const controls = (
         named: (preset: Preset) => RegExp | string
       ): (readonly [string, Preset, Element])[] =>
@@ -445,44 +445,49 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
                   ] as const
               ),
             ];
-      const classes = new Map<string, string>();
-      for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
-        const room = signalRoom(control);
-        if (!isFilter(preset)) {
-          expect(room, `${what} holds a room for a signal before the counts arrive`).toBeNull();
-          continue;
-        }
+      for (const [what, , control] of controls((preset) => PRESET_NAMES[preset])) {
         expect(
-          room,
-          `${what} holds no room for its signal before the counts arrive`
-        ).not.toBeNull();
-        expect(room?.hidden, `${what}'s empty room is not hidden from assistive technology`).toBe(
-          "true"
-        );
-        expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
-        expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
-        classes.set(what, room?.className ?? "");
+          signalRoom(control),
+          `${what} holds a room for a signal before the counts arrive`
+        ).toBeNull();
+        if (row) {
+          expect(
+            control.querySelector("label"),
+            `${what} draws an empty signal label before the counts arrive`
+          ).toBeNull();
+        }
       }
 
       view.rerender(drawn(SIGNALS));
       // From 1280 px each toggle is named by its view's name alone after the counts as before them;
-      // below 1280 px each control is named by its view's name first, then its signal.
+      // below 1280 px each control is named by its view's name first, then its count.
       for (const [what, preset, control] of controls((preset) =>
-        row ? PRESET_NAMES[preset] : new RegExp(`^${PRESET_NAMES[preset]}\\b`)
+        row
+          ? PRESET_NAMES[preset]
+          : isFilter(preset)
+            ? `${PRESET_NAMES[preset]} ${SIGNALS[preset].count}`
+            : PRESET_NAMES[preset]
       )) {
         const room = signalRoom(control);
         if (!isFilter(preset)) {
-          expect(room, `${what} holds a room for a signal once the counts arrive`).toBeNull();
+          expect(room, `${what} holds a signal once the counts arrive`).toBeNull();
+          if (row) {
+            expect(
+              control.querySelector("label"),
+              `${what} draws an empty signal label once the counts arrive`
+            ).toBeNull();
+          }
           continue;
         }
-        expect(
-          room?.className,
-          `${what}'s room changed its class when the counts arrived, so its width may change`
-        ).toBe(classes.get(what));
+        expect(room, `${what} draws no signal once the counts arrive`).not.toBeNull();
+        expect(room?.className, `${what}'s signal reserves width`).not.toMatch(/(^| )min-w-\[/);
         expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
+        expect(room?.words, `${what}'s signal draws more than its count`).toBe(
+          String(SIGNALS[preset].count)
+        );
         expect(
           control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
-          `${what}'s room does not draw its count once the counts arrive`
+          `${what}'s signal does not draw its count once the counts arrive`
         ).toBe(String(SIGNALS[preset].count));
       }
       expect(missingReferences(view.container), "a control names a missing element").toEqual([]);
@@ -1535,5 +1540,196 @@ test("with nothing laid out every control is drawn on the row and no More is dra
     });
   } finally {
     row.done();
+  }
+});
+// Each view's control on the row, each item of More's menu, the one control below 1024 px and
+// each entry of its menu draw their name and at most one count, with no signal words and no
+// reserved width.
+test("each view's control, each item of More's menu, the one control below 1024 px and each entry of its menu draws its name and its count and no words", async () => {
+  const user = userEvent.setup();
+  const fullSignals: Readonly<Record<Filter, PresetSignal>> = {
+    decisions: { count: 6, flag: { count: 3, word: "to_review" } },
+    plan: { count: 5, unit: "steps" },
+    spec: { count: 21 },
+    verification: { count: 4, flag: { count: 1, word: "failing" } },
+  };
+  const threadsSignal: PresetSignal = { count: 2, unit: "new_replies" };
+  const expectedCount = (preset: Preset): string | undefined =>
+    isFilter(preset)
+      ? String(fullSignals[preset].count)
+      : preset === "threads"
+        ? String(threadsSignal.count)
+        : undefined;
+  const signalWords = Object.values(FILTER_SIGNAL_WORDS);
+
+  // On the row from 1280 px up.
+  const restoreDesktop = stubViewport(DESKTOP_WIDTH);
+  const desktop = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "verification")]}>
+      <IssuePresets
+        active="verification"
+        issueKey="CORE-1"
+        signals={fullSignals}
+        threads={threadsSignal}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const toolbar = screen.getByRole("toolbar");
+    for (const word of signalWords) {
+      expect(toolbar.textContent, `the toolbar drew "${word}"`).not.toContain(word);
+    }
+    expect(toolbar.querySelector("[data-preset-flag]"), "a toggle drew a flag").toBeNull();
+    for (const preset of PRESET_ORDER) {
+      const count = expectedCount(preset);
+      const button = toggle(preset);
+      const control = button.parentElement ?? button;
+      expect(
+        button,
+        `${PRESET_NAMES[preset]}'s accessible description`
+      ).toHaveAccessibleDescription(count ?? "");
+      const room = signalRoom(control);
+      if (count === undefined) {
+        expect(room, `${PRESET_NAMES[preset]} drew a signal`).toBeNull();
+        expect(
+          control.querySelector("label"),
+          `${PRESET_NAMES[preset]} drew an empty label`
+        ).toBeNull();
+      } else {
+        expect(room?.words, `${PRESET_NAMES[preset]} drew words beside its count`).toBe(count);
+        expect(room?.className, `${PRESET_NAMES[preset]} reserved width`).not.toMatch(
+          /(^| )min-w-\[/
+        );
+      }
+    }
+  } finally {
+    desktop.unmount();
+    restoreDesktop();
+  }
+
+  // In More's menu when Verification, Plan, Decisions, Threads and Documents move into More.
+  const restoreMoreLayout = layOutRow(400);
+  const restoreMoreViewport = stubViewport(DESKTOP_WIDTH);
+  const withMore = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "decisions")]}>
+      <IssuePresets
+        active="decisions"
+        issueKey="CORE-1"
+        signals={fullSignals}
+        threads={threadsSignal}
+      />
+    </MemoryRouter>
+  );
+  try {
+    await user.click(moreControl());
+    const menu = screen.getByRole("menu");
+    for (const word of signalWords) {
+      expect(menu.textContent, `More's menu drew "${word}"`).not.toContain(word);
+    }
+    expect(menu.querySelector("[data-preset-flag]"), "More's menu drew a flag").toBeNull();
+    for (const preset of ["verification", "plan", "decisions", "threads", "documents"] as const) {
+      const count = expectedCount(preset);
+      const item = within(menu).getByRole("menuitemradio", {
+        name: count === undefined ? PRESET_NAMES[preset] : `${PRESET_NAMES[preset]} ${count}`,
+      });
+      const room = signalRoom(item);
+      if (count === undefined) {
+        expect(room, `More's ${PRESET_NAMES[preset]} drew a signal`).toBeNull();
+      } else {
+        expect(room?.words, `More's ${PRESET_NAMES[preset]} drew words beside its count`).toBe(
+          count
+        );
+        expect(room?.className, `More's ${PRESET_NAMES[preset]} reserved width`).not.toMatch(
+          /(^| )min-w-\[/
+        );
+      }
+    }
+  } finally {
+    withMore.unmount();
+    restoreMoreViewport();
+    restoreMoreLayout();
+  }
+
+  // The one control below 1024 px (its own button for each view with words, and each entry of its
+  // menu).
+  const restorePhone = stubViewport(PHONE_WIDTH);
+  try {
+    for (const active of ["verification", "plan", "decisions", "threads", "dashboard"] as const) {
+      const view = render(
+        <MemoryRouter initialEntries={[presetPath("CORE-1", active)]}>
+          <IssuePresets
+            active={active}
+            issueKey="CORE-1"
+            signals={fullSignals}
+            threads={threadsSignal}
+          />
+        </MemoryRouter>
+      );
+      try {
+        const activeCount = expectedCount(active);
+        const chooser = screen.getByRole("button", {
+          name:
+            activeCount === undefined
+              ? PRESET_NAMES[active]
+              : `${PRESET_NAMES[active]} ${activeCount}`,
+        });
+        for (const word of signalWords) {
+          expect(
+            chooser.textContent,
+            `the one control on ${PRESET_NAMES[active]} drew "${word}"`
+          ).not.toContain(word);
+        }
+        expect(
+          chooser.querySelector("[data-preset-flag]"),
+          `the one control on ${PRESET_NAMES[active]} drew a flag`
+        ).toBeNull();
+        const activeRoom = signalRoom(chooser);
+        if (activeCount === undefined) {
+          expect(activeRoom, `the one control on ${PRESET_NAMES[active]} drew a signal`).toBeNull();
+        } else {
+          expect(
+            activeRoom?.words,
+            `the one control on ${PRESET_NAMES[active]} drew words beside its count`
+          ).toBe(activeCount);
+          expect(
+            activeRoom?.className,
+            `the one control on ${PRESET_NAMES[active]} reserved width`
+          ).not.toMatch(/(^| )min-w-\[/);
+        }
+        if (active !== "verification") continue;
+        await user.click(chooser);
+        const menu = screen.getByRole("menu");
+        for (const word of signalWords) {
+          expect(menu.textContent, `the one control's menu drew "${word}"`).not.toContain(word);
+        }
+        expect(
+          menu.querySelector("[data-preset-flag]"),
+          "the one control's menu drew a flag"
+        ).toBeNull();
+        for (const preset of PRESET_ORDER) {
+          const count = expectedCount(preset);
+          const item = within(menu).getByRole("menuitemradio", {
+            name: count === undefined ? PRESET_NAMES[preset] : `${PRESET_NAMES[preset]} ${count}`,
+          });
+          const room = signalRoom(item);
+          if (count === undefined) {
+            expect(room, `the menu's ${PRESET_NAMES[preset]} drew a signal`).toBeNull();
+          } else {
+            expect(
+              room?.words,
+              `the menu's ${PRESET_NAMES[preset]} drew words beside its count`
+            ).toBe(count);
+            expect(
+              room?.className,
+              `the menu's ${PRESET_NAMES[preset]} reserved width`
+            ).not.toMatch(/(^| )min-w-\[/);
+          }
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    restorePhone();
   }
 });

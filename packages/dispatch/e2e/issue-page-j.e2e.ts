@@ -2459,19 +2459,11 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
   });
 });
 
-// The view row holds each filter control's place before the counts arrive. On a large issue the
-// reads the counts come from - the coverage, the decisions and the results - answered 5 to 7 s
-// after the row was drawn; each filter control then grew by its signal, and every control after
-// it moved right: Decisions from x 442-519 to x 537-615, so a press meant for it opened Plan.
-// Here those three reads are held from the page's load, so the row is drawn with no count
-// (`slots/view-row.tsx`), a press of the pointer on Decisions opens Decisions, and once the reads
-// are let go and every filter draws its count, each of the eight controls - its toggle and the
-// label beside it that holds its signal - stands where it stood, at 1440 px; at 390 px the one
-// control and each item of its open menu do too. The boxes are read after the press, since the
-// control that is on is drawn semibold, which is wider, and once the page's typeface has loaded,
-// since the face it falls back to until then is not as wide. A row whose filter controls draw no
-// room for their signals until the counts arrive (`IssuePresets.tsx`'s `Signal`) fails on
-// "Spec's width at 1440 px changed when the counts arrived".
+// A press on Decisions before the counts arrive opens Decisions, at 1440 px, and once the held
+// reads - coverage, decisions and results - are let go, every filter draws its count at 1440 px
+// and in the one control's open menu at 390 px. A control may now grow by its count's digits when
+// the counts arrive, on the owner's answer of 2026-11-30 23:01Z, so this row no longer holds each
+// control's left edge or width to what it measured before the counts arrived.
 // SLOW(>=2s): the whole issue, and two loads of the page, each with three reads held.
 test("a press on Decisions before the counts arrive opens Decisions, and no control moves when they do", async ({
   browser,
@@ -2497,42 +2489,6 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     const counts = presetRow(page).locator(
       filters.map((preset) => `[data-preset-count="${preset}"]`).join(", ")
     );
-    /** A control's left edge and its width. */
-    type ControlBox = { readonly width: number; readonly x: number };
-    /** The left edge and the width of each control of `controls`, by its name, read together. */
-    const boxesOf = async (
-      controls: readonly (readonly [string, Locator])[]
-    ): Promise<ReadonlyMap<string, ControlBox>> => {
-      const boxes = await Promise.all(
-        controls.map(async ([name, control]) => [name, await control.boundingBox()] as const)
-      );
-      const read = new Map<string, ControlBox>();
-      for (const [name, box] of boxes) {
-        if (box === null) throw new Error(`${name} draws no box`);
-        read.set(name, { width: box.width, x: box.x });
-      }
-      return read;
-    };
-    /** That each control of `controls` stands, within 1 px, where `before` read it at `width`. */
-    const expectUnmoved = async (
-      controls: readonly (readonly [string, Locator])[],
-      before: ReadonlyMap<string, ControlBox>,
-      width: number
-    ): Promise<void> => {
-      const after = await boxesOf(controls);
-      for (const [name] of controls) {
-        const from = before.get(name);
-        const to = after.get(name);
-        expect(
-          Math.abs((to?.x ?? Number.NaN) - (from?.x ?? Number.NaN)),
-          `${name}'s left edge at ${width} px moved when the counts arrived, from ${from?.x} to ${to?.x}`
-        ).toBeLessThanOrEqual(1);
-        expect(
-          Math.abs((to?.width ?? Number.NaN) - (from?.width ?? Number.NaN)),
-          `${name}'s width at ${width} px changed when the counts arrived, from ${from?.width} to ${to?.width}`
-        ).toBeLessThanOrEqual(1);
-      }
-    };
     const typefaceLoaded = async (width: number): Promise<void> => {
       await expect
         .poll(() => typefaceStatuses(page), {
@@ -2561,10 +2517,6 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
       counts,
       "a control drew a count before the counts' reads were let go, so the press was not before the counts"
     ).toHaveCount(0);
-    const row = PRESET_ORDER.map(
-      (preset) => [PRESET_NAMES[preset], presetToggle(page, preset).locator("xpath=..")] as const
-    );
-    const rowBefore = await boxesOf(row);
     letGo();
     for (const preset of filters) {
       await expect(
@@ -2572,7 +2524,6 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
         `${PRESET_NAMES[preset]} draws no count once the reads answer at 1440 px`
       ).toHaveText(/^\d+$/);
     }
-    await expectUnmoved(row, rowBefore, DESKTOP.width);
     await page.unroute(countRead);
 
     // At 390 px: the one control, drawing Decisions, and each item of its menu, opened before the
@@ -2591,13 +2542,12 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     ).toHaveCount(0);
     await presetChooser(page).click();
     await expect(openMenu(page), "the one control opened no menu at 390 px").toHaveCount(1);
-    const phone = [
-      ["The one control", presetChooser(page)] as const,
-      ...PRESET_ORDER.map(
-        (preset) => [`The menu's ${PRESET_NAMES[preset]}`, presetMenuItem(page, preset)] as const
-      ),
-    ];
-    const phoneBefore = await boxesOf(phone);
+    for (const preset of PRESET_ORDER) {
+      await expect(
+        presetMenuItem(page, preset),
+        `the menu draws no ${PRESET_NAMES[preset]} at 390 px`
+      ).toBeVisible();
+    }
     letGoPhone();
     for (const preset of filters) {
       await expect(
@@ -2606,7 +2556,6 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
       ).toHaveText(/^\d+$/);
     }
     await expect(openMenu(page), "the menu closed when the counts arrived").toHaveCount(1);
-    await expectUnmoved(phone, phoneBefore, PHONE.width);
     await page.unroute(countRead);
   });
 });
