@@ -750,13 +750,17 @@ func nodeDifferences(held projection) string {
 }
 
 // notOwed is the clause a node-side read of held appends to leave out a node whose row is owed
-// (projection.owed), empty for a kind whose every node has its row.
+// (projection.owed), empty for a kind whose every node has its row. It tests the predicate with
+// `is not true`, which the planner keeps as a filter of the one sorted pass: a `not exists` would
+// be planned as an anti join, which the node side holds none of
+// (TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics). The predicate is an exists, so it
+// is never null and the two read the same nodes.
 func notOwed(held projection) string {
 	if held.owed == "" {
 		return ""
 	}
 	return `
-		  and not ` + held.owed
+		  and (` + held.owed + `) is not true`
 }
 
 // rowNotOwed is the clause a row-side read of held appends to leave out a row whose deletion is

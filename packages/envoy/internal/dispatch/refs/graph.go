@@ -829,10 +829,16 @@ const RetiredDecisionsSlug = "decisions-md"
 // for the issue, the oldest, by created_at and then id. Every read that names the issue's decisions
 // document - the issue's decisions_artifact_id, the Decisions read's `document` and the decisions
 // step's restore - selects through it, so for an issue that holds two they name the same one.
+// It spells the function's predicate (migration 20261117093337) over `artifacts` by its bare name
+// rather than calling it: a function's body reads the table itself, while a statement read at a
+// past time names artifacts through its shadow (asof), which answers the row and its retirement
+// as they stood then.
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string) string {
-	return `from decisions_documents() d join artifacts a on a.id = d.id
-		where d.issue_key = ` + issue + ` order by a.created_at, a.id limit 1`
+	return `from artifacts a
+		where a.issue_key = ` + issue + ` and a.kind = 'doc' and a.retired_at is null
+		  and (a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))
+		order by a.created_at, a.id limit 1`
 }
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
