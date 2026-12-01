@@ -105,13 +105,13 @@ func always(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest
 }
 
 // outageClient is a client of broker trading a pod's projected token on clock, its waits made by
-// after (clock.After where nil).
+// after (clock.After where nil), on a transport of t's own, which no other test's server closes.
 func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after func(time.Duration) <-chan time.Time) *Client {
 	t.Helper()
 	if after == nil {
 		after = clock.After
 	}
-	client, err := New(Config{BrokerURL: cipheraddr.New(broker.url), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: after})
+	client, err := New(Config{BrokerURL: cipheraddr.New(broker.url), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: after, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -146,6 +146,7 @@ func noRefusal(t *testing.T, what string, err error) {
 // 503 ends the loop no more than any other outage does: it goes on trading on its own schedule,
 // keeps the token in hand, and returns no error when its context ends.
 func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
+	t.Parallel()
 	outage := keySetOutage(t)
 	for _, row := range []struct {
 		name   string
@@ -221,6 +222,7 @@ func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
 // ends. The wait holds no lock: while one caller waits, a second whose deadline is 1 s away is
 // answered by its deadline and sends nothing, and Drop returns.
 func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
+	t.Parallel()
 	outage := keySetOutage(t)
 
 	t.Run("waits inside ctx", func(t *testing.T) {
@@ -382,6 +384,7 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 // placeholder by the trade after it; with no deadline it tries for 2 minutes at most and then
 // answers the outage, which is no refusal.
 func TestAnAirlockPlaceholderWaitsOutA503sRetryAfter(t *testing.T) {
+	t.Parallel()
 	outage := keySetOutage(t)
 	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	placeholder := func(int) map[string]any { return c8Answer(held) }
