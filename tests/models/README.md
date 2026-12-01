@@ -165,6 +165,8 @@ The command and its time appear on standard error, not in the model's checker or
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
+It builds the tests with `-trimpath`: each check runs in a scratch tree of its own, and without it Go keys every compiled package on the tree's directory, so each check compiled the module's packages again.
+A test that reads its own source path from `runtime.Caller` gets a path relative to its module.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
 It leaves each variable unset when the corresponding depth field is absent.

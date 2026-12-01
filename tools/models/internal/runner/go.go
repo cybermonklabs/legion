@@ -150,8 +150,15 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 		return row, nil
 	}
+	// Each check builds in a tree of its own, and without -trimpath go keys every compiled package
+	// of the tree on its directory (cmd/go/internal/work buildActionID), so no tree reused what
+	// another had compiled: every Go test of a model compiled its module's packages again.
 	goArgs := func(subcommand string, args ...string) []string {
-		return append(append([]string{"go", subcommand}, tags...), args...)
+		argv := append([]string{"go", subcommand}, tags...)
+		if subcommand == "test" {
+			argv = append(argv, "-trimpath")
+		}
+		return append(argv, args...)
 	}
 	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, false)
 	importPath := strings.TrimSpace(imported.Text)
