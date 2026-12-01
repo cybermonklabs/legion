@@ -1,6 +1,7 @@
 import { createComment, createIssue, createProject } from "./api";
 import { directiveOpenersThenClosers, directiveOpenersThenLongLine } from "./heavy-bodies";
 import { expectSettled } from "./heavy-bodies-page";
+import { issueLandingWithout } from "./landing";
 import { expectUnderTheBound, type Measured, measureDraw, record } from "./main-thread-hold";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
@@ -50,6 +51,9 @@ async function holdUntilTheCommentDraws(browser: Browser, issueKey: string): Pro
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The landing carries the comment, so the row answers it null and the page reads it on the
+    // comments route, where the record starts (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "comments");
     const card = page.locator('[data-turn^="comment:"]');
     return await measureDraw(page, {
       drawn: async () => {

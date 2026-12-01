@@ -41,6 +41,7 @@ import {
   plainList,
 } from "./heavy-bodies";
 import { expectSettled, markdownBody } from "./heavy-bodies-page";
+import { issueLandingWithout, landingWithout } from "./landing";
 import { expectUnderTheBound, measureDraw, record } from "./main-thread-hold";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -287,6 +288,9 @@ for (const row of rows) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      // The landing carries the comment, so the row answers it null and the page reads it on the
+      // comments route, where the record starts (`issueLandingWithout`, `e2e/landing.ts`).
+      await issueLandingWithout(page, "comments");
       const card = page.locator('[data-turn^="comment:"]');
       const measured = await measureDraw(page, {
         drawn: () => row.formatted(markdownBody(card)),
@@ -317,6 +321,9 @@ test("Conversation draws a message of 8,000 list items without holding the main 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The landing carries the message, so the row answers it null and the page reads it on the
+    // messages route, where the record starts (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "messages");
     const card = page.locator('[data-turn^="message:"]');
     const measured = await measureDraw(page, {
       drawn: async () => {
@@ -358,6 +365,10 @@ test("the Inbox's ask card draws a reply of 8,000 list items without holding the
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The landing's shell carries the ask and its reply, so the row answers them null and the
+    // page reads them on the inbox route, where the record starts (`landingWithout`,
+    // `e2e/landing.ts`).
+    await landingWithout(page, "inbox");
     const card = page.getByTestId(`ask-${ask.id}`);
     const measured = await measureDraw(page, {
       drawn: async () => {
