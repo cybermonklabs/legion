@@ -10,6 +10,7 @@ import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
   whoAmIQuery,
@@ -25,7 +26,6 @@ import { useKeymapScope } from "../../shell/keymap";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
-import { issueAsksQuery } from "../issue-queries";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
 import { NO_FAILED_READS } from "../outline-reads";

@@ -2,15 +2,25 @@ import { type QueryObserverResult, useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+} from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./issue-queries";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
-import { type NamesFailure, treeDocumentIds, useIssueTree } from "./useIssueTree";
+import {
+  issueCommentsQuery,
+  issueMessagesQuery,
+  type NamesFailure,
+  treeDocumentIds,
+  useIssueTree,
+} from "./useIssueTree";
 
 /** One line the outline draws over the tree (`FailedReadLine`), with a Retry. A read the rows
  *  come from has one while it stands failed (`standsFailed`), and its Retry asks that read alone

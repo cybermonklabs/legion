@@ -342,7 +342,8 @@ func recordedSessions(authors string) string {
 // addressed (R19), each once, with the first event that named it, null for a role only a row
 // names. The rows are a comment mention's target, a message's target and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
-// every message event recorded, and the target of each mention a new comment's event named. A
+// every message event recorded, the target of each mention a new comment's event named, and each
+// role an answer's text named (an ask.answered event's named_targets), which no row holds. A
 // node is history and never goes, so an issue routed to one role and then re-routed to another
 // still owes the first its node and its page: issues.route names only the second, and the
 // issue's own events name both.
@@ -355,7 +356,7 @@ func recordedSessions(authors string) string {
 // the two sides agree once the outbox has read the log; a role named by an event the outbox has
 // not read yet is a row with no node until it does.
 //
-// It reads every event of six types, which no index narrows, so a census reads it once and binds
+// It reads every event of seven types, which no index narrows, so a census reads it once and binds
 // the names into every statement that reads the role and page rows (projection.names).
 const addressedRoles = `
 	select name, min(event) as event from (
@@ -377,9 +378,14 @@ const addressedRoles = `
 			from jsonb_array_elements(case when e.type = 'comment.created'
 			                                and jsonb_typeof(e.payload->'mentions') = 'array'
 			                               then e.payload->'mentions' end) mention
+			union all
+			select named.target
+			from jsonb_array_elements_text(case when e.type = 'ask.answered'
+			                                     and jsonb_typeof(e.payload->'named_targets') = 'array'
+			                                    then e.payload->'named_targets' end) named (target)
 		) addressed (target)
 		where e.type in ('issue.created', 'issue.updated', 'issue.closed',
-		                 'message.created', 'message.answered', 'comment.created')
+		                 'message.created', 'message.answered', 'comment.created', 'ask.answered')
 		  and addressed.target like 'role:%'
 	) roles
 	where name <> ''

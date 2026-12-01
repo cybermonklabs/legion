@@ -14,7 +14,12 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+} from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import {
   pageDecisionText,
@@ -51,7 +56,6 @@ import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTre
 import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import { issueAsksQuery } from "../issue-queries";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
 import { NodeEdges, useRowOnScreen } from "../NodeRow";

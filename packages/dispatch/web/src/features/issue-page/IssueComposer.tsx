@@ -27,7 +27,6 @@ import {
   FOOT_HEIGHT_PROPERTY,
   HEADER_SCROLLS_QUERY,
 } from "./identity-block";
-import { issueCommentsQuery, issueMessagesQuery } from "./issue-queries";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import {
@@ -50,6 +49,7 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
  *  first, and a question, which is an ask of the issue with no options (R2). A later part adds a

@@ -166,7 +166,7 @@ var projections = []projection{{
 	nodeKind: graphstore.KindRole,
 	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
 	note: "no table projects a role, so the row side is the roles those tables address now and every role" +
-		" an issue event's route, a message event's target or a new comment's mention ever named",
+		" an issue event's route, a message event's target, a new comment's mention or an answer's text ever named",
 	rows: `
 		select 'role ' || r.name, '` + graphstore.KindRole + `', r.name, ''
 		from unnest($1::text[]) r (name) where octet_length(r.name) <= ` + addressBound,
