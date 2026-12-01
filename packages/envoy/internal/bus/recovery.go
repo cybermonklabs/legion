@@ -45,7 +45,8 @@ func (c *Client) callbacks() connectCallbacks {
 //
 // The event is reported here, on the callback goroutine and before the work is queued, so a
 // publish waiting for the reconnect goes on without waiting for the re-subscribe and the hooks,
-// or for the reconnect's log line, which options writes once this callback has returned.
+// or for the reconnect's log line, which options hands to the connection's writer once this
+// callback has returned and which that writer writes on a goroutine of its own (callbackLines).
 func (c *Client) queueReconnect(nc *nats.Conn) {
 	c.connectionChanged()
 	c.countConnectionEvent(nc)
@@ -267,9 +268,10 @@ func (c *Client) AddDisconnectHook(hook func()) {
 	c.reconnectHooksMu.Unlock()
 }
 
-// onDisconnect is wired as the DisconnectedErrCB callback, after its log line: it reports the
-// connection event (ConnectionChanged), so that a publish waiting for the connection reads it
-// again, and then runs the disconnect hooks.
+// onDisconnect is wired as the DisconnectedErrCB callback, which hands its log line to the
+// connection's writer once this has returned: it reports the connection event
+// (ConnectionChanged), so that a publish waiting for the connection reads it again, and then runs
+// the disconnect hooks.
 func (c *Client) onDisconnect() {
 	c.connectionChanged()
 	c.reconnectHooksMu.Lock()

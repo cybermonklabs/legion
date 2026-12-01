@@ -342,7 +342,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			lookup := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: splitHead, IsNotFound: true}}
 			options(logs.logger, name, splitURLs(scheme), connectCallbacks{}, nil).ReconnectErrCB(nil, lookup)
 			var line map[string]any
-			for _, record := range logs.records(t) {
+			for _, record := range awaitNamedRecords(t, logs, name, 1) {
 				if record["name"] == name && record["msg"] == "envoy nats reconnect attempt failed" {
 					line = record
 				}

@@ -275,11 +275,12 @@ func (h *heldReconnectLine) WithGroup(string) slog.Handler { return h }
 
 // A KV read waited for through BoundedOn, lost with its connection, fails with
 // ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
-// client's `envoy nats reconnected` line is held in its logger's handler (heldReconnectLine): the
-// client reports the reconnect before it writes the line. nats.go runs the reconnect's callback on
-// the connection's one callback goroutine, so a line written before the report would hold the
-// report, and the connection watch the read waits under, for as long as the write waited on its
-// sink, and the read would fail only at its deadline.
+// client's `envoy nats reconnected` line is held in its logger's handler (heldReconnectLine).
+// nats.go runs the reconnect's callback on the connection's one callback goroutine, so a line
+// written there would hold the reconnect's report, and the connection watch the read waits under,
+// for as long as the write waited on its sink, and the read would fail only at its deadline. The
+// client hands the line to its connection's writer (callbackLines), which writes it on a goroutine
+// of its own.
 func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
@@ -299,9 +300,8 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
-	// and the client's Close: nats.go runs the close's callback (onClosed) on the goroutine the
-	// line holds, after the line, so a line held through the Close would keep that callback
-	// waiting and that goroutine alive past the row.
+	// and the client's Close: the connection's writer writes the close's line after the held one,
+	// so a line held through the Close would keep the writer's goroutine alive past the row.
 	t.Cleanup(func() { close(h.release) })
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -317,8 +317,7 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 	})
 
 	// The client wrote its reconnect line through this handler, which holds it until the row's
-	// cleanup, so the read failed while the line was not yet written. The row reads the key no
-	// more: the held line keeps the connection's callback goroutine busy until then.
+	// cleanup, so the read failed while the line was not yet written.
 	select {
 	case <-h.entered:
 	case <-time.After(lostRequestWait):

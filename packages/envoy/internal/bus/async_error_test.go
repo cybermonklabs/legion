@@ -37,10 +37,8 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 
 	// Only records that name the client count, so each report must carry its client's name.
 	var levels []string
-	for _, record := range logs.records(t) {
-		if record["name"] == "async-error-test" {
-			levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
-		}
+	for _, record := range awaitNamedRecords(t, logs, "async-error-test", 4) {
+		levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
 	}
 	if got, want := strings.Join(levels, " "), "_INBOX.watcher=WARN _INBOX.other=ERROR _INBOX.recreate=ERROR _INBOX.drained=ERROR"; got != want {
 		t.Fatalf("async error levels = %s, want %s", got, want)
@@ -151,10 +149,8 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	report(&nats.Conn{}, nil, io.EOF)
 	report(nil, &nats.Subscription{Subject: "_INBOX.slow"}, nats.ErrSlowConsumer)
 	var levels []string
-	for _, record := range other.records(t) {
-		if record["name"] == "other-async-error-test" {
-			levels = append(levels, fmt.Sprint(record["level"], " ", record["msg"], " ", record["error"]))
-		}
+	for _, record := range awaitNamedRecords(t, other, "other-async-error-test", 2) {
+		levels = append(levels, fmt.Sprint(record["level"], " ", record["msg"], " ", record["error"]))
 	}
 	if got, want := strings.Join(levels, " | "), "ERROR envoy nats async error EOF | ERROR envoy nats async error nats: slow consumer, messages dropped"; got != want {
 		t.Fatalf("other async errors logged %q, want %q", got, want)

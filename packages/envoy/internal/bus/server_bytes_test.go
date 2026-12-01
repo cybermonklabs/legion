@@ -125,7 +125,7 @@ func TestTheAsyncErrorLinePrintsItsClass(t *testing.T) {
 			name := "async-class-" + strings.ReplaceAll(tc.name, " ", "-")
 			options(logs.logger, name, []string{"nats://127.0.0.1:4222"}, connectCallbacks{}, nil).AsyncErrorCB(nil, nil, tc.err)
 			var line map[string]any
-			for _, record := range logs.records(t) {
+			for _, record := range awaitNamedRecords(t, logs, name, 1) {
 				if record["name"] == name && record["msg"] == "envoy nats async error" {
 					line = record
 				}

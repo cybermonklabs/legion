@@ -106,10 +106,14 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 		t.Fatalf("the first-connect callback did not run within %s of the gate opening inside the bind", firstConnectWithin)
 	}
 	boundAt, boundLogged := loggedAt(logs(), "dispatch delivery: NATS consumer bound")
-	connectedAt, connectedLogged := loggedAt(logs(), "envoy nats connected")
-	if !boundLogged || !connectedLogged || connectedAt.Before(boundAt) {
-		t.Fatalf("bound logged at %s (%t), the client's connection at %s (%t); want the connection logged after the bind",
-			boundAt.Format(time.RFC3339Nano), boundLogged, connectedAt.Format(time.RFC3339Nano), connectedLogged)
+	// The client hands its "envoy nats connected" line to its connection's writer, which writes it
+	// on a goroutine of its own once the first-connect callback has handed it over.
+	connectedAt := testwait.Until(t, `the client's "envoy nats connected" line`, func() (time.Time, bool) {
+		return loggedAt(logs(), "envoy nats connected")
+	})
+	if !boundLogged || connectedAt.Before(boundAt) {
+		t.Fatalf("bound logged at %s (%t), the client's connection at %s; want the connection logged after the bind",
+			boundAt.Format(time.RFC3339Nano), boundLogged, connectedAt.Format(time.RFC3339Nano))
 	}
 	t.Logf("bound at %s, the client's first-connect callback logged at %s, %s later",
 		boundAt.Format(time.RFC3339Nano), connectedAt.Format(time.RFC3339Nano), connectedAt.Sub(boundAt))

@@ -29,12 +29,7 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	options(logs.logger, "log-url-test", urls, connectCallbacks{}, nil).ReconnectErrCB(nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 
 	// Only records that name the client count, so the WARN must carry its client's name.
-	var mine []map[string]any
-	for _, record := range logs.records(t) {
-		if record["name"] == "log-url-test" {
-			mine = append(mine, record)
-		}
-	}
+	mine := awaitNamedRecords(t, logs, "log-url-test", 1)
 	if len(mine) != 1 {
 		t.Fatalf("%d records logged, want 1: %s", len(mine), logs)
 	}
@@ -90,7 +85,7 @@ func TestTheReconnectedLineCarriesNoUserinfo(t *testing.T) {
 
 	var logged string
 	var record map[string]any
-	for _, candidate := range logs.records(t) {
+	for _, candidate := range awaitNamedRecords(t, logs, "reconnected-url-test", 1) {
 		if candidate["name"] == "reconnected-url-test" && candidate["msg"] == "envoy nats reconnected" {
 			record = candidate
 			logged, _ = candidate["server"].(string)
