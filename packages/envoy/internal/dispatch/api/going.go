@@ -279,25 +279,30 @@ func readGoingTerminalEventOn(ctx context.Context, q goingQuerier, requestID str
 
 // goingEventsAfter is every frame of one run past a sequence, in stream order: $1 the run, $2
 // that sequence; scanGoingEvent decodes each row. It is named rather than written inline
-// because readGoingStream queues it in a batch beside the state read.
+// because readGoingStreamAt queues it in a batch beside the state read.
 const goingEventsAfter = `
 	select ` + goingEventColumns + `
 	from going_events
 	where request_id = $1::uuid and sequence > $2
 	order by sequence`
 
-// goingRunStateOf reads one run's state, $1 the run, $2 the terminal frame names and $3
-// goingStreamGrace in seconds: the sequence of its terminal frame, 0 while it has stored none,
-// whether now is past its ends_at and that grace (goingRunState.Abandoned), and whether a post the
-// run gave its model no longer stands (goingWithdrawal): a recorded comment or message that no
-// row answers with deleted_at unset, which is a deleted post and a post whose row is gone alike.
-// Queued beside goingEventsAfter, for the reason it is named.
+// goingRunStateOf reads one run's state, $1 the run, $2 the terminal frame names, $3
+// goingStreamGrace in seconds and $4 the cut: the sequence of its terminal frame, 0 while it has
+// stored none, whether the cut is past its ends_at and that grace (goingRunState.Abandoned), and
+// whether a post the run gave its model no longer stands (goingWithdrawal): a recorded comment or
+// message that no row answers with deleted_at unset, which is a deleted post and a post whose row
+// is gone alike. Queued beside goingEventsAfter, for the reason it is named.
+//
+// The cut is the moment the deadline is judged against, as sweepGoingRequests's is. Production
+// passes none (nil), so the database's own now(), the clock that writes ends_at, judges; a test
+// passes a cut it read from the database, so where its run sits against that cut decides the
+// verdict, and no span of wall-clock time does.
 const goingRunStateOf = `
 	select coalesce(
 	         (select e.sequence from going_events e where e.request_id = r.id and e.name = any($2::text[])),
 	         0
 	       ),
-	       now() >= r.ends_at + make_interval(secs => $3),
+	       coalesce($4::timestamptz, now()) >= r.ends_at + make_interval(secs => $3),
 	       exists (
 	         select 1
 	         from going_request_posts p
@@ -311,7 +316,8 @@ const goingRunStateOf = `
 // readGoingStream is what one poll of an open stream reads: the frames past after, and the run's
 // state, in one round trip (store.Pool.SendBatch), where a poll of a stream costs two. Either
 // statement failing is the whole read's failure, which ends the stream, and pgx.ErrNoRows is the
-// sweep having deleted the run under its reader.
+// sweep having deleted the run under its reader. It is readGoingStreamAt with no cut (nil), so
+// the database's own now() judges the run's deadline.
 //
 // The two statements take their own snapshots, each at its own moment, so a frame committed
 // between them is in one answer and not the other. For the run's ending that order settles
@@ -322,6 +328,12 @@ const goingRunStateOf = `
 // older than the frames it is read beside, so a poll whose frames were read after a delete
 // committed is answered withdrawn, and the stream writes none of them (goingWithdrawal).
 func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]goingEvent, goingRunState, error) {
+	return s.readGoingStreamAt(ctx, requestID, after, nil)
+}
+
+// readGoingStreamAt is readGoingStream with the run's deadline judged against cut
+// (goingRunStateOf): nil is the database's now() at the read, which is what production reads.
+func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
 	var frames []goingEvent
 	var state goingRunState
 	batch := &pgx.Batch{}
@@ -332,7 +344,7 @@ func (s *server) readGoingStream(ctx context.Context, requestID string, after in
 		frames = collected
 		return err
 	})
-	batch.Queue(goingRunStateOf, requestID, goingTerminalNames, goingStreamGrace.Seconds()).QueryRow(func(row pgx.Row) error {
+	batch.Queue(goingRunStateOf, requestID, goingTerminalNames, goingStreamGrace.Seconds(), cut).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&state.Terminal, &state.Abandoned, &state.Withdrawn)
 	})
 	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
@@ -456,7 +468,13 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 // one missing run neither fails the pass nor costs the runs queued behind it their ending. The
 // delete is why a reader that reconnects within the hour still finds its answer, and nothing
 // older is kept.
-func sweepGoingRequests(ctx context.Context, pool *store.Pool) error {
+//
+// cut is the moment the pass judges against: a run is overdue at an ends_at and goingStreamGrace
+// at or before it, and past its TTL at a created_at more than contracts.GoingRequestTTL before
+// it. Production passes none (nil), so the database's own now(), the clock that writes ends_at,
+// judges both; a test passes a cut it read from the database, so where its runs sit against that
+// cut decides what the pass ends, and no span of wall-clock time does.
+func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	died := going.Fault(contracts.GoingErrorServerRestarted)
 	data, err := json.Marshal(died.Data)
 	if err != nil {
@@ -465,9 +483,9 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
 		select r.id::text
 		from going_requests r
-		where r.ends_at <= now() - make_interval(secs => $2)
+		where r.ends_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $2)
 		  and not exists (select 1 from going_events e where e.request_id = r.id and e.name = any($1::text[]))
-	`, goingTerminalNames, goingStreamGrace.Seconds())
+	`, goingTerminalNames, goingStreamGrace.Seconds(), cut)
 	if err != nil {
 		return err
 	}
@@ -485,7 +503,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool) error {
 		}
 	}
 	_, err = pool.Exec(ctx, `
-		delete from going_requests where created_at < now() - make_interval(secs => $1)
-	`, contracts.GoingRequestTTL.Seconds())
+		delete from going_requests where created_at < coalesce($2::timestamptz, now()) - make_interval(secs => $1)
+	`, contracts.GoingRequestTTL.Seconds(), cut)
 	return err
 }

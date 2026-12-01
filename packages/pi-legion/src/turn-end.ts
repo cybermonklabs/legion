@@ -52,8 +52,9 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * before it. An end the host goes on from without a background job always has a reply of its
  * own, even if its retry's start reached the pane first.
  *
- * Without a pass, a settled end reads a reply no earlier end of this pane carried as its own.
- * That can be the last reply of a restored transcript or a reply from a run whose end never came.
+ * Without a pass, a settled end reads a reply as its own when no earlier end that the plugin
+ * recorded for its claim carried it. That can be the last reply of a restored transcript, a reply
+ * from a run whose end never came, or a reply an end carried before the claim registered.
  *
  * The deferred pass of a run with no reply comes before the same end published again
  * (`:7296-7324`); that end stays a republication, since a run with no reply goes on from its end
@@ -64,11 +65,13 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * end never comes (`session/session-maintenance.ts:1442-1444`).
  */
 export function createRunEnds() {
-  /** The last message of the newest end the host went on from, while no run started after it. */
+  /** The last message of the newest end, while the host went on from that end and no run started
+   * after it: an end it does not go on from, and a run's start, clear it. */
   let continuingLast: AgentEndMessage | undefined;
   /** Whether that end was one the host published while it waits on a background job. */
   let continuingAwaitsJob = false;
-  /** This set holds the assistant messages carried by earlier ends in this pane. */
+  /** This set holds the assistant messages carried by earlier ends that the plugin recorded for
+   * its claim. */
   const knownReplies = new WeakSet<object>();
   /** A `session_stop` pass came since the last end, and whether it carried no reply of its run's
    * own. */
