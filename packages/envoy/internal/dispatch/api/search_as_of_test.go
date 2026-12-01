@@ -7,6 +7,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // searchAtCutQuery is a query no text of these tests holds a word of; the stand-in embedder maps
@@ -37,27 +40,38 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
-// fillTextVersionsPast runs the keyword table's fill until the reach it stores or computes is at
-// or past cut, so a search at cut reads the table and is not refused (TextVersionsAt). A reach
-// stays a second behind the clock, and behind every transaction still open, so the loop waits
-// for it.
+// asOfReachMargin is the margin the stores of the as-of searches' servers compute the keyword
+// table's reach with (store.Store.TextVersionsReachMargin), on the server and on the fill alike:
+// 50 ms where every serving process computes it with 1 s, so each search at a cut waits that much
+// less on the database's clock (fillTextVersionsPast).
+const asOfReachMargin = 50 * time.Millisecond
+
+// fillTextVersionsPast waits until the keyword table's fill has stored a reach at or past cut, so
+// a search at cut reads the stored reach alone (TextVersionsAt): it is neither refused nor made to
+// compute the reach again. A reach stays the store's margin (TextVersionsReachMargin; zero is 1 s)
+// behind the database's clock, and behind every transaction still open
+// (store.ComputeTextVersionsReach), so it first waits until that clock is that margin past cut
+// (awaitDatabasePast), reading only the clock.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	awaitDatabasePast(t, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second)))
+	// The fill's batch stores the reach it computes, where that is later than the one stored, even
+	// when it reads no event (textversions' fill); the query reads the stored reach as
+	// TextVersionsAt does: the cursor row's, of rules no earlier than TextVersionsRules, null while
+	// none is stored.
+	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
 		fillTextVersions(t, database)
-		reach, reached, err := database.TextVersionsReach(t.Context())
-		if err != nil {
-			t.Fatalf("read the keyword table's reach: %v", err)
+		var stored *time.Time
+		if err := database.Pool.QueryRow(t.Context(), `
+			select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)
+		`, store.TextVersionsRules).Scan(&stored); err != nil {
+			t.Fatalf("read the keyword table's stored reach: %v", err)
 		}
-		if reached && !reach.Before(cut.Time()) {
-			return
+		if stored == nil {
+			return "none", false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the keyword table's fill reached %s (reached: %t) 30 s on, before the cut %s", reach, reached, cut)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return stored.Format(time.RFC3339Nano), !stored.Before(cut.Time())
+	})
 }
 
 // searchAtCutWorld is a server with a stand-in embedder (fakeEmbedder) and one issue of its own
@@ -68,15 +82,18 @@ type searchAtCutWorld struct {
 	served   *server
 	embedder *fakeEmbedder
 	issue    string
+	spec     string
 }
 
 // newSearchAtCutWorld starts the server and writes project with an issue of title and spec.
 func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	database := storetest.Open(t)
+	database.TextVersionsReachMargin = asOfReachMargin
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, title, spec)
-	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key}
+	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
 }
 
 // settle finishes the server's detached work and waits for the event horizon.
@@ -222,15 +239,23 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	notes := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
 	// The tugboat comment is edited once before the cut and once after it.
 	tugboat := w.comment(t, "The tugboat idles.")
-	time.Sleep(5 * time.Millisecond)
+	var tugboatWritten time.Time
+	if err := w.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, tugboat).
+		Scan(&tugboatWritten); err != nil {
+		t.Fatalf("read the tugboat comment's created_at: %v", err)
+	}
+	// Wait past a microsecond after created_at so edited_at sits at least two microseconds later
+	// and the midpoint between them stays strictly after created_at at PostgreSQL's microsecond
+	// precision.
+	awaitDatabasePast(t, w.database, tugboatWritten.Add(time.Microsecond))
 	w.edit(t, "/api/v1/comments/"+tugboat, "The tugboat idles by the pier.")
-	var tugboatWritten, tugboatEdited time.Time
-	if err := w.database.Pool.QueryRow(t.Context(), `select created_at, edited_at from comments where id = $1`, tugboat).
-		Scan(&tugboatWritten, &tugboatEdited); err != nil {
-		t.Fatalf("read the tugboat comment's times: %v", err)
+	var tugboatEdited time.Time
+	if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from comments where id = $1`, tugboat).
+		Scan(&tugboatEdited); err != nil {
+		t.Fatalf("read the tugboat comment's edited_at: %v", err)
 	}
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the estuary soundings"}, "alice")
 	w.edit(t, "/api/v1/comments/"+changed, "The hovercraft leaves at dusk.")
@@ -239,7 +264,9 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides and the gazetteer.\n")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"status": "backlog"}, "alice")
 	w.edit(t, "/api/v1/comments/"+tugboat, "The tugboat idles by the pier at noon.")
-	w.fill(t, cut)
+	// The present reads run once the server's detached work after these writes has ended; they
+	// read no keyword table, so they run before the fill's wait for its reach.
+	w.settle(t)
 
 	// The present finds the text written after the cut, so its absence at the cut is the cut's.
 	present := map[string][2]string{
@@ -251,6 +278,44 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		if now.hit(item[0], item[1]) == nil {
 			t.Fatalf("the present search for %q misses the %s %s that holds it now", word, item[0], item[1])
 		}
+	}
+	if presentFerry := w.searchNow(t, keywords("ferry")).Total; presentFerry != 0 {
+		t.Errorf("the comment's old word answers %d hits at the present; the present must answer none", presentFerry)
+	}
+
+	// Each row is a search that reads the matches whole, and whether it finds the post at the cut
+	// and at the present.
+	filtered := func(q, filter, value string) url.Values {
+		query := keywords(q)
+		query.Set(filter, value)
+		return query
+	}
+	betweenEdits := tugboatWritten.Add(tugboatEdited.Sub(tugboatWritten) / 2).Format(time.RFC3339Nano)
+	wholeReads := []struct {
+		name       string
+		query      url.Values
+		kind, id   string
+		atCut, now bool
+	}{
+		{"status: the issue's status at the cut", filtered("beacon", "status", "triage"), "comment", kept, true, false},
+		{"status: the issue's status after the cut", filtered("beacon", "status", "backlog"), "comment", kept, false, true},
+		{"updated_since between the comment's writing and its edit before the cut", filtered("tugboat", "updated_since", betweenEdits), "comment", tugboat, true, true},
+		{"updated_since at the cut, between the comment's edit before it and its edit after it", filtered("tugboat", "updated_since", cut.Time().Format(time.RFC3339Nano)), "comment", tugboat, false, true},
+		{"author: the post's author", filtered("beacon", "author", "alice"), "comment", kept, true, true},
+		{"author: another author", filtered("beacon", "author", "bob"), "comment", kept, false, false},
+		{"stop words and an excluded word that the post's text at the cut does not hold", keywords("the -ferry"), "comment", kept, true, true},
+		{"stop words and an excluded word that the post's text at the cut holds", keywords("the -ferry"), "comment", changed, false, true},
+	}
+	for _, row := range wholeReads {
+		now := searchAnswer{SearchResponse: w.searchNow(t, row.query)}
+		if found := now.hit(row.kind, row.id) != nil; found != row.now {
+			t.Errorf("%s: the present search for %s finds the %s %s: %t, want %t", row.name, row.query.Encode(), row.kind, row.id, found, row.now)
+		}
+	}
+
+	w.fill(t, cut)
+
+	for word := range present {
 		at := w.searchAt(t, keywords(word), cut)
 		if len(at.Results) != 0 || at.Total != 0 {
 			t.Errorf("the search at the cut for %q, which only text written after the cut holds, answers %+v", word, at.Results)
@@ -281,40 +346,12 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 			requireNoWord(t, at, later, "the search at the cut for "+row.word)
 		}
 	}
-	if gone := w.searchAt(t, keywords("ferry"), cut); w.searchNow(t, keywords("ferry")).Total != 0 || gone.Total == 0 {
-		t.Errorf("the comment's old word answers %d hits at the cut; the present must answer none and the cut one", gone.Total)
-	}
-
-	// Each row is a search that reads the matches whole, and whether it finds the post at the cut
-	// and at the present.
-	filtered := func(q, filter, value string) url.Values {
-		query := keywords(q)
-		query.Set(filter, value)
-		return query
-	}
-	betweenEdits := tugboatWritten.Add(tugboatEdited.Sub(tugboatWritten) / 2).Format(time.RFC3339Nano)
-	wholeReads := []struct {
-		name       string
-		query      url.Values
-		kind, id   string
-		atCut, now bool
-	}{
-		{"status: the issue's status at the cut", filtered("beacon", "status", "triage"), "comment", kept, true, false},
-		{"status: the issue's status after the cut", filtered("beacon", "status", "backlog"), "comment", kept, false, true},
-		{"updated_since between the comment's writing and its edit before the cut", filtered("tugboat", "updated_since", betweenEdits), "comment", tugboat, true, true},
-		{"updated_since at the cut, between the comment's edit before it and its edit after it", filtered("tugboat", "updated_since", cut.Time().Format(time.RFC3339Nano)), "comment", tugboat, false, true},
-		{"author: the post's author", filtered("beacon", "author", "alice"), "comment", kept, true, true},
-		{"author: another author", filtered("beacon", "author", "bob"), "comment", kept, false, false},
-		{"stop words and an excluded word that the post's text at the cut does not hold", keywords("the -ferry"), "comment", kept, true, true},
-		{"stop words and an excluded word that the post's text at the cut holds", keywords("the -ferry"), "comment", changed, false, true},
+	if gone := w.searchAt(t, keywords("ferry"), cut); gone.Total == 0 {
+		t.Errorf("the comment's old word answers %d hits at the cut; the cut must answer one", gone.Total)
 	}
 	for _, row := range wholeReads {
 		if found := w.searchAt(t, row.query, cut).hit(row.kind, row.id) != nil; found != row.atCut {
 			t.Errorf("%s: the search at the cut for %s finds the %s %s: %t, want %t", row.name, row.query.Encode(), row.kind, row.id, found, row.atCut)
-		}
-		now := searchAnswer{SearchResponse: w.searchNow(t, row.query)}
-		if found := now.hit(row.kind, row.id) != nil; found != row.now {
-			t.Errorf("%s: the present search for %s finds the %s %s: %t, want %t", row.name, row.query.Encode(), row.kind, row.id, found, row.now)
 		}
 	}
 }
@@ -338,13 +375,13 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	late := w.comment(t, "The hull needs caulking.")
 	w.embedPost(t, "comment", late, angledVector(0.8, 4)) // windowed, not embedded, at the cut
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 
 	// The edit leaves the comment's windows as they were, embedded before the cut, until the
 	// block-index tick windows its new text; the embedder takes the late comment's window now.
 	w.edit(t, "/api/v1/comments/"+changed, "The mast needs new rope and tar.")
 	processAllPending(t, w.database, w.embedder)
-	w.fill(t, cut)
+	w.settle(t)
 
 	now := searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}
 	for _, id := range []string{unchanged, changed, late} {
@@ -352,6 +389,17 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 			t.Fatalf("the present meaning search misses the comment %s: %+v", id, now.Results)
 		}
 	}
+	// "rope" matches the edited comment's words at the cut, and its window by meaning at the
+	// present: at the cut it ranks as the keyword arm alone ranks it.
+	nowRope := searchAnswer{SearchResponse: w.searchNow(t, meaning("rope"))}
+	nowKeywords := searchAnswer{SearchResponse: w.searchNow(t, keywords("rope"))}
+	if nowRope.hit("comment", changed) == nil || nowKeywords.hit("comment", changed) == nil ||
+		nowRope.hit("comment", changed).Rank <= nowKeywords.hit("comment", changed).Rank {
+		t.Fatalf("at the present the edited comment's window does not add to its rank for \"rope\": %+v, %+v", nowRope.Results, nowKeywords.Results)
+	}
+
+	w.fill(t, cut)
+
 	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
@@ -366,14 +414,6 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 		t.Errorf("the meaning search at the cut finds the comment whose window was embedded after the cut")
 	}
 
-	// "rope" matches the edited comment's words at the cut, and its window by meaning at the
-	// present: at the cut it ranks as the keyword arm alone ranks it.
-	nowRope := searchAnswer{SearchResponse: w.searchNow(t, meaning("rope"))}
-	nowKeywords := searchAnswer{SearchResponse: w.searchNow(t, keywords("rope"))}
-	if nowRope.hit("comment", changed) == nil || nowKeywords.hit("comment", changed) == nil ||
-		nowRope.hit("comment", changed).Rank <= nowKeywords.hit("comment", changed).Rank {
-		t.Fatalf("at the present the edited comment's window does not add to its rank for \"rope\": %+v, %+v", nowRope.Results, nowKeywords.Results)
-	}
 	atRope := w.searchAt(t, meaning("rope"), cut)
 	atKeywords := w.searchAt(t, keywords("rope"), cut)
 	byMeaning, byKeyword := atRope.hit("comment", changed), atKeywords.hit("comment", changed)
@@ -474,7 +514,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 		then[meaning(searchAtCutQuery).Encode()].hit("comment", comment) == nil || then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
 		t.Fatalf("the search read at the cut misses a post it must find: %+v", then)
 	}
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, "alice")
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+message, nil, "alice")
@@ -513,8 +553,12 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	}
 	w.edit(t, "/api/v1/messages/"+message, long)
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/messages/"+message, "The curlew count is due.")
+	w.settle(t)
+	if now := (searchAnswer{SearchResponse: w.searchNow(t, keywords("curlew"))}); now.hit("message", message) == nil {
+		t.Fatalf("the present search for \"curlew\" misses the message edited after the cut")
+	}
 	w.fill(t, cut)
 
 	for _, word := range []string{"plover", "avocet"} {
@@ -532,9 +576,6 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 			t.Errorf("the search at the cut for %q finds the message, whose text at the cut does not hold it", word)
 		}
 	}
-	if now := (searchAnswer{SearchResponse: w.searchNow(t, keywords("curlew"))}); now.hit("message", message) == nil {
-		t.Fatalf("the present search for \"curlew\" misses the message edited after the cut")
-	}
 }
 
 // TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch: an edit after the cut that changes
@@ -549,8 +590,12 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+comment, "the keel needs fresh varnish!")
+	w.settle(t)
+	if now := (searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}); now.hit("comment", comment) == nil {
+		t.Fatalf("the present meaning search misses the comment by its window: %+v", now.Results)
+	}
 	w.fill(t, cut)
 
 	var sameVector, embeddedBefore bool
@@ -563,9 +608,6 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	}
 	if !sameVector || !embeddedBefore {
 		t.Fatalf("the edit changed the comment's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
-	}
-	if now := (searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}); now.hit("comment", comment) == nil {
-		t.Fatalf("the present meaning search misses the comment by its window: %+v", now.Results)
 	}
 	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("comment", comment) != nil {
 		t.Errorf("the meaning search at the cut finds the comment whose case and punctuation changed after the cut")
@@ -590,7 +632,7 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 	if !thenAnswer.Query.Broadened || (searchAnswer{SearchResponse: thenAnswer}).hit("comment", held) == nil {
 		t.Fatalf("the search read at the cut answers %+v (broadened %t), want the broadened hit of the comment", thenAnswer.Results, thenAnswer.Query.Broadened)
 	}
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.comment(t, "A marmalade jar on the windowsill.")
 	w.fill(t, cut)
 

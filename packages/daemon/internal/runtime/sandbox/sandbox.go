@@ -1343,7 +1343,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	// controllers are the Sandboxes of the known controller claims, which the sweep keeps.
 	controllers := map[string]bool{}
 	for _, k := range known {
-		if role, ok := k.Claim.Role(); ok && role == claim.RoleController {
+		if k.Claim.IsController() {
 			controllers[SandboxName(k.Claim)] = true
 		}
 		if err := k.Validate(); err != nil {
