@@ -1,9 +1,12 @@
 kind: Changed
 body: |-
-  `register_plan`'s description says which key a step may carry after its role: `acceptance`
-  carries `owner` and no other, and any other role any key but `owner` or none. It also names the
-  `PLAN_REFUSED` of a later version in which a step's agent would take the name that another
-  agent of the plan holds, a key's from an earlier version among them.
+  `register_plan`'s description says which key a step may carry after its role, at most 32 bytes,
+  as in `planner:a implementer:a tester reviewer`: `acceptance` carries `owner` and no other, any
+  other role any key but `owner` or none, and a `tester` or `reviewer` step that reads the work of
+  a task gets a key that no step of the type implementation in that task holds. It says that this
+  release stores each key and the name of its agent but still runs each step in the agent of its
+  role, and it names the `PLAN_REFUSED` of a later version that needs a name another agent or key
+  of the plan holds.
 time: 2026-12-01T07:20:42.000000000Z
 custom:
   Issue: pr6659

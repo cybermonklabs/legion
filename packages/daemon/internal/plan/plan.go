@@ -241,7 +241,8 @@ var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // ParseSteps reads the words of a `steps` attribute: each word is `role` or `role:key`, a
 // role and a key each matching [a-z][a-z0-9-]*, with white space between two words. Text of no
 // word is no step. The key `owner` is reserved for the owner of the task: the grammar takes it,
-// and Supported says which keys this release carries out.
+// and Supported says which keys this release carries out. The grammar bounds no length: Validate
+// refuses a key longer than MostKeyBytes, the most an agent's name holds.
 func ParseSteps(text string) ([]Step, error) {
 	words := strings.Fields(text)
 	steps := make([]Step, 0, len(words))

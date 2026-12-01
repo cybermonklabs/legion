@@ -110,6 +110,13 @@ func (g givenVersion) retakesDefault() bool {
 	return g.taken && g.stored.Version.Source == record.PlanSourceDefault
 }
 
+// writesAnew says whether the version writes the steps of task anew (givenRows): each task where
+// no plan is in force, and each task the version changes or adds over the plan in force. Every
+// other task keeps its stored steps, with the names of their agents as they are stored.
+func (g givenVersion) writesAnew(task string) bool {
+	return g.stored == nil || slices.Contains(g.changed, task)
+}
+
 // versionRefusal judges fact's version, and answers what it read for the write, or the refusal.
 // A generation's first plan is taken where its task has not started: an issue the daemon has not
 // recorded, and one standing before its first step (beforeItsWork); each task waits at no act, and
@@ -139,12 +146,15 @@ func (g givenVersion) retakesDefault() bool {
 // so is any change of a task that is done or left the workflow. A plan given in a lingering tree
 // is refused too, the version in force among them.
 //
-// Each step of the version is named from every row of the issue as it stands now and from the
-// lasting record of the names its keys held (record.NameAgents, Store.PlanStepsOf and
-// Store.KeyNames), before anything is written, since the write deletes the steps of each task it
-// gives: so a key keeps its name, and a version in which an agent would need a name another agent
-// holds, a key's from an earlier version among them, is refused as a plan (intake.AgentUnnamed),
-// never by the write.
+// Each step of a task the version writes anew (writesAnew) is named from every row of the issue as
+// it stands now and from the lasting record of the names its keys held (record.NameAgents,
+// Store.PlanStepsOf and Store.KeyNames), before anything is written, since the write deletes the
+// steps of each task it gives: so a key keeps its name, and a version in which such a step's agent
+// would need a name another agent holds, a key's from an earlier version among them, is refused as
+// a plan (intake.AgentUnnamed), never by the write. A task the version keeps keeps its stored steps
+// with the names they hold, one stored with no name among them (workflow's defaultRows), so a
+// version that changes only the text of a running task is taken; and the version in force given
+// again (taken) is named and refused nothing, since nothing of it is written but its giver.
 //
 // A recorded issue whose group runs the project's default steps (groupOf, takesNoPlan) takes one
 // kind of version from its owner: a later version that changes nothing but the text of a running
@@ -199,6 +209,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}
 	}
+	if given.taken {
+		return given, nil, nil
+	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
@@ -208,12 +221,24 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	given.steps = record.NameAgents(earlier, given.steps, held)
-	if unnamed := record.UnnamedAgents(earlier, given.steps, held); len(unnamed) > 0 {
-		reasons := make([]plan.Refusal, len(unnamed))
-		for i, agent := range unnamed {
-			reasons[i] = intake.AgentUnnamed(agent.Step.Task, agent.Step.Position, string(agent.Name), agent.Holder)
+	// The steps a task keeps are named with the rest, so the names they hold are taken for no new
+	// agent, and keep the names stored on them.
+	named := record.NameAgents(earlier, given.steps, held)
+	for i := range named {
+		if !given.writesAnew(named[i].Task) {
+			named[i].Agent = given.steps[i].Agent
 		}
+	}
+	given.steps = named
+	var reasons []plan.Refusal
+	for _, agent := range record.UnnamedAgents(earlier, given.steps, held) {
+		if slices.ContainsFunc(given.steps, func(step record.PlanStep) bool {
+			return step.PlanAgent() == agent.Step.PlanAgent() && given.writesAnew(step.Task)
+		}) {
+			reasons = append(reasons, intake.AgentUnnamed(agent.Step.Task, agent.Step.Position, string(agent.Name), agent.Holder))
+		}
+	}
+	if len(reasons) > 0 {
 		return givenVersion{}, intake.PlanRefused(reasons), nil
 	}
 	return given, nil, nil
@@ -450,7 +475,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
 			BlockText: task.Text, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, OwnerRole: task.Owner, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
-		if given.stored != nil && !slices.Contains(given.changed, task.ID) {
+		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}

@@ -225,6 +225,29 @@ func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 	}
 }
 
+// A key names the agent of its steps, so it holds at most MostKeyBytes, the most an agent's name
+// holds (claim's role grammar): Validate takes a key of 32 bytes and refuses one of 33 with a
+// reason of its own, on a role of any kind, and no release takes a longer one, so the reason does
+// not say "yet". The fault: a key of any length taken, whose word then goes whole into each
+// worker's task text and into a refusal that names it.
+func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
+	t.Parallel()
+	d := Deployment{Roles: BuiltinRoles()}
+	atBound := "k" + strings.Repeat("0", MostKeyBytes-1)
+	if r := Validate(oneTask("a", "implementer:"+atBound+" reviewer"), d); len(r) != 0 {
+		t.Fatalf("Validate of a key of %d bytes = %+v, want none", len(atBound), r)
+	}
+	past := atBound + "0"
+	want := []Refusal{{Task: "a", Reason: "step 2 of task a names the key " + past +
+		", which is longer than 32 bytes, the most a key holds, since a key names the agent of its steps."}}
+	if r := Validate(oneTask("a", "implementer reviewer:"+past), d); !reflect.DeepEqual(r, want) {
+		t.Fatalf("Validate of a key of %d bytes =\n%+v\nwant\n%+v", len(past), r, want)
+	}
+	if r := Refusals(oneTask("a", "implementer acceptance:"+past), d); len(r) != 2 || r[1] != want[0] {
+		t.Fatalf("Refusals of a long key on acceptance = %+v, want Supported's key and then the length of its own", r)
+	}
+}
+
 // Legion does not carry out an element, so Validate refuses an element that names what only a task
 // carries out, `steps`, `owner` or `merges`, and a task that needs an element. It refuses a task
 // block whose Parent names an id that no typed block of the version holds. Each reason names the
@@ -518,6 +541,7 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 		{"a need cut at the start of a character", Validate(planOf(t, 1, taskNeeding("a", wide)), d), 0, "a", wide[:127] + "… (cut from 201 bytes),", 1},
 		{"a role of 301 bytes", Validate(oneTask("a", "implementer "+role), d), 0, "a", cut(role) + ",", 1},
 		{"a key of 301 bytes", Supported(oneTask("a", "implementer acceptance:"+role)), 0, "a", cut(role) + ".", 1},
+		{"a key of 301 bytes past an agent's name", Validate(oneTask("a", "implementer reviewer:"+role), d), 0, "a", cut(role) + ",", 1},
 		{"a role block's id of 301 bytes", Supported(Plan{RoleBlocks: []string{role}, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}}}), 0, "", cut(role) + ".", 1},
 		{"a role of 301 bytes at two steps", Supported(oneTask("a", "implementer "+role+" "+role)), 0, "a", cut(role) + " at steps 2 and 3.", 1},
 		// A key on a role but acceptance is taken, so the step's reason is the only one. stepReasons
@@ -742,6 +766,7 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 		{"a role nobody defines", Validate(withSteps(implementer, Step{Role: plantedURL}), d), "a", quote},
 		{"a role block's id", Supported(Plan{RoleBlocks: []string{plantedURL}, Tasks: []Task{{ID: "a", Steps: []Step{implementer}}}}), "", quote},
 		{"a key acceptance does not take", Supported(withSteps(implementer, Step{Role: "acceptance", Key: plantedURL})), "a", quote},
+		{"a key longer than an agent's name", Validate(withSteps(implementer, Step{Role: "reviewer", Key: plantedURL}), d), "a", quote},
 		{"a role at two steps", Supported(withSteps(implementer, Step{Role: plantedURL}, Step{Role: plantedURL})), "a", quote},
 		{"a step read before the implementer", Supported(withSteps(Step{Role: "tester", Key: plantedURL}, implementer)), "a", cut("tester:" + redactedURL)},
 	} {

@@ -43,6 +43,11 @@ const MostReasons = 20
 // to a task of another document (`dispatch://KEY/artifact/<slug>#b-<id>@v2`).
 const MostQuotedBytes = 128
 
+// MostKeyBytes is the most bytes of a step's key: the most an agent's name holds (claim's role
+// grammar, `[a-z][a-z0-9-]{0,31}`), since a key names the agent of its steps, and the most of a
+// key a worker's task text and a refusal's reason carry.
+const MostKeyBytes = 32
+
 // quoted is word as a reason quotes it, with the credentials of every URL it writes removed
 // (redact.URLCredentials): what the rule leaves, whole within MostQuotedBytes, else its first
 // bytes up to that bound, cut at the start of a character, and a mark that it was cut, with the
@@ -58,6 +63,11 @@ func quoted(word string) string {
 	}
 	return fmt.Sprintf("%s… (cut from %d bytes)", kept, len(redact.URLCredentials(word)))
 }
+
+// Quoted is word as a reason of a plan's refusal quotes it (quoted), for a reason written outside
+// this package: intake's AgentUnnamed quotes a key and a name the store holds, which a release
+// before the bound of a key (MostKeyBytes) may have stored at any length.
+func Quoted(word string) string { return quoted(word) }
 
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a
 // count of the rest.
@@ -101,6 +111,7 @@ const (
 	elementNeed
 	unresolvedNeed
 	undefinedRole
+	longKey
 	needsItself
 	causes // how many kinds there are
 )
@@ -125,6 +136,7 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
+	longKey:                "keys longer than an agent's name",
 	needsItself:            "sets of tasks that need each other",
 }
 
@@ -189,12 +201,13 @@ func (r *reasons) refusals() []Refusal {
 // `merges` (Element.Names), in the document's order, since Legion does not carry out an element;
 // for each task, each `needs` word that names an element (Task.ElementNeeds), then each `needs`
 // word that names no task of the plan (Task.Unresolved), each in the block's order, as FromBlocks
-// fills them, then each step that names a role neither d nor the plan's own role blocks define,
-// refused once for each role at the first step that names it; then one cycle of each set of tasks
-// that need each other (cycles), named by its first task in id order with the chain from that
-// task. It refuses no plan for a step the plan lacks. The other refusals of a plan no release
-// carries out need an attribute or a block that Supported refuses in this release, so the release
-// that lifts that refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// fills them, then, in step order, each step whose key is longer than MostKeyBytes and each step
+// that names a role neither d nor the plan's own role blocks define, refused once for each role at
+// the first step that names it; then one cycle of each set of tasks that need each other (cycles),
+// named by its first task in id order with the chain from that task. It refuses no plan for a step
+// the plan lacks. The other refusals of a plan no release carries out need an attribute or a block
+// that Supported refuses in this release, so the release that lifts that refusal adds them here.
+// Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -243,6 +256,12 @@ func Validate(p Plan, d Deployment) []Refusal {
 		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {
+			if len(step.Key) > MostKeyBytes {
+				found.add(longKey, task.ID, func() string {
+					return fmt.Sprintf("step %d of task %s names the key %s, which is longer than %d bytes, the most a key holds, since a key names the agent of its steps.",
+						i+1, task.ID, quoted(step.Key), MostKeyBytes)
+				})
+			}
 			if d.Defines(step.Role) || defined[step.Role] || refused[step.Role] {
 				continue
 			}

@@ -160,3 +160,63 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 		t.Fatalf("the keyed default steps are named %q, want %q", names, want)
 	}
 }
+
+// A task a version keeps keeps its stored steps with the names they hold, one stored with no name
+// among them, so only a task the version writes anew can be refused for a name. The owner gives
+// `implementer:a tester reviewer` at generation 0, which records key a's name implementer; the
+// issue is drawn into a group that runs the project's default steps, so its first step passes that
+// plan over and stores the default implementer with no name, since key a holds implementer. The
+// one version that group takes, a new text for its running task default, is taken all the same,
+// and so is that version given again, as the version in force. The fault: the stored steps named
+// again, and the version refused for the default implementer it does not change.
+func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	mustTake(t, "the owner's plan at generation 0", apply(planID(key, 0, 1), ownersPlan(t, key, 0, 1, givenTask(t, "Build the widget.", "implementer:a", "tester", "reviewer"))))
+	drawnInto(t, pool, key, "planning", "b", "default")
+	firstStep(t, pool, engine, key)
+	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "", "tester", "reviewer", ""}) {
+		t.Fatalf("the default steps after the first step are named %q, want the implementer with no name, since key a holds implementer", got)
+	}
+
+	const now = "Start with the changelog entry."
+	mustTake(t, "version 1, which changes only the text of default", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
+	after := planStandingOf(t, pool, engine, key, gen)
+	if text := after.task(t).BlockText; text != now {
+		t.Fatalf("the text of default after version 1 = %q, want %q", text, now)
+	}
+	if got := storedAgentNames(t, after.plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "", "tester", "reviewer", ""}) {
+		t.Fatalf("the default steps after version 1 are named %q, want the names they held", got)
+	}
+	mustTake(t, "version 1 given again", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
+}
+
+// The version in force given again is taken and names nothing, whatever names its rows hold: its
+// give writes nothing but its giver. Version 1's tester row here holds no name and key k holds the
+// name tester, as rows a version kept over default steps that left an agent with no name do (the
+// test above). The fault: the given version's steps named again, and the give refused.
+func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	version1 := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))
+	mustTake(t, "version 1", apply(planID(key, gen, 1), version1))
+	if _, err := pool.Exec(t.Context(), `update plan_steps set agent = '' where issue = $1 and role = 'tester'`, key); err != nil {
+		t.Fatalf("leave the tester with no name: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation) values ($1, 'tester', 'k', $2)`, key, int64(gen)); err != nil {
+		t.Fatalf("record key k's name tester: %v", err)
+	}
+	before := planStandingOf(t, pool, engine, key, gen)
+	mustTake(t, "version 1 given again", apply(planID(key, gen, 1), version1))
+	if after := planStandingOf(t, pool, engine, key, gen); !slices.Equal(storedAgentNames(t, after.plan, "a"), storedAgentNames(t, before.plan, "a")) {
+		t.Fatalf("the agents after version 1 given again = %q, want %q as they stood", storedAgentNames(t, after.plan, "a"), storedAgentNames(t, before.plan, "a"))
+	}
+}

@@ -2324,14 +2324,16 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 // the key of another agent of the plan that holds the name, or the key whose rows held it in an
 // earlier version, "" for an agent with no key (record.NameAgents, record.UnnamedAgents). A name a
 // key held is that key's alone, and this release runs one agent of each role for an issue, so such
-// a version is refused as a plan before anything is written, never as an error of the write.
+// a version is refused as a plan before anything is written, never as an error of the write. The
+// key and the name are quoted as every reason of a plan quotes its words (plan.Quoted): a key a
+// release before the bound of a key (plan.MostKeyBytes) stored may hold any length.
 func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
 	held := "another agent of this plan, with no key,"
 	if holder != "" {
-		held = "key " + holder + ", from this version or an earlier one,"
+		held = "key " + plan.Quoted(holder) + ", from this version or an earlier one,"
 	}
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("step %d of task %s needs an agent of its own, and %s holds the name %s, which this step's agent would take; "+
-		"a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet.", place, task, held, name)}
+		"a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet.", place, task, held, plan.Quoted(name))}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

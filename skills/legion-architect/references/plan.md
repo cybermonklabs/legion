@@ -22,11 +22,13 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
 
-- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
-  It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
+- To record that one agent works several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
+  A tester or reviewer step that reads the work of a task gets a key that no implementation step of its task holds: an agent passes no work it wrote.
+  Any key but `owner`, of at most 32 bytes, may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
+  A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role (`skill://legion-architect/references/plan-changes.md` says what that refuses).
 
-- A step may carry a key after its role, as `implementer:a`: `acceptance` carries `owner` and no other key, and any other role any key but `owner` or none.
-  This release stores each step's key and the name of its agent, but still runs each step in the agent of its role.
+- This release stores each step's key and the name of its agent, but still runs each step in the agent of its role: one agent of each role for each issue, the session that role keeps after the issue leaves the workflow too.
+  It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
 
 ## The roles and their order
 

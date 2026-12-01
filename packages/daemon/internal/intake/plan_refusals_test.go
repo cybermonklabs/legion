@@ -132,6 +132,19 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}
 }
 
+// AgentUnnamed quotes the key that holds the name as every reason of a plan quotes its words
+// (plan.Quoted): a key stored before keys were bounded (plan.MostKeyBytes) may be of any length,
+// and the reason holds its first plan.MostQuotedBytes and the mark of the cut, never the key
+// whole. The fault: the key written whole into the answer and the task text.
+func TestAnUnnamedAgentsReasonQuotesTheKeyWithinABound(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("k", 300)
+	reason := AgentUnnamed("a", 1, "implementer", long).Reason
+	if strings.Contains(reason, long) || !strings.Contains(reason, "key "+long[:plan.MostQuotedBytes]+"… (cut from 300 bytes), from this version") {
+		t.Fatalf("AgentUnnamed with a key of 300 bytes = %q, want the key cut at %d bytes and marked", reason, plan.MostQuotedBytes)
+	}
+}
+
 func TestStaleEntryRefusalsNameARecordedCountZeroRun(t *testing.T) {
 	t.Parallel()
 	entry := record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}}

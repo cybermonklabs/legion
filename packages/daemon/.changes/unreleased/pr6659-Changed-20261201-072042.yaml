@@ -1,16 +1,22 @@
 kind: Changed
 body: |-
   A step of a plan may carry any key but `owner` on a role but acceptance (`plan.Supported`): the
-  key `owner` stays on `acceptance` alone, and `acceptance` takes no other key. The steps of one
-  key are named as one agent (`record.NameAgents`), and every name a key's agent held on an issue
-  is kept in a lasting record, `plan_key_names` (store migration `20261201072042_plan_key_names`,
-  `record.KeyName`, `record.Postgres.KeyNames`), which `record.PutPlan` writes and no deletion of a
-  plan removes. An owner's later version in which a step's agent would take a name another agent
-  of the plan holds, a key's from an earlier version among them, is refused `409 PLAN_REFUSED`
-  before anything is written (`intake.AgentUnnamed`, `record.UnnamedAgents`), and the project's
-  default steps store such an agent with no name. Every step still starts on the claim of its role,
-  as before. A rollback past this release runs that migration's way back, the last paragraph of
-  its header, with every daemon of the database stopped.
+  key `owner` stays on `acceptance` alone, and `acceptance` takes no other key. A key holds at most
+  32 bytes, the most an agent's name holds (`plan.MostKeyBytes`), and `plan.Validate` refuses a
+  longer one. The steps of one key are named as one agent (`record.NameAgents`), and every name a
+  key's agent held on an issue is kept in a lasting record, `plan_key_names` (store migration
+  `20261201072042_plan_key_names`, `record.KeyName`, `record.Postgres.KeyNames`), which
+  `record.PutPlan` writes and no deletion of a plan removes. An owner's later version in which the
+  agent of a step of a task it writes anew would take a name another agent of the plan holds, a
+  key's from an earlier version among them, is refused `409 PLAN_REFUSED` before anything is
+  written (`intake.AgentUnnamed`, `record.UnnamedAgents`); a task the version keeps keeps its
+  stored steps and their names, and the version in force given again names nothing. The project's
+  default steps store such an agent with no name, and a key of `projects.<KEY>.default_steps`
+  keeps its name on every issue that runs them. Every step still starts on the claim of its role,
+  as before. A rollback past this release removes each key but `acceptance:owner`'s from each
+  project's `default_steps`, which the release before refuses with the whole `legion.yaml`, and
+  runs that migration's way back, the last paragraph of its header, with every daemon of the
+  database stopped.
 time: 2026-12-01T07:20:42.000000000Z
 custom:
   Issue: pr6659
