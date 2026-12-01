@@ -16,21 +16,28 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 )
 
-// signalWriter is a command's stdout that closes seen once a line holds mark.
+// signalWriter is a command's stdout that closes seen once a line holds mark. With released set,
+// the write that first carries mark returns only once released is closed, so the command's next
+// step waits for what the test does on the mark.
 type signalWriter struct {
-	mu   sync.Mutex
-	buf  bytes.Buffer
-	mark string
-	seen chan struct{}
-	once sync.Once
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	mark     string
+	seen     chan struct{}
+	released <-chan struct{}
+	once     sync.Once
 }
 
 func (w *signalWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	n, err := w.buf.Write(p)
+	first := false
 	if strings.Contains(w.buf.String(), w.mark) {
-		w.once.Do(func() { close(w.seen) })
+		w.once.Do(func() { close(w.seen); first = true })
+	}
+	w.mu.Unlock()
+	if first && w.released != nil {
+		<-w.released
 	}
 	return n, err
 }
@@ -65,7 +72,10 @@ func (h *heldStack) updateHold() (string, nats.JetStreamContext) {
 // three-copy create of ENVOY_NOTIFICATIONS as the operator, refused with that code, shows the plant
 // took before the command runs, and one placed before the plant took is deleted again. When the
 // command prints its first retry, the tag is lifted by another reload, and the update must then
-// make the stream and be done.
+// make the stream and be done. The retry's line is printed just before the next attempt, and the
+// write holding it returns only once the lift's reload has returned (signalWriter's released), so
+// that attempt never runs while the member reloads: a STREAM.NAMES sent during the reload went
+// unanswered for its whole 10 s in 5 of 10 runs here, and the update then stopped UNKNOWN.
 //
 // Red before the update went through RetryPlacement: its one attempt failed with that code (exit 1).
 func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *testing.T) {
@@ -98,8 +108,8 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 	}
 	require.True(t, planted, "setup: no three-copy create was refused within a minute of the exclude tag")
 
-	stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{})}
 	lifted := make(chan struct{})
+	stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{}), released: lifted}
 	go func() {
 		defer close(lifted)
 		select {
