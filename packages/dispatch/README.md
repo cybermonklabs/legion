@@ -1376,12 +1376,13 @@ claims. A baseline comes only from the pinned container, through
 `e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
 machine with no container.
 
-A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
-`bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
-reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
-reader's choice in this browser draws another way (the new issue page, the project's board), and
-the project page and its Architecture tab, which a project with an architecture source draws -
-over the review corpus and a stress layer (`e2e/layout-seed.ts`), in each route's named states.
+A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout").
+`bun run e2e:layout` runs it over the review corpus and a stress layer (`e2e/layout-seed.ts`).
+`e2e/layout-routes.ts` defines the routes and their browser setup. It includes every reviewed
+route and routes excluded only from pixel comparisons or scans. It also covers the new issue
+page, the project board, the project page and its Architecture tab, plus `delivery-not-set-up`
+and `sign-in`. The check reads the plain load and each named state. Pair states run only at
+comparison widths.
 It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 1024, 1279 and 1664 px
 on the new issue page, where open Details must not overlap the column above 761 px.
 From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's

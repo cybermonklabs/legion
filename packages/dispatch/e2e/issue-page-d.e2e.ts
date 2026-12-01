@@ -15,6 +15,7 @@ import {
   filterRow,
   gotoIssue,
   iconRail,
+  issueColumnWidth,
   issuePage,
   issueRead,
   marginResizeHandle,
@@ -32,6 +33,7 @@ import {
   presetToggles,
   presetToolbar,
   viewportAt,
+  viewportClientWidth,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -130,7 +132,7 @@ async function expectDetailsBesidePage(page: Page, width: number): Promise<void>
   const rail = await boxOf(iconRail(page), "the rail");
   const root = await boxOf(issuePage(page), "the page beside Details");
   const column = await boxOf(page.getByTestId("issue-column"), "the column beside Details");
-  const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+  const viewport = await viewportClientWidth(page);
   // The page's outer box excludes the rail and Details. The inset is inside that box.
   expect(root.width, `the page does not take the space beside Details at ${width} px`).toBeCloseTo(
     viewport - rail.width - drawer.width,
@@ -306,9 +308,9 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     expect(pane.x, "the pane is not against the rail").toBe(56);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
     // Window less the rail, the Contents pane and 24 px per side.
-    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+    const viewport = await viewportClientWidth(page);
     expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
-      viewport - rail.width - pane.width - 2 * 24
+      issueColumnWidth(viewport, { pane: pane.width, rail: rail.width })
     );
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
@@ -335,9 +337,9 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
     // Window less the rail and 24 px per side. No Contents pane under a view.
-    const viewViewport = await page.evaluate(() => document.documentElement.clientWidth);
+    const viewViewport = await viewportClientWidth(page);
     expect(await stageWidth(page), "the stage under a view does not fill the column").toBe(
-      viewViewport - rail.width - 2 * 24
+      issueColumnWidth(viewViewport, { rail: rail.width })
     );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open

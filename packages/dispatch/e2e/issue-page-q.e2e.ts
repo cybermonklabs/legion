@@ -13,7 +13,7 @@ import { getArtifact, getAsk, getIssueDecisions, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, phase } from "./issue-page";
+import { gotoIssue, issueColumnWidth, phase, viewportClientWidth } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -856,8 +856,8 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         ).toMatchObject({ more: null, wordsHidden: 0 });
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         // The window less the 56 px rail and 24 px per side. No Contents pane.
-        const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-        const available = viewport - 56 - 2 * 24;
+        const viewport = await viewportClientWidth(page);
+        const available = issueColumnWidth(viewport);
         expect(
           Math.abs(width - available),
           `${where}: the list is ${width} px wide, not the column's ${available} px`

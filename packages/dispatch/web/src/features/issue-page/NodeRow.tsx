@@ -475,16 +475,12 @@ const BULLET_BOX =
  * media query at 760 px), for every row that reads as the outline's: this one, and a filter's own
  * row, which c-row reads by the same marks.
  *
- * From 761 px up the row is three columns: the bullet's 18 px, the words, and the column of the
- * kind's tag, the author and the time, which is as wide as that one line needs and never more
- * than two fifths of the row; a state takes a second, smaller line under it (ruling 5). At 760 px
- * and below the bullet's column is 16 px and the tag, the author, the time and the state stand on
- * one small line under the words, the tag first (ruling 4, the 390 px pictures).
- *
- * A phone class is `max-[761px]:`, not `max-[760px]:`: Tailwind writes an arbitrary `max-[N]`
- * as `(width < N)`, so only 761 draws 760 px itself as a phone, as the prototype's query and the
- * header's (`HEADER_SCROLLS_QUERY`, `(max-width: 760px)`) do. The row's indent and its guides
- * follow the same rule.
+ * At frame widths of 761 px or more the row has three columns: the 18 px bullet, the words,
+ * and the tag, author and time. The last column takes at most two fifths of the row.
+ * The state takes a second, smaller line in that column (ruling 5).
+ * Below 761 px, `@max-[761px]/frame:` narrows the bullet to 16 px and moves the tag, author,
+ * time and state below the words, with the tag first (ruling 4). The indent and guides use
+ * the same frame width, so opening Details can change the row layout without a window resize.
  */
 export const NODE_ROW_LAYOUT = {
   /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle. */
@@ -494,10 +490,9 @@ export const NODE_ROW_LAYOUT = {
    *  the 6 px before the words, as the prototype's does, so it covers none of them, with its dot
    *  kept at the column's middle, where the guide of the level under it hangs. */
   foldControl: `${BULLET_BOX} cursor-pointer @max-[761px]/frame:-ml-1 @max-[761px]/frame:w-6 @max-[761px]/frame:justify-start @max-[761px]/frame:pl-[8.5px]`,
-  /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
-   *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
-   *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
-   *  `classes.ts`'s `card` ground, which a row is not drawn on. */
+  /** The box the row's parts stand in (the prototype's `.card`). `@max-[768px]/frame:` leaves
+   *  6 px past the bullet's column below a frame width of 768 px. Not named `card`:
+   *  `text-on-background.test.ts` reads that name as `classes.ts`'s `card` ground. */
   box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 @max-[768px]/frame:gap-x-1.5 @max-[761px]/frame:grid-cols-[16px_minmax(0,1fr)] @max-[761px]/frame:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",

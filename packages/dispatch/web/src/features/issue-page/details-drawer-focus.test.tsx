@@ -50,7 +50,7 @@ function renderBesideDetails(): RenderResult {
 // Details took the focus off the question". The request is the control's open alone: an open
 // after it by anything else focuses Close again. Closing gives the focus back as main does, which
 // happy-dom cannot show (a hidden button keeps the focus there), so part D's browser row
-// "the frame draws an icon rail, Details over the page and the Contents pane @phone" holds it.
+// "the frame draws an icon rail, Details and the Contents pane @phone" holds it.
 test("the Details control leaves the focus where it is as Details opens, and asks it of that open alone", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);

@@ -497,12 +497,9 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
   );
 }
 
-/** The chart's three columns, as the prototype's `.prow` divides them: the step, the time, and
- *  what the step serves; at 1240 px and below the checkpoint's narrower outer columns. At 760 px
- *  and below the head row is not drawn and each row is a card that lays its parts out itself
- *  (`BarRow`, `.pitem`). "And below" is one pixel over the width: Tailwind writes an arbitrary
- *  `max-[N]:` as `(width < N)`, so `max-[1241px]:` and `max-[761px]:` take 1240 px and 760 px
- *  themselves, as the header's `(max-width: 760px)` does (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`). */
+/** Three chart columns: the step, the time, and what the step serves. `@max-[1241px]/frame:`
+ *  narrows the outer columns below a frame width of 1241 px. Below 761 px,
+ *  `@max-[761px]/frame:` hides the headings and each row is a card (`BarRow`). */
 const CHART_COLUMNS =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)_320px] @max-[1241px]/frame:grid-cols-[260px_minmax(0,1fr)_220px]";
 

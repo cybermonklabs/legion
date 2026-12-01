@@ -71,7 +71,15 @@ import {
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
 } from "./issue-layout-seed-text";
-import { filterRow, gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import {
+  filterRow,
+  gotoIssue,
+  issueColumnWidth,
+  issuePage,
+  phase,
+  presetToggle,
+  viewportClientWidth,
+} from "./issue-page";
 import {
   DESKTOP,
   type DrawnRow,
@@ -698,8 +706,8 @@ test("with no filter the page is the conversation, each node edited once, folded
     // and 24 px per side. Its gaps to the stage's inner edges still match within one pixel.
     const place = await placeInStage(tree(page));
     expect(place, "the tree stands in no stage").not.toBeNull();
-    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-    const width = viewport - 56 - 260 - 2 * 24;
+    const viewport = await viewportClientWidth(page);
+    const width = issueColumnWidth(viewport, { pane: 260 });
     expect(
       Math.abs((place?.width ?? 0) - width),
       `the tree is ${place?.width} px wide, not the column's ${width} px`

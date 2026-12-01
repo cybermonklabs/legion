@@ -33,9 +33,9 @@ import { asUser } from "./users";
  *   `menuitemradio`s (`IssuePresets.tsx`).
  * - **The icon rail** `nav[data-testid="icon-rail"]`, the shell's navigation on the new page
  *   from 768 px up (`IconRail.tsx`).
- * - **Details**, the shell's margin as a drawer over the right of the page,
- *   `[data-testid="desktop-margin-shell"]`, `hidden` while closed, which is how every load opens
- *   it; its head's Close is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
+ * - **Details** `[data-testid="desktop-margin-shell"]` starts closed on each load. Above 761 px
+ *   it stands beside the column. At 761 px and below it opens as a full-screen sheet with a
+ *   shade. Its Close control is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
  * - **The Contents pane** `aside[data-testid="issue-contents"]` from 1024 px up with no view on,
  *   and below 1024 px the `button` named `CONTROL_LABELS.outline` beside the view control, which
  *   opens the same slot in `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`).
@@ -48,6 +48,19 @@ const DESKTOP = { height: 900, width: 1440 } as const;
 /** A viewport of `width`: the desktop height from 768 px up, a phone's below. */
 export function viewportAt(width: number): { height: number; width: number } {
   return { height: width >= 768 ? 900 : 844, width };
+}
+
+/** The viewport width available to the page, excluding the scrollbar. */
+export function viewportClientWidth(page: Page): Promise<number> {
+  return page.evaluate(() => document.documentElement.clientWidth);
+}
+
+/** The width inside the 24 px insets after subtracting the rail and any Contents pane. */
+export function issueColumnWidth(
+  viewport: number,
+  { rail = 56, pane = 0 }: { rail?: number; pane?: number } = {}
+): number {
+  return viewport - rail - pane - 2 * 24;
 }
 
 /** The rows that have run a `phase`. The automatic `freshDatabase` fixture (`e2e/test.ts`)

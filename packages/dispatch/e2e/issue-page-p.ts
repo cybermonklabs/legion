@@ -340,7 +340,7 @@ export async function issueDecisions(key: string): Promise<IssueDecisions> {
   return (await response.json()) as IssueDecisions;
 }
 
-/** Details, the drawer over the right of the page. */
+/** Details stands beside the column above 761 px. At 761 px and below it is a sheet with a shade. */
 export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
 }

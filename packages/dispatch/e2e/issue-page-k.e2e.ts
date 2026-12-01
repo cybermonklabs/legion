@@ -18,7 +18,14 @@ import {
   type WholeIssueSeed,
 } from "./issue-layout-seed";
 import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import {
+  gotoIssue,
+  issueColumnWidth,
+  issuePage,
+  phase,
+  presetToggle,
+  viewportClientWidth,
+} from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -557,8 +564,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     // The view fills the window less the 56 px rail and 24 px per side. No Contents pane.
     const column = page.getByTestId("issue-column");
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
-    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-    const width = viewport - 56 - 2 * 24;
+    const viewport = await viewportClientWidth(page);
+    const width = issueColumnWidth(viewport);
     expect(box.width, "the Plan view does not fill the content column").toBeCloseTo(width, 0);
     expect(
       Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),

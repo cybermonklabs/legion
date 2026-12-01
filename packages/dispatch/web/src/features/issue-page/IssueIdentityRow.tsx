@@ -14,9 +14,9 @@ import { CONTROL_LABELS } from "./page-words";
  * Row one of the header, in this order: the breadcrumb - the project, then the parent where the
  * issue has one, each as the way back up to it - the issue's key, the control that copies it, and
  * the one overflow menu that holds the pin, close, reopen and the control that sets the parent.
- * At its right end, Details opens the panel of every other property over the right of the page;
- * below the phone's width the row starts with the control that opens the navigation, three
- * strokes drawn as a shape, where the shell draws no rail (the 390 px picture).
+ * At its right end, Details opens the panel of every other property. The panel stands beside
+ * the column above 761 px and opens as a full-screen sheet with a shade at 761 px and below.
+ * Where the shell draws no rail, the row starts with the navigation control (three strokes).
  *
  * It is the prototype's `.row1` and `.crumb`: the crumbs in the quiet grey, the key in the ink.
  */

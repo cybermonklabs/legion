@@ -9,8 +9,8 @@ export const MIN_MARGIN_WIDTH = 280;
 export const MARGIN_WIDTH_STEP = 24;
 
 /** The widest the margin may be dragged: 60 % of the viewport, never below the minimum. */
-export function maxMarginWidth(): number {
-  return Math.max(MIN_MARGIN_WIDTH, Math.floor(window.innerWidth * 0.6));
+export function maxMarginWidth(viewportWidth = window.innerWidth): number {
+  return Math.max(MIN_MARGIN_WIDTH, Math.floor(viewportWidth * 0.6));
 }
 
 export function clampMarginWidth(width: number, maxWidth = maxMarginWidth()): number {
@@ -19,9 +19,9 @@ export function clampMarginWidth(width: number, maxWidth = maxMarginWidth()): nu
 
 /** Preserve a 768 px frame where there is room for both it and the default drawer. */
 export function maxDetailsWidth(viewportWidth: number): number {
-  return Math.max(
-    MIN_MARGIN_WIDTH,
-    Math.min(Math.max(DEFAULT_MARGIN_WIDTH, viewportWidth - 768), Math.floor(viewportWidth * 0.6))
+  return Math.min(
+    Math.max(DEFAULT_MARGIN_WIDTH, viewportWidth - 768),
+    maxMarginWidth(viewportWidth)
   );
 }
 
@@ -32,9 +32,16 @@ function watchViewport(listener: () => void) {
 
 const noSubscription = () => () => {};
 
-/** The shell and the fixed drawer use one limit, even as the window resizes. */
+/** Keep the drawer's resize limit current while it is open. */
 export function useDetailsMaxWidth(open: boolean): number {
   return useSyncExternalStore(open ? watchViewport : noSubscription, () =>
     maxDetailsWidth(window.innerWidth)
+  );
+}
+
+/** Resize the shell's gutter only when the clamped Details width changes. */
+export function useDetailsWidth(open: boolean, width: number): number {
+  return useSyncExternalStore(open ? watchViewport : noSubscription, () =>
+    clampMarginWidth(width, maxDetailsWidth(window.innerWidth))
   );
 }

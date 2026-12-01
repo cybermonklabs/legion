@@ -194,30 +194,22 @@ function widthMatches(width: number, query: string): boolean {
   return clause[1] === "min" ? width >= px : width <= px;
 }
 
-/** A window `width` px wide that a case can narrow and widen, as a resize does. */
+/** Stub media queries for a fixed window width. `restore` reinstates `matchMedia`. */
 export function stubWindow(width: number) {
   const original = window.matchMedia;
-  let current = width;
-  const heard = new Set<() => void>();
   window.matchMedia = ((query: string) => ({
-    addEventListener: (_type: string, listener: () => void) => heard.add(listener),
+    addEventListener: () => {},
     addListener: () => {},
     dispatchEvent: () => true,
     get matches() {
-      return widthMatches(current, query);
+      return widthMatches(width, query);
     },
     media: query,
     onchange: null,
-    removeEventListener: (_type: string, listener: () => void) => heard.delete(listener),
+    removeEventListener: () => {},
     removeListener: () => {},
   })) as unknown as typeof window.matchMedia;
   return {
-    resize(next: number): void {
-      current = next;
-      act(() => {
-        for (const listener of heard) listener();
-      });
-    },
     restore(): void {
       window.matchMedia = original;
     },

@@ -1,18 +1,16 @@
-/** The pages the layout layer reads against the layout rule: every reviewed page of
- *  `e2e/review-routes.ts`, the pages that list excludes only because a pixel comparison or a scan
- *  would not read them the same twice, two pages a reader's choice in this browser draws another
- *  way - the new issue page and the project's board - and the project page and its Architecture
- *  tab, which draw from the architecture source the stress layer syncs on the server. A route may
- *  also carry states - what the page draws once the reader has acted on it - each read at every
- *  width after the plain load.
+/** This module defines the routes the layout layer checks and their browser setup.
+ *  It includes every reviewed page of `e2e/review-routes.ts` and pages that list excludes
+ *  only because a pixel comparison or scan would not read them the same twice.
+ *  It also covers the new issue page, the project board, the project page and its
+ *  Architecture tab, plus `delivery-not-set-up` and `sign-in`.
+ *  A route can define states after the plain load. Pair states run only at comparison widths.
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
  *
- *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
- *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
- *  own, and modules of data, locators and the waits built from them, none of which starts a
- *  server or reaches `./psql`. */
+ *  `e2e/__tests__/layout-routes.test.ts` reads the route definitions without a browser or test
+ *  harness. This module imports Playwright and route helpers, but it starts no server
+ *  and does not import `./psql`. */
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
@@ -750,12 +748,12 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     const extraState = viewStates[view];
     return {
       name,
-      // The new issue page: today's page unless the reader chose it, in this browser.
       extraWidths: ISSUE_PAGE_WIDTHS,
       issueView: view,
       path: (seed) =>
         `/issues/${seed.issue}/${view}${view === "threads" ? `/${seed.issueThread}` : ""}`,
       pattern: "/issues/:key/*",
+      // The new issue page: today's page unless the reader chose it, in this browser.
       prepare: (context) => withIssuePage(context, "alice"),
       // The page's root draws in its first frame, saying "Loading issue…"; the column and the
       // title are drawn once its read of the issue answered (`e2e/issue-page.ts`'s `gotoIssue`).

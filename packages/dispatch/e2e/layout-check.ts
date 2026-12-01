@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Page } from "@playwright/test";
 
+import { DEFAULT_MARGIN_WIDTH } from "../web/src/features/margin/margin-width";
 import { expectTimeout } from "./expect-timeout";
 import {
   compareIssueBoxes,
@@ -287,17 +288,25 @@ export function judgeReading(
   return failures;
 }
 
+function placeText(place: ReadingPlace, state = place.state ?? "plain load"): string {
+  return `${place.route} in ${state} at ${place.width} px`;
+}
+
+function roundHundredths(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 /** Judges each width finding separately, even when several come from the same element. */
 export function judgeWidths(
   place: ReadingPlace,
   reading: WidthReading,
   overlaysAt1440: WidthReading["overlays"] = []
 ): LayoutFailure[] {
-  const where = `${place.route} in ${place.state ?? "plain load"} at ${place.width} px`;
+  const where = placeText(place);
   const failures: LayoutFailure[] = [];
   const report = (detail: string) =>
     failures.push({ message: `${where}: ${detail}`, place, type: "width-rule" });
-  const px = (number: number) => `${Math.round(number * 100) / 100} px`;
+  const px = (number: number) => `${roundHundredths(number)} px`;
   for (const selector of reading.missing) report(`no visible ${selector} to measure`);
   if (reading.detailsOverlap !== undefined) {
     const { columnRight, detailsLeft } = reading.detailsOverlap;
@@ -338,20 +347,19 @@ export function judgeWidths(
 }
 
 function boxText(box: IssueBox): string {
-  const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(
-    (value) => Math.round(value * 100) / 100
-  );
+  const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(roundHundredths);
   return `(x=${x}, y=${y}, width=${width}, height=${height} px)`;
 }
 
 export function judgeIssueGeometry(place: ReadingPlace, reading: IssueGeometry): LayoutFailure[] {
-  const where = `${place.route} in ${place.state} at ${place.width} px`;
+  // The geometry diagnostics use the state as given, even if it is absent.
+  const where = placeText(place, String(place.state));
   const details = reading.missing.map((selector) => `no visible ${selector} to measure`);
   for (const { first, second, kind, width, height } of reading.overlaps) {
     details.push(
       `${first.selector} ${boxText(first.box)} ${kind === "details" ? "reaches under" : "overlaps"} ` +
-        `${second.selector} ${boxText(second.box)} by ${Math.round(width * 100) / 100} × ` +
-        `${Math.round(height * 100) / 100} px`
+        `${second.selector} ${boxText(second.box)} by ${roundHundredths(width)} × ` +
+        `${roundHundredths(height)} px`
     );
   }
   return details.map((detail) => ({
@@ -377,7 +385,7 @@ export function judgeIssuePair(
   return [
     {
       message:
-        `${place.route} in ${place.state} at ${place.width} px: ${how}: ` +
+        `${placeText(place, String(place.state))}: ${how}: ` +
         `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at ${place.width} px with Details open, ` +
         `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at ${referenceWidth} px with Details closed`,
       place,
@@ -497,7 +505,6 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "extraWidths">): number[
 }
 
 const ISSUE_PAIR_WIDTHS = new Set([900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840]);
-const DETAILS_DEFAULT_WIDTH = 384;
 
 // Mirror the box-changing declarations in styles.css's two @media (max-width: 1279px)
 // blocks. The touch floor belongs to the shell, so compare without it when only the
@@ -525,7 +532,7 @@ const WITHOUT_TOUCH_FLOOR = `
 export function issueReferenceOf(width: number): { width: number; style: string } | undefined {
   if (!ISSUE_PAIR_WIDTHS.has(width)) return undefined;
   // MD_VIEWPORT_QUERY: the 56 px icon rail stands beside both pages or only the open one.
-  const narrower = width - DETAILS_DEFAULT_WIDTH;
+  const narrower = width - DEFAULT_MARGIN_WIDTH;
   if (narrower < 768) {
     return {
       style: '[data-issue-page] [aria-label="Open navigation"] { display: none !important; }',
@@ -628,7 +635,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       }
     } catch (error) {
       failures.push({
-        message: `${route.name} in ${state?.name ?? "plain load"} at ${width} px: could not read ${stage}: ${String(error)}`,
+        message: `${placeText(place)}: could not read ${stage}: ${String(error)}`,
         place,
         type: "read-error",
       });

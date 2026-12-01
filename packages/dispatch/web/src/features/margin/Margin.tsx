@@ -29,14 +29,13 @@ import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
-  maxDetailsWidth,
   maxMarginWidth,
+  useDetailsMaxWidth,
 } from "./margin-width";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
   collapsed?: boolean;
-  detailsMaxWidth?: number;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
   width?: number;
@@ -44,7 +43,6 @@ export interface MarginProps {
 
 export function Margin({
   collapsed = false,
-  detailsMaxWidth,
   onCollapsedChange,
   onWidthChange,
   width,
@@ -55,13 +53,11 @@ export function Margin({
   // The new issue page's Details drawer, where the shell draws that page's frame; undefined on
   // every other page, where the margin is the column it has always been.
   const drawer = useMarginDrawer();
+  const detailsMaxWidth = useDetailsMaxWidth(drawer?.open === true);
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const maxWidth =
-    drawer === undefined
-      ? maxMarginWidth()
-      : (detailsMaxWidth ?? maxDetailsWidth(window.innerWidth));
+  const maxWidth = drawer === undefined ? maxMarginWidth() : detailsMaxWidth;
   const marginWidth = clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH, maxWidth);
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth, maxWidth));
@@ -233,14 +229,11 @@ export function Margin({
 export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
 /**
- * The new issue page's panel as a drawer, Details, which opens over the right of the page rather
- * than keeping a column of its own (R14, the prototype's `#details`), so
- * the page's own column is the window less the navigation rail. It keeps what the margin's
- * column had: the width the reader gave it, kept across loads, and the handle that resizes it,
- * at its leading edge; its collapse is the drawer closed, as every load opens it. It casts the
- * prototype's edge shadow at every width. Below the phone's width it is the phone's sheet, the
- * whole screen wide, and holds the focus while it is open as any sheet does; at 760 px and below
- * the prototype's shade covers the page under it, and a press on the shade closes it.
+ * Details opens to the right of the new issue page's column above 761 px. The shell gives
+ * `main` a right margin equal to the drawer's width. The reader can resize it from its leading
+ * edge, and the width preference survives reloads. Details starts closed on each load.
+ * At 761 px and below, Details is a full-screen sheet that holds focus while open.
+ * The shade covers the page, and pressing it closes the sheet.
  *
  * Its head names it and closes it, in the words the page's root hands the shell
  * (`MarginDrawer.page`), and draws nothing before the root has; Escape closes it too. Under its
@@ -439,8 +432,8 @@ function DetailsDrawer({
 /**
  * Details' resize handle: dragged, pressed with the arrow keys, or double-pressed back to the
  * default width, as the margin column's own handle is. It is fixed to the screen at the drawer's
- * leading edge, four pixels of it over the page to its left, so it is grabbable however far the
- * page under the drawer is scrolled.
+ * leading edge, with four pixels over the column to its left. It stays within reach as the
+ * column scrolls.
  */
 function DetailsResizeHandle({
   maxWidth,

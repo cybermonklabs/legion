@@ -21,17 +21,16 @@ import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-/** The width the Contents pane stands beside the outline from (R8, R14): 1024 px, in `rem` so
- *  it switches with Tailwind's `lg:` at any default font size. */
+/** The Contents pane stands beside the outline from a frame width of 64 rem (1024 px at the
+ *  default font size), the same threshold as `@min-[64rem]/frame:`. */
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
 /**
- * The Contents pane at the left of the issue page (R14, R8, the
- * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
- * view on, beside the outline; under a view it is not drawn, and the view's body has the whole
- * width (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
- * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
- * Outline control opens (`OutlineSheet`).
+ * The Contents pane at the left of the issue page (R14, R8, the prototype's `#left`).
+ * It draws `slots/contents.tsx` beside the outline from a frame width of 64 rem.
+ * Below 64 rem the Outline control opens the same slot in a sheet (`OutlineSheet`).
+ * Views without an outline use the whole column. The pane itself is 240 px wide until
+ * `@min-[1241px]/frame:` widens it to 260 px.
  *
  * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
  * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
@@ -56,9 +55,9 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
 }
 
 /**
- * What the page keeps behind the Outline control below 1024 px, as the 390 px picture draws it
- * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
- * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
+ * Below a frame width of 64 rem, the Outline control beside the view control opens this sheet
+ * from 56 px below the top to the foot of the page (the prototype's `#viewbar .ob` and `#sheet`).
+ * The sheet holds, from its
  * head down, `tools` - the controls the view row moves here on a phone, which a later part
  * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
  * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.

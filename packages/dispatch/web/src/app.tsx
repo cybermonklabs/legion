@@ -44,11 +44,7 @@ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { DETAILS_SHEET_QUERY } from "./features/margin/details-sheet-query";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
-import {
-  clampMarginWidth,
-  DEFAULT_MARGIN_WIDTH,
-  useDetailsMaxWidth,
-} from "./features/margin/margin-width";
+import { DEFAULT_MARGIN_WIDTH, useDetailsWidth } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import { RefPreviewHost } from "./features/refs/RefPreview";
@@ -672,8 +668,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
   const detailsIsSheet = useMediaQuery(DETAILS_SHEET_QUERY);
   const detailsBeside = detailsDrawer?.open === true && !detailsIsSheet;
-  const detailsMaxWidth = useDetailsMaxWidth(detailsDrawer?.open === true);
-  const detailsWidth = detailsBeside ? clampMarginWidth(marginWidth, detailsMaxWidth) : undefined;
+  const clampedDetailsWidth = useDetailsWidth(detailsDrawer?.open === true, marginWidth);
+  const detailsWidth = detailsBeside ? clampedDetailsWidth : undefined;
   // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
   // rail exists only where the route has a margin, so it is reserved from exactly the answer
   // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
@@ -1240,7 +1236,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
           <MarginColumn
             collapsed={marginHidden}
-            detailsMaxWidth={detailsMaxWidth}
             onCollapsedChange={setMarginHidden}
             onWidthChange={setMarginWidth}
             width={marginWidth}

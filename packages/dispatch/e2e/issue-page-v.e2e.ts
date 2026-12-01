@@ -29,7 +29,7 @@ import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, phase } from "./issue-page";
+import { gotoIssue, issueColumnWidth, issuePage, phase, viewportClientWidth } from "./issue-page";
 import {
   DESKTOP,
   expectIssuePageDrawn,
@@ -217,8 +217,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         frame.page.viewport
       );
       if (width > 760) {
-        const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-        const measure = viewport - 56 - 2 * 24;
+        const viewport = await viewportClientWidth(page);
+        const measure = issueColumnWidth(viewport);
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`

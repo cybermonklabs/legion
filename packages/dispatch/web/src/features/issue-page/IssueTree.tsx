@@ -1738,7 +1738,7 @@ export function useReleaseFocus({
  *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
  *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
  *  draws the pane beside a tree read one node at a time, or neither. */
-export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
+const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

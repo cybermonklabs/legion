@@ -939,8 +939,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   copy_reference: "Copy reference",
   /** Draws a pinned version of the open document against the document as it stands (R16). */
   diff_vs_current: "Diff vs current",
-  /** The one panel of the issue's properties, which opens over the right of the page, and the
-   *  control at the right of the header's first row that opens it (R14). */
+  /** The issue's properties panel and the header control that opens it (R14). The panel stands
+   *  beside the column above 761 px. At 761 px and below it is a full-screen sheet with a shade. */
   details: "Details",
   /** The one row a branch below the three drawn levels folds to, which opens it in place: the
    *  count before it is the branch's own and carries `AUTHOR_TEXT_ATTRIBUTE` (R1), and the

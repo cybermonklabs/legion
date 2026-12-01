@@ -218,7 +218,7 @@ export function MarkdownPreview({
 
   return (
     <span
-      className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}
+      className={`${CLAMP_CLASS[lines]} ${markdownClassName} ${className}`}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""

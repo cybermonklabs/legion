@@ -26,7 +26,14 @@ import {
 import { updateBanner } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { seedReplyNesting } from "./issue-layout-seed";
-import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
+import {
+  closeDetails,
+  gotoIssue,
+  issueColumnWidth,
+  openDetails,
+  phase,
+  viewportClientWidth,
+} from "./issue-page";
 import {
   blockNode,
   DESKTOP,
@@ -238,13 +245,10 @@ async function expectFormOnOutline(page: Page, when: string): Promise<void> {
     Math.abs(box.width - (outline?.width ?? 0)),
     `the form is ${box.width.toFixed(1)} px wide and the outline ${outline?.width.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
-  const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-  // At 1440 px subtract the 56 px rail, 260 px Contents pane and 24 px per side.
+  const viewport = await viewportClientWidth(page);
   // At 761 px there is no rail or pane and the page retains its 14 px inset per side.
-  const width =
-    page.viewportSize()?.width === PHONE_FORM_MAX + 1
-      ? viewport - 2 * 14
-      : viewport - 56 - 260 - 2 * 24;
+  const atCompactInset = page.viewportSize()?.width === PHONE_FORM_MAX + 1;
+  const width = atCompactInset ? viewport - 2 * 14 : issueColumnWidth(viewport, { pane: 260 });
   expect(
     Math.abs(box.width - width),
     `the form is ${box.width.toFixed(1)} px wide, not the column's ${width} px ${when}`

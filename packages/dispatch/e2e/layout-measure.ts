@@ -84,9 +84,9 @@ export interface LayoutBreach {
  *  and the page does not. */
 export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
 
-/** Keep the phone and tablet samples (360 and 900 px); add R1's 1280, 1440, 1920, 2560 and
- *  3840 px for space, column insets, capped blocks and exempt boxes. New issue routes add
- *  761, 762, 1024, 1279 and 1664 px to sample the Details boundary and intermediate widths. */
+/** 360 and 900 px sample phone and tablet layouts. At 1280, 1440, 1920, 2560 and 3840 px the
+ *  check measures space, column insets and capped blocks. It compares exempt boxes at 1440 and
+ *  3840 px. See `ISSUE_PAGE_WIDTHS` in `layout-routes.ts` for the new issue page's extra samples. */
 export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920, 2560, 3840] as const;
 
 interface HorizontalBox {
@@ -186,6 +186,7 @@ export function measureWidths({
       : undefined;
   if (!wide) return { ...reading, detailsOverlap };
 
+  const signInCardSelector = 'main > section:has(a[href="/auth/start"])';
   const overlaySelector = [
     '[role="dialog"]',
     '[data-testid="inbox-drawer"]',
@@ -194,14 +195,14 @@ export function measureWidths({
     '[role="tooltip"]',
     '[data-control="selection-bar"]',
     '[data-testid="connection-pill"]',
-    'main > section:has(a[href="/auth/start"])',
+    signInCardSelector,
   ].join(", ");
   const occurrences = new Map<string, number>();
   for (const el of document.querySelectorAll(overlaySelector)) {
     const box = boxOf(el);
     if (box === undefined) continue;
     // Keep repeated, unnamed boxes separate. Labelled instances match even if the order changes.
-    const selector = el.matches('main > section:has(a[href="/auth/start"])')
+    const selector = el.matches(signInCardSelector)
       ? "main > section (sign-in card)"
       : selectorOf(el) +
         (el.hasAttribute("role") && el.hasAttribute("aria-label")

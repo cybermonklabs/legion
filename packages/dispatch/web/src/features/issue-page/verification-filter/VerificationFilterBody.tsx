@@ -122,12 +122,10 @@ export function queryTyped(query: string): boolean {
  * The Verification filter's body, as the approved picture `page-v3-verification-1440.png` and the
  * prototype's `.ver` draw it.
  *
- * It is the picture: a summary of how the issue stands, then each statement with the checks
- * that serve it beside it and each check's latest result beside that. From 761 px up the three
- * stand in three columns, as the prototype's table draws them; at 760 px and below each
- * statement is a card and its checks stand under its words, as the prototype's `.vcards` draw
- * them. 760 px is the prototype's own break, so every break here is written from 761 px up:
- * Tailwind's `max-[760px]:` leaves 760 px itself out.
+ * The summary says how the issue stands. Then `@min-[761px]/frame:` places each statement,
+ * its checks and their latest results in three columns at frame widths of 761 px or more.
+ * Below 761 px each statement is a card with its checks below its words.
+ * `@max-[761px]/frame:` applies only below that frame width, so the two layouts do not overlap.
  *
  * All of it is one tree, named as the outline is. Its first row is the issue's own, which holds
  * the summary and the chips, so the page's `t k`, which focuses the tree's tab stop, leaves the

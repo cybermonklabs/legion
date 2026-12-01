@@ -393,7 +393,7 @@ function PaintedBody({
   return (
     <>
       <div
-        className={`${markdownClassName} max-w-none`}
+        className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
         ref={blockRoot}

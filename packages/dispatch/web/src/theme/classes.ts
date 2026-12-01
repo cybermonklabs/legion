@@ -56,12 +56,8 @@ function registerText(
 
 // INFRA-6938 R1: The content column fills the space beside the rail and open panels, less
 // the page inset. Keep the 24 px inset (Tailwind spacing step 6) in literal classes for the scanner.
-const PAGE_INSET = {
-  shell: "p-6",
-  frame: "px-3.5 @min-[48rem]/frame:px-6",
-} as const;
-export const pageInset = PAGE_INSET.shell;
-export const framePageInset = PAGE_INSET.frame;
+export const pageInset = "p-6";
+export const framePageInset = "px-3.5 @min-[48rem]/frame:px-6";
 export const pageColumn = "w-full min-w-0";
 
 // ---------------------------------------------------------------------------------------------
@@ -856,14 +852,11 @@ export const pageCompactControlSize =
   "@min-[48rem]/frame:min-h-0 @min-[48rem]/frame:py-px md:[&:not(:where([data-page-frame]_*))]:min-h-0 md:[&:not(:where([data-page-frame]_*))]:py-px";
 
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
- *  the phone's `☰`. From `md` up its 20 px line, `md:py-px` and its border make it 24 px tall,
- *  and below `md`, `min-h-6` lifts it to 24 px; but below 1280 px the 44 px floor that
- *  `styles.css` gives every control outranks those classes, so the control is 24 px tall from
- *  1280 px up and 44 px below, until the header's own rule lowers that floor. 24 px is the least
- *  a touch target may be (WCAG 2.5.8), and ruling 3 gives the header's controls that size at
- *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
- *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
- *  R13, rulings 3 and 8 of its build-rulings-md). */
+ *  the phone's `☰`. In the issue frame, `@min-[48rem]/frame:` uses 1 px vertical padding
+ *  at 48 rem (768 px at the default font size) or wider. Outside the frame, `md:` does the
+ *  same at the corresponding viewport width. Below these widths, `min-h-6` keeps the control
+ *  at least 24 px tall. The new header overrides the viewport-based 44 px floor in `styles.css`
+ *  so its controls fit the height limit (dispatch://INFRA-1196 R13, rulings 3 and 8). */
 export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium ${pageCompactControlSize} @min-[48rem]/frame:min-w-0 md:[&:not(:where([data-page-frame]_*))]:min-w-0 border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
@@ -986,11 +979,9 @@ export const pageStateText = {
  * and while it answers a question the waiting colour around it and on the line naming the
  * question (`.cbox.answering`, `.tgt.ans`). Its foot fades the outline into the paper above it.
  * The line is one row of text that grows to 150 px; the kinds it writes are chips in their
- * kind's colour, filled while pressed (`.ck`), and on a phone they are drawn only while the
- * caret is in the box. Every word in it says what it is, so the colours repeat what is written
- * (R6). A phone here is a window 760 px wide or narrower, the prototype's breakpoint; Tailwind
- * builds `max-[761px]:` as a width under 761 px, so it holds 760 px (decision 72 of
- * dispatch://INFRA-1196/artifact/part-decisions-md).
+ * kind's colour, filled while pressed (`.ck`). Below a frame width of 761 px,
+ * `@max-[761px]/frame:` hides the chips unless focus is within the composer.
+ * Every word in it says what it is, so the colours repeat what is written (R6).
  */
 export const pageComposer = {
   answering:
