@@ -167,7 +167,7 @@ func sampledMiss(detail string) verdict.Verdict {
 }
 
 func deferSample(row report.Row) report.Row {
-	if row.Verdict.Status == verdict.NotRun {
+	if row.Verdict.Status == verdict.NotRun && row.Verdict.Searched {
 		row.Verdict.Status = verdict.Deferred
 		row.Verdict.Detail += "; TLC decides"
 	}
@@ -204,7 +204,7 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 	return flags
 }
 
-func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool) map[string]report.Row {
+func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows, backed bool) map[string]report.Row {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -266,6 +266,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 		if follows {
 			row = deferSample(row)
+			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || !backed)
 		}
 		rows[p.Name] = row
 		q.record(row)
@@ -308,21 +309,23 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	backed := sim != nil && tlc != nil && manifest.SameQuintEntry(sim.file, sim.module, tlc.file, tlc.module)
 	var simulated, exhaustive map[string]report.Row
 	if sim != nil {
-		simulated = sim.baseline(ctx, tree, slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return p.Temporal }), tlc != nil)
+		simulated = sim.baseline(ctx, tree, slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return p.Temporal }), tlc != nil, backed)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 	}
 	if tlc != nil {
-		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
-			return backed && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
-		})
-		exhaustive = tlc.baseline(ctx, tree, checks, false)
+		decidedInSimulation := func(p manifest.Property) bool {
+			row := simulated[p.Name]
+			return row.Verdict.Status == verdict.Pass && !row.AwaitingTLC
+		}
+		checks := slices.DeleteFunc(slices.Clone(props), decidedInSimulation)
+		exhaustive = tlc.baseline(ctx, tree, checks, false, false)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		for _, p := range props {
-			if backed && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
+			if decidedInSimulation(p) {
 				exhaustive[p.Name] = simulated[p.Name]
 			}
 		}

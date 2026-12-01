@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -310,6 +311,50 @@ func TestOnlySameEntrySimulationBacksTLC(t *testing.T) {
 		if verified == tc.backed || s.results.ExitCode() != 0 {
 			t.Fatalf("entry %+v: verify=%t rows=%v", tc, verified, s.results.Rows)
 		}
+	}
+}
+
+func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "reached", Kind: "witness"}, {Name: "missed", Kind: "witness"}}
+	m.Depths["ci"].Exhaustive.Module = "other"
+	t.Setenv("MODELS_JAVA", "1")
+	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
+	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls []string
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		flag := strings.Join(c.Args[slices.Index(c.Args, "--main")+2:], " ")
+		calls = append(calls, c.Args[1]+" "+flag)
+		switch calls[len(calls)-1] {
+		case "run --invariants mutex":
+			return checker.Output{Text: simOK}
+		case "run --no-invariant --witnesses reached missed":
+			return checker.Output{Text: simOK + "reached was observed in 1 trace(s) out of 30 explored (3.33%)\n"}
+		case "verify --invariants mutex":
+			return checker.Output{Text: tlcOK}
+		case "verify --no-invariant --observation=reached":
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		default:
+			t.Fatalf("unexpected checker: %v", c.Args)
+			return checker.Output{}
+		}
+	}
+	path := filepath.Join(s.work, "report.jsonl")
+	status, err := s.Run(ctx, []selection.Model{selected(*m, "simulate", "exhaustive")}, Options{Depth: "ci", Report: path})
+	if status != 1 || err != nil || len(calls) != 4 {
+		t.Fatalf("status=%d, err=%v, calls=%v", status, err, calls)
+	}
+	var ended []string
+	for _, e := range reportEvents(t, path) {
+		if e.Action == "pass" || e.Action == "fail" {
+			ended = append(ended, e.Test+":"+e.Action)
+		}
+	}
+	if !slices.Equal(ended, []string{"mutex:pass", ":fail"}) {
+		t.Fatalf("end events = %v, want a completed hold and a failed package", ended)
 	}
 }
 

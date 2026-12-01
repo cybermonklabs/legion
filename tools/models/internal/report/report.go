@@ -23,6 +23,7 @@ const Pipeline = "pipeline schema 1"
 type Row struct {
 	Model, Property, Stage string
 	Verdict                verdict.Verdict
+	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
 	Fault, Family          string
@@ -108,7 +109,8 @@ func DecidingStages(p manifest.Property) []string {
 func decided(rows []Row, prop manifest.Property) bool {
 	stages := DecidingStages(prop)
 	return slices.ContainsFunc(rows, func(row Row) bool {
-		return row.Fault == "" && (row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage)))
+		return row.Fault == "" && (row.Verdict.Status == verdict.Fail ||
+			(row.Verdict.Status == verdict.Pass && !row.AwaitingTLC && slices.Contains(stages, row.Stage)))
 	})
 }
 

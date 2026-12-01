@@ -157,6 +157,8 @@ A witness passes if at least one trace reaches it.
 A completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
 TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same main file and module.
 TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
+When `exhaustive` follows, a `hold` simulation can report `PASS` for the sample, but only TLC can pass the property.
+If TLC is interrupted, a sample that still needs a TLC result does not produce a property `pass` event.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
 
 ### Deep input families
