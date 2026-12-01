@@ -199,6 +199,65 @@ func TestModuleOnlyAFaultReachesSelectsModel(t *testing.T) {
 	}
 }
 
+// The root go.work stands over app's replacement of lib with ../shadowed, so
+// the walk copies shadowed but the checkout builds the go.work's target. A
+// fault's patch that drops that line, or retargets the link the line names,
+// makes the fault's tree build shadowed (measured with go: value shadowed),
+// so a change to shadowed's source selects the model though the walk before
+// the patch reaches shadowed too. A patch that changes nothing the walk reads
+// leaves shadowed copied and unbuilt, and selects nothing, as no fault does.
+func TestTargetAFaultMakesGoBuildSelectsModel(t *testing.T) {
+	const dropWork = "--- a/go.work\n+++ b/go.work\n@@ -1,5 +1,3 @@\n go 1.23\n \n use ./app\n-\n-replace example.com/lib => ./w\n"
+	const retarget = "diff --git a/w b/w\nindex 1111111..2222222 120000\n--- a/w\n+++ b/w\n@@ -1 +1 @@\n-fork\n\\ No newline at end of file\n+shadowed\n\\ No newline at end of file\n"
+	const source = "--- a/fork/lib.go\n+++ b/fork/lib.go\n@@ -1,2 +1,2 @@\n package lib\n-func F(){}\n+func F(){ panic(0) }\n"
+	for _, tc := range []struct {
+		name, patch, path string
+		want              int
+	}{
+		{"a patch that drops the go.work's replacement", dropWork, "shadowed/lib.go", 1},
+		{"a patch that retargets the link the go.work names", retarget, "shadowed/lib.go", 1},
+		{"control: a patch that changes nothing the walk reads", source, "shadowed/lib.go", 0},
+		{"control: no fault", "", "shadowed/lib.go", 0},
+		{"control: the module the checkout builds", "", "fork/lib.go", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, text := range map[string]string{
+				"go.work":                  "go 1.23\n\nuse ./app\n\nreplace example.com/lib => ./w\n",
+				"app/go.mod":               "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../shadowed\n",
+				"app/checks/check_test.go": "package checks\nimport(\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T){lib.F()}\n",
+				"fork/go.mod":              "module example.com/lib\ngo 1.23\n",
+				"fork/lib.go":              "package lib\nfunc F(){}\n",
+				"shadowed/go.mod":          "module example.com/lib\ngo 1.23\n",
+				"shadowed/lib.go":          "package lib\nfunc F(){}\n",
+				"patches/fault.patch":      tc.patch,
+			} {
+				p := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink("fork", filepath.Join(root, "w")); err != nil {
+				t.Fatal(err)
+			}
+			model := Model{Model: manifest.Model{ID: "example", Dir: "models/example",
+				GoTests:    []manifest.GoTest{{Name: "replay", Module: "app", Package: "checks"}},
+				Properties: []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "replay"}}}}
+			if tc.patch != "" {
+				model.Faults = []manifest.Fault{{Name: "unshadow", Patch: "patches/fault.patch", Violates: "agrees"}}
+			}
+			packages := &Packages{Root: root, Run: checker.Capture}
+			var stderr bytes.Buffer
+			if got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr); len(got) != tc.want || stderr.Len() != 0 {
+				t.Errorf("a change to %s selected %d models, want %d; stderr=%s", tc.path, len(got), tc.want, &stderr)
+			}
+		})
+	}
+}
+
 // A pin that is a link, other/go.mod -> ../pins/mid.mod -> other.mod, is read
 // by Go at its target, so a change there or to the link on the way selects the
 // model as a change to the pin does; the test's own module's pin is held to

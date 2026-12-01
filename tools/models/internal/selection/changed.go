@@ -124,20 +124,10 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				// one), but a pin may be a link, which Go reads at its target:
 				// that target selects the model too, with each link on the
 				// way, which Resolve adds to the inputs.
-				var pins []string
-				for _, directory := range workspace.Directories {
-					for _, name := range []string{"go.mod", "go.sum"} {
-						pin := filepath.Join(directory, name)
-						read, err := workspace.Resolve(pin)
-						if err != nil && !errors.Is(err, fs.ErrNotExist) {
-							noteUnknown(stderr, model.ID, err)
-							return true
-						}
-						pins = append(pins, pin)
-						if err == nil && read != pin {
-							pins = append(pins, read)
-						}
-					}
+				pins, err := workspacePins(&workspace)
+				if err != nil {
+					noteUnknown(stderr, model.ID, err)
+					return true
 				}
 				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
 					return true
@@ -160,7 +150,16 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				// over the patched workspace (FaultWorkspace). A change to one
 				// of those changes what the fault's test builds, so a change
 				// under one, under a target that walk found missing, or to a
-				// path it read on the way selects the model.
+				// path it read on the way selects the model. The walk reads only
+				// the go.work, each module's go.mod where Resolve leads (the
+				// pins) and the paths on the way (Inputs), so a patch that
+				// changes none of those, and creates or deletes no go.mod or
+				// go.work, leaves the patched walk where this one is, and the
+				// listing below decides which of its modules' files the test
+				// compiles. A patch that changes one may make Go build a module
+				// this walk only copies, such as a target the root go.work
+				// stands over, which the listing does not name, so then a change
+				// under any module of the patched walk selects the model.
 				for _, fault := range model.Faults {
 					if !slices.ContainsFunc(model.Properties, func(p manifest.Property) bool { return p.Name == fault.Violates && p.GoTest == test.Name }) {
 						continue
@@ -169,13 +168,26 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					if ctx.Err() != nil {
 						return false
 					}
+					var touched map[string]bool
+					if err == nil {
+						touched, err = manifest.PatchPaths(filepath.Join(root, fault.Patch))
+					}
 					if err != nil {
 						noteUnknown(stderr, model.ID, fmt.Errorf("the workspace of fault %s: %w", fault.Name, err))
 						return true
 					}
-					reached := slices.DeleteFunc(append(slices.Clone(patched.Directories), patched.Missing...), func(local string) bool {
-						return slices.Contains(workspace.Directories, local) || slices.Contains(workspace.Missing, local)
-					})
+					rewired := false
+					for name := range touched {
+						name = filepath.Clean(name)
+						base := filepath.Base(name)
+						rewired = rewired || base == "go.mod" || base == "go.work" || slices.Contains(pins, name) || slices.Contains(workspace.Inputs, name)
+					}
+					reached := append(slices.Clone(patched.Directories), patched.Missing...)
+					if !rewired {
+						reached = slices.DeleteFunc(reached, func(local string) bool {
+							return slices.Contains(workspace.Directories, local) || slices.Contains(workspace.Missing, local)
+						})
+					}
 					if slices.ContainsFunc(patched.Inputs, func(input string) bool { return paths[input] }) || slices.ContainsFunc(reached, func(local string) bool {
 						return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(local, p) })
 					}) {
@@ -208,6 +220,27 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		}
 	}
 	return selected
+}
+
+// workspacePins lists the go.mod and go.sum of each module of w, and for a pin
+// that is a link the path Go reads it at, as Resolve finds it; Resolve adds
+// each link on the way to w's inputs.
+func workspacePins(w *manifest.GoWorkspace) ([]string, error) {
+	var pins []string
+	for _, directory := range w.Directories {
+		for _, name := range []string{"go.mod", "go.sum"} {
+			pin := filepath.Join(directory, name)
+			read, err := w.Resolve(pin)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			pins = append(pins, pin)
+			if err == nil && read != pin {
+				pins = append(pins, read)
+			}
+		}
+	}
+	return pins, nil
 }
 
 func pathsOverlap(a, b string) bool {
