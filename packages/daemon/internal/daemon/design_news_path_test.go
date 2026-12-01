@@ -182,11 +182,14 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	})
 }
 
-// told raises issue's audience row to version of the spec, writing the row where there is none.
+// told raises issue's audience row to version of the spec, writing the row where there is none. A
+// holder row it writes is the issue's own record (record.DesignTold.Agent ""), which each agent's
+// entry starts its own record from where its task ran no step of another agent before it
+// (record.Store.BaselineTold).
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.RaiseTold(r.ctx, tx, issue, audience, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, issue, audience, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
 	})
 }
 
@@ -200,20 +203,31 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
+// holderAgent is the agent of issue's running step (record.Issue.Running, RunningStep.Agent), held
+// or not, the first in task id order, and "" where it runs none: the agent whose record says what
+// issue's holder took.
+func (r *newsPathRig) holderAgent(issue string) claim.Agent {
+	r.t.Helper()
+	stands := readIssue(r.t, r.pool, issue)
+	if stands == nil || len(stands.Running) == 0 {
+		return ""
+	}
+	return stands.Running[0].Agent
+}
+
+// toldOf is issue's audience row as the record holds it, the zero row where there is none: for the
+// holder audience the record of the agent of issue's running step (holderAgent), which is the
+// issue's own record where that agent has none of its own (record.ToldRow).
 func (r *newsPathRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var found record.DesignTold
+	agent := r.holderAgent(issue)
+	var rows []record.DesignTold
 	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, r.root)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, r.root)
 		return err
 	})
-	return found
+	return record.ToldRow(rows, issue, audience, agent)
 }
 
 // wantTold fails the test unless issue's audience took version of the spec and is owed the opening

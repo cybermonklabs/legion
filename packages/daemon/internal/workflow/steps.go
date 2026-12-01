@@ -376,15 +376,105 @@ func workerAt(issue record.Issue, at phase.Phase) claim.Role {
 	return ""
 }
 
-// startNamedStep writes the start of step, the step issue stands in (standingStep), under the agent
-// that step names (startAgent), the one place that decides who runs a start no phase worker's entry
-// names: a move into accepting, whose role is the architect, for which start starts no worker, or
-// into a merge GitHub has already made, which nobody runs and whose close ends it (transition), and
-// admission's promotion of a member whose worker it does not start (StartStepRecord).
-func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing) error {
+// agentOf is the name of the agent that works place on w, as record.RunningStep.Agent names the
+// agent of a running step there (record's stepOfRow): where the walk holds a step for place
+// (stepOf), that step's agent (record.PlanStep.AgentName, "" for a step of the key owner, whose
+// agent has no name on the issue); and otherwise — the merge, a retro with no step of the type
+// implementation, every place of a run with no plan rows — the name of the role that works it
+// (claim.Agent of the role of the phase the place derives, record.PhaseAt), as the role's own
+// claim token names it.
+func agentOf(w Walk, place record.TaskPlace) claim.Agent {
+	if step, ok := stepOf(w, place); ok {
+		return step.AgentName()
+	}
+	return claim.Agent(phase.RoleFor(record.PhaseAt(w.Line, place, record.TaskRunning)))
+}
+
+// stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
+// at the place of a step, and for the retro the task's last step of the type implementation,
+// which runs it, as the read of an issue's running steps finds it (pods.RunningColumn). A run
+// with no plan rows holds none.
+func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
+	if !w.Stored {
+		return record.PlanStep{}, false
+	}
+	for i := len(w.Steps) - 1; i >= 0; i-- {
+		step := w.Steps[i]
+		if place.Kind == record.PlaceStep && step.Position == place.Position ||
+			place.Kind == record.PlaceRetro && step.Type == plan.TypeImplementation {
+			return step, true
+		}
+	}
+	return record.PlanStep{}, false
+}
+
+// baselineTold writes, at the start of the step at place on w, the walk of issue's run, the
+// record of what that step's agent took of the approved design by the fresh agent's rule
+// (record.Store.BaselineTold): a phase worker's entry (enter) and the start of an accepting step,
+// whose architect holds the issue in the holder form (startStandingStep). token is the claim of the
+// step's agent, "" where none is named (a record key that is no issue key). The agent's record
+// stays where it was written for the session that claim records now, or for none: an agent that
+// comes back to its task keeps what it took, and is owed what its own record lacks. Otherwise the
+// agent is fresh, and its record is written from what the agent of its task's step that ran last
+// before it took.
+//
+// The session is the one token's claim records (record.Store.ClaimSession). A step of the key
+// owner names no agent of the issue, so its record, the issue's own (record.DesignTold.Agent ""),
+// names no session. The agent before it is read from the task's step records of the issue's
+// generation (record.Store.StepRuns): the agent of the place whose latest start came last, among
+// the places another agent works.
+func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place record.TaskPlace, placed bool,
+	role claim.Role, token claim.Token) error {
+	told := record.ToldAgent{Name: claim.Agent(role)}
+	if placed {
+		told.Name = agentOf(w, place)
+	}
+	if token != "" && told.Name != "" {
+		session, err := e.store.ClaimSession(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		told.Session = session
+	}
+	told.BeforeOf = func() (claim.Agent, error) {
+		runs, err := e.store.StepRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return "", err
+		}
+		var before claim.Agent
+		var last time.Time
+		for _, run := range runs {
+			if run.Place.Task != w.Task || run.Generation != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
+				continue
+			}
+			if ran := agentOf(w, record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}); ran != told.Name {
+				before, last = ran, run.StartedAt
+			}
+		}
+		return before, nil
+	}
+	return e.store.BaselineTold(ctx, tx, issue.Key, record.AudienceHolder, told, issue.Tree, e.now())
+}
+
+// startNamedStep writes the start of step, the step issue stands in on w, the walk of its run
+// (standingStep), under the agent that step names (startAgent), the one place that decides who
+// runs a start no phase worker's entry names: a move into accepting, whose role is the architect,
+// for which start starts no worker, or into a merge GitHub has already made, which nobody runs and
+// whose close ends it (transition), and admission's promotion of a member whose worker it does not
+// start (StartStepRecord). The architect of an accepting step holds the issue in the holder form,
+// so the start of that step writes the record of its agent by the fresh agent's rule, as a phase
+// worker's entry does (baselineTold): the architect's news of the issue is weighed on that record
+// and raises it alone.
+func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, step standing) error {
 	agent, err := e.startAgent(ctx, tx, issue, step.at)
 	if err != nil {
 		return err
+	}
+	if step.at == phase.Accepting {
+		place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
+		if err := e.baselineTold(ctx, tx, issue, w, place, true, claim.RoleArchitect, agent); err != nil {
+			return err
+		}
 	}
 	return e.startStep(ctx, tx, issue, step, agent)
 }
@@ -482,5 +572,5 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 			return nil
 		}
 	}
-	return e.startNamedStep(ctx, tx, issue, step)
+	return e.startNamedStep(ctx, tx, issue, w, step)
 }

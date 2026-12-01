@@ -28,13 +28,18 @@ func (r *personHandoverRig) markOpening(tree, issue string, audience record.Desi
 }
 
 // toldRow is issue's told row for audience in the tree whose root is tree, the zero row where there
-// is none (record.ToldRow).
+// is none. Each agent of an issue holds a record of its own (record.DesignTold.Agent), so it is the
+// one of them whose opening was settled last, the record of whichever agent the opening reached.
 func (r *personHandoverRig) toldRow(tree, issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var row record.DesignTold
+	row := record.DesignTold{Issue: issue, Audience: audience}
 	if err := store.TransactWith(r.t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := record.NewStore().TreeTold(ctx, tx, tree)
-		row = record.ToldRow(told, issue, audience)
+		for _, candidate := range told {
+			if candidate.Issue == issue && candidate.Audience == audience && candidate.Opening >= row.Opening {
+				row = candidate
+			}
+		}
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the told rows of %s's tree: %v", tree, err)

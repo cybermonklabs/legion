@@ -10,17 +10,22 @@ import (
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
 // the issue it is the architect of, its tree's root for the tree's own - role, and row, the issue
 // whose outbox the message is written to, which differs from issue only for an architect told of
-// an issue below its own.
+// an issue below its own. agent is the agent of the running step the recipient works, where the
+// sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
+// otherwise.
 type roleRecipient struct {
 	issue string
 	role  claim.Role
 	row   string
+	agent claim.Agent
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, and the issue its outbox row belongs to.
+// is published to, the agent of the recipient that named it first, and the issue its outbox row
+// belongs to.
 type addressedRole struct {
 	token claim.Token
+	agent claim.Agent
 	issue string
 }
 
@@ -52,7 +57,7 @@ func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnama
 		if slices.ContainsFunc(addressed, func(a addressedRole) bool { return a.token == token }) {
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, agent: recipient.agent, issue: recipient.row})
 	}
 	return addressed, nil
 }
