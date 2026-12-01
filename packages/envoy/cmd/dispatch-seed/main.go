@@ -15,9 +15,13 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+//	    [--next-set-size <n> [--next-set-filled <share>] [--next-set-moved]]
 //	go run ./cmd/dispatch-seed --plan [--scale <f>]
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.
+// --next-set-size adds the step next-set (writeNextSet): a next vector set of the new store at
+// that size, --next-set-filled of its vectors written (default 0.5), and with --next-set-moved a
+// move of search to it recorded.
 package main
 
 import (
@@ -57,6 +61,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is what the CI test runs")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
+	nextSize := flags.Int("next-set-size", 0, "the size of a next vector set of the new store to write beside the embeddings store's, 1 to 2000; 0 writes none")
+	nextFilled := flags.Float64("next-set-filled", 0.5, "with --next-set-size, the share of the embeddings store's vectors the next set holds too, 0 to 1")
+	nextMoved := flags.Bool("next-set-moved", false, "with --next-set-size, record a move of search to the next set")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsn.FlagRefusal(flags.Name(), err))
@@ -70,19 +77,32 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if *plan {
 		forbidden := false
-		flags.Visit(func(f *flag.Flag) {
-			if f.Name == "database-url" || f.Name == "no-migrate" {
-				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
+		for _, name := range []string{"database-url", "no-migrate", "next-set-size", "next-set-filled", "next-set-moved"} {
+			if given[name] {
+				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", name)
 				forbidden = true
 			}
-		})
+		}
 		if forbidden {
 			return 2
 		}
 	} else if err := pgdsn.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		return 2
+	}
+	switch {
+	case *nextSize < 0 || *nextSize > 2000:
+		fmt.Fprintf(stderr, "dispatch-seed: --next-set-size must be 1 to 2000, the sizes a vector set holds, or 0 for none, not %d\n", *nextSize)
+		return 2
+	case *nextSize == 0 && (given["next-set-filled"] || given["next-set-moved"]):
+		fmt.Fprintln(stderr, "dispatch-seed: --next-set-filled and --next-set-moved need --next-set-size")
+		return 2
+	case !(*nextFilled >= 0 && *nextFilled <= 1):
+		fmt.Fprintf(stderr, "dispatch-seed: --next-set-filled must be a share from 0 to 1, not %v\n", *nextFilled)
 		return 2
 	}
 	if !(*scale > 0) || *scale > 1000 {
@@ -100,7 +120,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Migrate: !*noMigrate, Out: stdout,
+		NextSet: NextSet{Size: *nextSize, Filled: *nextFilled, Moved: *nextMoved}}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -108,12 +129,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// (Scale), whether it brings the database to the current schema itself, where it reports, and
+// the step next-set (NextSet), whose Size is 0 for none.
 type Options struct {
 	DatabaseURL string
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
+	NextSet     NextSet
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -146,18 +169,18 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, options.Scale, out)
+	_, err = seed(ctx, database, options.Scale, options.NextSet, out)
 	return err
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, scale float64, out io.Writer) (*seedRun, error) {
+func seed(ctx context.Context, database *store.Store, scale float64, next NextSet, out io.Writer) (*seedRun, error) {
 	sizes := newSizes(scale)
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
-	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
+	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now(), nextSet: next}
 	if err := run.do(ctx); err != nil {
 		return nil, err
 	}

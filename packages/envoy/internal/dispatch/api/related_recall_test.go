@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"slices"
@@ -13,8 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedharness"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // The tests in this file measure the related-item check on a corpus copied from a
@@ -162,11 +171,13 @@ func issueNumber(t *testing.T, key string) int {
 // runs compared on the "every pair" line differ in the ranking alone.
 // recallStagePair sets a pair's two issues as they stood at its query's filing. Then it
 // refreshes the project's term statistics, as the leased pass would have, and answers how long
-// that took.
-func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store, time.Duration) {
+// that took. options is the test server's: the zero value for the keyword rankings alone, and for
+// the meaning stage's ranking the database and the vector set it reads (recallMeaning.register),
+// registered before the corpus is written, so every issue reaches the set as a live write does.
+func loadRecallCorpus(t *testing.T, corpus recallCorpus, options testServerOptions) (*server, *store.Store, time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, options)
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, corpus.project)
 
@@ -365,6 +376,321 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 	return listed
 }
 
+// The variables of the meaning stage's ranking of TestRelatedRecallOnDuplicates (RC8 of
+// dispatch://INFRA-5538, the checks cc-related and cc-floor). With none of them set the test ranks
+// by its keyword rankings alone, as on main.
+const (
+	// recallEmbedderEnv is the set's embedder: one candidate as embed-harness.sh's --candidate
+	// gives one (embedharness.ParseCandidate), whose client is the row of its kind in
+	// embedharness.ClientKinds and whose size is the set's.
+	recallEmbedderEnv = "DISPATCH_RECALL_EMBEDDER_CANDIDATE"
+	// recallTextVersionEnv is the set's text version, 1 or 2.
+	recallTextVersionEnv = "DISPATCH_RECALL_EMBEDDER_TEXT_VERSION"
+	// recallFloorsEnv is one floor, or a comma-separated list of floors, each a ranking.
+	recallFloorsEnv = "DISPATCH_RECALL_FLOORS"
+	// recallShuffleEnv is a seed: the set's vectors are shuffled among the corpus's items by it
+	// before the ranking, cc-related's negative control.
+	recallShuffleEnv = "DISPATCH_RECALL_SHUFFLE_VECTORS"
+)
+
+// recallMeaning is the meaning stage's ranking a run asks for: the set's embedder, its client and
+// its text version, the floors it is ranked at, the shuffle's seed (nil for none), and the set
+// once it is registered.
+type recallMeaning struct {
+	candidate   embedharness.Candidate
+	client      embedharness.Client
+	textVersion itemblocks.TextVersion
+	floors      []float64
+	shuffle     *uint64
+	sets        *vectorsets.Sets
+	set         vectorsets.Set
+}
+
+// recallMeaningRanking is the name of the meaning stage's ranking at floor.
+func recallMeaningRanking(floor float64) string {
+	return "the check's meaning stage at " + strconv.FormatFloat(floor, 'f', -1, 64)
+}
+
+// recallMeaningFromEnv reads the meaning stage's ranking from its variables: nil where
+// recallEmbedderEnv is unset, which none of the others may be set without.
+func recallMeaningFromEnv(t *testing.T) *recallMeaning {
+	t.Helper()
+	line := os.Getenv(recallEmbedderEnv)
+	if line == "" {
+		for _, name := range []string{recallTextVersionEnv, recallFloorsEnv, recallShuffleEnv} {
+			if os.Getenv(name) != "" {
+				t.Fatalf("%s is set, and %s is not: the meaning stage's ranking needs its set's embedder", name, recallEmbedderEnv)
+			}
+		}
+		return nil
+	}
+	meaning := &recallMeaning{}
+	var err error
+	if meaning.candidate, err = embedharness.ParseCandidate(line); err != nil {
+		t.Fatalf("%s: %v", recallEmbedderEnv, err)
+	}
+	signIn, err := embedharness.SignInFromEnvironment(os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meaning.client, err = embedharness.NewClient(meaning.candidate, signIn); err != nil {
+		t.Fatal(err)
+	}
+	version, err := strconv.Atoi(os.Getenv(recallTextVersionEnv))
+	if err == nil {
+		meaning.textVersion, err = itemblocks.TextVersionOf(version)
+	}
+	if err != nil {
+		t.Fatalf("%s=%q: expected the set's text version, 1 or 2", recallTextVersionEnv, os.Getenv(recallTextVersionEnv))
+	}
+	for _, value := range strings.Split(os.Getenv(recallFloorsEnv), ",") {
+		floor, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || floor < 0 || floor > 1.01 || slices.Contains(meaning.floors, floor) {
+			t.Fatalf("%s=%q: expected one floor or a comma-separated list of floors, each from 0 to 1.01, once", recallFloorsEnv, os.Getenv(recallFloorsEnv))
+		}
+		meaning.floors = append(meaning.floors, floor)
+	}
+	if value := os.Getenv(recallShuffleEnv); value != "" {
+		seed, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			t.Fatalf("%s=%q: expected a seed, a whole number", recallShuffleEnv, value)
+		}
+		meaning.shuffle = &seed
+	}
+	return meaning
+}
+
+// register registers the set on a database of its own as a process registers its current
+// embedder (vectorsets.Register), the embeddings store's set at text version 1 and 1,536
+// dimensions and a set of the new store otherwise, and answers the test server's options over
+// them. The key holds no client: the related-item check each create of the corpus runs then
+// searches by keywords alone and calls no model service, and each ranking reads the set with the
+// query vectors of its own (recallMeaning.rank), at its own floor.
+func (m *recallMeaning) register(t *testing.T) testServerOptions {
+	t.Helper()
+	database := storetest.Open(t)
+	sets, err := vectorsets.Register(context.Background(), database, vectorsets.Setup{Current: &vectorsets.Key{
+		Identity: m.client.Identity(), TextVersion: m.textVersion, Dimension: m.candidate.Size, Floor: m.floors[0],
+	}})
+	if err != nil {
+		t.Fatalf("register the set of %s: %v", m.client.Identity(), err)
+	}
+	m.sets, m.set = sets, *sets.State().Current
+	return testServerOptions{store: database, vectorSets: sets}
+}
+
+// recallWindowTicks bounds the block-index ticks that window the corpus: far past what any
+// project's corpus takes, so a tick that never runs out of work fails the test rather than hang it.
+const recallWindowTicks = 100000
+
+// recallSetRows is the table of the set's rows and the condition that keeps them to the set.
+func (m *recallMeaning) recallSetRows() (table, where string) {
+	if m.set.Store == vectorsets.SetRowsStore {
+		return "public.embedding_set_rows", " and set_id = " + strconv.FormatInt(m.set.ID, 10)
+	}
+	return "public.embeddings", ""
+}
+
+// counts is the set's rows with something to embed, those of them that lack a vector of their
+// current text, and those that failed for good (dead).
+func (m *recallMeaning) counts(t *testing.T, database *store.Store) (items, lacking, failed int) {
+	t.Helper()
+	table, where := m.recallSetRows()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*),
+		       count(*) filter (where not dead and (embedding is null or embedded_hash is distinct from content_hash)),
+		       count(*) filter (where dead)
+		from `+table+` where text_snapshot ~ '[^[:space:]]'`+where).Scan(&items, &lacking, &failed); err != nil {
+		t.Fatalf("count the rows of %s: %v", m.set, err)
+	}
+	return items, lacking, failed
+}
+
+// embedCorpus windows and embeds the corpus once into the set, as a server does: the backfill
+// marks every owner for a set of the new store (vectorsets.MarkOwners), the block-index tick
+// windows every owner owed until a tick finds nothing to do, and the set's queue
+// (embedqueue.Run, paced as a server paces it) embeds until no row lacks a vector, on three reads
+// in a row. It then builds the set's indexes (vectorsets.BuildIndexes), so the meaning arms read
+// the set as production's do, and shuffles its vectors where the run asks for it.
+func (m *recallMeaning) embedCorpus(t *testing.T, srv *server, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	started := time.Now()
+	if err := vectorsets.MarkOwners(ctx, database); err != nil {
+		t.Fatalf("mark the corpus's owners for %s: %v", m.set, err)
+	}
+	service, ok := srv.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatal("the test server holds no document service to run the block-index tick with")
+	}
+	for ticks := 0; ; ticks++ {
+		if ticks == recallWindowTicks {
+			t.Fatalf("%d ticks of the block-index reconciliation still had owners to window", ticks)
+		}
+		tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
+		if err != nil {
+			t.Fatalf("a tick of the block-index reconciliation: %v", err)
+		}
+		if tick.Documents+tick.Items+tick.ItemBlocks+tick.Texts+tick.Windows == 0 {
+			break
+		}
+	}
+	windowed := time.Since(started)
+
+	deps := embedqueue.Deps{Store: database, Embedder: m.client, Set: m.set, Sets: m.sets}.Paced()
+	run, stop := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		embedqueue.Run(run, deps)
+	}()
+	reported := time.Now()
+	var items, lacking, failed int
+	for whole := 0; whole < 3; {
+		time.Sleep(time.Second)
+		items, lacking, failed = m.counts(t, database)
+		if items > 0 && lacking == 0 {
+			whole++
+		} else {
+			whole = 0
+		}
+		if time.Since(reported) > time.Minute {
+			t.Logf("embedding the corpus into %s: %d of %d rows lack a vector, %d failed", m.set, lacking, items, failed)
+			reported = time.Now()
+		}
+	}
+	stop()
+	<-stopped
+	if err := vectorsets.BuildIndexes(ctx, database); err != nil {
+		t.Fatalf("build the indexes of %s: %v", m.set, err)
+	}
+	t.Logf("the corpus is in %s: %d rows, %d failed; windowed in %s, embedded and indexed in %s",
+		m.set, items, failed, windowed.Round(time.Millisecond), (time.Since(started) - windowed).Round(time.Millisecond))
+	if m.shuffle != nil {
+		m.shuffleVectors(t, database)
+	}
+}
+
+// shuffleVectors gives each of the set's rows that holds a vector the vector of another row, by
+// a permutation the seed draws, in one statement, which reads every vector as it stood before it:
+// cc-related's negative control, a ranking that cannot find the target by meaning.
+func (m *recallMeaning) shuffleVectors(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	table, where := m.recallSetRows()
+	rows, err := database.Pool.Query(ctx, `select kind, id from `+table+` where embedding is not null`+where+` order by kind, id`)
+	if err != nil {
+		t.Fatalf("read the rows of %s: %v", m.set, err)
+	}
+	var kinds, ids []string
+	var kind, id string
+	for rows.Next() {
+		if err := rows.Scan(&kind, &id); err != nil {
+			t.Fatalf("read the rows of %s: %v", m.set, err)
+		}
+		kinds, ids = append(kinds, kind), append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows of %s: %v", m.set, err)
+	}
+	permutation := rand.New(rand.NewPCG(*m.shuffle, *m.shuffle^0x9e3779b97f4a7c15)).Perm(len(ids))
+	fromKinds, fromIDs := make([]string, len(ids)), make([]string, len(ids))
+	for index, from := range permutation {
+		fromKinds[index], fromIDs[index] = kinds[from], ids[from]
+	}
+	setOf := func(alias string) string { return strings.ReplaceAll(where, "set_id", alias+".set_id") }
+	tag, err := database.Pool.Exec(ctx, `
+		update `+table+` e set embedding = s.embedding
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as p (kind, id, from_kind, from_id)
+		join `+table+` s on s.kind = p.from_kind and s.id = p.from_id`+setOf("s")+`
+		where e.kind = p.kind and e.id = p.id`+setOf("e"), kinds, ids, fromKinds, fromIDs)
+	if err != nil {
+		t.Fatalf("shuffle the vectors of %s: %v", m.set, err)
+	}
+	t.Logf("shuffled the %d vectors of %s among the corpus's items by the seed %d", tag.RowsAffected(), m.set, *m.shuffle)
+}
+
+// recallQueryVectors answers each query of the corpus with the vector its set's client gave it
+// before the ranking (recallMeaning.queryVectors), under the client's identity: the meaning stage
+// embeds a query at each floor, and the client is called once a query, outside the stage's 3 s
+// bound, so no ranking falls back on a slow call.
+type recallQueryVectors struct {
+	client  embedharness.Client
+	vectors map[string][]float32
+}
+
+func (v recallQueryVectors) Identity() string     { return v.client.Identity() }
+func (v recallQueryVectors) Limits() embed.Limits { return v.client.Limits() }
+
+func (v recallQueryVectors) Embed(_ context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	if inputType != embed.InputQuery || len(texts) != 1 {
+		return nil, errors.New("the recall ranking embeds one query at a time")
+	}
+	vector, ok := v.vectors[texts[0]]
+	if !ok {
+		return nil, errors.New("a query the recall ranking did not embed before it ranked")
+	}
+	return [][]float32{vector}, nil
+}
+
+// queryVectors embeds each pair's query text once through the set's client, with its retries
+// (embedharness.EmbedTexts), and answers the embedder the rankings read them from.
+func (m *recallMeaning) queryVectors(t *testing.T, corpus recallCorpus) embed.Embedder {
+	t.Helper()
+	var texts []string
+	for _, pair := range corpus.pairs {
+		if text := corpus.queryText(pair); !slices.Contains(texts, text) {
+			texts = append(texts, text)
+		}
+	}
+	vectors, err := embedharness.EmbedTexts(context.Background(), m.client, m.candidate.Size, texts, embed.InputQuery,
+		embedharness.NewPace(m.client.Limits()), 4)
+	if err != nil {
+		t.Fatalf("embed the corpus's queries through %s: %v", m.client.Identity(), err)
+	}
+	answers := recallQueryVectors{client: m.client, vectors: make(map[string][]float32, len(texts))}
+	for index, text := range texts {
+		answers.vectors[text] = vectors[index]
+	}
+	return answers
+}
+
+// rank is the check's meaning stage for a pair's query at floor (relatedMeaningStage): the text's
+// vector, the meaning query over the terms stage 1 picked, the set read at floor, and the query's
+// own issue left out as the check leaves out the issue it is filed for. A text the picker found
+// no word in is a check that is not made, and ranks nothing.
+func (m *recallMeaning) rank(t *testing.T, srv *server, vectors embed.Embedder, project, query, text string, picked relatedTerms, floor float64) []model.SearchResult {
+	t.Helper()
+	if picked.NoLexemes {
+		return nil
+	}
+	pick := &relatedPick{ready: make(chan struct{}), terms: picked}
+	close(pick.ready)
+	input := relatedInput{project: project, text: text, source: suggestionSource{kind: "issue", issueKey: query}}
+	read := vectorsets.Snapshot{Set: m.set, Embedder: vectors, Floor: floor}
+	stage := srv.relatedMeaningStage(context.Background(), nil, read, project, text, pick, input.excluded(), false)
+	if stage.reason != "" {
+		t.Fatalf("the check's meaning stage for %s at the floor %v did not answer: %s", query, floor, stage.reason)
+	}
+	return stage.response.Results
+}
+
+// logCounts gives RC8's two counts at each floor, open (the pairs whose target is open) and every
+// (every pair), one line a floor that a floor fit's table reads (embed-harness.sh fit-floor).
+func (m *recallMeaning) logCounts(t *testing.T, open, every []int, openOf, everyOf int) {
+	t.Helper()
+	for index, floor := range m.floors {
+		line, err := json.Marshal(map[string]any{
+			"floor": floor, "open_pairs": open[index], "open_of": openOf, "every_pairs": every[index], "every_of": everyOf,
+			"identity": m.client.Identity(), "text_version": m.textVersion.Number(), "size": m.candidate.Size, "shuffled": m.shuffle != nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("the meaning stage's counts: %s", line)
+	}
+}
+
 // TestRelatedRecallOnDuplicates measures the check's recall of duplicates: for each pair of issues one was
 // closed into ("Duplicate of", "Folded into" and the other wordings related-recall.sh reads),
 // does the related-item check list the earlier-filed issue (the target), searching with the
@@ -379,6 +705,15 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 // would measure the rule the check applies against the rule it does not. Every pair is still
 // replayed and printed; the pairs with a done target are counted apart.
 // DISPATCH_RECALL_REQUIRE_NO_LOSS=1 fails it if the check lists fewer targets than the old query.
+//
+// With DISPATCH_RECALL_EMBEDDER_CANDIDATE, DISPATCH_RECALL_EMBEDDER_TEXT_VERSION and
+// DISPATCH_RECALL_FLOORS (recallMeaningFromEnv) it ranks a third way, the check's meaning stage
+// (relatedMeaningStage, then fillRelatedItems), at each floor of the list: the corpus is loaded
+// into a database whose set is that embedder's, at that text version and size, windowed and
+// embedded once (recallMeaning.embedCorpus), and each floor ranks from those vectors. It gives
+// RC8's open-pair and every-pair counts at each floor (recallMeaning.logCounts).
+// DISPATCH_RECALL_SHUFFLE_VECTORS=<seed> shuffles the set's vectors among the corpus's items
+// first, cc-related's negative control.
 func TestRelatedRecallOnDuplicates(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
@@ -389,10 +724,27 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	if len(corpus.pairs) == 0 {
 		t.Fatal("the recall corpus holds no pair")
 	}
-	srv, database, _ := loadRecallCorpus(t, corpus)
+	meaning := recallMeaningFromEnv(t)
+	var options testServerOptions
+	if meaning != nil {
+		options = meaning.register(t)
+	}
+	srv, database, _ := loadRecallCorpus(t, corpus, options)
 	ctx := context.Background()
+	var queryVectors embed.Embedder
+	if meaning != nil {
+		meaning.embedCorpus(t, srv, database)
+		queryVectors = meaning.queryVectors(t, corpus)
+	}
 
 	rankings := []string{"old 40-word OR query", "the check's keyword query"}
+	// The meaning stage's rankings follow the keyword ones, one for each floor of the run.
+	keywordRankings := len(rankings)
+	if meaning != nil {
+		for _, floor := range meaning.floors {
+			rankings = append(rankings, recallMeaningRanking(floor))
+		}
+	}
 	// listed[wording][ranking] counts the pairs whose target that ranking's search listed, over
 	// the pairs R1 counts (the target open); pairs counts each wording's such pairs. everyPair
 	// counts the same over every pair whatever its target's status, which is the number a run of
@@ -400,7 +752,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	// compared on that line and on no other.
 	listed := map[string][]int{}
 	pairs := map[string]int{}
-	everyPair := make([]int, 2)
+	everyPair := make([]int, len(rankings))
 	// done counts the replayed pairs R1 leaves out: those whose target is already closed.
 	done := 0
 	for _, pair := range corpus.pairs {
@@ -417,6 +769,11 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		if searches[1], err = recallNewSearch(ctx, srv, corpus.project, picked); err != nil {
 			t.Fatalf("the check's keyword query for %s: %v", pair.Query, err)
 		}
+		if meaning != nil {
+			for index, floor := range meaning.floors {
+				searches[keywordRankings+index] = meaning.rank(t, srv, queryVectors, corpus.project, pair.Query, text, picked, floor)
+			}
+		}
 		counted := corpus.issues[pair.Target].Status != "done"
 		if !counted {
 			done++
@@ -427,7 +784,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 			}
 			pairs[pair.Wording]++
 		}
-		var report []string
+		var report, listedAt []string
 		for index, results := range searches {
 			rank := "absent"
 			if position := recallRank(results, pair.Target); position > 0 {
@@ -443,7 +800,19 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 					listed[pair.Wording][index]++
 				}
 			}
+			// A run of many floors gives each pair's meaning rankings as the floors that list
+			// the target, so a line holds one pair whatever the floors.
+			if index >= keywordRankings && len(meaning.floors) > 1 {
+				if position >= 0 {
+					listedAt = append(listedAt, strconv.FormatFloat(meaning.floors[index-keywordRankings], 'f', -1, 64))
+				}
+				continue
+			}
 			report = append(report, fmt.Sprintf("%s: ranked %s, %s %v", rankings[index], rank, shown, items))
+		}
+		if meaning != nil && len(meaning.floors) > 1 {
+			report = append(report, fmt.Sprintf("the check's meaning stage: listed at %d of %d floors [%s]",
+				len(listedAt), len(meaning.floors), strings.Join(listedAt, " ")))
 		}
 		restore()
 		t.Logf("%s %q %s, %s: query %s, target %s [%s]%s (%d terms): %s",
@@ -478,6 +847,9 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	totals("every pair, as a run at main counts them", everyPair, len(corpus.pairs))
 	t.Logf("pairs replayed: %d; counted (target open): %d; left out (target done): %d",
 		len(corpus.pairs), counted, done)
+	if meaning != nil {
+		meaning.logCounts(t, total[keywordRankings:], everyPair[keywordRankings:], counted, len(corpus.pairs))
+	}
 	if os.Getenv("DISPATCH_RECALL_REQUIRE_NO_LOSS") == "1" && total[1] < total[0] {
 		t.Fatalf("the check's ranking lists %d targets, the old query %d", total[1], total[0])
 	}
@@ -503,7 +875,7 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 	if !ok {
 		t.Fatalf("the recall corpus holds no issue %s", timed)
 	}
-	srv, database, refreshed := loadRecallCorpus(t, corpus)
+	srv, database, refreshed := loadRecallCorpus(t, corpus, testServerOptions{})
 	ctx := context.Background()
 
 	refreshes := []time.Duration{refreshed}

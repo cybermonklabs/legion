@@ -127,3 +127,16 @@ EOF
 
 `packages/envoy/scripts/embed-harness.test.sh` holds `set-dump.jsonl` to what `dump-set` writes of `set.jsonl.gz` now, byte for byte.
 `TestHarnessReadsAndWritesScoreSetsFiles` reads `set-dump.jsonl` and `keywords-only.jsonl.gz`, and holds the saved run the harness writes to the shape of `saved-run.jsonl.gz`.
+
+## The answers of each candidate's service
+
+`packages/envoy/scripts/embed-capture.sh` captures them, in a `builds` Job as the evaluation account, into `<candidate>/<shape>.json` here: `query`, `passages`, `throttled` and `over-limit`, and `burst-<status>` for another failed status of the throttle's burst (the script's section of `packages/envoy/scripts/README.md` says what each holds).
+None is captured yet: the capture waits on dispatch://INFRA-5539's evaluation account and deployments, and on each Voyage endpoint.
+
+For each capture, write here the copy run's spec entry that ran it, with every name of a deployment written as its placeholder, the commit it ran at, the day, and the command that wrote the files:
+
+```bash
+packages/envoy/scripts/embed-capture.sh unpack --log "$RAW_LOG" --fixtures packages/envoy/internal/dispatch/embedharness/testdata
+```
+
+No measurement client of a candidate is written before its fixtures are here.

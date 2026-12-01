@@ -359,6 +359,12 @@ jobs:
       - name: Mode and saved-run tests for embed-harness.sh (a stand-in go; no database or model service)
         run: ../../.github/scripts/harness-pool.sh start scripts/embed-harness.test.sh bash scripts/embed-harness.test.sh
         working-directory: packages/envoy
+      - name: Run and set-dump tests for embed-timing.sh (a stand-in go; no model service)
+        run: ../../.github/scripts/harness-pool.sh start scripts/embed-timing.test.sh bash scripts/embed-timing.test.sh
+        working-directory: packages/envoy
+      - name: Capture and unpack tests for embed-capture.sh (a stand-in go; no model service)
+        run: ../../.github/scripts/harness-pool.sh start scripts/embed-capture.test.sh bash scripts/embed-capture.test.sh
+        working-directory: packages/envoy
       # approve-check.sh's scan of its session (scripts/approve/scan.ts), k31's step (e): it finds a
       # logged binding's key as bare PEM and as PEM inside a JSON string, finds a token of the
       # broker's shape in each form a file, a URL or an environment writes it in, and is UNKNOWN,

@@ -20,6 +20,8 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+	// nextSet is the step next-set, whose Size is 0 where the run writes no next vector set.
+	nextSet NextSet
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -81,6 +83,11 @@ func (r *seedRun) do(ctx context.Context) error {
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 
+	// A step the run does not ask for has no function, and is not run.
+	var nextSet func(context.Context) error
+	if r.nextSet.Size > 0 {
+		nextSet = r.writeNextSet
+	}
 	steps := []struct {
 		name string
 		run  func(context.Context) error
@@ -100,10 +107,14 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"event counters", r.settleEventCounters},
 		{"owed work", r.settleOwedWork},
 		{"embeddings", r.writeEmbeddings},
+		{"next set", nextSet},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
 	}
 	for _, step := range steps {
+		if step.run == nil {
+			continue
+		}
 		started := time.Now()
 		if err := step.run(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)

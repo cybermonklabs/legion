@@ -144,21 +144,15 @@ func harnessConfigFromEnv(t *testing.T, rig harnessRig) harnessConfig {
 	return cfg
 }
 
-// signInFromEnv is the keyless Azure sign-in the server's own three settings name
-// (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE),
-// which embed-harness.sh sets from its --azure arguments: all three, or none, where no azure
-// candidate can be built.
+// signInFromEnv is the keyless Azure sign-in embed-harness.sh sets from its --azure arguments
+// (SignInFromEnvironment).
 func signInFromEnv(t *testing.T) SignIn {
 	t.Helper()
-	tenant, client, tokenFile := os.Getenv("DISPATCH_AZURE_TENANT_ID"), os.Getenv("DISPATCH_AZURE_CLIENT_ID"), os.Getenv("DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
-	if tenant == "" && client == "" && tokenFile == "" {
-		return SignIn{}
-	}
-	tokens, err := embed.NewEntraTokenSource(embed.EntraConfig{TenantID: tenant, ClientID: client, TokenFile: tokenFile, Scope: embed.DefaultEntraScope})
+	signIn, err := SignInFromEnvironment(os.Getenv)
 	if err != nil {
-		t.Fatalf("the keyless Azure sign-in: %v", err)
+		t.Fatal(err)
 	}
-	return SignIn{AzureTokens: tokens}
+	return signIn
 }
 
 // compareItems orders items by kind, in Kinds' order, then by id.

@@ -1161,7 +1161,8 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate] \
+  [--next-set-size <n> [--next-set-filled <share>] [--next-set-moved]]
 ```
 
 `--database-url` is required.
@@ -1173,6 +1174,16 @@ Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
+
+`--next-set-size <n>` adds one step, `next set`, after the vectors are written: a next vector set of the new store (`embedding_set_rows`) beside the set that `embeddings` holds, as a process configured with a current and a next embedder registers the two (`vectorsets.Register`).
+The next set is at text version 1 and at `n` dimensions, 1 to 2,000, under the identity `seed-embed-next-v1`.
+It holds a row for every row of `embeddings`, with the same text, hash, blocks and project, so a server of that setup has nothing to write again.
+`--next-set-filled <share>`, 0 to 1 and 0.5 by default, is the share of the vectors of `embeddings` that the next set holds too, issues first, each drawn at the set's size around cluster centres of that size.
+The step builds the set's two indexes (`vectorsets.BuildIndexes`) and folds its counts, so the set is recorded marked, holding every issue and filled.
+`--next-set-moved` also records a move of search from the set of `embeddings` to the next set (`embedding_set_moves`), with the counts that the rows of both sets give.
+Production moves only to a set that is whole, and the step records a move at any share, so give `--next-set-filled 1` with it.
+The three states are what `TestSearchReadsNoMoreBuffersThanMain` reads search's buffers on: no next set, a next set half filled, and after the move ([Measuring search's buffer reads beside main's](../../scripts/README.md#measuring-searchs-buffer-reads-beside-mains)).
+`--plan` takes none of the three.
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's

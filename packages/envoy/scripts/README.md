@@ -1911,10 +1911,117 @@ When the share is below 0.8 the sample does not stand for the corpus: double `--
   The harness signs in with it and holds no key.
 - An evaluation deployment of Cohere Embed v4 that the identity may call, for the candidate marked `current`. The controls and the sample's nearest items embed their queries through it.
 - An evaluation deployment of each other candidate, with its quota as the candidate's `tokens_per_minute`.
-- The answers of each service that Dispatch has no client for (Gemini Embedding 001 and 2, Voyage 4, voyage-4-large and Qwen3-Embedding), captured through that identity.
+- The answers of each service that Dispatch has no client for (Gemini Embedding 001 and 2, Voyage 4, voyage-4-large and Qwen3-Embedding), captured through that identity by `embed-capture.sh`.
   Their measurement clients are written against those answers and are not in `ClientKinds` yet, so today a candidate is `azure` or `dev`.
 
 `embed-harness.test.sh` tests the script with a stand-in `go`, and uses the real `python3` for `scripts/search-measure`'s set reader, saved-run writer and frame reader.
+
+## embed-timing.sh
+
+Times each candidate's query embedding beside Cohere Embed v4's (dispatch://INFRA-5538, RC6, the check `cc-query-time`).
+A copy run runs it as a named script, in the Job, as the evaluation account ([The copy run](../../../scripts/search-measure/README.md#the-copy-run)).
+It runs `TestQueryEmbeddingTimes` of `internal/dispatch/embedharness` by name.
+
+```bash
+packages/envoy/scripts/embed-timing.sh --set SET.jsonl.gz --candidate SPEC [--candidate SPEC...] [--span DURATION] [options]
+```
+
+The test embeds each query of the set as a query three times with each candidate, the models in turn.
+It spreads the calls evenly over the span, which is one hour unless `--span` names a longer one; less than an hour is refused.
+Each client makes one untimed call first, so that a sign-in is in no timed call.
+For each model it gives the call count, the 50th and 95th percentile, and the share of calls past 3 s, the bound a search gives its query embedding.
+A failed call counts as past 3 s and ranks above every call that answered, since a search falls back to keywords on either.
+The negative control counts the calls of the candidate marked `current` against 1 ms: the test fails unless every one of them is past it.
+
+| Argument | Value |
+| --- | --- |
+| `--set FILE` | The frozen set, gzipped. In the copy Job it is `{out}/../set.jsonl.gz`. |
+| `--set-issue KEY` | The issue the set is frozen on. The default is `INFRA-4896`. |
+| `--candidate SPEC` | One candidate, in `embed-harness.sh`'s `--candidate` form. `current=true` marks Cohere Embed v4 on its evaluation deployment. `steps` is not read. |
+| `--span DURATION` | How long the calls are spread over, such as `1h` or `1h30m`. The default is `1h`. |
+| `--timeout DURATION` | The `-timeout` of `go test`. The default is 0, so only the Job's deadline ends the run. |
+| `--azure-tenant-id ID`, `--azure-client-id ID`, `--azure-token-file FILE` | The keyless Azure sign-in of an `azure` candidate. In a run spec they are `${profile.azure.tenant_id}`, `${profile.azure.client_id}` and `{azure_token_file}`. |
+
+The set is read by `embed-harness.sh dump-set`, with `score_set.py`'s own set reader.
+The dump holds query text, so it is written for its owner alone, removed when the script ends, and never printed.
+The test prints no query text.
+
+To time Cohere Embed v4 and Cohere Embed v5 with Fast queries, add an entry like this to a build's `scripts` list:
+
+```json
+{
+  "path": "packages/envoy/scripts/embed-timing.sh",
+  "args": ["--set", "{out}/../set.jsonl.gz",
+           "--candidate", "name=embed-v4,kind=azure,endpoint=${profile.azure.endpoint},deployment=<deployment>,tokens_per_minute=<quota>,current=true",
+           "--candidate", "name=embed-v5-fast,kind=azure,endpoint=${profile.azure.endpoint},deployment=<Pro deployment>,query_deployment=<Fast deployment>,tokens_per_minute=<quota>",
+           "--azure-tenant-id", "${profile.azure.tenant_id}", "--azure-client-id", "${profile.azure.client_id}",
+           "--azure-token-file", "{azure_token_file}"]
+}
+```
+
+It needs from INFRA-5539 the evaluation identity, the evaluation deployment of Cohere Embed v4, and the evaluation deployment of each candidate, as `embed-harness.sh` does.
+A candidate on Vertex AI is timed once its measurement client is a row of `ClientKinds`.
+`embed-timing.test.sh` tests the script with a stand-in `go`, and uses the real `python3` for the set reader.
+
+## embed-capture.sh
+
+Captures each candidate's answers before its measurement client is written (dispatch://INFRA-5538, task 1 of its plan): one fixture for each shape the output takes.
+It runs in a `builds` Job as the evaluation account, a `dispatch-eval-*` Job as dispatch://INFRA-5539 fences it, which a copy run starts and runs it in as a named script.
+It runs `TestCaptureServiceAnswers` of `internal/dispatch/embedharness` by name.
+
+```bash
+packages/envoy/scripts/embed-capture.sh capture --out DIR --candidate SPEC [--candidate SPEC...] [options]
+packages/envoy/scripts/embed-capture.sh unpack (--log RAW_LOG | --output FILE) --fixtures packages/envoy/internal/dispatch/embedharness/testdata
+```
+
+For each candidate the test asks for four shapes and writes each request and its answer to `<candidate>/<shape>.json`:
+
+| Shape | The request |
+| --- | --- |
+| `query` | One query. |
+| `passages` | A batch of three passages at the asked size, in one call, or one call a passage for a model that takes one text a call. A deployment that serves queries alone has none. |
+| `throttled` | The first call answered 429 in a burst of the largest call the model takes. The burst stops at the first 429, and the fixture records the burst's calls and statuses. |
+| `over-limit` | One text past the model's input limit. |
+
+A burst's answer of another failed status, such as a 503, is a fixture of its own, `burst-<status>.json`.
+A fixture holds no credential and no name of the deployment: the endpoint, the deployment, the endpoint id and the project are placeholders (`{endpoint}`, `{deployment}`, `{endpoint_id}`, `{project}`, `{project_number}`) in the request and in the answer.
+A text longer than 1,000 runes, which is filler, is recorded by its length.
+
+A candidate is a comma-separated list of `key=value` pairs:
+
+| Key | Value |
+| --- | --- |
+| `name` | The directory of its fixtures: letters, digits, underscores and hyphens. |
+| `form` | The service's request: `cohere-azure` (Cohere Embed on Azure AI Foundry), `gemini-001` (Gemini Embedding 001), `gemini-2` (Gemini Embedding 2), `qwen3-tei` (Qwen3-Embedding on its dedicated endpoint) or `voyage` (Voyage 4 or voyage-4-large on its endpoint). |
+| `endpoint` | For `cohere-azure`, the resource's models URL. For `qwen3-tei`, the endpoint's dedicated DNS name as an `https://` URL. For `voyage`, the whole URL a call is posted to: the route of the endpoint that takes the body of the hosted Voyage API's `/embeddings`. |
+| `deployment` | For `cohere-azure`, the evaluation deployment. |
+| `endpoint_id` | For `qwen3-tei`, the bare endpoint id. |
+| `location` | For `gemini-001`, `gemini-2` and `qwen3-tei`: `us-west1`, `global` and `us-west1`. |
+| `model` | For `voyage`, `voyage-4` or `voyage-4-large`. |
+| `size` | The asked size. The default is 1,536, and 1,024 for `voyage`. |
+| `limit_tokens` | The model's input limit, which the long text passes by 512 words. The defaults are 128,000 for `cohere-azure`, 2,048 and 8,192 for the two Gemini models, 32,768 for `qwen3-tei` and 32,000 for `voyage`. |
+| `inputs` | `queries` for a deployment that serves queries alone, such as Cohere Embed v5 Fast. The default is `both`. |
+| `ask_size` | `false` leaves the size out of the request, for an endpoint that refuses it. The default is `true`. |
+
+| Argument | Value |
+| --- | --- |
+| `--out DIR` | Where the run's files go. In the copy Job it is `{out}`. Each run makes its own directory under it, `embed-capture.<random>`. |
+| `--burst-calls N`, `--burst-concurrency N` | The most calls of the burst, and how many are in flight at once. The defaults are 1,000 and 32. |
+| `--timeout DURATION` | The `-timeout` of `go test`. The default is 0. |
+| `--azure-tenant-id ID`, `--azure-client-id ID`, `--azure-token-file FILE` | The keyless Azure sign-in of a `cohere-azure` candidate. A Vertex AI form signs in as the Job's Google identity through the metadata server, with no option. |
+
+`capture` prints each fixture between a begin line and an end line that gives its line count and SHA-256, and a capture that fails still prints the fixtures it wrote.
+On the pod that started the run, `unpack` writes them into `internal/dispatch/embedharness/testdata`, every fixture or none.
+Put the command beside them in `testdata/CAPTURED.md`.
+
+It needs from INFRA-5539:
+
+- The evaluation identity: the Azure application of the copy Job's projected token, and the Google account the Job runs as, which may call Vertex AI's predict methods.
+- The endpoint of the Azure AI Foundry resource and the names of the evaluation deployments of Cohere Embed v5 Pro and Fast, as `endpoint` and `deployment`.
+- The Qwen3-Embedding endpoint's dedicated DNS name and id (the stack outputs `qwen3EmbeddingEndpointDns` and `qwen3EmbeddingEndpoint`), while its switch is on.
+- Each Voyage endpoint's URL, once it stands. No Voyage fixture is captured before then.
+
+`embed-capture.test.sh` tests the script with a stand-in `go`, and uses the real `python3` for the frame reader.
 
 ## build-dispatch-build.sh
 
@@ -2002,6 +2109,82 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 ```bash
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
   go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+```
+
+### The meaning stage's ranking
+
+`TestRelatedRecallOnDuplicates` also ranks by the check's meaning stage (dispatch://INFRA-5538, RC8; the checks `cc-related` and `cc-floor`) when these variables name a vector set:
+
+| Variable | Value |
+| --- | --- |
+| `DISPATCH_RECALL_EMBEDDER_CANDIDATE` | The set's embedder, one candidate in `embed-harness.sh`'s `--candidate` form. Its client is the row of its `kind` in `ClientKinds`, and its `size` is the set's size. |
+| `DISPATCH_RECALL_EMBEDDER_TEXT_VERSION` | The set's text version, 1 or 2. |
+| `DISPATCH_RECALL_FLOORS` | One floor, or a comma-separated list of floors from 0 to 1.01. Each floor is a ranking. |
+| `DISPATCH_RECALL_SHUFFLE_VECTORS` | Optional. A seed: the set's vectors are shuffled among the corpus's items before the ranking, which is `cc-related`'s negative control. |
+
+The test registers the set on its own database before it loads the corpus, so each issue reaches the set as a live write does.
+It windows and embeds the corpus once, through the set's queue at its quota, and builds the set's indexes.
+An `azure` candidate signs in with `DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`.
+Each pair's query is embedded once.
+At each floor the test runs the check's meaning stage (`relatedMeaningStage`, then `fillRelatedItems`), with the query's own issue left out as the check leaves it out.
+With more than one floor, each pair's line gives the floors whose ranking lists the target.
+For each floor, one line `the meaning stage's counts: {...}` gives RC8's open-pair count (`open_pairs` of `open_of`) and every-pair count (`every_pairs` of `every_of`), which a floor fit's table takes (`embed-harness.sh fit-floor`).
+The keyword rankings are as they are without the variables.
+
+```bash
+cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
+  DISPATCH_RECALL_EMBEDDER_CANDIDATE='name=embed-v4,kind=azure,endpoint=<endpoint>,deployment=<deployment>,tokens_per_minute=<quota>' \
+  DISPATCH_RECALL_EMBEDDER_TEXT_VERSION=1 DISPATCH_RECALL_FLOORS=0.25 \
+  go test ./internal/dispatch/api -run '^TestRelatedRecallOnDuplicates$' -v -count=1 -timeout 0
+```
+
+For the floor fit, give `DISPATCH_RECALL_FLOORS="$(seq -s, 0 0.01 0.9)"` with the chosen model and text, so the corpus is embedded once for the 91 floors.
+
+## Measuring search's buffer reads beside main's
+
+`TestSearchReadsNoMoreBuffersThanMain`, in `internal/dispatch/api`, is the reads check of dispatch://INFRA-5538 (RC4, the check `cc-reads`).
+It runs `main`'s meaning statements of search, which `internal/dispatch/api/testdata/main_meaning_statements` holds, beside this build's statements for the vector set that a server reads, each under `EXPLAIN (ANALYZE, BUFFERS)`.
+It runs each pair over every project and narrowed to the project with the most issues, for five queries: a common, a medium and a rare word of that project, a five-word question that holds the common word, and a 30-word sentence.
+The words come from `search_term_stats`.
+The query vector is the stored vector of one issue of that project, on each side the vector of the set that the side reads.
+For each query it prints the shared hit and read blocks of both statements.
+It fails where this build's statement reads more shared buffers than `main`'s, and the failure names the scans whose reads differ.
+The negative control fails unless `main`'s statement reads more for the common word than for the rare word.
+
+The set this build reads is the one the database records: the set of the new store that the newest move went to, or else the set of `embeddings`.
+So before a move the two statements are one text, and their counts are equal.
+Every reading is taken on one connection, and each statement runs twice, of which the second run is read.
+
+The test runs only with `DISPATCH_BENCH_DATABASE_URL`, which names a seeded database or a copy of the corpus.
+The seed makes the check's three states, each in an empty database ([A large test database](../cmd/dispatch/README.md#a-large-test-database)):
+
+```bash
+cd packages/envoy
+go run ./cmd/dispatch-seed --database-url <no next set> --scale 1
+go run ./cmd/dispatch-seed --database-url <half filled> --scale 1 --next-set-size <size>
+go run ./cmd/dispatch-seed --database-url <moved> --scale 1 --next-set-size <size> --next-set-filled 1 --next-set-moved
+DISPATCH_BENCH_DATABASE_URL=<one of the three> \
+  go test ./internal/dispatch/api -run '^TestSearchReadsNoMoreBuffersThanMain$' -v -count=1 -timeout 60m
+```
+
+## Timing the windows of a new vector set
+
+`TestANewSetWindowsEveryOwnerOfTheCopy`, in `internal/dispatch/docs`, is the window probe of dispatch://INFRA-5538: the time a new vector set of text version 2 takes to get the windows of every owner, which the `--estimate` sum of a copy run leaves out.
+It registers a set of the new store under an identity of its own, which no embedder has, so it makes no embedding call.
+It runs the backfill that marks every owner for the set (`vectorsets.MarkOwners`).
+Then it runs the block-index tick (`ReconcileBlockIndex`) until no mark of the set is left, or until 30 ticks in a row move none.
+It prints the owners marked, the owners windowed a minute, the owners it could not window and the total time.
+It fails where an owner could not be windowed, since a set that holds such a mark is never filled.
+
+The probe writes to the database it measures.
+At its end it records its set dropped, and the set's rows stay until a served build's drop deletes them.
+So on a seeded database run it after the reads measurement, which reads `embedding_set_rows`.
+It runs only with `DISPATCH_BENCH_DATABASE_URL`, which names a copy of the corpus or a seeded database.
+In a copy run's Job it reads a document's links with the served build's origin, `COPY_RUN_URL`.
+
+```bash
+cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<a copy or a seeded database> \
+  go test ./internal/dispatch/docs -run '^TestANewSetWindowsEveryOwnerOfTheCopy$' -v -count=1 -timeout 0
 ```
 
 ## Measuring Dispatch's statements and its write routes on the seeded database

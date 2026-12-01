@@ -60,7 +60,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `drop index if exists embeddings_cosine`); err != nil {
 		return fmt.Errorf("drop the HNSW index: %w", err)
 	}
-	centres := newEmbeddingCentres()
+	centres := newEmbeddingCentres(embeddingDimensions)
 	kinds, ids, err := r.embeddedRows(ctx)
 	if err != nil {
 		return err
@@ -205,19 +205,20 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 	return kinds, ids, nil
 }
 
-// newEmbeddingCentres is the cluster centres, each a unit vector from the run's fixed seed.
-func newEmbeddingCentres() [][]float64 {
+// newEmbeddingCentres is the cluster centres, each a unit vector of dimension components from the
+// run's fixed seed.
+func newEmbeddingCentres(dimension int) [][]float64 {
 	random := rand.New(rand.NewPCG(randomSeed+3, randomSeed^0x2545f4914f6cdd1d))
 	centres := make([][]float64, embeddingCentres)
 	for index := range centres {
-		centres[index] = unitVector(random)
+		centres[index] = unitVector(random, dimension)
 	}
 	return centres
 }
 
-// unitVector is a vector of embeddingDimensions normal components, normalised.
-func unitVector(random *rand.Rand) []float64 {
-	vector := make([]float64, embeddingDimensions)
+// unitVector is a vector of dimension normal components, normalised.
+func unitVector(random *rand.Rand, dimension int) []float64 {
+	vector := make([]float64, dimension)
 	for index := range vector {
 		vector[index] = random.NormFloat64()
 	}
@@ -227,8 +228,8 @@ func unitVector(random *rand.Rand) []float64 {
 // aroundCentre is one row's vector: its centre pushed in a random direction by embeddingJitter
 // and normalised again.
 func aroundCentre(centre []float64, random *rand.Rand) []float64 {
-	offset := unitVector(random)
-	vector := make([]float64, embeddingDimensions)
+	offset := unitVector(random, len(centre))
+	vector := make([]float64, len(centre))
 	for index := range vector {
 		vector[index] = centre[index] + embeddingJitter*offset[index]
 	}
@@ -253,7 +254,7 @@ func normalise(vector []float64) []float64 {
 // vectorLiteral is a vector as pgvector reads one. Six decimals is far finer than the differences
 // cosine distance turns on here and keeps a row's text to about 11 KB.
 func vectorLiteral(vector []float64) string {
-	out := make([]byte, 0, embeddingDimensions*10)
+	out := make([]byte, 0, len(vector)*10)
 	out = append(out, '[')
 	for index, value := range vector {
 		if index > 0 {

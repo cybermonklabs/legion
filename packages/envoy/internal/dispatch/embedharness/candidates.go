@@ -75,12 +75,9 @@ type Candidate struct {
 // with a dot.
 var candidateName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// ParseCandidates reads the candidates of a run: one a line, each a comma-separated list of
-// key=value pairs, the keys name, kind, endpoint, deployment, query_deployment, size,
-// tokens_per_minute, current and steps. It refuses a key it does not know or that repeats, a name
-// that is missing, repeats or cannot stand in a label, a kind ClientKinds does not hold, a size
-// or a quota that is no positive number, and a list where the candidates marked current are not
-// exactly one.
+// ParseCandidates reads the candidates of a run: one a line, each a candidate as ParseCandidate
+// reads one. It refuses a candidate ParseCandidate refuses, a name that repeats, and a list where
+// the candidates marked current are not exactly one.
 func ParseCandidates(lines string) ([]Candidate, error) {
 	var candidates []Candidate
 	names := map[string]bool{}
@@ -89,51 +86,14 @@ func ParseCandidates(lines string) ([]Candidate, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		candidate := Candidate{Size: embed.DefaultDimension, Steps: StepsAll}
-		seen := map[string]bool{}
-		for _, pair := range strings.Split(line, ",") {
-			key, value, found := strings.Cut(strings.TrimSpace(pair), "=")
-			if !found || seen[key] {
-				return nil, fmt.Errorf("candidate %q: expected key=value pairs, each key once", line)
-			}
-			seen[key] = true
-			var err error
-			switch key {
-			case "name":
-				candidate.Name = value
-			case "kind":
-				candidate.Kind = value
-			case "endpoint":
-				candidate.Endpoint = value
-			case "deployment":
-				candidate.Deployment = value
-			case "query_deployment":
-				candidate.QueryDeployment = value
-			case "size":
-				candidate.Size, err = positive(value)
-			case "tokens_per_minute":
-				candidate.TokensPerMinute, err = positive(value)
-			case "current":
-				candidate.Current, err = strconv.ParseBool(value)
-			case "steps":
-				candidate.Steps = Steps(value)
-				if candidate.Steps != StepsAll && candidate.Steps != StepsNew && candidate.Steps != StepsNone {
-					err = fmt.Errorf("expected %s, %s or %s", StepsAll, StepsNew, StepsNone)
-				}
-			default:
-				return nil, fmt.Errorf("candidate %q: unknown key %s", line, key)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("candidate %q: %s: %w", line, key, err)
-			}
+		candidate, err := ParseCandidate(line)
+		if err != nil {
+			return nil, err
 		}
-		if !candidateName.MatchString(candidate.Name) || names[candidate.Name] {
+		if names[candidate.Name] {
 			return nil, fmt.Errorf("candidate %q: expected a name of letters, digits, underscores and hyphens that no other candidate has", line)
 		}
 		names[candidate.Name] = true
-		if _, known := ClientKinds[candidate.Kind]; !known {
-			return nil, fmt.Errorf("candidate %s: kind %q (expected one of %s)", candidate.Name, candidate.Kind, strings.Join(slices.Sorted(maps.Keys(ClientKinds)), ", "))
-		}
 		if candidate.Current {
 			current++
 		}
@@ -146,6 +106,58 @@ func ParseCandidates(lines string) ([]Candidate, error) {
 		return nil, fmt.Errorf("%d candidates are marked current=true, and exactly one embeds queries for the copy's current vectors", current)
 	}
 	return candidates, nil
+}
+
+// ParseCandidate reads one candidate: a comma-separated list of key=value pairs, the keys name,
+// kind, endpoint, deployment, query_deployment, size, tokens_per_minute, current and steps. It
+// refuses a key it does not know or that repeats, a name that is missing or cannot stand in a
+// label, a kind ClientKinds does not hold, and a size or a quota that is no positive number.
+func ParseCandidate(line string) (Candidate, error) {
+	candidate := Candidate{Size: embed.DefaultDimension, Steps: StepsAll}
+	seen := map[string]bool{}
+	for _, pair := range strings.Split(line, ",") {
+		key, value, found := strings.Cut(strings.TrimSpace(pair), "=")
+		if !found || seen[key] {
+			return Candidate{}, fmt.Errorf("candidate %q: expected key=value pairs, each key once", line)
+		}
+		seen[key] = true
+		var err error
+		switch key {
+		case "name":
+			candidate.Name = value
+		case "kind":
+			candidate.Kind = value
+		case "endpoint":
+			candidate.Endpoint = value
+		case "deployment":
+			candidate.Deployment = value
+		case "query_deployment":
+			candidate.QueryDeployment = value
+		case "size":
+			candidate.Size, err = positive(value)
+		case "tokens_per_minute":
+			candidate.TokensPerMinute, err = positive(value)
+		case "current":
+			candidate.Current, err = strconv.ParseBool(value)
+		case "steps":
+			candidate.Steps = Steps(value)
+			if candidate.Steps != StepsAll && candidate.Steps != StepsNew && candidate.Steps != StepsNone {
+				err = fmt.Errorf("expected %s, %s or %s", StepsAll, StepsNew, StepsNone)
+			}
+		default:
+			return Candidate{}, fmt.Errorf("candidate %q: unknown key %s", line, key)
+		}
+		if err != nil {
+			return Candidate{}, fmt.Errorf("candidate %q: %s: %w", line, key, err)
+		}
+	}
+	if !candidateName.MatchString(candidate.Name) {
+		return Candidate{}, fmt.Errorf("candidate %q: expected a name of letters, digits, underscores and hyphens", line)
+	}
+	if _, known := ClientKinds[candidate.Kind]; !known {
+		return Candidate{}, fmt.Errorf("candidate %s: kind %q (expected one of %s)", candidate.Name, candidate.Kind, strings.Join(slices.Sorted(maps.Keys(ClientKinds)), ", "))
+	}
+	return candidate, nil
 }
 
 // positive is value as a whole number above zero.
@@ -162,6 +174,22 @@ func positive(value string) (int, error) {
 type SignIn struct {
 	// AzureTokens hands an azure candidate's client its bearer tokens.
 	AzureTokens embed.TokenSource
+}
+
+// SignInFromEnvironment is the keyless Azure sign-in the server's own three settings name
+// (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE),
+// read through getenv: all three, or none, where no azure candidate can be built. The scripts that
+// run a measurement set them from their --azure arguments.
+func SignInFromEnvironment(getenv func(string) string) (SignIn, error) {
+	tenant, client, tokenFile := getenv("DISPATCH_AZURE_TENANT_ID"), getenv("DISPATCH_AZURE_CLIENT_ID"), getenv("DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+	if tenant == "" && client == "" && tokenFile == "" {
+		return SignIn{}, nil
+	}
+	tokens, err := embed.NewEntraTokenSource(embed.EntraConfig{TenantID: tenant, ClientID: client, TokenFile: tokenFile, Scope: embed.DefaultEntraScope})
+	if err != nil {
+		return SignIn{}, fmt.Errorf("the keyless Azure sign-in: %w", err)
+	}
+	return SignIn{AzureTokens: tokens}, nil
 }
 
 // ClientKinds is how a candidate's client is built, by the candidate's kind. This is the one place

@@ -329,6 +329,9 @@ var vectorSetWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/embeddings.go": {
 		"writeEmbeddings": "writes the embeddings store's set alone: the seed's vectors, at its own model, into a database no server serves yet",
 	},
+	"cmd/dispatch-seed/next_set.go": {
+		"writeNextSet": "writes the seed's one next set of the new store alone, under its id: a copy of the embeddings store's rows and a share of their vectors at the set's size, into a database no server serves yet",
+	},
 	"internal/dispatch/docs/block_index.go": {
 		"retire": "writes the embeddings store's set alone: it deletes an owner's whole-text row once the owner holds a window with a vector of its current text",
 	},

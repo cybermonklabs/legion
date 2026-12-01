@@ -138,6 +138,9 @@ var vectorSetReaders = map[string]map[string]string{
 	"cmd/dispatch-seed/embeddings.go": {
 		"embeddedRows": "the embeddings store's set alone, at the seed's model: the first window by id of every other owner, which the seed gives a vector",
 	},
+	"cmd/dispatch-seed/next_set.go": {
+		"writeNextSet": "the embeddings store's set, whose rows the seed's next set copies, and that next set of the new store alone, of embedding_set_rows under its id: its rows and vectors counted, and the counts its move records",
+	},
 	"cmd/dispatch-seed/report.go": {
 		"reportDistributions": "the embeddings store's set alone, of every model: the seed report's rows that hold a vector and owners with an embedded window, kind by kind",
 		"reportSubjects":      "the embeddings store's set alone: the statement the seed report prints for reading the subjects' query vector",
