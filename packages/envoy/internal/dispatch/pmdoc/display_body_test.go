@@ -1,11 +1,10 @@
 package pmdoc
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/cputest"
 )
 
 // legionFooterBody is formatted Markdown ending in the `<!-- legion: … -->` footer an agent's
@@ -254,22 +253,33 @@ func commentsAgainstEachOther(size int) string {
 const commentsAgainstEachOtherFull = 280_000
 
 // A body of comments written against each other costs its length, not its length squared: any
-// commenter can write one. The scan here reads the seam off the end of one buffer, so its work
-// grows less than growthBound times from a growthScale-th of those 280,000 characters to all of
-// them (growsLinearly), on the thread's CPU time rather than the wall clock, which a busy runner
-// moves for a correct scan; a scan that walked back over what it kept at every seam grows about
-// growthScale² times and fails at the first step. It is serial, as every measured test of this
-// package is.
+// commenter can write one. The scan reads the seam off the end of one buffer, so its CPU time grows
+// less than growthBound times over each growthScale-fold step up to those 280,000 characters
+// (timeGrowsLinearly); a scan that walked back over what it kept at every seam grows about
+// growthScale² times and fails at the first step. The row is timed, not counted, for the call its
+// fault would repeat (bodyCommentScan).
 func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
-	growsLinearly(t, "dropping comments written against each other", commentsAgainstEachOtherFull, func(size int) func() func() {
-		body := commentsAgainstEachOther(size)
-		return cputest.Again(func() {
-			if shown := withoutHTMLComments(body); shown != "" {
-				t.Fatalf("%d characters of comments draw as %.40q, want nothing", len(body), shown)
-			}
-		})
-	})
+	t.Parallel()
+	growEachLinearly(t, bodyCommentRows())
 }
+
+// bodyCommentRows are TestDisplayBodyIsLinearInItsComments's rows.
+func bodyCommentRows() []linearRow {
+	return []linearRow{{"dropping comments written against each other", commentsAgainstEachOtherFull, bodyCommentScan, func(size int) func() (string, error) {
+		body := commentsAgainstEachOther(size)
+		return func() (string, error) {
+			if shown := withoutHTMLComments(body); shown != "" {
+				return "", fmt.Errorf("%d characters of comments draw as %.40q, want nothing", len(body), shown)
+			}
+			return "nothing drawn", nil
+		}
+	}}}
+}
+
+// bodyCommentScan is the call the row of TestDisplayBodyIsLinearInItsComments would repeat were
+// the scan to read the value again at every comment: withoutHTMLComments searches the rest of the
+// value for the next opener, and htmlCommentEnd for the closer, each in one call.
+const bodyCommentScan = "strings.Index for the next opener or closer over the rest of the value"
 
 // The same body at its full size draws as nothing: the scan answers no text, and the body reading
 // draws the one empty paragraph a document holding nothing is (displayDocument).
