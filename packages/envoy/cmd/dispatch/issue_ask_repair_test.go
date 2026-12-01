@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -185,6 +187,54 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	if got := restarted.readRepairedAsk(t, clean.ask); got.State != "open" || got.Resolution != nil {
 		t.Errorf("the request with a new term reads %s with resolution %+v, want it restored open", got.State, got.Resolution)
 	}
+}
+
+// The boot's repair of issues' asks and the periodic one run on the dependencies main hands both
+// (issueAskRepairDepsOf): every field of the API's own (appCtx.APIDeps), which a reopen runs on,
+// with only the store changed to the background pool's, since neither pass is a request's work. A
+// set built beside the API's, of the store, the document service and the broker alone, left out
+// every other field: the form of The Spec a restored approval request is judged by
+// (TestTheStartedServersRepairPassJudgesTheFormOfTheSpec), the identity and the GitHub clients
+// among them.
+func TestTheAskRepairsRunOnTheAPIsDependenciesWithOnlyTheStoreChanged(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database, Events: events.NewBroker()})
+	if err != nil {
+		t.Fatalf("build the API's dependencies: %v", err)
+	}
+	background, err := database.Pool.Background()
+	if err != nil {
+		t.Fatalf("open the background pool: %v", err)
+	}
+	backgroundStore := &store.Store{Pool: background}
+
+	apiDeps, repairs := appCtx.APIDeps(), issueAskRepairDepsOf(appCtx, backgroundStore)
+	if repairs.Store != backgroundStore {
+		t.Errorf("the ask repairs' store is %p, want the background pool's %p", repairs.Store, backgroundStore)
+	}
+	apiFields, repairFields := reflect.ValueOf(apiDeps), reflect.ValueOf(repairs)
+	for i := range apiFields.NumField() {
+		name := apiFields.Type().Field(i).Name
+		if name == "Store" {
+			continue
+		}
+		if !sameValue(apiFields.Field(i), repairFields.Field(i)) {
+			t.Errorf("the ask repairs' %s is %#v, want the API's %#v", name, repairFields.Field(i), apiFields.Field(i))
+		}
+	}
+}
+
+// sameValue reports whether a and b are one value: the same function, equal where Go's == compares
+// them, and deeply equal otherwise.
+func sameValue(a, b reflect.Value) bool {
+	switch {
+	case a.Kind() == reflect.Func:
+		return a.Pointer() == b.Pointer()
+	case a.Comparable() && b.Comparable():
+		return a.Equal(b)
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
 }
 
 // withdrawnRequest is an issue and the approval request of its spec that its close withdrew.

@@ -1033,14 +1033,11 @@ func main() {
 		os.Exit(1)
 	}
 	// The asks a close or a reopen by a release older than the withdrawal left: at boot, then on an
-	// interval below. The pass restores an approval request as a reopen does, so it runs on the
-	// API's own dependencies (appCtx.APIDeps), which the routes run on, and never on a set built
-	// here beside them that could leave a field out; only its store is the background pool's
-	// (backgroundStore), since it is no request's work. It appends events and takes no copy lock,
-	// so it runs after restoreDecidedWordings, which takes the copy lock (see above), and after the
-	// parent status fix, before which nothing writes.
-	issueAskRepairDeps := appCtx.APIDeps()
-	issueAskRepairDeps.Store = backgroundStore
+	// interval below. Both passes run on issueAskRepairDepsOf's dependencies, the API's own with
+	// only the store changed to the background pool's. They append events and take no copy lock,
+	// so the boot's runs after restoreDecidedWordings, which takes the copy lock (see above), and
+	// after the parent status fix, before which nothing writes.
+	issueAskRepairDeps := issueAskRepairDepsOf(appCtx, backgroundStore)
 	repairIssueAsks(ctx, issueAskRepairDeps, issueAskRepairBootTimeout)
 
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
@@ -2480,6 +2477,17 @@ func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.Rep
 // Each issue commits on its own, so a repair cut short keeps what it repaired, and the interval
 // pass (api.RunIssueAskRepair) repairs what it left.
 const issueAskRepairBootTimeout = 30 * time.Second
+
+// issueAskRepairDepsOf is what the boot's repair of issues' asks (repairIssueAsks) and the
+// periodic one (api.RunIssueAskRepair) run on: the API's own dependencies (appCtx.APIDeps), which
+// the routes run on, so a pass restores an approval request as a reopen does, and never a set
+// built beside them that could leave a field out; only the store is background, the background
+// pool's, since neither pass is a request's work.
+func issueAskRepairDepsOf(appCtx *routes.AppContext, background *store.Store) api.Deps {
+	deps := appCtx.APIDeps()
+	deps.Store = background
+	return deps
+}
 
 // repairIssueAsks is the boot's repair of the asks a close or a reopen by a release older than
 // the withdrawal left (api.RepairIssueAsks), bounded by timeout: open asks on closed issues are

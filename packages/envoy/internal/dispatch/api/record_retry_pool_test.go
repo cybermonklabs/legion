@@ -20,11 +20,19 @@ import (
 // first attempt held up past its second by a lock on its table, as a migration's lock would hold
 // it. The retry's insert then waits on that lock on a background-pool connection, and once the
 // lock is released the request pool has handed out the first attempt's one connection and no
-// other, the background pool the retry's, and the row is written.
+// other, the background pool the retry's, and the row is written. The issue's create leaves its
+// spec's settlement behind it (docs.Service.ScheduleSettlement), which the document service runs
+// on the request pool, so the test waits that settlement out before it counts.
 func TestARecordRetryTakesNoRequestPoolConnection(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "RETRY", "Orchard pickers cannot log a crate")
+	// The create's settlement runs a settle delay after its answer, its transaction and the mark
+	// sweep after it each a request-pool connection: Quiesce returns once no settlement of the
+	// document service is armed or running, so none of those is counted as the record's.
+	if err := deps.Docs.Quiesce(context.Background()); err != nil {
+		t.Fatalf("wait out the create's document settlement: %v", err)
+	}
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	nearCopyID := uuid.NewString()
 	blockID := "retry-" + uuid.NewString()

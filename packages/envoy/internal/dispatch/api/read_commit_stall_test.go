@@ -15,6 +15,7 @@ import (
 // line, and never 500 COMMIT_OUTCOME_UNKNOWN, which only a transaction that wrote can earn.
 // GET /api/v1/me/replies reads in a repeatable-read, read-only transaction (api/replies.go).
 func TestAReadWhoseReadOnlyCommitTheDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)
 	handler, _, _ := newTestServer(t, testServerOptions{dialRequestPool: socket.Dial, settle: time.Hour})

@@ -209,7 +209,8 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 
 // ErrNotRootPool is a separate pool asked of a pool that is itself one of them, wrapped for its
 // callers (Background, Live, Settlements, Outbox, TextTrees): only the pool Open returns opens,
-// records and closes the separate pools.
+// records and closes the separate pools. The background pool asked for itself is no such ask:
+// Background answers it.
 var ErrNotRootPool = errors.New("a separate pool opens no pool of its own: ask the pool Open returned")
 
 // Rooms is where a document load takes its connection. A load runs while the request that
@@ -689,8 +690,15 @@ const backgroundPoolSize = 6
 // Background is the pool for background loops and the work a request leaves behind it, so that
 // under load a request never queues behind one of their statements for a connection, nor they
 // behind the requests. It is wrapped, so the nested-acquire guard and the as-of cut hold on it as
-// they hold on the request pool.
+// they hold on the request pool. Asked of the background pool itself, it answers that same pool
+// and opens nothing: work handed a store on the background pool, such as the ask repairs'
+// (cmd/dispatch), asks its store for the background pool as a request's work does, and is
+// already on it. Every other separate pool the background pool is asked for is still refused
+// (ErrNotRootPool).
 func (p *Pool) Background() (*Pool, error) {
+	if p.name == BackgroundPool {
+		return p, nil
+	}
 	return p.wrapped(BackgroundPool, backgroundPoolSize)
 }
 

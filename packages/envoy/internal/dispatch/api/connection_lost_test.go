@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // insertEditBody is the body of an edit that appends a paragraph, which changes the document, so
@@ -61,6 +63,79 @@ func TestAnEditWhoseBackendIsTerminatedBeforeItsCommitIsRefusedDatabaseBusy(t *t
 	if versions := specVersionCount(t, database, issue.PrimaryArtifactID); versions != 1 {
 		t.Fatalf("the document holds %d versions, want the seeded one alone: the refused edit committed", versions)
 	}
+}
+
+// A read whose connection ends under it - Postgres ending its session, as a restart or a failover
+// does - committed nothing, so it is answered as every read the database did not serve is: 503
+// DATABASE_BUSY with Retry-After: 1 and Cache-Control: no-store (store.ConnectionLost), never 500
+// INTERNAL. The read's statement is held behind a lock the test takes on issues, from a connection
+// of its own, and its backend is ended with pg_terminate_backend while it waits there.
+func TestAReadWhoseBackendIsTerminatedIsRefusedDatabaseBusy(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "TEST", "The read's backend is terminated", "Before.")
+	ctx := context.Background()
+	locker, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the table locker: %v", err)
+	}
+	t.Cleanup(func() { _ = locker.Close(context.Background()) })
+	holder, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the table lock: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
+		t.Fatalf("lock issues: %v", err)
+	}
+
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	for _, backend := range requestBackendsBehind(t, database, holder) {
+		var ended bool
+		if err := database.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, backend).Scan(&ended); err != nil || !ended {
+			t.Fatalf("terminate the read's backend %d: ended=%v err=%v", backend, ended, err)
+		}
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release issues: %v", err)
+	}
+	assertDatabaseBusy(t, awaitResponse(t, answered).Result())
+}
+
+// requestBackendsBehind waits until a backend of the request pool queues behind a lock holder's
+// transaction owns (storetest.QueuedBehind), and answers every one that does then.
+func requestBackendsBehind(t *testing.T, database *store.Store, holder pgx.Tx) []uint32 {
+	t.Helper()
+	return testwait.Until(t, "a backend of the request pool to queue behind the held lock (the backends queued)", func() ([]uint32, bool) {
+		rows, err := database.Pool.Query(context.Background(), `
+			select pid from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and application_name = $1
+		`, "dispatch-"+store.RequestsPool)
+		if err != nil {
+			t.Fatalf("read the request pool's backends: %v", err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatalf("read the request pool's backends: %v", err)
+		}
+		var queued []uint32
+		for _, pid := range pids {
+			behind, err := storetest.QueuedBehind(context.Background(), holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if behind {
+				queued = append(queued, pid)
+			}
+		}
+		return queued, len(queued) > 0
+	})
 }
 
 // A write whose connection ends under its COMMIT may have committed: the server sent the COMMIT,

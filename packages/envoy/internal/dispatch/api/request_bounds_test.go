@@ -84,6 +84,24 @@ func TestARequestOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
 	assertDatabaseBusy(t, response.Result())
 }
 
+// A /api/v2 read that cannot get a database connection is answered as its /api/v1 twin is: 503
+// DATABASE_BUSY with Retry-After: 1 and Cache-Control: no-store, under the one name and status
+// both versions give the code. writeHandlerError asks admission.WriteUnserved before it maps the
+// error in the request's version, so the version never turns it into a 500. No pool has an acquire
+// bound in production yet, so the test puts one on the request pool (store.BoundAcquires).
+func TestAV2ReadOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{requestPoolSize: 1, acquireBound: partitionAcquireBound})
+	held, err := database.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("hold the request pool's one connection: %v", err)
+	}
+	defer held.Release()
+
+	response := sessionRequest(t, handler, http.MethodGet, "/api/v2/projects", nil)
+	assertRetryable(t, response.Result(), apicode.DatabaseBusy.Status(), apicode.DatabaseBusy.Name())
+}
+
 // A read whose database stops answering - the socket times out while the read's own context is
 // still live - is answered 503 DATABASE_BUSY with Retry-After, which its client may send again,
 // and the line it is logged on names what the server read it as, a call the database never
@@ -93,6 +111,7 @@ func TestARequestOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
 // that a handler had failed: three requests of INFRA-592's ten-times load step were answered that
 // way, two of them on a statement-cache deallocation pgx runs before a read's first statement.
 func TestAReadWhoseDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)
 	// The settlement of the seeded spec reads the same issue on a pool of its own; held off, it
@@ -125,6 +144,7 @@ func TestAReadWhoseDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
 // knows - the commit, and a statement run outside any transaction - is 500
 // COMMIT_OUTCOME_UNKNOWN instead, before this branch is reached.
 func TestAWriteWhoseDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)
 	handler, _, _ := newTestServer(t, testServerOptions{dialRequestPool: socket.Dial, settle: time.Hour})
@@ -155,6 +175,7 @@ func TestAWriteWhoseDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
 // the handful of such statements (store.PgPeopleStore.Record, an INSERT on store.Pool), which a
 // write route runs before anything else of its own.
 func TestAWriteStatementOutsideATransactionTheDatabaseDropsIsAnOutcomeNobodyKnows(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const login = "stalled-writer@example.com"
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)
@@ -190,6 +211,7 @@ func TestAWriteStatementOutsideATransactionTheDatabaseDropsIsAnOutcomeNobodyKnow
 // and no other call of the pool (storetest.SimpleQuery; pgx sends the BEGIN of a transaction with
 // no options as the simple query `begin`).
 func TestAWriteWhoseBeginTheDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)
 	handler, _, _ := newTestServer(t, testServerOptions{dialRequestPool: socket.Dial, settle: time.Hour})

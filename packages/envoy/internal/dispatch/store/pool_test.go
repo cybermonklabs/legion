@@ -1464,8 +1464,9 @@ func TestAReadOnlyTransactionTakesNoCommitStep(t *testing.T) {
 
 // A separate pool handed to its callers (Background, Live, Settlements, Outbox, TextTrees) opens no
 // pool of its own: one it opened would be held by nothing that closes it, and Stats and
-// ConnectionsPerProcess would never count it. Every pool it could ask for is refused with
-// ErrNotRootPool, and the pool Open returned still opens each of them.
+// ConnectionsPerProcess would never count it. Every pool it could ask for but itself is refused
+// with ErrNotRootPool (TestTheBackgroundPoolsBackgroundPoolIsItself holds the background pool's
+// ask for itself), and the pool Open returned still opens each of them.
 func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
 	database := openTestStore(t)
 	background, err := database.Pool.Background()
@@ -1490,6 +1491,10 @@ func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
 		{"Healthy", func(p *Pool) error { _, err := p.HealthyWithin(context.Background(), time.Second); return err }},
 	}
 	for _, open := range opens {
+		if open.name == "Background" {
+			// The background pool's own ask answers itself.
+			continue
+		}
 		if err := open.open(background); !errors.Is(err, ErrNotRootPool) {
 			t.Errorf("%s on the background pool: %v, want ErrNotRootPool", open.name, err)
 		}
@@ -1503,4 +1508,45 @@ func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
 	if after := len(database.Pool.Stats()); after <= before {
 		t.Errorf("the pool Open returned reports %d pools after opening them, %d before", after, before)
 	}
+}
+
+// The background pool asked for the background pool answers itself. Work handed a store on the
+// background pool - the ask repairs' api.Deps, which cmd/dispatch builds from the API's own with
+// only the store changed - asks that store's pool for the background pool, as the API's work
+// after its answer does (the mention sender's statements, a read's store of its display trees),
+// and is already on it: refused, that work failed and was skipped. It opens no second pool, which
+// the pool Open returned would list beside the first, and every other separate pool the
+// background pool is asked for, the live pool among them, is still refused.
+func TestTheBackgroundPoolsBackgroundPoolIsItself(t *testing.T) {
+	database := openTestStore(t)
+	background, err := database.Pool.Background()
+	if err != nil {
+		t.Fatalf("open the background pool: %v", err)
+	}
+	before := poolNamesOf(database.Pool.Stats())
+	itself, err := background.Background()
+	if err != nil {
+		t.Fatalf("the background pool's background pool: %v, want the background pool itself", err)
+	}
+	if itself != background {
+		t.Fatalf("the background pool's background pool is another pool (%s), want the background pool itself", itself.name)
+	}
+	if after := poolNamesOf(database.Pool.Stats()); !slices.Equal(after, before) {
+		t.Fatalf("the pool Open returned lists the pools %v after the background pool's own ask, %v before: the ask opened a pool", after, before)
+	}
+	if own := poolNamesOf(background.Stats()); !slices.Equal(own, []string{BackgroundPool}) {
+		t.Fatalf("the background pool lists the pools %v, want only itself: its ask for itself opened a pool", own)
+	}
+	if _, err := background.Live(); !errors.Is(err, ErrNotRootPool) {
+		t.Fatalf("the live pool asked of the background pool: %v, want ErrNotRootPool", err)
+	}
+}
+
+// poolNamesOf is the name of each pool stats reports, in its order.
+func poolNamesOf(stats []PoolStats) []string {
+	names := make([]string, len(stats))
+	for i, stat := range stats {
+		names[i] = stat.Name
+	}
+	return names
 }

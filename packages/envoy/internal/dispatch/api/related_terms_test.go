@@ -523,7 +523,9 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 // so it takes its connection from the background pool and never from the request pool, which the
 // requests are served from. Here another session holds the project's totals row, so the refresh
 // waits on it for as long as that session holds it; while it waits, the request pool has no
-// connection taken.
+// connection taken. The create leaves a second piece of work behind it, its seeded spec's
+// settlement (docs.Service.ScheduleSettlement), which the document service runs on the request
+// pool; the test waits that settlement out before it counts.
 func TestARefreshTheRelatedCheckStartedHoldsNoRequestPoolConnection(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -542,8 +544,14 @@ func TestARefreshTheRelatedCheckStartedHoldsNoRequestPoolConnection(t *testing.T
 		t.Fatalf("hold the project's totals row: %v", err)
 	}
 	createSearchIssue(t, handler, "HELD", "Lighthouse lens", "")
-	// The create answered; the refresh its check started runs after it. Wait until that refresh
-	// is waiting on the held row, read from another process's pool so the read takes nothing here.
+	// The create answered, and its spec's settlement runs on the request pool after it, a settle
+	// delay later: Quiesce returns once no settlement of the document service is armed or running,
+	// so none holds a request-pool connection while the refresh below is counted.
+	if err := srv.deps.Docs.Quiesce(ctx); err != nil {
+		t.Fatalf("wait out the create's document settlement: %v", err)
+	}
+	// The refresh the create's check started runs after it too. Wait until that refresh is waiting
+	// on the held row, read from another process's pool so the read takes nothing here.
 	waitUntil(t, "a statistics refresh the create started waiting on the held totals row", func() bool {
 		var waiting int
 		if err := other.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity

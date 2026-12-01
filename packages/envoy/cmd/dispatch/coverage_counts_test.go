@@ -495,3 +495,32 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	coverageHold(t, database, "search_coverage_counts")
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }
+
+// countsFilledStatement is the coverage counts loop's first statement once the server listens, as
+// pg_stat_activity shows it: its read of whether a fill has ended (embedqueue's countsFilled), which
+// no other reader of search_coverage_filled sends.
+const countsFilledStatement = "select exists (select 1 from search_coverage_filled where id)"
+
+// The coverage counts loop (embedqueue.RunCounts) is background work: no request waits on its
+// fill, its folds or its recounts, and its fill reads every searchable item. Its statements belong
+// on the background pool, where every other loop's are, and take no connection of the request
+// pool, which the requests are served from. Main started it on database, the request pool's store.
+//
+// This reads the running process, as the Legion state intake's row does: search_coverage_filled is
+// held under an access exclusive lock from before the process starts, so the loop's first statement
+// once the server listens, its read of whether a fill has ended, queues behind that lock, and
+// pg_stat_activity names the pool of the connection it waits on. Pointed back at the request pool's
+// store, the same wait answers dispatch-requests.
+func TestTheCoverageCountsLoopTakesNoRequestPoolConnection(t *testing.T) {
+	database := storetest.Open(t)
+	gate := holdTableExclusively(t, database, "search_coverage_filled")
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	application := applicationBehind(t, database, gate, process, countsFilledStatement, time.Minute)
+	// Released as soon as the name is read, so the fill runs on and the process stops in order.
+	if err := gate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release search_coverage_filled: %v", err)
+	}
+	if want := "dispatch-" + store.BackgroundPool; application != want {
+		t.Fatalf("the coverage counts loop read whether a fill has ended on a %s connection, want %s: a loop's statements belong on the background pool, not on the connections requests are served from", application, want)
+	}
+}

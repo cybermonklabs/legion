@@ -20,6 +20,7 @@ import (
 // the first COMMIT sent after the comment's own insert, so it is that write's COMMIT that stalls
 // and not one another transaction of the request pool sent before it.
 func TestAWriteWhoseCommitTheDatabaseStopsAnsweringIsAnOutcomeNobodyKnows(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const body = "A comment whose commit was never answered"
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)

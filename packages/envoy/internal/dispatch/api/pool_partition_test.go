@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,7 +111,8 @@ func TestAnOpenEventFeedReceivesACommitWhileTheRequestPoolIsFullyAcquired(t *tes
 
 // The suggestion sweep runs on the pool cmd/dispatch hands it, the background pool: with every
 // connection of the request pool held, one pass still runs to its end and records the outcome it
-// finds.
+// finds. The two creates leave their specs' settlements behind them, which the document service
+// runs on the request pool, so the test waits them out before it takes that pool's connections.
 func TestASuggestionSweepPassCompletesWhileTheRequestPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{requestPoolSize: 4, acquireBound: partitionAcquireBound})
@@ -133,7 +135,12 @@ func TestASuggestionSweepPassCompletesWhileTheRequestPoolIsFullyAcquired(t *test
 	if err != nil {
 		t.Fatalf("open the background pool: %v", err)
 	}
-
+	// A settlement in flight holds a request-pool connection for as long as its transaction runs,
+	// past the acquire bound on a loaded machine: Quiesce returns once no settlement of the
+	// document service is armed or running, so every connection is free to hold.
+	if err := deps.Docs.Quiesce(context.Background()); err != nil {
+		t.Fatalf("wait out the creates' document settlements: %v", err)
+	}
 	holdEveryConnection(t, database.Pool)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -172,6 +179,37 @@ func TestAnIssueReadAnswersWhileTheBackgroundPoolIsFullyAcquired(t *testing.T) {
 
 	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("read the issue with the background pool held: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+}
+
+// An architecture sync route waits on its import, so the routes' importer stays on the request pool
+// (NewDeps), as on main: only the architecture ticker's importer, which no request waits on, runs
+// on the background pool (cmd/dispatch). With every connection of the background pool held - its
+// loops all mid-pass - a sync route still imports its source and answers the row it wrote.
+func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	// Bounded before anything opens the background pool, which keeps the bound it opened with: an
+	// import that reached the held pool is refused in a fraction of a second, not at the test's end.
+	database.Pool.SetAcquireBoundForTest(store.BackgroundPool, partitionAcquireBound)
+	fake := twoSourceFake()
+	options := architectureAppOptions(t, fake)
+	options.store = database
+	handler, _, _ := newTestServer(t, options)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	background, err := database.Pool.Background()
+	if err != nil {
+		t.Fatalf("open the background pool: %v", err)
+	}
+	holdEveryConnection(t, background)
+
+	synced := dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	if synced.Code != http.StatusOK {
+		t.Fatalf("sync the source with the background pool held: status=%d body=%s, want 200", synced.Code, synced.Body.String())
+	}
+	if got, want := decodeStrict[architectureSourceResponse](t, synced).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
+		t.Fatalf("the sync with the background pool held answered %s, want %s", got, want)
 	}
 }
 

@@ -51,3 +51,33 @@ func TestTheBackgroundLoopsReadTheirGitHubRateLimitsOnTheBackgroundPool(t *testi
 		t.Fatalf("the delivery reconcile read its GitHub rate limits on a %s connection, want %s: a loop's GitHub calls belong on the background pool, not on the connections requests are served from", application, want)
 	}
 }
+
+// The GitHub rate reading (runRateReading) calls GitHub through the background loops' client too,
+// so the shared rate limits it reads before every request it sends are read on the background
+// pool: it is a timer no client waits on, and through the routes' client each of its calls took a
+// connection the requests are served from.
+//
+// This reads the running process, as the row above does: github_rate_limits is held under an
+// access exclusive lock from before the process starts, and the reading's first pass, which runs
+// as it starts, lists the App's installations (githubapp.Client.ReadInstallations), so its read of
+// the limits queues behind the lock and pg_stat_activity names the pool of the connection it waits
+// on. With no NATS the intakes, the webhook sweep and the CI reconcile do not run, and with no
+// delivery setting, no pull request head, no merge window and no architecture source no other loop
+// calls GitHub, so that read is the reading's.
+func TestTheGitHubRateReadingReadsItsRateLimitsOnTheBackgroundPool(t *testing.T) {
+	database := storetest.Open(t)
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	}})
+	gate := holdTableExclusively(t, database, "github_rate_limits")
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: githubAppEnv(t, github)})
+	application := applicationBehind(t, database, gate, process, rateLimitReadStatement, time.Minute)
+	// Released as soon as the name is read, so the pass runs on and the process stops in order.
+	if err := gate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release github_rate_limits: %v", err)
+	}
+	if want := "dispatch-" + store.BackgroundPool; application != want {
+		t.Fatalf("the GitHub rate reading read its GitHub rate limits on a %s connection, want %s: a loop's GitHub calls belong on the background pool, not on the connections requests are served from", application, want)
+	}
+}
