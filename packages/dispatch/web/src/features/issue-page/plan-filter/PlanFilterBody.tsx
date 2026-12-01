@@ -18,6 +18,9 @@ import { artifactBlocksQuery } from "../../../api/queries";
 
 import {
   focusVisibleRing,
+  pageControlGap,
+  pageControlHeight,
+  pageControlHitArea,
   pageHairBorder,
   pageInkBorder,
   pageInkFill,
@@ -231,7 +234,7 @@ export function PlanFilterBody({
     setSteps(next);
   };
   const view = (pressed: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
+    `inline-flex items-center rounded-full border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing} ${
       pressed
         ? `${pageInkFill} ${pageInkBorder}`
         : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
@@ -300,12 +303,13 @@ export function PlanFilterBody({
           and below, as the prototype's `.plan` is: the issue's column already stands 10 px
           under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
           nothing at 760 px and below. The 120 px above the page's foot are the box's, so the
-          steps keep them as the chart does. */}
+          steps keep them as the chart does. Its two parts are the page's controls, 8 px apart
+          (design part 4). */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
           aria-label={PRESET_NAMES.plan}
-          className="mb-2.5 flex min-w-0 flex-wrap gap-1.5"
+          className={`mb-2.5 flex min-w-0 flex-wrap ${pageControlGap}`}
           data-plan-switch=""
           role="group"
         >

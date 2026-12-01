@@ -2,6 +2,8 @@ import { type ReactNode, useRef } from "react";
 
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
+  pageControlHeight,
+  pageControlHitArea,
   pageFailedText,
   pageMarkBg,
   pageMutedText,
@@ -111,7 +113,8 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
  *  rather than scrolling, since a row has to fit the screen after every move of the keyboard
  *  (R1, R17). The copy control takes no tab stop in the outline - the tree's one tab stop is its
  *  rows - and one in a view with `tabStops`; it carries no `title`, because a reader on a phone
- *  or on the keyboard never sees one (R2). */
+ *  or on the keyboard never sees one (R2). It is the page's control, at its height and with its
+ *  hit area by touch (design part 4). */
 function Command({ command, tabStops }: { command: string; tabStops: boolean }): ReactNode {
   const { copy, status } = useCopyFeedback();
   return (
@@ -125,7 +128,7 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
       </code>
       <button
         aria-label={CONTROL_LABELS.copy_command}
-        className={`shrink-0 underline ${pageQuietText}`}
+        className={`inline-flex shrink-0 items-center underline ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
         onClick={() => copy(command)}
         tabIndex={tabStops ? undefined : -1}
         type="button"

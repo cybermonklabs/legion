@@ -16,6 +16,8 @@ import type { Artifact, IssueDetails } from "../../../api/types";
 import {
   focusVisibleRing,
   pageColumn,
+  pageControlHeight,
+  pageControlHitArea,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -865,7 +867,8 @@ export function DecisionsFilterBody({
       {parts.agents.length === 0 ? null : (
         <div className="flex min-w-0 flex-col" data-decisions-part="agents">
           {/* The foot (the prototype's `.minor-t`): one control that says how many decisions
-              it holds and whether they are drawn, and unfolds them. It is a plain button in
+              it holds and whether they are drawn, and unfolds them, at the page's control height
+              with its hit area by touch (design part 4). It is a plain button in
               the tab order, as the prototype's is, so Tab reaches it where the foot is all the
               list holds; the key that cycles how much is drawn unfolds it too. A press of it
               moves no focus until the click lands: it is no row, so the list does not hold its
@@ -876,7 +879,7 @@ export function DecisionsFilterBody({
             <button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}
-              className={`dispatch-inline-link rounded py-1 text-left text-sm leading-5 font-medium hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
+              className={`inline-flex items-center gap-1 rounded text-left text-sm leading-5 font-medium hover:text-page-ink ${pageControlHeight} ${pageControlHitArea} ${pageMutedText} ${focusVisibleRing}`}
               data-decisions-heading=""
               id={foot}
               onBlur={footTaken}
@@ -892,11 +895,17 @@ export function DecisionsFilterBody({
               type="button"
               {...pageChrome}
             >
-              <FoldMark open={footShown} />{" "}
-              <span data-decisions-count="" {...authorText}>
-                {parts.agents.length}
-              </span>{" "}
-              {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
+              <FoldMark open={footShown} />
+              {/* One run of text: the control is a flex box, which would drop the spaces
+                  between the count and its words, each a box of its own. */}
+              <span>
+                <span data-decisions-count="" {...authorText}>
+                  {parts.agents.length}
+                </span>{" "}
+                {parts.agents.length === 1
+                  ? DECISIONS_WORDS.agents_one
+                  : DECISIONS_WORDS.agents_many}
+              </span>
             </button>
           </div>
           {footShown ? (

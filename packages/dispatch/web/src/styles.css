@@ -430,17 +430,6 @@ html:has([data-issue-page]) {
     min-height: 44px;
   }
 
-  /* The new issue page's view row, `[data-filter-row]`, is one line of 35 px at every width
-     (the architect's ruling 5), so its controls take WCAG
-     2.2's 24 px target (2.5.8) rather than the floor above. A menu or a dialog the row opens
-     keeps the floor. Only the new page draws the row (`identity-block.ts`'s
-     `FILTER_ROW_ATTRIBUTE`), so the rule takes no `html:has()` scope: under one, each row the
-     page added recalculated the style of every button and link of the page (decision 176). */
-  [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *) {
-    min-width: 24px;
-    min-height: 24px;
-  }
-
   /* The new issue page's header, `[data-issue-header]`, draws its controls at the prototype's
      size: each at least 24 by 24 px, or spaced so that a 24 px circle on it meets no other
      target (WCAG 2.2's 2.5.8), because the header at 390 px is held to eight lines and 250 px,
@@ -452,6 +441,28 @@ html:has([data-issue-page]) {
   [data-issue-page]
     [data-issue-header]
     :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
+  /* Below 1280 px, where the floor above holds, a control of the new issue page that is drawn at
+     the page's own height takes none of it: in its views, its Contents pane and its view row,
+     and in its Outline sheet and every panel its controls open (dispatch://INFRA-6968's design,
+     part 4). Such a control is 28 px tall with a mouse and 36 px by touch, a line of a list 32 px
+     and 44 px, and by touch a pseudo-element of the control draws its 44 px hit area around it,
+     so its drawn box stays 36 px (`theme/classes.ts`'s `pageControlHeight`, `pageListLine` and
+     `pageControlHitArea`). The two height composites carry `dispatch-page-control`, so a control
+     leaves the floor exactly where it takes the page's height: every other control of the page,
+     its Threads and Dashboard views included, keeps the floor, and the header and the box at
+     the foot keep their own rules. `revert-layer` takes the floor off and gives back the size the
+     control's own classes set. The sheet and the panels are drawn in the body, outside
+     `[data-issue-page]`, so each carries the page's mark of its own, `[data-issue-layer]`
+     (`AnchoredPanel.tsx`'s `ISSUE_LAYER_ATTRIBUTE`). A link's `[href]` keeps the rule above the
+     floor's `a:not(.prose a):not(.dispatch-inline-link)` and its `input:not(...):not(...)`. The
+     rule takes no `html:has()` scope, because under one each change of the page recalculated
+     the style of every control of the page (decision 176). */
+  :is([data-issue-page], [data-issue-layer])
+  :is(button, a[href], input, select, textarea).dispatch-page-control {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -512,16 +523,16 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below 1280 px a row of the new issue page takes none of the 44 px floor above on its fold
-   control and its inline controls (part G, R1; the floor itself stays as
-   it is on every other page and control). A node's bullet is its fold control, the prototype's
-   18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
-   nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
-   (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
-   row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
-   links in its words stand in a line of text, keep its line box and take the 6 px of padding
-   above, which reaches 24 px at 12 px. An open question's option is such a control too and
-   takes none of the floor, but it is no part of a line of text: it lays out its dot and its
+/* Below 1280 px, where the floor above holds, a row of the new issue page takes none of it on
+   its fold control and its inline controls (part G, R1; the floor itself stays as
+   it is on every other page and control), wherever the row is drawn: inside `[data-issue-page]`
+   the fold control's `dispatch-page-control` gives the same back by the rule above. A node's
+   bullet is its fold control, at the page's control height with a hit area of its own by touch
+   (`NODE_ROW_LAYOUT.foldControl`), where a 44 px box would push every row's words off their one
+   left edge. A row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open)
+   and the links in its words stand in a line of text, keep its line box and take the 6 px of
+   padding above, which reaches 24 px at 12 px. An open question's option is such a control too
+   and takes none of the floor, but it is no part of a line of text: it lays out its dot and its
    words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
    the floor's `inline-flex` and `center` above, in no layer, would outrank, so it is given them
    back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page

@@ -9,7 +9,12 @@ import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../features/shell/keymap";
-import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
+import {
+  AnchoredPanel,
+  ISSUE_LAYER_ATTRIBUTE,
+  ISSUE_LAYER_MARK,
+  type PanelDismissal,
+} from "./AnchoredPanel";
 import { DisplayMenu } from "./DisplayMenu";
 import { MultiSelect } from "./MultiSelect";
 
@@ -903,4 +908,82 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     // Cut to the room over it, from the window's 8 px margin.
     ["8px", "388px", 0],
   ]);
+});
+
+/** A panel a host opens from its anchor, which stands where `around` draws it. */
+function LayerHost({ around }: { around: (anchor: ReactNode) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      {around(
+        <button onClick={() => setOpen(true)} ref={anchor} type="button">
+          Open
+        </button>
+      )}
+      {open ? (
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Panel"
+          onDismiss={() => setOpen(false)}
+          role="dialog"
+        >
+          <button type="button">Inside</button>
+        </AnchoredPanel>
+      ) : null}
+    </>
+  );
+}
+
+// INFRA-6968, design part 4: below 1280 px the new issue page's controls are drawn at the page's
+// own heights in place of the 44 px floor (`styles.css`), and a panel one of them opens is drawn in
+// the body, outside the page's element, so it carries the page's layer mark, as the Outline sheet
+// does. A panel the page's header or its box at the foot opens keeps the floor, as one another
+// page opens does.
+test("a panel the new issue page's controls open carries the page's layer mark, and one its header, its box or another page opens does not", async () => {
+  const places: {
+    readonly around: (anchor: ReactNode) => ReactNode;
+    readonly marked: boolean;
+    readonly name: string;
+  }[] = [
+    { around: (anchor) => <div data-issue-page="">{anchor}</div>, marked: true, name: "the page" },
+    {
+      around: (anchor) => <div {...ISSUE_LAYER_MARK}>{anchor}</div>,
+      marked: true,
+      name: "the Outline sheet",
+    },
+    {
+      around: (anchor) => (
+        <div data-issue-page="">
+          <header data-issue-header="">{anchor}</header>
+        </div>
+      ),
+      marked: false,
+      name: "the page's header",
+    },
+    {
+      around: (anchor) => (
+        <div data-issue-page="">
+          <form data-issue-composer="">{anchor}</form>
+        </div>
+      ),
+      marked: false,
+      name: "the page's box",
+    },
+    { around: (anchor) => anchor, marked: false, name: "another page" },
+  ];
+  for (const { around, marked, name } of places) {
+    const user = userEvent.setup();
+    const view = render(<LayerHost around={around} />);
+    try {
+      await user.click(screen.getByRole("button", { name: "Open" }));
+      expect(
+        screen.getByRole("dialog", { name: "Panel" }).hasAttribute(ISSUE_LAYER_ATTRIBUTE),
+        `a panel opened from ${name}`
+      ).toBe(marked);
+    } finally {
+      view.unmount();
+    }
+  }
 });

@@ -1039,7 +1039,50 @@ export const pageRowOption =
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+const pageMenuItemLook = `rounded-[7px] px-2 text-left text-sm font-medium ${pageInkText} ${pageRowHoverBg}`;
+/** The header's menu item, which keeps the 44 px floor below 1280 px (`styles.css`). */
+export const pageMenuItem = `min-h-11 py-[7px] md:min-h-0 ${pageMenuItemLook}`;
+
+/**
+ * The one control height of the issue page's views, its Contents pane, its Outline sheet and
+ * the menus they open (dispatch://INFRA-6968's design, part 4): a button, a chip, a toggle, a
+ * menu's control and a text box are drawn 28 px tall with a mouse and 36 px by touch. Touch is
+ * `any-pointer: coarse`, which reads every pointer of the device, so a laptop with a touch
+ * screen beside its mouse draws the finger's size. `dispatch-page-control` is the mark by which
+ * `styles.css` takes the control out of its 44 px floor below 1280 px on the new page and in
+ * its layers, so the height is the control's own at every width, and a control of the page that
+ * does not take it keeps the floor. The height no longer comes from the control's padding, so
+ * it centres what it holds itself (`inline-flex items-center`, or a flex box of its own).
+ */
+export const pageControlHeight = "dispatch-page-control h-7 any-pointer-coarse:h-9";
+
+/**
+ * A control's hit area by touch (part 4): a box of at least 44 by 44 px centred on the control,
+ * drawn by its `::after`, so a press anywhere in the box presses the control while its drawn box
+ * stays 36 px. Each edge of the box stands `min(0px, 50% - 22px)` outside the control's own: 4 px
+ * for a 36 px control, and nothing on a side where the control is already 44 px or more. The
+ * control is `relative`, so the box stands on it. With a mouse there is none. An element that
+ * clips its overflow cuts the box: a control stands at least 4 px inside the edge of an element
+ * that scrolls, and one that cuts its own words does so inside itself (`TruncatedText`).
+ */
+export const pageControlHitArea =
+  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-[min(0px,calc(50%-22px))]";
+
+/** The 8 px between two controls side by side, with a mouse and by touch (part 4), on the
+ *  element that holds them: by touch the 44 px hit areas of two 36 px controls then meet and
+ *  cover none of each other. */
+export const pageControlGap = "gap-2";
+
+/** A line of a list that is its own target (part 4): a Contents entry, an item of a menu. It is
+ *  32 px with a mouse and 44 px by touch, and the whole line is its target; a line whose words
+ *  wrap grows with them. It carries `pageControlHeight`'s mark, so a line that is a button
+ *  leaves the 44 px floor too (`styles.css`). */
+export const pageListLine = "dispatch-page-control min-h-8 any-pointer-coarse:min-h-11";
+
+/** An item of the view row's menu (`IssuePresets.tsx`): a line of a list, its words in the middle
+ *  of the line's height, which they share with a smaller signal on one baseline. */
+export const pageViewRowMenuItem = `${pageListLine} py-1.5 any-pointer-coarse:py-3 ${pageMenuItemLook}`;
+
 /** The one width every view of the issue page draws its content at (R24): the whole width inside
  *  the page's inset (`issue-page/contents-frame.tsx`'s `PAGE_INSET`) at every window width, with
  *  no maximum. Each view's container takes it in place of a width of its own, so the page's edges

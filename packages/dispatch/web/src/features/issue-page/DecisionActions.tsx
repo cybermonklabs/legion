@@ -17,6 +17,8 @@ import {
   borderDefault,
   dangerText,
   focusBorder,
+  pageControlHeight,
+  pageControlHitArea,
   pageFailedText,
   pageHairBorder,
   pageInkText,
@@ -66,18 +68,21 @@ export function rowActionSelector(action: RowAction): string {
   return `button[${ROW_ACTION_ATTRIBUTE}="${action}"]`;
 }
 
-/** Keep and Change as the approved picture draws them (the prototype's `.dbtn`): 24 px tall, in
- *  the decisions' violet, Keep filled and Change outlined; the words on them say which is which
- *  (R6). */
+/** Keep and Change as the approved picture draws them (the prototype's `.dbtn`): in the
+ *  decisions' violet, Keep filled and Change outlined; the words on them say which is which
+ *  (R6). On today's page they are 24 px tall; on the new page each takes the page's control
+ *  height and its hit area by touch (`TONES.page.control`, design part 4). */
 const DECISION_BUTTON =
   "rounded-[7px] border-[1.5px] border-page-decision px-3 py-0.5 text-xs leading-5 font-semibold";
 
 /** The colours of the lines Keep and Change draw under them, by the surface they are drawn on
- *  (`useTooltips`): inside `NoTooltips`, the new page, its own pairs (`theme/classes.ts`), and the
+ *  (`useTooltips`): inside `NoTooltips`, the new page, its own pairs (`theme/classes.ts`), the
  *  Change's box in the shape the page gives every box it writes in (`MentionField`'s
- *  `fieldClassName`); on today's page, `main`'s, and the box in the field's own. */
+ *  `fieldClassName`), and each of the controls at the page's control height; on today's page,
+ *  `main`'s, the box in the field's own and the controls at their own height. */
 const TONES = {
   main: {
+    control: "",
     failed: dangerText,
     field: undefined,
     muted: textMutedOnCanvas,
@@ -85,6 +90,7 @@ const TONES = {
     words: textSecondaryOnCanvas,
   },
   page: {
+    control: `inline-flex items-center ${pageControlHeight} ${pageControlHitArea}`,
     failed: pageFailedText,
     field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     muted: pageMutedText,
@@ -242,7 +248,7 @@ function DecisionControls({
           // and found by its mark: the tree is one tab stop and the row's own key presses this
           // (R9, WCAG 2.1.1, `useTreeKeymap.ts`'s `tree-keep`).
           <button
-            className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
+            className={`${DECISION_BUTTON} ${tones.control} bg-page-decision text-page-paper`}
             disabled={keep.isPending}
             onClick={(event) => {
               keepFocusOnRow(event.currentTarget);
@@ -259,7 +265,7 @@ function DecisionControls({
         {quote === undefined ? null : (
           <button
             aria-expanded={changing}
-            className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
+            className={`${DECISION_BUTTON} ${tones.control} bg-page-paper text-page-decision`}
             onClick={() => change(!changing)}
             tabIndex={tabStops ? undefined : -1}
             type="button"
@@ -440,7 +446,7 @@ function ChangeComposer({
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
         <button
-          className={`rounded border px-1 text-xs ${tones.rule} ${tones.muted}`}
+          className={`rounded border px-1 text-xs ${tones.control} ${tones.rule} ${tones.muted}`}
           disabled={send.isPending || reading || body.trim() === ""}
           type="submit"
           {...pageChrome}
@@ -448,7 +454,7 @@ function ChangeComposer({
           {CONTROL_LABELS.send_change}
         </button>
         <button
-          className={`rounded border px-1 text-xs ${tones.rule} ${tones.muted}`}
+          className={`rounded border px-1 text-xs ${tones.control} ${tones.rule} ${tones.muted}`}
           onClick={onDone}
           type="button"
           {...pageChrome}

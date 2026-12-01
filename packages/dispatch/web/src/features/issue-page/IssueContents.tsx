@@ -4,6 +4,8 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useStat
 import { whoAmIQuery } from "../../api/queries";
 import {
   focusVisibleRing,
+  pageControlHeight,
+  pageControlHitArea,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
@@ -12,6 +14,7 @@ import {
   pageInkBorder,
   pageInkText,
   pageKindTag,
+  pageListLine,
   pageMarkBg,
   pageMutedText,
   pagePaperBg,
@@ -354,7 +357,7 @@ export function ContentsList({
         </h2>
         <button
           aria-pressed={focusBranch}
-          className={`inline-flex items-center gap-[7px] rounded-full border py-px pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pagePaperBg} ${
+          className={`inline-flex items-center gap-[7px] rounded-full border pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageControlHitArea} ${pagePaperBg} ${
             focusBranch ? `${pageInkBorder} ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
           } ${focusVisibleRing}`}
           onClick={() => onFocusBranch(current)}
@@ -393,8 +396,8 @@ export function ContentsList({
               aria-expanded={holds ? !folded.has(node.id) : undefined}
               aria-level={depth + 1}
               aria-selected={isCurrent}
-              className={`relative mx-1.5 flex ${
-                under ? "min-h-8 flex-wrap gap-x-[7px]" : "h-8 gap-[7px]"
+              className={`relative mx-1.5 flex ${pageListLine} ${
+                under ? "flex-wrap gap-x-[7px]" : "gap-[7px]"
               } cursor-pointer items-center rounded-md pr-1.5 text-sm leading-8 whitespace-nowrap select-none ${focusVisibleRing} ${
                 isCurrent
                   ? `font-semibold shadow-[inset_2px_0_0_var(--color-page-ink)] ${pageMarkBg} ${pageInkText}`
@@ -421,9 +424,12 @@ export function ContentsList({
                 />
               ))}
               {holds ? (
+                // At the page's control height, inside the entry's line, so it takes none of the
+                // 44 px floor below 1280 px (design part 4); the line itself is the target its
+                // hit area would be, so it draws none.
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
-                  className={`h-8 w-3 shrink-0 text-center text-xs ${pageQuietText}`}
+                  className={`inline-flex w-3 shrink-0 items-center justify-center text-xs ${pageControlHeight} ${pageQuietText}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     fold(node.id, !folded.has(node.id));

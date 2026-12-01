@@ -3,7 +3,12 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg, pageQuietText } from "../../theme/classes";
+import {
+  pageControlHeight,
+  pageControlHitArea,
+  pageGuideLineBg,
+  pageQuietText,
+} from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
@@ -181,7 +186,9 @@ function drawsBody(cycle: number, level: number): boolean {
 
 /** The one row a branch below the drawn levels folds to: how many rows it holds, in words
  *  that agree with the count, and the control that opens them in place, at the level its nodes
- *  would stand at and under the guides of the levels above it. */
+ *  would stand at and under the guides of the levels above it, its words where a row's words
+ *  start (`NODE_ROW_LAYOUT`'s bullet column and gap). The control is the page's (design part 4):
+ *  its control height, and its hit area by touch. */
 function BranchMore({
   held,
   level,
@@ -195,7 +202,7 @@ function BranchMore({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] any-pointer-coarse:pl-[calc(var(--row-depth)*23px+44px)] max-[761px]:any-pointer-coarse:pl-[calc(var(--row-depth)*17px+42px)] ${pageQuietText}`}
       data-branch-more=""
       role="treeitem"
       style={{ "--row-depth": depth } as CSSProperties}
@@ -204,23 +211,22 @@ function BranchMore({
       {Array.from({ length: depth }, (_unused, guide) => (
         <span
           aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] any-pointer-coarse:left-[calc(var(--guide)*23px+18px)] max-[761px]:any-pointer-coarse:left-[calc(var(--guide)*17px+18px)] ${pageGuideLineBg}`}
           // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
         />
       ))}
       <button
-        className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
+        className={`inline-flex items-center font-medium underline decoration-page-hair underline-offset-[3px] ${pageControlHeight} ${pageControlHitArea}`}
         onClick={onOpen}
         tabIndex={-1}
         type="button"
         {...pageChrome}
       >
-        {/* One run of text: below 1280 px a button is a flex box (`styles.css`), which lays the
-            count's own span and the words after it out as two boxes side by side, the space
-            that opens the words dropped at the start of theirs, and the line read
-            "21more rows below". */}
+        {/* One run of text: the control is a flex box, which would lay the count's own span
+            and the words after it out as two boxes side by side, the space that opens the words
+            dropped at the start of theirs, and the line read "21more rows below". */}
         <span>
           <span {...authorText}>{held}</span>{" "}
           {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}

@@ -2,8 +2,11 @@ import { type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
+import { ISSUE_LAYER_MARK } from "../../components/AnchoredPanel";
 import {
   focusVisibleRing,
+  pageControlHeight,
+  pageControlHitArea,
   pageHairBorder,
   pageInkText,
   pageLineBorder,
@@ -87,12 +90,12 @@ export function OutlineSheet({
   });
   return (
     <>
-      {/* The prototype's `#viewbar .ob`: 34 px, beside the view control, inside the view row,
-          which takes the header's 24 px target size rather than the 44 px floor. */}
+      {/* The prototype's `#viewbar .ob`, beside the view control, inside the view row: at the
+          page's control height, with its hit area by touch (design part 4). */}
       <button
         aria-expanded={open}
         aria-haspopup="dialog"
-        className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+        className={`inline-flex shrink-0 items-center rounded-lg border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
         onClick={() => setOpen(true)}
         type="button"
         {...pageChrome}
@@ -102,7 +105,8 @@ export function OutlineSheet({
       {/* Drawn in the body, not in the view row, which is sticky on a phone and so a stacking
           context of its own: there the sheet would stand under the shell's status corner. Out
           of `<main>`, it carries the frame's mark itself, so its references open no card on
-          hover. */}
+          hover, and the page's layer mark, so its controls take the page's heights
+          (`styles.css`). */}
       {open
         ? createPortal(
             <div
@@ -113,11 +117,12 @@ export function OutlineSheet({
               ref={dialog.containerRef}
               role="dialog"
               {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+              {...ISSUE_LAYER_MARK}
             >
               <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
                 <button
-                  className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
+                  className={`inline-flex items-center rounded-[7px] border px-3 text-sm font-medium ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
                   onClick={() => setOpen(false)}
                   ref={closeButton}
                   type="button"

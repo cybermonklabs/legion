@@ -14,6 +14,9 @@ import {
   focusVisibleRing,
   forcedColorsPressedOutline,
   pageColumn,
+  pageControlGap,
+  pageControlHeight,
+  pageControlHitArea,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
@@ -1025,7 +1028,9 @@ function Summary({
  *  be in with how many of the issue's stand in it. Pressing one draws those statements alone,
  *  pressing it again or pressing All draws them all, as the filter row's own controls work.
  *  Every chip is a press the keyboard reaches, one whose state holds no statement too, which
- *  draws the page's line for it. */
+ *  draws the page's line for it. Each is the page's control, 8 px from the next (design part
+ *  4), and its word and count are one run of text in it, so the flex box it is keeps the space
+ *  between them. */
 function Chips({
   counts,
   onlyState,
@@ -1038,11 +1043,14 @@ function Chips({
   total: number;
 }): ReactNode {
   const chip = (on: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline} ${
+    `inline-flex items-center rounded-full border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing} ${forcedColorsPressedOutline} ${
       on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
     }`;
   return (
-    <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
+    <div
+      className={`my-[14px] flex min-w-0 flex-wrap ${pageControlGap}`}
+      data-verification-chips=""
+    >
       <button
         aria-pressed={onlyState === undefined}
         className={chip(onlyState === undefined)}
@@ -1051,9 +1059,11 @@ function Chips({
         type="button"
         {...pageChrome}
       >
-        {VERIFICATION_WORDS.all}{" "}
-        <span className="text-xs font-medium" {...authorText}>
-          {total}
+        <span>
+          {VERIFICATION_WORDS.all}{" "}
+          <span className="text-xs font-medium" {...authorText}>
+            {total}
+          </span>
         </span>
       </button>
       {STATEMENT_STATES.map((state) => (
@@ -1066,9 +1076,11 @@ function Chips({
           type="button"
           {...pageChrome}
         >
-          {VERIFICATION_WORDS.states[state]}{" "}
-          <span className="text-xs font-medium" {...authorText}>
-            {counts[state]}
+          <span>
+            {VERIFICATION_WORDS.states[state]}{" "}
+            <span className="text-xs font-medium" {...authorText}>
+              {counts[state]}
+            </span>
           </span>
         </button>
       ))}
@@ -1405,20 +1417,24 @@ function Check({
           // The press leaves the focus where it is, as the "more" control's does (`CutWords`):
           // the focus a pointer's press puts in the row draws the latest result's facts above
           // this line, which moves it from under the pointer before the press ends, and the
-          // click then opens the facts and not the earlier results this line opens in place.
+          // click then opens the facts and not the earlier results this line opens in place. It
+          // is the page's control (design part 4), and its count and words are one run of text
+          // in it, so the flex box it is keeps the space between them.
           <button
             aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
+            className={`mt-1 inline-flex items-center text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
             data-verification-earlier=""
             onClick={() => setEarlierShown(!earlierShown)}
             onMouseDown={(event) => event.preventDefault()}
             type="button"
             {...pageChrome}
           >
-            <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
-            {check.earlier.length === 1
-              ? VERIFICATION_WORDS.earlier_one
-              : VERIFICATION_WORDS.earlier_many}
+            <span>
+              <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
+              {check.earlier.length === 1
+                ? VERIFICATION_WORDS.earlier_one
+                : VERIFICATION_WORDS.earlier_many}
+            </span>
           </button>
         )}
         {earlierDrawn?.map((result) => (

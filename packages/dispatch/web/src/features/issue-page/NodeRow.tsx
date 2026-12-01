@@ -13,6 +13,8 @@ import { Link } from "react-router-dom";
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
+  pageControlHeight,
+  pageControlHitArea,
   pageFailedText,
   pageFocusedRow,
   pageFoldedHalo,
@@ -287,12 +289,13 @@ export function NodeRow({
     >
       {/* One faint guide per level above the row, each at the middle of that level's bullet
           (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
-          wide on a phone). The rows stand one under another, so a level's guides join into one
-          line down its whole branch. */}
+          wide on a phone; by touch 18 px in, the middle of the bullet's 36 px column). The rows
+          stand one under another, so a level's guides join into one line down its whole
+          branch. */}
       {Array.from({ length: depth }, (_unused, guide) => (
         <span
           aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] any-pointer-coarse:left-[calc(var(--guide)*23px+18px)] max-[761px]:any-pointer-coarse:left-[calc(var(--guide)*17px+18px)] ${pageGuideLineBg}`}
           // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
@@ -413,9 +416,10 @@ export function NodeRow({
   );
 }
 
-/** The bullet's box, as every row draws it: 24 px tall, its dot centred in it. */
+/** The bullet's box, as every row draws it, its dot centred in it, and itself centred in the
+ *  bullet's column, so a box wider than the column stands over it evenly on each side. */
 const BULLET_BOX =
-  "col-start-1 row-start-1 flex h-6 w-[18px] items-center justify-center self-start";
+  "col-start-1 row-start-1 flex items-center justify-center self-start justify-self-center";
 
 /**
  * Where the parts of a row stand (the prototype's `.card`, `.bul`, `.nc` and `.mg`, and its
@@ -426,7 +430,8 @@ const BULLET_BOX =
  * kind's tag, the author and the time, which is as wide as that one line needs and never more
  * than two fifths of the row; a state takes a second, smaller line under it (ruling 5). At 760 px
  * and below the bullet's column is 16 px and the tag, the author, the time and the state stand on
- * one small line under the words, the tag first (ruling 4, the 390 px pictures).
+ * one small line under the words, the tag first (ruling 4, the 390 px pictures). By touch the
+ * bullet's column is 36 px at every width, the box of the fold control it holds (design part 4).
  *
  * A phone class is `max-[761px]:`, not `max-[760px]:`: Tailwind writes an arbitrary `max-[N]`
  * as `(width < N)`, so only 761 draws 760 px itself as a phone, as the prototype's query and the
@@ -434,18 +439,22 @@ const BULLET_BOX =
  * follow the same rule.
  */
 export const NODE_ROW_LAYOUT = {
-  /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle. */
-  bullet: `${BULLET_BOX} max-[761px]:w-4`,
-  /** The bullet of a node that holds others, which is its fold control: on a phone 24 px
-   *  square, the least target WCAG 2.5.8 allows, reaching 4 px left of the column and 4 px into
-   *  the 6 px before the words, as the prototype's does, so it covers none of them, with its dot
-   *  kept at the column's middle, where the guide of the level under it hangs. */
-  foldControl: `${BULLET_BOX} cursor-pointer max-[761px]:-ml-1 max-[761px]:w-6 max-[761px]:justify-start max-[761px]:pl-[8.5px]`,
+  /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle; 24 px
+   *  tall, the height of the words' first line. */
+  bullet: `${BULLET_BOX} h-6 w-[18px] max-[761px]:w-4`,
+  /** The bullet of a node that holds others, which is its fold control (design part 4): a box
+   *  of the page's control height, 28 px square with a mouse, over its column by 5 px on each
+   *  side, which reaches no word, and 36 px square by touch, the whole column, with its 44 px
+   *  hit area, which reaches 4 px into the row's left gutter and 4 px into the gap before the
+   *  words, and none of them. Its dot stays at the column's middle, where the guide of the level
+   *  under it hangs, and its box at the middle of the words' first line: the margins it takes
+   *  above and below give back what it is taller than that line, so no row grows. */
+  foldControl: `${BULLET_BOX} ${pageControlHeight} ${pageControlHitArea} -my-0.5 w-7 cursor-pointer any-pointer-coarse:-my-1.5 any-pointer-coarse:w-9`,
   /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
    *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
    *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
    *  `classes.ts`'s `card` ground, which a row is not drawn on. */
-  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
+  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1 any-pointer-coarse:grid-cols-[36px_minmax(0,1fr)_fit-content(40%)] max-[761px]:any-pointer-coarse:grid-cols-[36px_minmax(0,1fr)]",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
   /** The column of the tag, the author, the time and the state, and on a phone their line. */
@@ -677,8 +686,8 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
  * it holds. Out of the tab order, as every control inside a row is (R9), unless `tabStops` holds.
  * A press leaves the focus where it is, as 'more', an option and the acts do: focusing the row
  * would open its body, and a folded row with its body open draws its words whole, not the one
- * line the fold is for (R1). On a phone the fold control's box is 24 px square, the least target
- * WCAG 2.5.8 allows (`NODE_ROW_LAYOUT.foldControl`).
+ * line the fold is for (R1). The fold control's box is the page's control height, 28 px with a
+ * mouse and 36 px by touch, with its 44 px hit area by touch (`NODE_ROW_LAYOUT.foldControl`).
  *
  * A row that carries the conversation's current point rings the dot (R12, `pointRing`): quietly
  * on the point's own row, lighter on each row above it on its path while its own row is folded

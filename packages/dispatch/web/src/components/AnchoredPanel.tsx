@@ -56,6 +56,29 @@ const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
  *  (`PAGE_KEYS_ATTRIBUTE`). */
 const PAGE_KEYS_MARK = { [PAGE_KEYS_ATTRIBUTE]: "" };
 
+/**
+ * The mark of what the new issue page draws in the body, outside its own element
+ * (`[data-issue-page]`): its Outline sheet (`features/issue-page/contents-frame.tsx`), and each
+ * panel one of its controls opens. Below 1280 px `styles.css` takes each control inside it that
+ * is drawn at the page's own height (`theme/classes.ts`'s `pageControlHeight` and
+ * `pageListLine`) out of its 44 px floor (dispatch://INFRA-6968's design, part 4), as it takes
+ * the page's own controls out.
+ */
+export const ISSUE_LAYER_ATTRIBUTE = "data-issue-layer";
+
+/** The mark on an element, so the attribute is spelled once: `{...ISSUE_LAYER_MARK}`. */
+export const ISSUE_LAYER_MARK: Readonly<Record<string, string>> = { [ISSUE_LAYER_ATTRIBUTE]: "" };
+
+/** Whether a panel opened from `anchor` is one of the issue page's layers: the anchor stands in
+ *  the new page or in one of its layers, and not in its header or its box at the foot, whose
+ *  menus keep the floor (`styles.css`). */
+function opensOnIssuePage(anchor: Element): boolean {
+  return (
+    anchor.closest(`[data-issue-page], [${ISSUE_LAYER_ATTRIBUTE}]`) !== null &&
+    anchor.closest("[data-issue-header], [data-issue-composer]") === null
+  );
+}
+
 /** Where the panel stands in the window, and the height it is cut to where it is cut. */
 interface Placement {
   readonly left: number;
@@ -255,7 +278,9 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  * checkbox here stands where a select used to, and `j` on it must not walk the table behind. A
  * host that keeps the page's keys on the panel's controls (`pageKeys`) marks it with the
  * keymap's `PAGE_KEYS_ATTRIBUTE` too, and there a key on a button, a checkbox or a radio is the
- * page's, as on `main`.
+ * page's, as on `main`. A panel opened from a control of the new issue page carries that page's
+ * mark of its own (`ISSUE_LAYER_ATTRIBUTE`), read off where its anchor stands, so its controls
+ * take the page's heights below 1280 px as the page's own do.
  *
  * The host owns whether it is open: it renders the panel or it does not. Every popover in
  * Dispatch is built on this, so a dismissal fix is made once (`MultiSelect`, and the issues
@@ -331,6 +356,14 @@ export function AnchoredPanel({
     if (panel === null || enclosing === null) return;
     return enclosing(panel);
   }, [enclosing]);
+
+  // Whether the panel is one of the new issue page's layers, read off where its anchor stands
+  // once both are in the page, before the panel is first painted.
+  const [onIssuePage, setOnIssuePage] = useState(false);
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    setOnIssuePage(anchor !== null && opensOnIssuePage(anchor));
+  }, [anchorRef]);
 
   // Placed after every render - the anchor moves when its own row reflows - and on resize and
   // scroll, which is when the viewport coordinates it is placed at change. A scroll inside the
@@ -565,6 +598,7 @@ export function AnchoredPanel({
         {...named}
         {...PANEL_MARK}
         {...(pageKeys ? PAGE_KEYS_MARK : undefined)}
+        {...(onIssuePage ? ISSUE_LAYER_MARK : undefined)}
       >
         <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
       </div>

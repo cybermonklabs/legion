@@ -8,6 +8,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
+import { pageListLine } from "../../theme/classes";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
@@ -464,10 +465,14 @@ function drawList(
   );
 }
 
+/** The classes of a line of a list that is its own target, which every entry is (design part
+ *  4): 32 px with a mouse and 44 px by touch at the least. */
+const LIST_LINE = pageListLine.split(" ");
+
 // R3 and review finding 4590606141: where an entry's row leaves its line less room than the
 // line's first word, the line goes under the row's other parts, on a line of its own at the
 // entry's indent, cut at a word to that line's width, and the row grows to hold it. An entry
-// whose line fits beside its parts keeps its one row of 32 px.
+// whose line fits beside its parts keeps its one line.
 test("an entry whose row leaves its line no word draws the line under the row's other parts", () => {
   // 275 px: the question five levels down starts 86 px in, and its twisty, bullet and mark with
   // their gaps take 62 px of the 171 px inside its indent, which leaves its line 108 px beside
@@ -479,25 +484,24 @@ test("an entry whose row leaves its line no word draws the line under the row's 
     const row = narrow.container.querySelector<HTMLElement>('[data-contents-entry="ask-5"]');
     const line = row?.querySelector<HTMLElement>("[data-contents-line]");
     expect(line?.textContent).toBe("Configuration drift…");
-    expect(row).toHaveClass("min-h-8", "flex-wrap");
-    expect(row).not.toHaveClass("h-8");
+    expect(row).toHaveClass(...LIST_LINE, "flex-wrap");
     expect(line).toHaveClass("order-last", "basis-full");
     expect(line).not.toHaveClass("flex-1");
     // The question at the top has room for its words beside its parts, in the same list.
     const top = narrow.container.querySelector<HTMLElement>('[data-contents-entry="ask-0"]');
-    expect(top).toHaveClass("h-8");
+    expect(top).toHaveClass(...LIST_LINE);
     expect(top).not.toHaveClass("flex-wrap");
     expect(top?.querySelector("[data-contents-line]")).toHaveClass("flex-1");
   } finally {
     narrow.unmount();
   }
-  // 600 px leaves the deep question's whole line room beside its parts: one row of 32 px.
+  // 600 px leaves the deep question's whole line room beside its parts: one line.
   const wide = drawList(deep, 600);
   try {
     const row = wide.container.querySelector<HTMLElement>('[data-contents-entry="ask-5"]');
     const line = row?.querySelector<HTMLElement>("[data-contents-line]");
     expect(line?.textContent).toBe(DEEP_QUESTION);
-    expect(row).toHaveClass("h-8");
+    expect(row).toHaveClass(...LIST_LINE);
     expect(row).not.toHaveClass("flex-wrap");
     expect(line).toHaveClass("flex-1");
     expect(line).not.toHaveClass("basis-full");

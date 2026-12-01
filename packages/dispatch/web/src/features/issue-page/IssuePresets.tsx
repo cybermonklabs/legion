@@ -5,6 +5,8 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   borderTransparent,
   focusVisibleRing,
+  pageControlHeight,
+  pageControlHitArea,
   pageDecisionText,
   pageFailedText,
   pageHairBorder,
@@ -12,10 +14,10 @@ import {
   pageInkBorder,
   pageInkText,
   pageMenu,
-  pageMenuItem,
   pageMutedText,
   pagePaperBg,
   pageQuietText,
+  pageViewRowMenuItem,
 } from "../../theme/classes";
 import { buildIssuePath } from "../refs/routes";
 import { dialogOpen, useMediaQuery } from "../shell/useDialog";
@@ -261,7 +263,7 @@ export function IssuePresets({
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={pageHeaderControl} onClick={showKeys} type="button" {...pageChrome}>
+      <button className={SMALL_CONTROL} onClick={showKeys} type="button" {...pageChrome}>
         {CONTROL_LABELS.keys}
       </button>
     );
@@ -298,7 +300,7 @@ export function IssuePresets({
           <button
             aria-expanded={open === "presets"}
             aria-haspopup="menu"
-            className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+            className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
             onClick={() => setOpen((shown) => (shown === "presets" ? undefined : "presets"))}
             // Down and Up open the menu as Enter and Space do.
             onKeyDown={(event) => {
@@ -336,7 +338,7 @@ export function IssuePresets({
                         ? nameId(preset)
                         : `${nameId(preset)} ${signalId(preset)}`
                     }
-                    className={`${pageMenuItem} flex items-baseline gap-1.5`}
+                    className={`${pageViewRowMenuItem} flex items-baseline gap-1.5`}
                     key={preset}
                     onClick={() => {
                       setOpen(undefined);
@@ -401,7 +403,7 @@ export function IssuePresets({
                 aria-describedby={signal === undefined ? undefined : signalId(preset)}
                 aria-labelledby={nameId(preset)}
                 aria-pressed={on}
-                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
+                className={`inline-flex items-center pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageControlHeight} ${pageControlHitArea}`}
                 id={toggleId(preset)}
                 onClick={() => press(preset)}
                 onFocus={() => setStop(preset)}
@@ -429,7 +431,7 @@ export function IssuePresets({
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
                   keyboard's way in; the label takes no focus, so no key reaches it. */}
               <label
-                className="cursor-pointer pt-[7px] pr-3 pb-1.5 pl-1.5"
+                className={`inline-flex cursor-pointer items-center pr-3 pl-1.5 ${pageControlHeight}`}
                 htmlFor={toggleId(preset)}
                 onClick={(event) => {
                   event.preventDefault();
@@ -446,8 +448,9 @@ export function IssuePresets({
         })}
       </div>
       <span className="flex-1" />
-      <div className="mb-[7px]">{tools}</div>
-      <div className="mb-[7px]">{atTheEnd}</div>
+      {/* 2 px up, the tabs' rule under them, so each control's box stands level with a tab's. */}
+      <div className="mb-0.5">{tools}</div>
+      <div className="mb-0.5">{atTheEnd}</div>
     </div>
   );
 }
@@ -477,13 +480,19 @@ type OpenMenu = "presets" | undefined;
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
 const ONE_CONTROL_QUERY = "(max-width: 1279px)";
 
+/** Keys and the filter by words' small control: the header's small bordered control, at the
+ *  page's control height and with its hit area by touch (design part 4). */
+const SMALL_CONTROL = `${pageHeaderControl} ${pageControlHeight} ${pageControlHitArea}`;
+
 /**
  * The filter by words (R2's `?q=`, `t f`, part N's R4 and its ST-1): one small control while it
  * holds no words, which opens the box with the caret in it, and the box itself while it holds
  * words or the caret: emptied with the caret in it, it stays open, and left empty it shuts back
  * into its control. In the Outline sheet the box is drawn open. The box is `main`'s one search box
  * (`SearchBox`), which shows its name as its placeholder, so a reader sees what it is for before
- * typing (WCAG 3.3.2), and is at least 24 px tall at every width, as the row's controls are.
+ * typing (WCAG 3.3.2), and is drawn at the page's control height, as the row's controls are
+ * (design part 4): `min-h-0!` takes off its compact size's 44 px least height, which no class of
+ * the same weight would outrank, and it keeps 16 px type below 1280 px (`styles.css`).
  * `SearchBox` takes no mark and no `onFocus` of a page's own, so the element around it carries
  * the mark and the caret's `onFocus` and draws no box (`contents`): the box's focus reaches it, as
  * React's `onFocus` bubbles.
@@ -507,7 +516,7 @@ function WordsFilter({
   if (!inSheet && !caret && filter === "") {
     return (
       <button
-        className={pageHeaderControl}
+        className={SMALL_CONTROL}
         {...{ [WORDS_FILTER_ATTRIBUTE]: "" }}
         onClick={() => setCaret(true)}
         type="button"
@@ -521,7 +530,7 @@ function WordsFilter({
     // biome-ignore lint/a11y/noStaticElementInteractions: it draws no box and takes no focus - the focus it hears is its search box's, the control inside it.
     <span className="contents" {...{ [WORDS_FILTER_ATTRIBUTE]: "" }} onFocus={() => setCaret(true)}>
       <SearchBox
-        className={inSheet ? "w-full basis-full" : "w-40"}
+        className={`${pageControlHeight} min-h-0! ${inSheet ? "w-full basis-full" : "w-40"}`}
         data-testid="issue-filter"
         label={CONTROL_LABELS.filter}
         onBlur={() => setCaret(false)}
