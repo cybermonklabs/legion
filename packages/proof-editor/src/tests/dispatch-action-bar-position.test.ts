@@ -112,7 +112,8 @@ function createActionBarView(document: FakeDocument) {
   const selection: Box = { top: 200, bottom: 220, left: 379, right: 600 };
   const state = {
     selection: { from: 1, to: 2 },
-    doc: { content: { size: 3 } },
+    // The selection holds text, which the bar offers its actions for.
+    doc: { content: { size: 3 }, nodesBetween: (_from: number, _to: number, visit: (node: { isText: boolean }) => unknown) => void visit({ isText: true }) },
   };
   const view = {
     dom,

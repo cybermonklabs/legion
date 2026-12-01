@@ -12,14 +12,15 @@ import { withDomWindow } from "./dom-window";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
- * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. Mod-a selects
- * the whole document (prosemirror-commands' `selectAll`), Shift-Enter writes a hard break, and
- * Mod-b, Mod-i and Mod-e toggle strong, emphasis and inline code over the selection, as Milkdown's
- * commonmark keymap binds them.
+ * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. Mod-y is
+ * Milkdown's other redo key. Mod-a selects the whole document (prosemirror-commands'
+ * `selectAll`), Shift-Enter writes a hard break, and Mod-b, Mod-i and Mod-e toggle strong,
+ * emphasis and inline code over the selection, as Milkdown's commonmark keymap binds them.
  */
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
+  "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   "Mod-a": { key: "a", keyCode: 65, ctrlKey: true, shiftKey: false },
   "Mod-b": { key: "b", keyCode: 66, ctrlKey: true, shiftKey: false },
   "Mod-i": { key: "i", keyCode: 73, ctrlKey: true, shiftKey: false },

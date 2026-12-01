@@ -75,6 +75,8 @@ import { libraryRemarkNestedLinksPlugin } from './nested-links';
 import { libraryRemarkKeepAddressesWholePlugin } from './whole-addresses';
 import { libraryRemarkWholeEmailLinksPlugin } from './whole-email-links';
 import { LOAD, typedEmailLinksKey, typedEmailLinksPlugin } from './typed-email-links';
+import { typedLeafMarksPlugin } from './typed-leaf-marks';
+import { redoKey } from './redo-key';
 import { liveTypedBlocksRemarkPlugin } from './read-only-directives';
 import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from './ask-content';
 import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
@@ -512,6 +514,12 @@ export async function createProofEditor(
     .use(withDispatchLinkSchema(commonmark))
     // Right after the preset, whose empty-line reader it replaces.
     .use(keepLineBreakTags)
+    // A person's transaction marks the text of its range alone, never an inline node that is not
+    // text, such as a footnote reference (./typed-leaf-marks.ts): the room, Go's reader and an
+    // upload of the same text hold no such mark, so the editor shows none either. Before the
+    // email-link property below, so that it reads each transaction's words in the document with
+    // those marks taken off.
+    .use(typedLeafMarksPlugin)
     // After the link schema (and `configureDispatchLinks` above): a person's typing reaches no
     // markdown reading, so this keeps the links on email addresses in each person's transaction,
     // over the words its steps touched, by the rule the readers above apply
@@ -544,6 +552,9 @@ export async function createProofEditor(
     .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
     .use(history)
+    // The redo key redoes the last undo, whichever of the two undo histories took it: the undo
+    // manager's redo while it took the last undo, ahead of prosemirror-history's (./redo-key.ts).
+    .use(redoKey)
     .use(listener)
     .use(collab)
     .use(cursor)

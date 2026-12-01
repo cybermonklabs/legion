@@ -14,12 +14,12 @@
  * drawn part of one, with and without a `mailto:` link) and a paste with Shift held, with and
  * without HTML on the clipboard, each over a drawn selection (a caret, a drawn range, or the whole
  * document after Mod-a) and each as prosemirror-view's `doPaste` makes it, a drop from outside the
- * editor and a drag within it, the deletion of a drawn range, and undo and redo (through
- * prosemirror-history, and through y-prosemirror's undo manager once history has nothing left to
- * undo; a redo right after that undo is y-prosemirror's own command, which no keystroke reaches,
- * as the redo draw says). Each sequence starts from a document the headless engine reads from a
- * drawn shape, or from an empty one, as the room's first content, and draws from a generator of
- * its own, seeded by the seed and its index.
+ * editor and a drag within it, the deletion of a drawn range, and undo and redo (Mod-z and
+ * Mod-Shift-z, which reach prosemirror-history and y-prosemirror's undo manager: its undo once
+ * history has nothing left to undo, and its redo while it took the last undo, `src/redo-key.ts`).
+ * Each sequence starts from a document the headless engine reads from a drawn shape, or from an
+ * empty one, as the room's first content, and draws from a generator of its own, seeded by the
+ * seed and its index.
  *
  * After each dispatch it checks the property in every word one of the dispatch's steps touched,
  * which it finds by its own reading of the steps, not the plugin's: each step's range mapped to the
@@ -31,12 +31,12 @@
  * own steps' maps, it checks instead that each touched word wholly inside the pasted text holds,
  * in every character, the links the headless engine's reading of the pasted text gives it, and
  * that in the pasted characters of each other touched word the targets agree with that reading in
- * both directions, then the property in those edge words. After a y-prosemirror undo or redo, once
- * the plugin's microtask has run, the room's Yjs document reads as the editor's document (the marks
- * of an inline node that is no text set aside, which y-prosemirror never writes to the room) and
- * the undo and redo depths are as the undo left them. Every kind is drawn and counted, and a kind
- * that ran 0 times fails it. A failing sequence prints the seed, its index and its dispatches, and
- * `TYPED_EMAIL_LINKS_SEQUENCES=<index>` replays it alone.
+ * both directions, then the property in those edge words. After every dispatch no inline node that
+ * is no text holds a mark in the editor's document (R4, `src/typed-leaf-marks.ts`). After a
+ * y-prosemirror undo or redo, once the plugin's microtask has run, the room's Yjs document reads as
+ * the editor's document and the undo and redo depths are as the undo left them. Every kind is drawn
+ * and counted, and a kind that ran 0 times fails it. A failing sequence prints the seed, its index
+ * and its dispatches, and `TYPED_EMAIL_LINKS_SEQUENCES=<index>` replays it alone.
  *
  * Its default count is the most sequences that ran within half of the package's per-test timeout
  * (47 s, `package.json`) in the issue's pod; `TYPED_EMAIL_LINKS_FULL=1` runs one sequence from
@@ -46,7 +46,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { redoDepth } from "@milkdown/kit/prose/history";
 import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/kit/prose/model";
 import { Slice } from "@milkdown/kit/prose/model";
 import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
@@ -65,12 +64,7 @@ import {
 } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
-import {
-  redo as yRedo,
-  ySyncPluginKey,
-  yUndoPluginKey,
-  yXmlFragmentToProseMirrorRootNode,
-} from "y-prosemirror";
+import { ySyncPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { typedEmailLinksKey } from "../src/typed-email-links";
 import { emailLinksInText, type TextRun, textRunsOf } from "../src/whole-email-links.js";
@@ -82,7 +76,7 @@ import { REVIEW_SHAPES, REVIEW_SHAPES_SHA256 } from "./review-shapes";
 /** The draw's seed. */
 const SEED = 4848;
 /** The sequences of a default run: the most that ran within half of 47 s in the issue's pod. */
-const DEFAULT_SEQUENCES = 600;
+const DEFAULT_SEQUENCES = 520;
 /** Dispatches drawn for each sequence. */
 const DISPATCHES = 10;
 const FULL = process.env.TYPED_EMAIL_LINKS_FULL === "1";
@@ -730,17 +724,17 @@ function check(
   return failures;
 }
 
-/** `doc` as JSON, each inline node that is no text without its marks. */
-function withoutLeafMarks(doc: ProseMirrorNode): string {
-  return JSON.stringify(doc.toJSON(), (_key, value: unknown) =>
-    value !== null &&
-    typeof value === "object" &&
-    "type" in value &&
-    value.type !== "text" &&
-    "marks" in value
-      ? { ...value, marks: undefined }
-      : value
-  );
+/** Each inline node of `doc` that is no text and holds a mark, as its type, position and marks. */
+function markedLeaves(doc: ProseMirrorNode): string[] {
+  const found: string[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isInline && node.isLeaf && !node.isText && node.marks.length > 0) {
+      found.push(
+        `${node.type.name} at ${pos} holds ${node.marks.map((mark) => mark.type.name).join(", ")}`
+      );
+    }
+  });
+  return found;
 }
 
 function linkAt(runs: readonly TextRun[], offset: number): string | null {
@@ -942,21 +936,9 @@ async function drawDispatch(
     case "undo":
       press("Mod-z");
       return { description: kind, paste: null, kind };
-    case "redo": {
-      // No keystroke reaches y-prosemirror's redo after its undo: that undo runs only once
-      // prosemirror-history's undo stack is empty, which only undos make, and each puts its event
-      // on history's redo stack, so Mod-Shift-z redoes through history first; that redo writes to
-      // the room as a tracked change, and Y.UndoManager empties its redo stack on a tracked change
-      // that is neither an undo nor a redo (yjs 13.6.32, `dist/yjs.mjs:3638-3642`). There, the redo
-      // is y-prosemirror's own command, the one the collab keymap runs.
-      const yjs = yUndoPluginKey.getState(view.state)?.undoManager;
-      if (redoDepth(view.state) > 0 && (yjs?.redoStack.length ?? 0) > 0) {
-        yRedo(view.state);
-        return { description: "redo through y-prosemirror's command", paste: null, kind };
-      }
+    case "redo":
       press("Mod-Shift-z");
       return { description: kind, paste: null, kind };
-    }
   }
 }
 
@@ -1051,17 +1033,15 @@ async function runSequence(
           for (const failure of check(changes, paste))
             failures.push(`after ${made.description}: ${failure}`);
         }
+        for (const leaf of markedLeaves(view.state.doc))
+          failures.push(`after ${made.description}: the editor's document holds a mark on ${leaf}`);
         if (yUndo) {
           await microtasks();
           const room = yXmlFragmentToProseMirrorRootNode(
             ydoc.getXmlFragment("prosemirror"),
             view.state.schema
           );
-          // A mark on an inline node that is no text (Mod-i over a footnote reference) is never
-          // written to the room: y-prosemirror 1.3.7 writes an element's attributes alone
-          // (`createTypeFromElementNode`, `updateYFragment`), so the two differ there whatever any
-          // plugin does, and the comparison sets it aside.
-          if (withoutLeafMarks(room) !== withoutLeafMarks(view.state.doc))
+          if (!room.eq(view.state.doc))
             failures.push(
               `after ${made.description}: the room's Yjs document does not read as the editor's document`
             );

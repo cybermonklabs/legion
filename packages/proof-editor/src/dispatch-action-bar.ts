@@ -42,6 +42,7 @@ import type { MarkRange } from 'proof-sdk-upstream/src/editor/plugins/marks';
 import { createAskMark, removeAskMark } from './dispatch-marks';
 import type { MarkAction, SelectionBarActionKind } from './dispatch-marks';
 import { placementOf } from './record-mark-retype';
+import { holdsText } from './typed-leaf-marks';
 
 const actionBarKey = new PluginKey('dispatch-action-bar');
 const MARGIN = 12;
@@ -126,9 +127,11 @@ function accessOf(view: EditorView): ProofEditorAccess {
 
 /** Whether the bar offers anything on `view` for the valid `range`: every action while the view
  *  is editable, Comment where it takes comments alone and `range` holds text to quote, and
- *  nothing otherwise. */
+ *  nothing otherwise. A range holding no text takes no record mark, since a mark lands on text
+ *  alone (./typed-leaf-marks.ts), so it is offered nothing, as an empty one is. */
 function offersActions(view: EditorView, range: MarkRange): boolean {
   const access = accessOf(view);
+  if (!holdsText(view.state.doc, range.from, range.to)) return false;
   if (access !== 'comment') return access === 'edit';
   // A comment named by its quote needs text to quote; a leaf node such as an image or a hard
   // break adds none.
@@ -328,18 +331,18 @@ class ActionBarController {
   }
 
   /** The one path from a selection to an action, for the bar's buttons and `commentOnSelection`.
-   *  It acts on nothing and answers false for an empty or stale range, or for a kind the view does
-   *  not offer: on a read-only view, anything but Comment, and Comment too unless the view takes
-   *  comments there and the range holds text to quote, where it writes no mark and reports a
-   *  `quote-comment` instead. */
+   *  It acts on nothing and answers false for an empty or stale range, a range holding no text, or
+   *  a kind the view does not offer: on a read-only view, anything but Comment, and Comment too
+   *  unless the view takes comments there and the range holds text to quote, where it writes no
+   *  mark and reports a `quote-comment` instead. */
   act(kind: SelectionBarActionKind, range: MarkRange | null): boolean {
-    if (!isRangeValid(this.view, range)) return false;
+    if (!isRangeValid(this.view, range) || !offersActions(this.view, range)) return false;
     if (this.view.editable) {
       void this.runAction(kind, range);
       return true;
     }
     // A reachable button must not write a provisional mark into a closed or historical document.
-    if (kind !== 'comment' || !offersActions(this.view, range)) return false;
+    if (kind !== 'comment') return false;
     void this.reportQuoteComment(range);
     return true;
   }
@@ -418,8 +421,9 @@ class ActionBarController {
 
 /** Starts a comment on `view`'s selection exactly as the bar's Comment button does - the same
  *  mark, or on a view with `'comment'` access the same `quote-comment`, then the same
- *  `onMarkAction` - and answers whether it did: not for an empty selection, nor where the bar
- *  offers no Comment - a `'read'` view, or a `'comment'` one whose selection holds no text. */
+ *  `onMarkAction` - and answers whether it did: not for an empty selection or one holding no
+ *  text, nor where the bar offers no Comment - a `'read'` view, or a `'comment'` one whose
+ *  selection holds no text to quote. */
 export function commentOnSelection(view: EditorView): boolean {
   return controllers.get(view)?.act('comment', getSelectionRange(view)) ?? false;
 }

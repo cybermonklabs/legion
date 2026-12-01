@@ -131,10 +131,9 @@ export interface RemarkRefusal {
 export type RemarkOutcome = RetypedMark | RemarkRefusal;
 
 /** The record mark `markId` as the document holds it: its type, and the range from the start of
- *  its first inline run to the end of its last. Inline atoms such as an image count toward the
- *  range: the bar's `addMark` marks them with the text. Null when no text node holds it: the
- *  server anchors a record to text alone (`pmdoc.MarkSpans`), so a mark left only on an atom is
- *  gone as far as a send can tell. */
+ *  its first text run to the end of its last. Null when no text holds it: the server anchors a
+ *  record to text alone (`pmdoc.MarkSpans`), and the editor marks text alone
+ *  (./typed-leaf-marks.ts), so an image inside the range holds none of it. */
 export function findRecordMark(
   doc: ProseMirrorNode,
   markId: string
@@ -142,9 +141,8 @@ export function findRecordMark(
   let from = -1;
   let to = -1;
   let type = "";
-  let sawText = false;
   doc.descendants((node, pos) => {
-    if (!node.isInline) return true;
+    if (!node.isText) return true;
     const held = node.marks.find(
       (mark) => RECORD_MARK_TYPES.has(mark.type.name) && mark.attrs.id === markId
     );
@@ -154,10 +152,9 @@ export function findRecordMark(
       type = held.type.name;
     }
     to = pos + node.nodeSize;
-    if (node.isText) sawText = true;
     return true;
   });
-  return from === -1 || !sawText ? null : { range: { from, to }, type };
+  return from === -1 ? null : { range: { from, to }, type };
 }
 
 /** The meta key `removeRecordMark` sets on its transaction, and the value it sets there. Both are

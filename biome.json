@@ -116,6 +116,8 @@
         "!packages/proof-editor/src/reference-picker.ts",
         "!packages/proof-editor/src/whole-email-links.ts",
         "!packages/proof-editor/src/typed-email-links.ts",
+        "!packages/proof-editor/src/typed-leaf-marks.ts",
+        "!packages/proof-editor/src/redo-key.ts",
         "!packages/proof-editor/src/document-json.ts",
         "!packages/proof-editor/src/editor/schema/dom-attributes.ts",
         "!packages/proof-editor/src/editor/schema/leaf-marks.ts",

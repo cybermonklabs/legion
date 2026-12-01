@@ -102,8 +102,13 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 34. `src/lib.ts` installs the clipboard patch's `pasteDefaultAttrsCtx` after `clipboard` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), so a paste of text holds each at its default, as an upload of the same text stores it.
 
 35. The editor's property of a person's transaction (INFRA-4848, R1).
-    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` right after `keepLineBreakTags`, after the link schema and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the words each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
+    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` after `keepLineBreakTags` (right after `typedLeafMarksPlugin`, item 36), after the link schema and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the words each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
     `setMarkdown` and `setDocumentJSON` put that module's load meta (`typedEmailLinksKey`, `LOAD`) on the transaction they dispatch, each with a comment saying why, so a load changes no word.
+
+36. A person's marks and redo key (INFRA-4848, R4).
+    `src/lib.ts` installs `typedLeafMarksPlugin` from `./typed-leaf-marks` right after `keepLineBreakTags` and before `typedEmailLinksPlugin`, which reads each transaction's words in the document with those marks taken off, and `redoKey` from `./redo-key` right after `history`, each with a comment saying why, so a person's transaction marks text alone, never an inline node that is not text, and the redo key redoes the last undo, whichever undo history took it.
+    `src/dispatch-action-bar.ts`'s `offersActions` offers nothing for a range that holds no text (`holdsText`, imported from `./typed-leaf-marks`), and `ActionBarController.act` asks it for every view, editable or not, so a comment, suggestion or ask over an image or a footnote reference alone is refused as over an empty range; the comments of `offersActions`, `act` and `commentOnSelection` say so.
+    `src/tests/dispatch-action-bar-position.test.ts`'s view double's document declares `nodesBetween`, which reports text, with a comment saying why.
 
 ## The two micromark copies
 
