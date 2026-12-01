@@ -1559,9 +1559,10 @@ test("an agent viewer that names no session is told to open the page with one, a
     });
     await user.click(await screen.findByRole("button", { name: SAVE }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      `An agent saves these settings as one of its sessions, and this page names none: open it at /projects/${PROJECT}/settings?session=<your session>.`
-    );
+    // The refusal says how to name a session: the page's address and its session parameter.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`/projects/${PROJECT}/settings`);
+    expect(alert).toHaveTextContent("session parameter");
     expect(put).not.toHaveBeenCalled();
     // The draft stays, as for every refusal made before a request.
     expect(deliverySwitch()).toBeChecked();

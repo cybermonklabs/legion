@@ -13,7 +13,9 @@ import { type PointerEvent, type ReactNode, type RefObject, useId, useRef, useSt
 import {
   chartLine,
   chartPlot,
+  fillTransparent,
   secondaryButtonCompact,
+  strokeTransparent,
   surfaceMutedBg,
   textMutedOnSurface,
   textPrimaryOnSurface,
@@ -196,7 +198,7 @@ function PointMark(props: {
   const paint = props.hollow
     ? `${chartPlot.hollow} ${props.classes.stroke}`
     : `${props.classes.fill} ${props.classes.stroke}`;
-  const className = props.shown ? paint : "fill-transparent stroke-transparent";
+  const className = props.shown ? paint : `${fillTransparent} ${strokeTransparent}`;
   const opacity = props.tint ? 0.35 : undefined;
   if (props.median) {
     return (
@@ -357,7 +359,7 @@ function ZoomBrush(props: {
   return (
     <>
       <rect
-        className="fill-transparent"
+        className={fillTransparent}
         data-zoom-area
         height={bottom - top}
         onPointerDown={press}
@@ -674,7 +676,7 @@ function ViewPlot(props: {
                 const end = statistic === "ci_low" ? (low as number) : (high as number);
                 return (
                   <line
-                    className={barShown ? classes.stroke : "stroke-transparent"}
+                    className={barShown ? classes.stroke : strokeTransparent}
                     key={statistic}
                     strokeWidth={1}
                     x1={x - 2.5}

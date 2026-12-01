@@ -177,7 +177,7 @@ interface Refusal {
 function writerRefusal(project: string, viewer: AuthenticatedUser | undefined): Refusal | null {
   if (viewer?.kind !== "agent" || agentSession(viewer) !== undefined) return null;
   return {
-    message: `An agent saves these settings as one of its sessions, and this page names none: open it at /projects/${project}/settings?session=<your session>.`,
+    message: `An agent saves these settings as one of its sessions, and this page names none: open /projects/${project}/settings again with your session in its session parameter.`,
   };
 }
 

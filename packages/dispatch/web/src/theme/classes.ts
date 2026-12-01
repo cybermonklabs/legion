@@ -1199,6 +1199,10 @@ export const bgTransparent = "bg-transparent";
  * pulsing background instead of the real (not-yet-loaded) text. Same reasoning as
  * `borderTransparent`. */
 export const textTransparent = "text-transparent";
+/** An SVG shape drawn with no paint that still takes the pointer (a hit area, a hidden point
+ *  kept in place), same reasoning as `borderTransparent`. */
+export const fillTransparent = "fill-transparent";
+export const strokeTransparent = "stroke-transparent";
 
 /** The active-tab underline/indicator border: identical values to `FOCUS_ACCENT`, reused under
  * its own name since a tab indicator is a different semantic role even though it happens to
