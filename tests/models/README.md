@@ -170,6 +170,7 @@ A completed sample with no deciding trace records `DEFERRED` when TLC follows, a
 TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same effective main file and module for that property and the check does not explicitly name a stage.
 TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
+A temporal invariant counterexample must name the property directly, use `q_temporalProps`, or exactly match `<effective module>_S_<property>`. A suffix match from another property or module does not decide the check.
 
 ### Deep input families
 

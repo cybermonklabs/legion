@@ -1,0 +1,53 @@
+package runner
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+func TestTemporalFaultRequiresItsEffectiveModuleAndExactProperty(t *testing.T) {
+	for _, tc := range []struct{ invariant, want string }{
+		{"live_S_eventually", verdict.Pass},
+		{"eventually", verdict.Pass},
+		{"q_temporalProps", verdict.Pass},
+		{"live_S_other", verdict.NoResult},
+		{"live_S_unrelated_S_eventually", verdict.NoResult},
+		{"main_S_eventually", verdict.NoResult},
+		{"safety_S_eventually", verdict.NoResult},
+	} {
+		t.Run(tc.invariant, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "eventually", Kind: "hold", Temporal: true}}
+			f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+			f.Violates = "eventually"
+			m.Faults = []manifest.Fault{f}
+			m.Depths["ci"].Exhaustive.Module = "safety"
+			m.Depths["ci"].Exhaustive.TemporalModule = "live"
+			calls := 0
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "git" {
+					return checker.Capture(ctx, c)
+				}
+				data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls++
+				if string(data) == "fault\n" {
+					return checker.Output{Text: "Error: Invariant " + tc.invariant + " is violated.\n", Code: 1}
+				}
+				return checker.Output{Text: tlcOK}
+			}
+			s.runSearchForTest(t, *m, []string{"exhaustive"})
+			if calls != 2 || len(s.results.Rows) != 2 || s.results.Rows[0].Verdict.Status != verdict.Pass || s.results.Rows[1].Fault != f.Name || s.results.Rows[1].Verdict.Status != tc.want {
+				t.Fatalf("calls=%d rows=%+v", calls, s.results.Rows)
+			}
+		})
+	}
+}

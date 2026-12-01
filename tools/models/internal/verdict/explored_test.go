@@ -17,10 +17,12 @@ func TestTemporalAlwaysInvariantIsOnlyItsOwnCounterexample(t *testing.T) {
 		{"stall_notice_deep_live_S_noReceiptInAdmitted", Pass},
 		{"noReceiptInAdmitted", Pass}, {"q_temporalProps", Pass},
 		{"stall_notice_deep_live_S_other", NoResult},
+		{"stall_notice_deep_live_S_unrelated_S_noReceiptInAdmitted", NoResult},
+		{"other_module_S_noReceiptInAdmitted", NoResult},
 		{"other_noReceiptInAdmitted", NoResult}, {"q_inv", NoResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := QuintSearch(checker.Output{Text: "Error: Invariant " + tc.name + " is violated.\n", Code: 1}, p, true, false)
+			got := QuintSearch(checker.Output{Text: "Error: Invariant " + tc.name + " is violated.\n", Code: 1}, p, "stall_notice_deep_live", true, false)
 			if got.Status != tc.want || got.Counterexample != (tc.want == Pass) {
 				t.Fatal(got)
 			}
@@ -46,7 +48,7 @@ func TestQuintVerdictKeepsWholeExploredCountAndUnknown(t *testing.T) {
 		{name: "nothing performed", unit: "states", tlc: true, status: NoResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := QuintSearch(checker.Output{Text: tc.text, Problem: tc.problem}, manifest.Property{Name: "mutex", Kind: "hold"}, tc.tlc, false)
+			v := QuintSearch(checker.Output{Text: tc.text, Problem: tc.problem}, manifest.Property{Name: "mutex", Kind: "hold"}, "", tc.tlc, false)
 			data, err := json.Marshal(v)
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +81,7 @@ func TestFullSampleFallbackRequiresACompleteNonStoppingRun(t *testing.T) {
 		{name: "malformed", text: "No checks performed.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := QuintSearch(checker.Output{Text: tc.text, Problem: tc.problem, Code: tc.code}, manifest.Property{Name: "mutex", Kind: "hold"}, false, false, "7")
+			v := QuintSearch(checker.Output{Text: tc.text, Problem: tc.problem, Code: tc.code}, manifest.Property{Name: "mutex", Kind: "hold"}, "", false, false, "7")
 			if (v.Explored != nil) != tc.known || tc.known && *v.Explored != 7 {
 				t.Fatalf("%+v", v)
 			}

@@ -69,11 +69,11 @@ func classifySearch(out checker.Output, tlc bool, samples ...json.Number) search
 }
 
 // QuintSearch returns an empty verdict if a completed sample cannot decide the check.
-func QuintSearch(out checker.Output, prop manifest.Property, tlc, deferAbsence bool, samples ...json.Number) Verdict {
-	return classifySearch(out, tlc, samples...).property(prop, deferAbsence)
+func QuintSearch(out checker.Output, prop manifest.Property, module string, tlc, deferAbsence bool, samples ...json.Number) Verdict {
+	return classifySearch(out, tlc, samples...).property(prop, module, deferAbsence)
 }
 
-func (r searchOutput) property(prop manifest.Property, deferAbsence bool) (v Verdict) {
+func (r searchOutput) property(prop manifest.Property, module string, deferAbsence bool) (v Verdict) {
 	defer func() { v.Exploration = r.exploration }()
 	if r.problem.Status != "" {
 		return r.problem
@@ -94,7 +94,7 @@ func (r searchOutput) property(prop manifest.Property, deferAbsence bool) (v Ver
 		if r.tlc {
 			if prop.Temporal {
 				violated = r.temporal != nil && (r.temporal[1] == "" || r.temporal[1] == "q_temporalProps" || r.temporal[1] == name) ||
-					r.invariant == name || r.invariant == "q_temporalProps" || strings.HasSuffix(r.invariant, "_S_"+name)
+					r.invariant == name || r.invariant == "q_temporalProps" || module != "" && r.invariant == module+"_S_"+name
 			} else {
 				violated = r.invariant == "q_inv" || r.invariant == name
 			}
@@ -138,7 +138,7 @@ func QuintHolds(out checker.Output, props []manifest.Property, tlc bool, samples
 	results := make(map[string]Verdict, len(props))
 	knownViolation := false
 	for _, p := range props {
-		v := r.property(p, false)
+		v := r.property(p, "", false)
 		results[p.Name] = v
 		knownViolation = knownViolation || v.Counterexample
 	}
@@ -189,7 +189,7 @@ func FamilyHolds(out checker.Output, props []manifest.Property) (v Verdict) {
 		return r.problem
 	}
 	for _, p := range props {
-		v := r.property(p, false)
+		v := r.property(p, "", false)
 		if v.Status == Fail {
 			if r.invariant == "q_inv" {
 				v.Detail = "a hold invariant was violated"

@@ -200,7 +200,7 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		return row
 	}
 	out, seed := q.run(ctx, tree, flagsFor(p), kind, fault != "")
-	v := verdict.QuintSearch(out, p, q.tlc(), deferAbsence, q.bounds.Samples)
+	v := verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
 	if v.Status == "" {
 		explored := v.Exploration
 		v = sampledMiss("sampling found no deciding trace")
