@@ -100,11 +100,19 @@ func TestFaultModuleNeedsNoWitnessForAFaultItDoesNotDecide(t *testing.T) {
 	f.valid(1)
 }
 
+func TestFaultModuleRefusesTwoFaultsThatShareAWitness(t *testing.T) {
+	f := newFixture(t)
+	f.addFaultModule(faultModuleSource)
+	// The fixture's fault no-guard and this one both name the witness caught_no_guard.
+	f.model["faults"] = append(f.model["faults"].([]fields), fields{"name": "no_guard", "patch": fixturePatch, "violates": "mutex"})
+	f.refused("depths.ci.faults", "faults no-guard and no_guard share the witness caught_no_guard")
+}
+
 func TestFaultModuleRefusesAnEntryWithNoFaults(t *testing.T) {
 	f := newFixture(t)
 	f.addFaultModule(faultModuleSource)
 	f.model["faults"] = []fields{}
-	f.refused("depths.ci.faults", "no planted fault of a Quint property runs at this depth")
+	f.refused("depths.ci.faults", "no planted fault that the simulate stage runs at this depth")
 }
 
 func TestFaultModuleBoundsArePositiveIntegers(t *testing.T) {

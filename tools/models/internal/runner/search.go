@@ -26,7 +26,7 @@ type search struct {
 	file, module, stage, backend, limits string
 	args                                 []string
 	workers                              int
-	faults                               *faultModule // Set on simulate at a depth with a fault module.
+	faultModule                          *faultModule // Set on simulate at a depth with a fault module.
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
@@ -234,10 +234,8 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		if err != nil {
 			return nil, err
 		}
-		if d.Faults != nil {
-			if sim.faults, err = s.newFaultModule(ctx, m.Model, *d.Simulate, *d.Faults, props); err != nil {
-				return nil, err
-			}
+		if sim.faultModule, err = s.newFaultModule(ctx, m.Model, d, props); err != nil {
+			return nil, err
 		}
 	}
 	if d.Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") {
@@ -283,12 +281,12 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	}
 	for _, f := range m.Faults {
 		i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 || sim != nil && sim.faults.decides(f) {
+		if i < 0 || sim != nil && sim.faultModule.decides(f) {
 			continue
 		}
 		p := props[i]
 		var eligible []faultSearch
-		if sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
+		if sim != nil && manifest.SimulatesFault(p, f) {
 			eligible = append(eligible, faultSearch{sim.forProperty(p), simulated[p.Name].Verdict})
 		}
 		if tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {

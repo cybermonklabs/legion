@@ -17,11 +17,14 @@ type faultModule struct {
 }
 
 // newFaultModule takes each selected fault that a patch would run in simulate.
-func (s *session) newFaultModule(ctx context.Context, m manifest.Model, sim manifest.Search, module manifest.FaultModule, props []manifest.Property) (*faultModule, error) {
+func (s *session) newFaultModule(ctx context.Context, m manifest.Model, d manifest.Depth, props []manifest.Property) (*faultModule, error) {
+	if d.Faults == nil || d.Simulate == nil {
+		return nil, nil
+	}
 	var faults []manifest.Fault
 	for _, f := range m.Faults {
-		if f.Stage != "exhaustive" && slices.ContainsFunc(props, func(p manifest.Property) bool {
-			return p.Name == f.Violates && p.ChecksStage("simulate") && p.Kind != "witness"
+		if slices.ContainsFunc(props, func(p manifest.Property) bool {
+			return p.Name == f.Violates && manifest.SimulatesFault(p, f)
 		}) {
 			faults = append(faults, f)
 		}
@@ -29,7 +32,7 @@ func (s *session) newFaultModule(ctx context.Context, m manifest.Model, sim mani
 	if len(faults) == 0 {
 		return nil, nil
 	}
-	q, err := s.newSearch(ctx, m, "simulate", manifest.Search{Main: module.Main, Module: module.Module, Seed: sim.Seed, Samples: module.Samples, Steps: module.Steps})
+	q, err := s.newSearch(ctx, m, "simulate", manifest.Search{Main: d.Faults.Main, Module: d.Faults.Module, Seed: d.Simulate.Seed, Samples: d.Faults.Samples, Steps: d.Faults.Steps})
 	if err != nil {
 		return nil, err
 	}
@@ -47,25 +50,18 @@ func (fm *faultModule) batch(ctx context.Context, tree string) searchBatch {
 	for i, f := range fm.faults {
 		witnesses[i] = manifest.Property{Name: manifest.FaultWitness(f.Name), Kind: "witness"}
 	}
-	out, seed := fm.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness")
-	verdicts := verdict.QuintWitnesses(out, witnesses, fm.bounds.Samples)
-	batch := searchBatch{kind: "fault module", limits: fm.limits, elapsed: out.Elapsed}
-	var unreached verdict.Exploration
-	if len(verdicts) < len(witnesses) {
-		unreached = verdict.QuintExplored(out, false, fm.bounds.Samples)
-	}
+	batch := fm.witnessBatch(ctx, tree, witnesses)
+	batch.kind, batch.limits = "fault module", fm.limits
 	for i, f := range fm.faults {
-		witness := witnesses[i].Name
-		v, ok := verdicts[witness]
-		switch {
-		case !ok: // The call completed, and no trace reached the witness.
-			v = verdict.Verdict{Status: verdict.NoResult, Detail: fmt.Sprintf("no trace reached %s in %s samples", witness, fm.bounds.Samples), Searched: true, Exploration: unreached}
-		case v.Status == verdict.Pass:
-			v.Detail = "caught: " + v.Detail
+		row := &batch.rows[i]
+		row.Property, row.Fault = f.Violates, f.Name
+		switch row.Verdict.Status {
+		case verdict.NotRun: // The call completed, and no trace reached the witness.
+			row.Verdict.Status = verdict.NoResult
+			row.Verdict.Detail = fmt.Sprintf("no trace reached %s in %s samples", witnesses[i].Name, fm.bounds.Samples)
+		case verdict.Pass:
+			row.Verdict.Detail = "caught: " + row.Verdict.Detail
 		}
-		row := fm.row(f.Violates, "witness", v)
-		row.Fault, row.Seed, row.Elapsed = f.Name, seed, out.Elapsed
-		batch.rows = append(batch.rows, row)
 	}
 	return batch
 }

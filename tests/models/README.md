@@ -189,17 +189,18 @@ The result row and summary include the family name, shard and verdict.
 
 ### Planted faults
 
-Except at a depth with a fault module (below), the runner applies each fault patch with `-p1` in a separate scratch tree.
+Except for a Quint property's fault at a depth with a fault module (below), the runner applies each fault patch with `-p1` in a separate scratch tree.
 A fault runs only in the stage that decides its named property.
-A fault counts as caught only if the checker refutes that property.
+A patched fault counts as caught only if the checker refutes that property.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
 A witness with a fault cannot be bound to `simulate`, and its fault cannot name `simulate`; validation refuses these combinations even when exhaustive bounds are present.
-A fault that names `simulate` or inherits that binding from its property is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
+A patched fault that names `simulate` or inherits that binding from its property is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
 At a depth with no `exhaustive` stage, `depths.<depth>.faults` may name one Quint fault module whose runs each start with one planted fault, with one witness for each fault.
 A fault is caught when a run reaches its witness; a fault whose witness no run reaches has no result, never a pass.
+`validate` refuses two faults that would share a witness, such as `no-guard` and `no_guard`.
 Each fault keeps its patch, which still runs at `deep` and at every other depth without a fault module.
 At a depth with a fault module, `run` makes no patched tree for the faults of Quint properties.
 It makes one `quint run` call over the module instead, with the depth's simulate seed, the module's `samples` and `steps`, `--no-invariant`, and `--witnesses` followed by each selected fault's witness.

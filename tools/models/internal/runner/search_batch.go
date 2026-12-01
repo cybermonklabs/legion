@@ -75,10 +75,10 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	var tasks []func(context.Context) searchBatch
 	groupedHolds := len(holds) != 0 && !q.unavailable()
 	groupedWitnesses := len(witnesses) != 0 && !q.tlc()
-	if q.faults != nil {
+	if q.faultModule != nil {
 		// The fault module's one call is independent of the baseline, so it starts first,
 		// beside the property checks; its rows wait for their properties' verdicts below.
-		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faults.batch(ctx, tree) })
+		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faultModule.batch(ctx, tree) })
 	}
 	if groupedHolds {
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.holdBatch(ctx, tree, holds, follows) })
@@ -97,12 +97,12 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return one(ctx, p) })
 	}
 	rows := make(map[string]report.Row, len(props))
-	var faults []report.Row
+	var faultRows []report.Row
 	collect := func(_ int, batch searchBatch) {
 		q.results.Time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed)
 		for _, row := range batch.rows {
 			if row.Fault != "" {
-				faults = append(faults, row)
+				faultRows = append(faultRows, row)
 			} else {
 				rows[row.Property] = row
 			}
@@ -129,7 +129,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		rows[p.Name] = row
 		q.record(row)
 	}
-	for _, row := range faults {
+	for _, row := range faultRows {
 		base, ok := rows[row.Property]
 		if !ok {
 			continue // A plain interruption left the property unchecked.

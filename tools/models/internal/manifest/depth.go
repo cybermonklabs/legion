@@ -288,14 +288,21 @@ func (v validator) faultModule(value any, facts modelFacts, depth, field string)
 		}
 	}
 	var witnesses []string
+	faultOf := map[string]string{}
 	for _, f := range facts.faults {
-		p := facts.props[slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })]
-		if !p.goTest && p.routing().ChecksAt(depth) {
-			witnesses = append(witnesses, FaultWitness(f.name))
+		p := facts.props[slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })].routing()
+		if !p.ChecksAt(depth) || !SimulatesFault(p, Fault{Name: f.name, Violates: f.violates, Stage: f.stage}) {
+			continue
 		}
+		witness := FaultWitness(f.name)
+		if other, ok := faultOf[witness]; ok {
+			return v.error(field, fmt.Sprintf("faults %s and %s share the witness %s", other, f.name, witness))
+		}
+		faultOf[witness] = f.name
+		witnesses = append(witnesses, witness)
 	}
 	if len(witnesses) == 0 {
-		return v.error(field, "no planted fault of a Quint property runs at this depth, so the module has nothing to catch")
+		return v.error(field, "no planted fault that the simulate stage runs at this depth, so the module has nothing to catch")
 	}
 	entry := QuintEntry{Main: module.text("main"), Module: module.text("module"), ModuleField: "module"}
 	defs, err := v.quintMain(entry, field, facts.dir)
