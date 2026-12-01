@@ -2048,7 +2048,10 @@ reopened_issue() {
 }
 
 # repair: an ask of a deleted document, left withdrawn on a reopened issue as an earlier build's
-# close would leave it, is not opened by the ask repair.
+# close would leave it, is not opened by the ask repair. That close writes the asks row alone; this
+# build reads an ask from its node, which holds the delete's document_deleted until a catch-up
+# reads the earlier build's own event, which no row here appends. So the read checks that the ask
+# stays closed as its node holds it, and the row that the repair leaves it withdrawn.
 row_repair() {
   reopened_issue
   local repaired="$ask"
@@ -2057,7 +2060,11 @@ row_repair() {
   withdrawn "$repaired" "the deleted document's ask"
   withdraw_by_hand "$repaired"
   repair_hook "$repaired" false "the ask repair opens no ask of the deleted document"
-  ask_reads "$repaired" '["resolved","withdrawn"]' "the deleted document's ask stays closed"
+  ask_reads "$repaired" '["resolved","document_deleted"]' "the deleted document's ask stays closed"
+  query "$row" "read the row of ask $repaired" "select state || ' ' || (resolution->>'kind') from asks where id = '$repaired'"
+  [[ "$answer" == "resolved withdrawn" ]] ||
+    fail "$row" "the deleted document's asks row stays withdrawn" "it reads '$answer'"
+  pass "$row" "the deleted document's asks row stays withdrawn: the repair wrote nothing to it"
 }
 
 # repair-control: the same withdrawn ask on a live document, which the ask repair opens.
