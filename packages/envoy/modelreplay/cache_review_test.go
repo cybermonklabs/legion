@@ -54,3 +54,30 @@ func initialCount(t *testing.T, traces []Trace) int64 {
 	}
 	return count.Int64()
 }
+
+// Not parallel: the evaluator reads this process-wide simulation setting.
+func TestCacheKeysInheritedQuintEnvironment(t *testing.T) {
+	q := Quint(t)
+	q.root = t.TempDir()
+	write(t, filepath.Join(q.root, "main.qnt"), `module main {
+  var count: int
+  action init = count' = 0
+  action step = {
+    nondet x = Set(0, 1).oneOf()
+    all { x == 1, count' = count + 1 }
+  }
+}
+`)
+	opts := RunOptions{Main: "main.qnt", Module: "main", Seed: "0x1", Traces: 1, Samples: 1, Steps: 4}
+	t.Setenv(TraceCacheEnv, t.TempDir())
+	t.Setenv("QUINT_RETRY_NONDET_SMALLER_THAN", "100")
+	first := len(q.Run(t, opts)[0].States)
+	t.Setenv("QUINT_RETRY_NONDET_SMALLER_THAN", "0")
+	cached := len(q.Run(t, opts)[0].States)
+	t.Setenv(TraceCacheEnv, "")
+	fresh := len(q.Run(t, opts)[0].States)
+	t.Logf("retry100=%d states cached-retry0=%d states fresh-retry0=%d states", first, cached, fresh)
+	if first != 5 || cached != 2 || fresh != 2 {
+		t.Fatalf("retry environment: first/cached/fresh=%d/%d/%d, want 5/2/2", first, cached, fresh)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ const installHint = "Install with `bash .github/actions/install-model-tools/inst
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
 	root, binary, home, version, evaluator string
+	env                                    []string
 }
 
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
@@ -136,6 +138,8 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
 	}
+	// One snapshot feeds both the cache key and every child command of this call.
+	q.env = q.environment()
 	var dir string
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {
 		dir = q.cached(t, cache, opts)
@@ -172,7 +176,7 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) {
 	}
 	cmd := exec.CommandContext(t.Context(), q.binary, args...)
 	cmd.Dir = filepath.Dir(file)
-	cmd.Env = append(cmd.Environ(), "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
+	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
 	out, err := cmd.CombinedOutput()
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
 		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
@@ -183,6 +187,16 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) {
 	if files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json")); err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
 	}
+}
+
+func (q QuintRunner) environment() []string {
+	if q.env != nil {
+		return q.env
+	}
+	env := os.Environ()
+	// QUINT_HOME below is the effective value, not the caller's overwritten value.
+	env = slices.DeleteFunc(env, func(value string) bool { return strings.HasPrefix(value, "QUINT_HOME=") })
+	return append(env, "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
 }
 
 func readTraceFile(path string) (Trace, error) {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -74,6 +75,16 @@ func (q QuintRunner) traceKey(t testing.TB, opts RunOptions) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "quint %s\nevaluator %s\nmain %s\nmodule %s\nseed %s\ntraces %d\nsamples %d\nsteps %d\n",
 		q.version, q.evaluator, opts.Main, opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
+	var quintEnv []string
+	for _, value := range q.environment() {
+		if strings.HasPrefix(value, "QUINT_") {
+			quintEnv = append(quintEnv, value)
+		}
+	}
+	slices.Sort(quintEnv)
+	for _, value := range quintEnv {
+		fmt.Fprintf(h, "env %d:%s\n", len(value), value)
+	}
 	for _, file := range files {
 		rel, err := filepath.Rel(q.root, file)
 		if err != nil {
@@ -98,7 +109,7 @@ func (q QuintRunner) quintSources(t testing.TB, main string) ([]string, error) {
 	cmd := exec.CommandContext(t.Context(), q.binary, "parse", main,
 		"--out="+filepath.Join(scratch, "parsed.json"), "--source-map="+sourceMap)
 	cmd.Dir = filepath.Dir(main)
-	cmd.Env = append(cmd.Environ(), "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
+	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("resolve Quint sources: %w\n%s", err, out)
 	}
