@@ -145,9 +145,13 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 // A review event is prepared with Dispatch's view of the issue it is on
 // (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
 // of an earlier one, in one read of the listing of the issue's project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), and never from the issue's detail: a session's approval, a
-// carried approval, a changes request and a version event read nothing and carry no view, and a
-// read that fails fails the preparation, so the event is delivered again. The view is the issue's
+// (dispatch.Client.ParkedLabelled), and never from the issue's detail: an approval that Dispatch
+// does not record as a person's (a session's, an App's, one naming nobody, a `user` with no id, a
+// `plan_review`), a carry (`carries_version` set, whatever its reason), a changes request and a
+// version event read nothing and carry no view, while a person's approval whose reason holds the
+// words Dispatch's carry once wrote, with `carries_version` null, is the person's own and reads
+// the listing (dispatch://INFRA-6845 R2); and a read that fails fails the preparation, so the
+// event is delivered again. The view is the issue's
 // own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
 // in todo, or one that carries no label. The listing always holds another parked labelled root,
 // listed first, so a view taken from any row but the issue's own fails each case. The issue's
@@ -190,10 +194,34 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			a.Actor = dispatch.Actor{Kind: "session", ID: "architect-1"}
 			return a
 		}},
-		{name: "a carried approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
-			a.Reason = intake.CarriedApprovalReasonPrefix + " 2: the answer to the open ask was the whole change"
+		{name: "an App's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.Actor = dispatch.Actor{Kind: "github_app", ID: "legion-implement"}
 			return a
 		}},
+		{name: "an approval naming nobody", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.Actor = dispatch.Actor{}
+			return a
+		}},
+		{name: "a user with no id", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.Actor = dispatch.Actor{Kind: "user"}
+			return a
+		}},
+		{name: "a plan review by the person", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.ReviewKind = new("plan_review")
+			return a
+		}},
+		{name: "a person's approval of kind person", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.ReviewKind = new("person")
+			return a
+		}, listings: 1, listed: true, logReads: 1},
+		{name: "a carried approval, whatever its reason", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.CarriesVersion, a.CarryKnown, a.Reason = new(8), true, "Kept from version 8"
+			return a
+		}},
+		{name: "a person's approval in the carry's old words, carries_version null", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.CarryKnown, a.Reason = true, "Carried forward from the approval of version 2: the answer to the open ask was the whole change"
+			return a
+		}, listings: 1, listed: true, logReads: 1},
 		{name: "a person's changes request", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.Kind, a.Reason = intake.DispatchArtifactChangesRequested, "Name the limit."
 			return a

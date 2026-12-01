@@ -518,12 +518,13 @@ func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 	}
 }
 
-// countedBasisDispatch is basisDispatch counting each document's approval reads, each issue's
-// reads and each ask's reads, and answering failure to every read of the document, issue or ask
-// failing names.
+// countedBasisDispatch is basisDispatch counting each document's approval reads and reviews
+// reads, each issue's reads and each ask's reads, and answering failure to every read of the
+// document, issue or ask failing names.
 type countedBasisDispatch struct {
 	*basisDispatch
 	approvalReads map[string]int
+	reviewReads   map[string]int
 	issueReads    map[string]int
 	askReads      map[string]int
 	failing       string
@@ -531,7 +532,13 @@ type countedBasisDispatch struct {
 }
 
 func newCountedBasisDispatch(client *basisDispatch) *countedBasisDispatch {
-	return &countedBasisDispatch{basisDispatch: client, approvalReads: map[string]int{}, issueReads: map[string]int{}, askReads: map[string]int{}}
+	return &countedBasisDispatch{basisDispatch: client, approvalReads: map[string]int{}, reviewReads: map[string]int{}, issueReads: map[string]int{},
+		askReads: map[string]int{}}
+}
+
+func (d *countedBasisDispatch) Reviews(ctx context.Context, artifactID string) ([]dispatch.Review, error) {
+	d.reviewReads[artifactID]++
+	return d.basisDispatch.Reviews(ctx, artifactID)
 }
 
 func (d *countedBasisDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {

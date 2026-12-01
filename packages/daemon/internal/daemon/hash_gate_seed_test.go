@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -371,6 +372,31 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		r.seed(seedRoot, 2)
 		if facts, gate := r.readFacts(), r.gate(seedRoot); len(facts) != 1 || !record.GateOpen(gate) {
 			t.Fatalf("after the seed ran again: facts %+v, gate %+v; want the read applied, the gate open", facts, gate)
+		}
+	})
+
+	t.Run("a seed that reads a session's approval opens nothing and logs the line", func(t *testing.T) {
+		t.Parallel()
+		r := newSeedRig(t)
+		logs := &syncBuffer{}
+		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+		r.put(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 1})
+		r.since(seedRoot, 10)
+		body, err := json.Marshal(map[string]any{"issue_key": seedRoot, "approval": map[string]any{"state": "approved", "version": 1, "latest_version": 1,
+			"seq": 10, "at": reviewedAt.Format(time.RFC3339Nano), "by": map[string]any{"kind": "session", "id": "session-architect"}, "kind": "person",
+			"carries_version": nil}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.client.answer(seedDoc, body)
+		r.seed(seedRoot, 1)
+		if gate := r.gate(seedRoot); record.GateOpen(gate) {
+			t.Fatalf("the gate after the seed = %+v, want it closed: Dispatch records the approval as a session's (dispatch://INFRA-6845 R2)", gate)
+		}
+		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
+		if len(lines) != 1 || lines[0]["issue"] != seedRoot || lines[0]["artifact"] != seedDoc || lines[0]["actor"] != "session:session-architect" ||
+			lines[0]["review_kind"] != "person" || fmt.Sprint(lines[0]["version"]) != "1" {
+			t.Fatalf("lines %q = %v, want one naming the session's approval of version 1 of %s on %s", intake.NotAPersonsApprovalLine, lines, seedDoc, seedRoot)
 		}
 	})
 

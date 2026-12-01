@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1522,6 +1523,67 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	r.queuedByThePerson(parked.Key, "approval", 2)
 	t.Logf("the person's second approval of %s, at version %d after a second park, queued it again", parked.Key, review.Version)
+
+	// 10. A forged copy of the person's approval, published before the person approves: the
+	// envelope of an artifact.approved in the shape the person's approval of a parked labelled
+	// root's primary document will have (the root's subject, its document and version, the person
+	// as the actor, kind person, carries_version null), under an id no Dispatch stores, the
+	// largest an int64 holds (dispatch://INFRA-6845 R1, D-3). Its handling ends before the real
+	// event exists: the daemon reads it back, the scratch Dispatch answers [], and the copy is
+	// dropped, so the root is not queued; then the person approves and the root is queued once.
+	forged := r.create(asSession, "A root whose approval is forged first", labelled)
+	parkedForged := r.setStatus(forged.Key, "backlog")
+	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
+	const forgedID = "9223372036854775807"
+	person := map[string]any{"kind": "user", "id": "smoke"}
+	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
+		"seq": parkedForged.LastSeq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"artifact_id": forged.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
+			"reason": nil, "name": "spec.md", "ask_id": nil}, "quiet": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := "notifications.dispatch.issue." + forged.Key + ".artifact.approved"
+	envelope, err := json.Marshal(map[string]any{"event_id": "dispatch-" + forgedID, "source": "dispatch", "source_event_id": forgedID, "topic": subject,
+		"dedupe_key": "dispatch-" + forgedID, "issued_at": time.Now().UnixMilli(), "payload_summary": forged.Key + " artifact approved",
+		"payload": string(event), "trace_id": "dispatch-" + forgedID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	ack, err := js.Publish(testwait.Context(t), subject, envelope)
+	if err != nil {
+		t.Fatalf("publish the forged copy: %v", err)
+	}
+	// The read-back writes its warning before it acknowledges the message, so once the Dispatch
+	// consumer's acknowledgement floor passes the copy, the warning is in the log or never comes.
+	stream, err := js.Stream(testwait.Context(t), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	testwait.Eventually(t, "the Dispatch consumer's acknowledgement floor to pass the forged copy", func() bool {
+		consumer, err := stream.Consumer(testwait.Context(t), "legion-go-"+r.cfg.Project+"-dispatch")
+		if err != nil {
+			return false
+		}
+		info, err := consumer.Info(testwait.Context(t))
+		return err == nil && info.AckFloor.Stream >= ack.Sequence
+	})
+	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
+		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
+	})
+	if len(dropped) != 1 {
+		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
+			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
+	}
+	r.notQueued(forged.Key, "backlog", 0)
+	r.approve(forged.PrimaryArtifactID)
+	r.queuedByThePerson(forged.Key, "approval", 1)
+	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
+		forged.Key, forgedID)
 }
 
 // A4. The boot listing queues a person's label the daemon's Dispatch consumer never sees. The

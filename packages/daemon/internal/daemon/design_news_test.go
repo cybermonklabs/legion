@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -690,6 +692,52 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 			}
 		})
 	}
+
+	// The told row that knows no version is a member's, not the root's: the reconcile logs each
+	// approval that is no person's that the history read passed over (dispatch://INFRA-6845 R2),
+	// naming the tree and the document and no issue, since neither the question nor Dispatch's
+	// review list names one, and the member's row takes the person's version.
+	t.Run("a member's row, past approvals that are no person's", func(t *testing.T) {
+		r := newNewsReconcileRig(t)
+		logs := &syncBuffer{}
+		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+		r.member(reconcileRoot, "", phase.Reviewing)
+		r.member(reconcileChild, reconcileRoot, phase.Implementing)
+		r.told(reconcileRoot, record.AudienceHolder, 4)
+		r.told(reconcileChild, record.AudienceHolder, -1)
+		r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+		r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+		r.client.before = func(artifact string, version int) (int, error) {
+			if artifact != reconcileDoc || version != 5 {
+				return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
+			}
+			return 3, nil
+		}
+		r.client.passed = []dispatch.Review{
+			{Version: 4, State: "approved", Actor: dispatch.Actor{Kind: "session", ID: "session-architect"}, Kind: new("person"), CarryKnown: true},
+			{Version: 2, State: "approved", Actor: dispatch.Actor{Kind: "github_app", ID: "legion-implement"}, Kind: new("person"), CarryKnown: true},
+		}
+
+		if err := r.reconcile(0); err != nil {
+			t.Fatalf("reconcile the tree's news: %v", err)
+		}
+
+		if took, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); !known || took != 3 {
+			t.Fatalf("the member's told version = %d (known %t), want 3 written from the review history", took, known)
+		}
+		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
+		var named []string
+		for _, line := range lines {
+			if _, issue := line["issue"]; issue || line["read"] != "design_news" || line["tree"] != reconcileRoot || line["artifact"] != reconcileDoc {
+				t.Fatalf("line %q = %v, want read design_news, tree %s, artifact %s and no issue", intake.NotAPersonsApprovalLine, line, reconcileRoot, reconcileDoc)
+			}
+			named = append(named, fmt.Sprintf("v%v %v", line["version"], line["actor"]))
+		}
+		slices.Sort(named)
+		if want := []string{"v2 github_app:legion-implement", "v4 session:session-architect"}; !slices.Equal(named, want) {
+			t.Fatalf("lines %q name %v, want one for each review passed over, %v", intake.NotAPersonsApprovalLine, named, want)
+		}
+	})
 }
 
 // A phase start carries the news its role is owed, read from the record when the start runs: the

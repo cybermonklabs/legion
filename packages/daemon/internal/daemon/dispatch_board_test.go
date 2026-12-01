@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,8 +37,12 @@ const liveRepo = "acme/widgets"
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
 // record or plan 409 STEP_OTHER_ISSUE or PLAN_OTHER_ISSUE, as Dispatch's store
-// does, keeping nothing of it. Anything else is a call a live proof does not expect, and fails the
-// test as workflowConfig's stand-in does.
+// does, keeping nothing of it. It also stores the Dispatch events a test gives it, by issue and id,
+// and answers the daemon's read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent)
+// as Dispatch's feed does, serves the event log of an issue a test feeds (logAfter), answers its
+// parked listing where a test asks it to (parkedListing), and holds the reads of a document or every
+// status write while a test holds them (holdDocument, holdWrites). Anything else is a call a live
+// proof does not expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -60,6 +67,24 @@ type liveDispatch struct {
 	plans map[string]map[string]any
 	// approvals is the approval of each document a test showed (shownApprovals.approve).
 	approvals shownApprovals
+	// events is each event the board stores, by its issue and then its id, as Dispatch's event
+	// feed answers GET /api/v1/issues/{key}/events?ids=<id> (storeEvent, readEvent), and idReads
+	// is each such read the daemon made, oldest first.
+	events  map[string]map[int64]json.RawMessage
+	idReads []liveDispatchIDRead
+	// held is each document whose reads (GET /api/v1/artifacts/{id}) wait until the test releases
+	// them (holdDocument), and heldWrites, while it is set, holds every status write the same way
+	// (holdWrites), so a row the outbox queued stays in the outbox until the test lets it go.
+	held       map[string]chan struct{}
+	heldWrites chan struct{}
+	// parkedListing has a project listing filtered by status, the read of
+	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
+	// those statuses, whether or not the board lists (lists).
+	parkedListing bool
+	// fed is each issue whose event log the board serves (feed), with the last_seq its reads
+	// answer: GET /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the
+	// issue, and every other issue's log stays empty.
+	fed map[string]int64
 }
 
 // approve shows Dispatch's approval of version approved of artifact at its latest version latest.
@@ -95,6 +120,17 @@ func (s *shownApprovals) body(artifact string) string {
 	return s.bodies[artifact]
 }
 
+// showBody shows body as the GET body of artifact, Dispatch's whole answer of the document: an
+// approval by a named reviewer, of a kind, a carry, or none at all.
+func (s *shownApprovals) showBody(artifact, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bodies == nil {
+		s.bodies = map[string]string{}
+	}
+	s.bodies[artifact] = body
+}
+
 // serve answers req with the body of the document it reads where it is a GET of a document the
 // test showed (approve), as Dispatch answers GET /api/v1/artifacts/{id}, and says whether it did;
 // every other request is the caller's. A board serves it ahead of servedBootCall, whose answer for
@@ -116,6 +152,8 @@ type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
 	priority       *liveDispatchPriority
+	// primary is the issue's primary document, "" for none (placeParked).
+	primary string
 }
 
 // liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them (J1 of
@@ -169,7 +207,7 @@ func (b *liveDispatch) show(key, status string) {
 func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: b.issues[key].priority}
+	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: b.issues[key].priority, primary: b.issues[key].primary}
 }
 
 // prioritize gives key, which the board holds, the priorities its reads answer from then on. An
@@ -209,6 +247,11 @@ func (b *liveDispatch) handoff(key, word, session string) string {
 }
 
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// A document read or a status write the test holds (holdDocument, holdWrites) waits here
+	// until the test releases it, and then is answered as any other.
+	if !b.waitHeld(w, req) {
+		return
+	}
 	// A document's approval the test showed (approve), as Dispatch answers it with no hash-gate
 	// field: the read before each start the design gate holds (the outbox's
 	// designGateStandsInDispatch), the boot's gate seed and the catch-up read it.
@@ -226,6 +269,10 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.listIssues(req, w)
 	case req.Method == http.MethodGet && path == "/healthz":
 		_, _ = io.WriteString(w, `{"status":"ok","commit":null}`)
+	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && req.URL.Query().Has("ids"):
+		b.readEvent(key, req, w)
+	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.feeds(key):
+		b.logAfter(key, req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
 		// The outbox reads an issue's events to see whether its message is already posted; this
 		// board keeps none, so every message the daemon decides to post is posted.
@@ -276,13 +323,21 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // listIssues answers Dispatch's project listing: every issue the board holds when it lists, and
-// an empty list otherwise.
+// an empty list otherwise; and, where the board serves its parked listing (parkedListing), a
+// listing filtered by status answers every root handed to Legion at one of those statuses, as
+// Dispatch's filter by project, label and status does.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	if b.lists {
-		for key := range b.issues {
+	statuses := req.URL.Query()["status"]
+	for key, issue := range b.issues {
+		switch {
+		case b.parkedListing && len(statuses) > 0:
+			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
+				listed = append(listed, b.issueBody(key))
+			}
+		case b.lists:
 			listed = append(listed, b.issueBody(key))
 		}
 	}
@@ -315,12 +370,19 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	if issue.parent != "" {
 		parent = issue.parent
 	}
+	lastSeq := int64(1)
+	if seq, fed := b.fed[key]; fed {
+		lastSeq = seq
+	}
 	body := map[string]any{
 		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": "U",
-		"labels": liveDispatchLabels(issue.handed), "last_seq": 1, "resolved_repo": liveRepo,
+		"labels": liveDispatchLabels(issue.handed), "last_seq": lastSeq, "resolved_repo": liveRepo,
 	}
 	if issue.priority != nil {
 		maps.Copy(body, issue.priority.fields())
+	}
+	if issue.primary != "" {
+		body["primary_artifact_id"] = issue.primary
 	}
 	return body
 }
@@ -593,6 +655,197 @@ func issueOfDispatchPath(path string) string {
 	rest := strings.TrimPrefix(path, "/api/v1/issues/")
 	key, _, _ := strings.Cut(rest, "/")
 	return key
+}
+
+// placeParked puts key on the board as a parked root handed to Legion, at status, whose primary
+// document is primary: a root the daemon need not record, which a person's approval of primary
+// hands over. The board answers it in its parked listing (parkedListing).
+func (b *liveDispatch) placeParked(key, status, primary string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.issues[key] = liveDispatchIssue{status: status, handed: true, priority: b.issues[key].priority, primary: primary}
+}
+
+// liveDispatchIDRead is one read of the event feed by an event's id: the issue the read was under
+// and the id it asked for.
+type liveDispatchIDRead struct {
+	Issue string
+	ID    int64
+}
+
+// storeEvent stores event, Dispatch's record of event id of issue key, as Dispatch's feed answers
+// it: GET /api/v1/issues/<key>/events?ids=<id> answers it from then on (readEvent).
+func (b *liveDispatch) storeEvent(key string, id int64, event json.RawMessage) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.events == nil {
+		b.events = map[string]map[int64]json.RawMessage{}
+	}
+	if b.events[key] == nil {
+		b.events[key] = map[int64]json.RawMessage{}
+	}
+	b.events[key][id] = event
+}
+
+// readEvent answers GET /api/v1/issues/<key>/events?ids=<id> as Dispatch's feed does, which
+// filters by the issue and the id together: the one event of that id the board stores for key, and
+// [] where it stores none, also where the id is an event of another issue
+// (packages/envoy/internal/dispatch/api/events.go, listIssueEvents). It records each read.
+func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseWriter) {
+	id, err := strconv.ParseInt(req.URL.Query().Get("ids"), 10, 64)
+	if err != nil || len(req.URL.Query()["ids"]) != 1 {
+		b.t.Errorf("Dispatch request = %s %s: the daemon reads one event by its id", req.Method, req.URL.String())
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
+	stored, ok := b.events[key][id]
+	b.mu.Unlock()
+	if !ok {
+		_, _ = io.WriteString(w, `[]`)
+		return
+	}
+	_, _ = io.WriteString(w, "["+string(stored)+"]")
+}
+
+// idReadsOf is every read of the event feed by id the daemon made for id, under any issue,
+// oldest first.
+func (b *liveDispatch) idReadsOf(id int64) []liveDispatchIDRead {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var reads []liveDispatchIDRead
+	for _, read := range b.idReads {
+		if read.ID == id {
+			reads = append(reads, read)
+		}
+	}
+	return reads
+}
+
+// feed has the board serve key's event log from the events it stores (logAfter), and answer its
+// issue reads at lastSeq: the log the boot's catch-up reads.
+func (b *liveDispatch) feed(key string, lastSeq int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.fed == nil {
+		b.fed = map[string]int64{}
+	}
+	b.fed[key] = lastSeq
+}
+
+// feeds says whether the board serves key's event log.
+func (b *liveDispatch) feeds(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, fed := b.fed[key]
+	return fed
+}
+
+// logAfter answers GET /api/v1/issues/<key>/events?after=<seq> as Dispatch's feed does: every
+// event the board stores of key whose sequence is above seq, in the order of their sequences.
+func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWriter) {
+	after, err := strconv.ParseInt(cmp.Or(req.URL.Query().Get("after"), "0"), 10, 64)
+	if err != nil {
+		b.t.Errorf("Dispatch request = %s %s: an after that is no sequence", req.Method, req.URL.String())
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	type sequenced struct {
+		seq   int64
+		event json.RawMessage
+	}
+	var log []sequenced
+	for _, event := range b.events[key] {
+		var header struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(event, &header); err != nil {
+			b.t.Errorf("decode a stored event of %s: %v", key, err)
+		}
+		if header.Seq > after {
+			log = append(log, sequenced{header.Seq, event})
+		}
+	}
+	b.mu.Unlock()
+	slices.SortFunc(log, func(a, b sequenced) int { return cmp.Compare(a.seq, b.seq) })
+	events := make([]json.RawMessage, len(log))
+	for i, entry := range log {
+		events[i] = entry.event
+	}
+	if err := json.NewEncoder(w).Encode(events); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the event log of %s: %v", key, err)
+	}
+}
+
+// holdDocument holds every read of artifact (GET /api/v1/artifacts/<artifact>) from now until the
+// returned release runs, which the test's end runs too.
+func (b *liveDispatch) holdDocument(artifact string) (release func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.held == nil {
+		b.held = map[string]chan struct{}{}
+	}
+	hold := make(chan struct{})
+	b.held[artifact] = hold
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			b.mu.Lock()
+			delete(b.held, artifact)
+			b.mu.Unlock()
+			close(hold)
+		})
+	}
+	b.t.Cleanup(release)
+	return release
+}
+
+// holdWrites holds every status write (PATCH /api/v1/issues/<key>) from now until the returned
+// release runs, which the test's end runs too: a held write is recorded (writes) only once it is
+// released.
+func (b *liveDispatch) holdWrites() (release func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	hold := make(chan struct{})
+	b.heldWrites = hold
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.heldWrites = nil
+			b.mu.Unlock()
+			close(hold)
+		})
+	}
+	b.t.Cleanup(release)
+	return release
+}
+
+// waitHeld waits until the test releases req where it is a read of a document the test holds or
+// a status write while the test holds them, and says whether to answer it: false where the
+// daemon hung up first, which is answered 503.
+func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
+	var hold chan struct{}
+	b.mu.Lock()
+	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
+		hold = b.held[document]
+	}
+	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+		hold = b.heldWrites
+	}
+	b.mu.Unlock()
+	if hold == nil {
+		return true
+	}
+	select {
+	case <-hold:
+		return true
+	case <-req.Context().Done():
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return false
+	}
 }
 
 // The board refuses a write whose id names a record or a plan of another issue, as Dispatch does:
