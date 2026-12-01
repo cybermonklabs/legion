@@ -172,6 +172,12 @@ func TestAConversationNodeMayBeABlockParent(t *testing.T) {
 			}
 		}
 	}
+	requireParentsWrittenBackAsRead(t)
+	// needs points at a plan node, a plan task's block or an issue, as its declaration says.
+	task, _ := typedBlockSchema(t, "plan_task")
+	if needs := task.Attributes.Get("needs"); !slices.Equal(needs.Targets, []string{"plan_task"}) || !slices.Equal(needs.Items, []pmdoc.BlockItemKind{pmdoc.BlockItemIssue}) {
+		t.Errorf("plan_task's needs points at the blocks %v and the items %v, want a plan task's blocks and an issue, the plan's nodes", needs.Targets, needs.Items)
+	}
 	requireSharedPointerCorpus(t)
 
 	handler, database := blockIndexHandler(t)
@@ -457,4 +463,23 @@ func walkUp(t *testing.T, database *store.Store, address string) model.GraphNode
 		t.Fatalf("read %s/%s, which %s hangs under: found %t, %v", chain[0].Kind, chain[0].ID, address, found, err)
 	}
 	return node
+}
+
+// requireParentsWrittenBackAsRead fails t unless a criterion whose parent is an ask, a comment or
+// a message, or a block of one, read from markdown (pmdoc.Parse) is written back (pmdoc.Render)
+// with its parent exactly as it was read: a round trip through markdown normalises no parent.
+func requireParentsWrittenBackAsRead(t *testing.T) {
+	const id = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+	for _, kind := range []string{"ask", "comment", "message"} {
+		for _, value := range []string{"dispatch://CORE-1/" + kind + "/" + id, "dispatch://CORE-1/" + kind + "/" + id + "#b-q%3A1"} {
+			tree, err := pmdoc.Parse(criterionUnder(value))
+			if err != nil {
+				t.Fatalf("parse a criterion under %q: %v", value, err)
+			}
+			written, err := pmdoc.Render(tree)
+			if opener := `:::criterion{#k1 parent="` + value + `"}` + "\n"; err != nil || !strings.Contains(written, opener) {
+				t.Errorf("a criterion read under %q is written back as %q (%v), want its parent as it was read: %q", value, written, err, opener)
+			}
+		}
+	}
 }
