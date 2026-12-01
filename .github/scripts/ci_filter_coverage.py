@@ -2735,9 +2735,9 @@ def quoted_names(named: str) -> set:
 # doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
 # dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
 # which reports no verdict to itself and judges the jobs its needs: names, and every other
-# REQUIRED_CHECKS job (pr-title, and private-names, which runs on a merge group and a scheduled
-# run alone), whose own check run is a required check of its own: the queue reads it rather than
-# the verdict, so it carries no report step and the verdict waits for nothing of it.
+# REQUIRED_CHECKS job (pr-title, and private-names), whose own check run is a required check of its
+# own: the queue reads it rather than the verdict, so it carries no report step and the verdict
+# waits for nothing of it.
 EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above and ci-ok-report.sh's yq read write the same keys again.
 

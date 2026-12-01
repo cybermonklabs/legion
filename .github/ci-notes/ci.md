@@ -1315,7 +1315,7 @@ A job split off another keeps its steps in that job's file instead: its caller p
 docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
-actions its jobs call can save one, and only in a dispatched run (setup-bun, and
+actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
 architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
@@ -1459,8 +1459,9 @@ no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft s
 merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
 by what the queued change touches against the queue base (the group's base_sha..head_sha), and
 ci-ok reports there, so the required checks pass on the merged tree before anything lands. No
-`push`: the queue tests every change on the tree it lands as, so a run on main would only test
-that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push instead.
+`push`: the queue tests every change on the tree it lands as, so a run on a push to main would
+only test that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push
+instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
 selects every job there. A dispatch of any other branch (`gh workflow run ci.yaml --ref <branch>`)
