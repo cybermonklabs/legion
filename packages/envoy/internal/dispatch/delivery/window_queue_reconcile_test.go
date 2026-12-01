@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -315,10 +317,11 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 // is (githubapp.GraphQLWait at the reconcile's share), and a refresh with no move left to answer
 // asks GitHub nothing. Each query takes took on the reconcile's clock, a fake the fake GitHub
 // moves that far as it begins to answer it, and each wait is a timer the pace arms on that clock
-// (windowPace).
+// (windowPace); the reconcile's client ends each call only at the test's give-up, since the pace
+// holds each call until the row takes its step.
 func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowTestReconcileWith(t, &windowTestCI{present: true}, []string{"acme/widgets"}, githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
 	const took = 1234 * time.Millisecond
 	pace := newWindowPace(t, took)
 	r.clock = pace.clock

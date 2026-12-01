@@ -75,7 +75,8 @@ type windowHeavyRead struct {
 // the row moves (windowPace): each query takes windowHeavyTook, over 9 search pages of one
 // repository and 8 of the other, 36 pages of direct reads of 720 retained approvals, and the two
 // queue reads, 55 queries in all, and the pass's own deadline (windowPassTimeout) runs on the same
-// clock as its waits.
+// clock as its waits. Its client ends each call only at the test's give-up (newHoldingClient), as
+// every client of a windowPace does.
 func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -127,7 +128,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 		mustEncode(t, w, map[string]any{"data": data})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
-	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
+	r := NewWindowReconcile(pool, fake.newHoldingClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
 	r.share, r.clock = share, pace.clock
 	waits, took, err := pace.run(t, func() error { return r.Pass(ctx) })
 	return windowHeavyRead{waits: waits, took: took, err: err}
@@ -138,7 +139,11 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 // query as it begins to answer each query, which moves the fake by took, that query's time; run
 // runs a Pass or a Refresh, and moves the fake past the wait the pace arms after each query
 // (WindowReconcile.query, githubapp.GraphQLWait) once the reconcile has armed it. So each query's
-// time is a move of the reconcile's own clock, and each wait is a timer the pace armed on it.
+// time is a move of the reconcile's own clock, and each wait is a timer the pace armed on it. The
+// reconcile's GitHub client takes the test's give-up as its call deadline
+// (githubapptest.RequestDeadlineAtTheGiveUp), because query holds each call until run takes its
+// step, which on a loaded machine can come later than the client's own 20 s
+// (githubapp.RequestTimeout) and would end the call as GitHub's own failure.
 type windowPace struct {
 	clock *clocktest.Fake
 	took  time.Duration
@@ -176,7 +181,9 @@ func (p *windowPace) query() {
 // each query waits until the pace has armed its wait on the fake beside the call's own deadline
 // (windowPassTimeout from the moment the call began) and moves the fake to that wait's end. It
 // returns once call has, with the span of each wait it moved past, in order, the call's time on
-// the fake, and what call returned. A query whose wait is never armed, and a call that never
+// the fake, and what call returned. A call that returns after a query without arming that query's
+// wait, and a query that begins before the wait of the one before it is armed, fail the row at
+// once, by name. A query whose wait is never armed while the call goes on, and a call that never
 // returns, fail the row at the shared wait's give-up, naming what they waited for.
 func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time.Duration, error) {
 	t.Helper()
@@ -195,7 +202,29 @@ func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time
 		if step.returned {
 			return waits, p.clock.Now().Sub(start), step.err
 		}
-		armed := p.clock.AwaitArmed(t, "the pace's wait after a query, beside the call's own deadline", 2)
+		// The wait and the deadline, or the call's next step, which comes before them only on a
+		// defect: a reconcile that has armed the wait sleeps on the fake until the move below.
+		var armed []time.Time
+		var next *windowPaceStep
+		testwait.Until(t, "the pace's wait after a query, beside the call's own deadline (at least 2 timers armed on the fake clock), or the call's next step", func() (string, bool) {
+			select {
+			case got := <-p.steps:
+				next = &got
+				return "", true
+			default:
+			}
+			armed = p.clock.Armed()
+			if len(armed) == 0 {
+				return fmt.Sprintf("no timer armed, the fake at %v", p.clock.Now()), false
+			}
+			return fmt.Sprintf("%d timers armed, due at %v, the fake at %v", len(armed), armed, p.clock.Now()), len(armed) >= 2
+		})
+		switch {
+		case next != nil && next.returned:
+			t.Fatalf("the paced call returned %v after a query without arming that query's wait (armed on the fake: %v, the fake at %v)", next.err, p.clock.Armed(), p.clock.Now())
+		case next != nil:
+			t.Fatalf("a query began before the pace armed the wait of the one before it (armed on the fake: %v, the fake at %v)", p.clock.Armed(), p.clock.Now())
+		}
 		// Earliest first: the wait, unless it ends at or past the deadline.
 		end := armed[0]
 		if end.Equal(deadline) {
