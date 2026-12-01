@@ -51,7 +51,8 @@
 # util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
 # netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
 # the PostgreSQL 18 server with pgvector and /usr/local/bin/legion-testpg, the pod's own test
-# database on a pod-lifetime emptyDir (the runtime-base stage says why);
+# database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own where
+# runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
 # and a generic toolchain for the
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
@@ -140,17 +141,17 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read on 2026-11-28 at its 18.18.6-sami.20261128-225428 pin, jj's on 2026-11-28 at
-# its 0.46.0-sami.20261128-120945 pin and gh's on 2026-11-22 at 2.98.0, each as the `digest`
-# GitHub's API gives the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
-# '.assets[]'`), and each equals the sha256 of the archive downloaded from the address the tools
-# stage reads. gh's is also its line in the release's gh_<version>_checksums.txt, and `gh
-# attestation verify <archive> --repo cli/cli` verified that archive against cli/cli's
+# Oh My Pi's was read at its 18.18.6-sami.20261130-161159 pin, jj's at its
+# 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
+# each equals the sha256 of the archive downloaded from the address the tools stage reads.
+# gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
+# <archive> --repo cli/cli` verified that archive against cli/cli's
 # deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
 # bump repeats those reads.
-ARG OMP_SHA256=cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
+ARG OMP_SHA256=406879d9d54bf821f19dc0808aed6e8b78b3264a289eef39d1597275459c6c4a
 ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -949,7 +950,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # the wrapper resolves.
 # postgresql-18 and postgresql-18-pgvector (the server and the vector extension): the pod's own test
 # database, which /usr/local/bin/legion-testpg starts under LEGION_TESTPG_DIR
-# (/var/run/legion/roles/testpg, the emptyDir the daemon mounts there) and LEGION_TEST_PG_DSN names.
+# (/var/run/legion/roles/testpg, the emptyDir the daemon mounts there, or a disk of its own where
+# runtime.kubernetes.test_postgres_disk sizes one) and LEGION_TEST_PG_DSN names.
 # Without a server in the image, a role that needs Postgres either unpacks debs onto the issue volume
 # for twenty minutes or points its test at the deployment's sessions database, whose login drops
 # databases on the instance the whole fleet's sessions live in. 18 is the major the deployment's
