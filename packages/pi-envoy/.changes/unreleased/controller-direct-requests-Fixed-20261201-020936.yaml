@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The controller reads direct requests from Dispatch before delivery. It checks the stored author and the delivery attempt addressed to its session.
+time: 2026-12-01T02:09:36Z
+custom:
+    Issue: controller-direct-requests

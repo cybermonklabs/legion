@@ -167,7 +167,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
-import { CONTROLLER_REQUEST_ENTRY } from "@legion/pi-shared/controller-requests";
+import { capturedRequest, CONTROLLER_REQUEST_ENTRY } from "@legion/pi-shared/controller-requests";
 import {
   liveContext,
   transcriptPictures,
@@ -2329,8 +2329,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // or picture is read, and before any card, turn or side turn, so no path shows it to the
     // model. It is recorded in the delivery ledger and settled, so no redelivery shows it, and a
     // targeted Dispatch message is refused to its sender, so the attempt does not wait for an
-    // acceptance that never comes. A person's request is recorded in the session's transcript
-    // before it is delivered (`CONTROLLER_REQUEST_ENTRY`), where pi-legion reads it for the list.
+    // acceptance that never comes. A targeted message from a person must also match a stored
+    // Dispatch delivery. It reaches the project list before it reaches the session or a side turn.
     //
     // A daemon names watched workflows in its controller registration while its alert route has no
     // topic, as a daemon of an earlier release always did. Only a subscription on the held role for
@@ -2373,15 +2373,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       return;
     }
-    // A BTW is answered in a side turn that the session's transcript never holds, so it is no
-    // request the controller's turns could close.
-    if (
-      inbound?.kind === "person" &&
-      inbound.request !== undefined &&
-      rendered.delivery?.mode !== "btw" &&
-      sessionOpen(session)
-    ) {
-      pi.appendEntry(CONTROLLER_REQUEST_ENTRY, inbound.request);
+    const request = inbound?.kind === "person" ? inbound.request : undefined;
+    const direct = request !== undefined && rendered.delivery?.resource === "message";
+    if (request !== undefined && !direct && sessionOpen(session)) {
+      pi.appendEntry(CONTROLLER_REQUEST_ENTRY, request);
     }
     // A payload the card could not lay out is shown as the text its sender sent: said once, for
     // the frame this session is shown, and never for a repeat the checks above answered.
@@ -2487,6 +2482,62 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     };
     try {
+      if (direct && request !== undefined && rendered.delivery?.resource === "message") {
+        const delivery = rendered.delivery;
+        if (!addressedSessionOpen()) {
+          handing = false;
+          goBack();
+          return;
+        }
+        const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+        if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
+        const thread = await client.getMessageThread(delivery.id, session);
+        const stored = [thread.message, ...(thread.replies ?? [])].find(
+          (message) => message.id === delivery.id
+        );
+        if (
+          stored === undefined ||
+          stored.deleted_at != null ||
+          stored.author.kind !== "user" ||
+          stored.author.act != null ||
+          `user:${stored.author.id}` !== request.person ||
+          !stored.deliveries?.some(
+            (item) =>
+              item.session_id === session &&
+              item.attempt === delivery.attempt &&
+              item.delivery === delivery.mode
+          )
+        ) {
+          offWorker(() => refuse(delivery, CONTROLLER_REFUSAL));
+          return;
+        }
+        if (!addressedSessionOpen()) {
+          handing = false;
+          goBack();
+          return;
+        }
+        const write = publishedInterface?.roleClaim.writeControllerRequest;
+        const verified = capturedRequest({
+          key: `dispatch:message:${stored.id}`,
+          link: stored.issue_key
+            ? `dispatch://${stored.issue_key}/message/${stored.id}`
+            : `Dispatch message ${stored.id}`,
+          origin: "dispatch",
+          person: `user:${stored.author.id}`,
+          at: request.at,
+          text: stored.body,
+        });
+        if (write === undefined || !(await write(session, verified))) {
+          throw new Error("the controller could not store the Dispatch request");
+        }
+        if (!addressedSessionOpen()) {
+          handing = false;
+          goBack();
+          return;
+        }
+        pi.appendEntry(CONTROLLER_REQUEST_ENTRY, verified);
+        rendered = renderInbound(raw, session, subject, stored.body);
+      }
       if (rendered.rejectedDelivery !== undefined) {
         logger.warn(
           `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`

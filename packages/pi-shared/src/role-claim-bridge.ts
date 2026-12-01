@@ -1,3 +1,4 @@
+import type { CapturedRequest } from "./controller-requests";
 import { envoyPluginInterface } from "./interface";
 import type { SessionContext } from "./pi-types";
 
@@ -106,9 +107,8 @@ export type LegionRoleClaimBridge = {
    *
    * - delivers daemon wakes, escalations and input from a person. For older daemons only,
    *   it also delivers runs on the watched topics named by the controller's registration.
-   * - records each person's request it delivers in the session's transcript
-   *   (`CONTROLLER_REQUEST_ENTRY`, `./controller-requests`), which pi-legion copies to the
-   *   project's request list;
+   * - records a person's request in the session's transcript. It also saves a verified direct
+   *   Dispatch message in the project list before delivery, including a side turn.
    * - restores a resumed session's registered interests after unregistering every GitHub topic
    *   among them, in the same removal as the Slack topics `slackRoleOwned` drops: an edge listener
    *   judges the GitHub topics of the session's stored row at each registration, so a restored one
@@ -128,6 +128,8 @@ export type LegionRoleClaimBridge = {
    * hint goes back to the listener unread, to be delivered again.
    */
   readControllerNotice: ControllerNoticeRead | undefined;
+  /** Store a verified request under the controller's current registration before delivery. */
+  writeControllerRequest?: (sessionID: string, request: CapturedRequest) => Promise<boolean>;
 };
 
 /** What the daemon answered for one controller notice's key (`readControllerNotice`). */

@@ -1116,13 +1116,10 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
-/** `event` with the whole body of the item it carried only the first part of, or none of: the
- *  body the server answered, with the edited mark after it for an item edited since, or the
- *  deleted line for an item deleted since (`wholeCarriedBody`), and neither flag that said the
- *  body on the event was not the item's own (`bodyWasCut`). The event is left as it arrived when
- *  the caller read no body. */
+/** Replace a carried body when the caller provides the body read from Dispatch. Clear the
+ * truncation markers because they describe only the body the event originally carried. */
 function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload) || !bodyWasCut(event.payload)) return event;
+  if (body === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
   return { ...event, payload: { ...carried, body } };
 }

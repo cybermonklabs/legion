@@ -599,6 +599,23 @@ export default function legionExtension(pi: PiApi): void {
     daemon: roleDaemon,
     persistedTranscript,
     pi,
+    writeRequest: async (project, sessionID, request) => {
+      const client = await sessionDispatchClient(
+        { deadlineMs: REQUEST_LIST_DEADLINE_MS, retryNoRoute: false },
+        () => sessionID
+      );
+      if (client === undefined) throw new Error("the controller has no Dispatch configuration");
+      const saved = await syncRequestList(
+        client,
+        project.toUpperCase(),
+        { kind: "session", id: sessionID },
+        [request]
+      );
+      if (saved.kind === "failed" && !saved.written.includes(request.id)) {
+        throw new Error("Dispatch did not confirm the controller request list write");
+      }
+      return saved.written.includes(request.id);
+    },
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
   });
@@ -606,13 +623,14 @@ export default function legionExtension(pi: PiApi): void {
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's
    *  rule, in the same process), or undefined where the session has none. */
   const sessionDispatchClient = async (
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
+    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {},
+    session: () => string = currentSessionID
   ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
           cwd: process.cwd(),
-          session: currentSessionID,
+          session,
         })
       ).dispatch
     );

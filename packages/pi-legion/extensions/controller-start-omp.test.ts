@@ -2826,6 +2826,26 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const final = await list(controller);
     await recordProof({ when: "the list at the end", list: final.text });
     expect(final).toMatchObject({ open: [open.id], closed: [done.id, declined.id] });
+
+    // A side turn never reaches the controller's main loop. Its successful reply
+    // must not leave the request out of the project list.
+    if (typeof fresh !== "string") throw new Error("the replacement has no session id");
+    const sideWords = `REQUEST-SIDE-${randomUUID().slice(0, 8)}: please check the board.`;
+    const sideReply = `ACK-${randomUUID().slice(0, 8)}`;
+    const side = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/agents/${fresh}/messages`,
+      { body: sideWords, delivery: "btw" }
+    );
+    const sideTurn = await session.nextTurn("the person's side turn");
+    expect(conversation(sideTurn.request)).toContain(sideWords);
+    sideTurn.reply(sideReply);
+    await session.until("the side turn's reply to reach Dispatch", async () => {
+      const read = await live.asPerson<unknown>("GET", `/api/v1/messages/${side.id}`);
+      return JSON.stringify(read).includes(sideReply) || undefined;
+    });
+    const sideId = `R-${createHash("sha256").update(`dispatch:message:${side.id}`).digest("hex").slice(0, 8)}`;
+    expect((await list(fresh)).open).toContain(sideId);
   },
   COLD_PANE_GUARD_MS
 );

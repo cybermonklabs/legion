@@ -8,6 +8,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionGrant } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
+import type { CapturedRequest } from "@legion/pi-shared/controller-requests";
 import { LegionDaemonApiError, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import {
   claimRoleAgainOnBusy,
@@ -107,6 +108,11 @@ export function createControllerSession(
     readonly daemon: () => LegionDaemonClient;
     readonly persistedTranscript: PersistedTranscript;
     readonly pi: PiApi;
+    readonly writeRequest?: (
+      project: string,
+      sessionID: string,
+      request: CapturedRequest
+    ) => Promise<boolean>;
   }
 ): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
@@ -473,6 +479,14 @@ export function createControllerSession(
       pluginContract: PLUGIN_CONTRACT,
     });
     controllerSessionID = sessionID;
+    const write = deps.writeRequest;
+    if (write !== undefined) {
+      legionRoleClaimBridge().writeControllerRequest = async (addressed, request) =>
+        addressed === sessionID &&
+        controllerSessionID === sessionID &&
+        !stopped.signal.aborted &&
+        (await write(project, addressed, request));
+    }
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
     // The registration replaces the one the watched subscriptions running now were made for. The

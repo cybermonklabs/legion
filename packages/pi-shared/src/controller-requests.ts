@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 import { customEntries } from "./custom-entry";
 
 /**
- * pi-envoy appends one `CONTROLLER_REQUEST_ENTRY` custom entry to the
- * controller session's transcript for each person's input it delivers there, before the model
- * sees it, and pi-legion records each such entry in the project's request list
- * (`controller-requests-md`). Nothing is shared by call: the transcript is the hand-over, so a
- * request delivered just before a process ended is still in the session file its resume reads.
+ * pi-envoy records each captured request in the controller transcript. It saves a verified direct
+ * Dispatch request through pi-legion before delivery. The context hook reads the transcript and
+ * synchronizes any items that are not yet in the project's `controller-requests-md`.
  */
 export const CONTROLLER_REQUEST_ENTRY = "legion-controller-request";
 
