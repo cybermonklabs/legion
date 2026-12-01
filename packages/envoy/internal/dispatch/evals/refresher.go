@@ -422,8 +422,9 @@ func (s *stopwatch) total() time.Duration {
 // outbox moved into the log (drain, delivery.DrainPending); the projects, the owner keys and the
 // settings read, and the seeds owed (seed, load); the event log's safe horizon read (horizon);
 // then, of each page, its cursors and delivery changes read (changes), its events read (events),
-// its rows brought to the delivery settings (settings, syncSettings, which runs a settings rewrite
-// where one is owed), its repositories that hold a delivery run compared with the record (kept,
+// the delivery settings read again where it is not the pass's first page or holds a change of
+// them, and its rows brought to them (settings, syncSettings, which runs a settings rewrite where
+// one is owed), its repositories that hold a delivery run compared with the record (kept,
 // syncKept), its default repositories compared with those published (defaults, syncDefaults), its
 // days written (work, apply), its commit (commit, commitPage), once that has published a move of
 // the default repositories the first paints of the cuts the move marked folded (first_paints,

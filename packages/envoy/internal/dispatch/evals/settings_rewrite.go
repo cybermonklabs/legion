@@ -26,10 +26,10 @@ import (
 // rewrites, in one transaction, the days of the delivery and CI evals whose rows the change moves,
 // and begins no walk. The settings the stored delivery and CI rows stand built under are recorded
 // beside them (eval_days_settings, migration 20261117100021), and a page compares them with the
-// settings it reads before it writes a day (syncSettings): field by field, since a settings change
-// in the log names no field, and since rows can stand built under other settings than the change
-// before the page's cursor implies (a page whose pass read the settings after a later change
-// committed).
+// settings it reads before it writes a day (syncSettings; page says when it reads them): field by
+// field, since a settings change in the log names no field, and since rows can stand built under
+// other settings than the change before the page's cursor implies (settings read after a later
+// change committed).
 //
 // A change that moves no eval writes nothing and begins no walk. One of a setting no day row reads
 // (a workflow path, the population rule's authors and excluded repositories, the roll-up job), a
@@ -248,9 +248,10 @@ func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliveryS
 	return nil
 }
 
-// syncSettings brings the stored delivery and CI rows to the delivery settings the pass reads
-// (r.settings) before the page writes a day under them, on every page, so no row is written under
-// settings the rows do not stand built under:
+// syncSettings brings the stored delivery and CI rows to the delivery settings the page reads
+// (r.settings: load's on the pass's first page, unless it holds a change of them, and the page's
+// own read on every other) before the page writes a day under them, on every page, so no row is
+// written under settings the rows do not stand built under:
 //
 //   - where the recorded settings (eval_days_settings, read once a pass) agree with them on every
 //     field recorded there (sameBuiltSettings), nothing;
@@ -269,8 +270,8 @@ func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliveryS
 // (DeployRepoIn), or where none was recorded and the page read a change of the settings row, and
 // says nothing otherwise: the rewrite logs its own eval_days changes, one of each eval whose rows
 // it moved. Until the first record a read takes the deploy repository the settings name, so that
-// record moves it only where a save came after the pass read them, whose change a page then
-// reads. A move of the deploy repository alone moves no eval, so it writes no row: the page
+// record moves it only where a save came after the page read them, which a later page then reads.
+// A move of the deploy repository alone moves no eval, so it writes no row: the page
 // records the new repository with its cursors, in the commit that says the rows stand at the
 // settings, from which on a read chooses its rows (DeployRepoIn).
 func (r *refresh) syncSettings(ctx context.Context, w *pageWork) error {
