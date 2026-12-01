@@ -579,13 +579,11 @@ func CountedIn(ctx context.Context, q delivery.Querier, project, family, deployR
 // id is built; and each row's pair (its eval's number, its series) is looked up, a hashed subplan,
 // in the pairs whose samples the read sends and, in a read that names more than one repository,
 // in those whose last write it sends. Measured in a builds Job (Postgres 18, the read of one range
-// of a cut of 15,240 or 9,420 rows, 1 to 100 evals, 21 runs each), it executes in the time of the
-// statement before it, which built each row's eval id and tested it against arrays of the evals,
-// the computed and the keyed evals, within 5 %, and sends 5 to 9 % fewer bytes. A left join to
-// those pairs instead was planned as a nested loop, its rows put at one, and took 4 to 6 times as
-// long over 41 or 100 evals; and a filter of the scan by the slugs read, which drops the rows of
-// the evals not read before any join, took 14 to 33 % less where a read keeps 2 to 12 % of a cut's
-// rows and 6 to 15 % more where it keeps 69 to 100 %, so the scan reads the cut's rows whole.
+// of a cut of 15,240 or 9,420 rows, 1 to 100 evals, 21 runs each), a left join to those pairs
+// instead was planned as a nested loop, its rows put at one, and took 4 to 6 times as long over 41
+// or 100 evals; and a filter of the scan by the slugs read, which drops the rows of the evals not
+// read before any join, took 14 to 33 % less where a read keeps 2 to 12 % of a cut's rows and 6 to
+// 15 % more where it keeps 69 to 100 %, so the scan reads the cut's rows whole.
 //
 // A row answers what the folds and the answer read and nothing more (WindowRow), since what the
 // read costs is the bytes it sends and the server's reading of them: no project, listing or build;

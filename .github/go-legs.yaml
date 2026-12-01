@@ -316,7 +316,7 @@ packages/envoy:
     # runner: the rest of this leg sums about 1,285 s, about 320 s over four cores, under the
     # registry's.
     4:
-      - internal/dispatch/evals                 # 625 s (#3976's envoy-go job 139005257800)
+      - internal/dispatch/evals                 # 625 s (envoy-go job 139005257800)
       - internal/dispatch/outbox                # 320 s
       - internal/dispatch/pmdoc                 # 242 s
       - internal/dispatch/refs                  # 186 s

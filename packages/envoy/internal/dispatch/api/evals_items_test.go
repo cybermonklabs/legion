@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
@@ -620,4 +622,25 @@ func TestTheUnownedP0CountAndItsIssuesFollowTheRepositoryFilter(t *testing.T) {
 		t.Errorf("EVL holds no repository's day row over %d series days, so the partition checked none", seriesDays)
 	}
 	t.Logf("the partition holds over %d series days of EVL, %d repository rows", seriesDays, repositoryRows)
+}
+
+// TestTheItemsOfAnEvalTheRegistryDoesNotHoldAreEvalNotFound: the items route answers a slug no
+// eval of the project holds with 404 and the version's name of EVAL_NOT_FOUND, at /api/v1 and at
+// /api/v2.
+func TestTheItemsOfAnEvalTheRegistryDoesNotHoldAreEvalNotFound(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	createTestProject(t, handler, "NOE")
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		target := versionPrefix(version) + strings.TrimPrefix(evalItemsPath("NOE", "no-such-eval"), versionPrefix(apiV1))
+		code, _, _ := codePair(version, apicode.EvalNotFound)
+		response := evalRequest(t, handler, http.MethodGet, target, nil, "")
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+		if response.Code != http.StatusNotFound || refusal.Code != code {
+			t.Errorf("GET %s answers %d, want 404 %s: %s", target, response.Code, code, firstLine(response.Body.String()))
+		}
+	}
 }

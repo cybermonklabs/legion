@@ -552,10 +552,10 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 // writes the moved evals of a day alone, and a day owed is owed the rewrite of every eval of its
 // families (writeOwed). It records each day it wrote in the pass's report, as the walk does, and
 // the first days it moved (noteBuilt), but no day as done (refresh.done): a change of the same
-// page that names a day writes that day whole after it. Once it has committed and folded those
-// first paints it logs what each of its parts took and what it wrote (rewriteTimes). A fold that
-// fails after the commit fails the pass: the rewrite stands, and the next pass's refold folds the
-// first paints its marks owe first.
+// page that names a day writes that day whole after it. Once its commit and drain have published
+// it, it logs what each of its parts took and what it wrote, and once it has folded those first
+// paints, what the fold took (rewriteTimes). A fold that fails after the commit fails the pass: the
+// rewrite stands, logged, and the next pass's refold folds the first paints its marks owe first.
 func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySettings, slugs, families []string, repoMoved bool) error {
 	var times rewriteTimes
 	times.start()
@@ -1076,16 +1076,19 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	times.commit = times.lap()
 	r.store.drainChanges(ctx)
 	times.drain = times.lap()
-	// Once the commit and the drain have published the rewrite, the first paints of the cuts it
-	// marked whose marks name only computed evals are folded, each cut in a transaction of its own
-	// (foldMarkedFirstPaints), on as many goroutines as the rewrite builds days on: until a cut's
-	// fold commits, a read of it folds the day rows of the evals its mark names.
+	// The rewrite's line is logged once its commit and drain have published it, before the fold of
+	// the first paints after them, as a move's is (commitPage), so a fold that fails leaves it
+	// logged. Then the first paints of the cuts it marked whose marks name only computed evals are
+	// folded, each cut in a transaction of its own (foldMarkedFirstPaints), on as many goroutines as
+	// the rewrite builds days on: until a cut's fold commits, a read of it folds the day rows of the
+	// evals its mark names.
+	times.log(after.minus(before), builtDays, builtRows, sent, repoMoved)
 	paintCtx := withFoldWorkers(withFigureTimes(ctx, &times.figures), rewriteWorkers)
 	if times.paints, err = r.foldMarkedFirstPaints(paintCtx, marks, paintReached); err != nil {
 		return err
 	}
 	times.paints.took = times.lap()
-	times.log(after.minus(before), builtDays, builtRows, sent, repoMoved)
+	times.logPaints()
 	return nil
 }
 
@@ -1203,7 +1206,8 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 //   - commit, and drain, the change log's outbox moved into the log once it has committed, which
 //     publish the rewrite;
 //   - paints, after them, the marked cuts' first paints folded, each in a transaction of its own,
-//     with the reads of the day rows they folded (figures).
+//     with the reads of the day rows they folded (figures), which a line of their own logs
+//     (logPaints).
 type rewriteTimes struct {
 	stopwatch
 	reads, containment, days, build            time.Duration
@@ -1220,10 +1224,11 @@ type rewriteTimes struct {
 }
 
 // log logs the rewrite's parts in the order it ran them, each followed by the reads of its own
-// within it, the publication's commit and drain before the fold of the first paints after them,
-// then what its transaction wrote, how many days it built, how many day rows it built and sent,
-// and whether the deploy repository moved with the rows: the line a measurement of a settings
-// write's way to the open pages reads.
+// within it, through the publication's commit and drain, then what its transaction wrote, how many
+// days it built, how many day rows it built and sent, and whether the deploy repository moved with
+// the rows: the line a measurement of a settings write's way to the open pages reads. The rewrite
+// logs it once the commit and the drain have published it, before the fold of the first paints
+// after them, which logs a line of its own (logPaints).
 func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int, repoMoved bool) {
 	slog.Info("dispatch: the eval day-row refresher rewrote what a delivery settings change moved",
 		"reads_ms", t.reads.Milliseconds(), "deploys_read_ms", t.deploysRead.Milliseconds(), "deploy_runs_read_ms", t.deployRunsRead.Milliseconds(),
@@ -1236,12 +1241,19 @@ func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int, repoMoved
 		"day_rows_ms", t.dayRows.Milliseconds(), "member_writes_ms", t.memberWrites.Milliseconds(),
 		"mark_cuts_ms", t.markCuts.Milliseconds(), "cuts_marked", t.cutsMarked,
 		"bookkeeping_ms", t.bookkeeping.Milliseconds(),
-		"commit_ms", t.commit.Milliseconds(), "drain_ms", t.drain.Milliseconds(),
-		"first_paint_ms", t.paints.took.Milliseconds(), "first_paints", t.paints.folded,
-		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows, "total_ms", t.total().Milliseconds(),
+		"commit_ms", t.commit.Milliseconds(), "drain_ms", t.drain.Milliseconds(), "total_ms", t.total().Milliseconds(),
 		"days_built", days, "day_rows_built", built, "day_rows_sent", sent, "day_rows_written", wrote.dayRows,
 		"day_rows_deleted", wrote.dayRowsGone, "members_written", wrote.members, "evals_moved", wrote.evals,
 		"deploy_repo_moved", repoMoved)
+}
+
+// logPaints logs the fold of the first paints after the rewrite's commit and drain: how long it
+// took and how many first paints it folded (paints), and the reads of the day rows they folded and
+// the rows those reads returned (figures).
+func (t *rewriteTimes) logPaints() {
+	slog.Info("dispatch: the eval day-row refresher folded the first paints of the cuts a delivery settings rewrite marked",
+		"first_paint_ms", t.paints.took.Milliseconds(), "first_paints", t.paints.folded,
+		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows)
 }
 
 // rewriteCounts is what a rewrite's transaction has written so far (rewriteCountsStatement): the

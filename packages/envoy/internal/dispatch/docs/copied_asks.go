@@ -171,7 +171,8 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
-// api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
+// api package's personMarksLockNamespace, "MARK"), a project's stored eval figures (the evals
+// package's lockProjectFigures, "FIGS") and the boot's repository rename pass
 // (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
 // lockDeploymentIssueDependencies); no two of those first keys are equal.
@@ -207,9 +208,11 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // dependencies' (api's
 // lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
 // that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
-// boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
-// with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
+// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), a
+// project's stored eval figures' (the evals package's lockProjectFigures), under which one
+// transaction at a time writes them, and the boot's repository rename pass's
+// (store.repoRenameLockNamespace), so a copy lock cannot collide with any of those. hashtext is 32
+// bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
 // any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its

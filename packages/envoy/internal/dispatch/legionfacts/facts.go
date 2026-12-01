@@ -194,9 +194,10 @@ func filingsOf(population *metrics.Population, project string) []Filing {
 // DefaultRepo is the repository ReadRepos answers for an issue whose own chain names none: the
 // project's default repository, whichever it is. A reader takes it as the project's default at
 // read time, so a write of a project's default repository rewrites no stored row: only the cut of
-// the issues that reach a repository through the default moves, at read time
-// (dispatch://INFRA-2916, plan D1 (vi)). No repository name starts with ':'.
-const DefaultRepo = ":default"
+// the issues that reach a repository through the default moves, at read time. No repository name
+// starts with ':'. It is store.DefaultRepo, the name store.DefaultDayRow reads, which store holds
+// as it cannot import this package.
+const DefaultRepo = store.DefaultRepo
 
 // reposStatement resolves the repository of every issue its one argument names, by the server's
 // one walk of an issue's chain (refs.IssueRepoTerms), which the issue page reads a page of issues

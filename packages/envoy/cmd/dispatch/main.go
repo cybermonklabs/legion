@@ -2565,10 +2565,9 @@ func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.Rep
 // firstPaintBootTimeout bounds the boot's fold of the stale cuts' first paints (foldFirstPaints),
 // as the boot's other passes are bounded, so the boot still answers within the 90 s a deployer's
 // health check waits for it (deploy/README.md): the first paint of a cut is a batch of 24 end days
-// of its refold, of the evals its mark names, and the bench's k16 fallback times one at INFRA's
-// size (its first-paint line, transaction_ms). A fold the bound cuts short leaves the cuts it had
-// not folded to the refresher's next pass, which folds them first, and a read of one folds its day
-// rows until then.
+// of its refold, of the evals its mark names, whose time its first-paint line logs
+// (transaction_ms). A fold the bound cuts short leaves the cuts it had not folded to the
+// refresher's next pass, which folds them first, and a read of one folds its day rows until then.
 const firstPaintBootTimeout = 30 * time.Second
 
 // foldFirstPaints is the boot's fold of the first paint of every stale cut of the stored eval

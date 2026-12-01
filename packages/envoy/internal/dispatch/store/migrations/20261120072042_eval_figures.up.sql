@@ -1,11 +1,17 @@
 -- 20261120072042_eval_figures.up.sql
+-- replaces: 20261120072042_eval_figures.up.sql sha256:cb79d9038012e5c053b4ba49ecb4eba2d63fe4f120e69d93bf86a01bf33bb1f8
 --
--- The stored figures of the eval list (dispatch://INFRA-2916, k8; evals/figures.go): the folds of
--- the ranges the Evals tab offers, kept ahead of the read, so a paint of an offered range reads
--- its figures by key where it would read and fold every day row of its range (eval_days, migration
--- 20261117100006). A stored figure folds day rows. A write that folds its moved days inline
--- does so in each cut they reach. A settings rewrite or a readings write past its inline limit
--- instead marks the cuts it reaches and folds the first paints it can in its own transaction.
+-- The stored figures of the eval list (evals/figures.go): the folds of the ranges the Evals tab
+-- offers, kept ahead of the read, so a paint of an offered range reads its figures by key where it
+-- would read and fold every day row of its range (eval_days, migration 20261117100006). A stored
+-- figure folds day rows. A readings write within its inline limit, and the refresher's writes of
+-- its unowned-p0 rows, of its logged zero fill and of a project's day outside a walk of the
+-- delivery or Legion rows, fold the days they moved inline, in their own transaction and in each
+-- cut those days reach; those walks fold theirs once their batches are written, in a transaction
+-- of each project (evals.foldWalked). A readings write past that limit, a settings rewrite and a
+-- move of a default repository, which writes no day row, mark the cuts they reach instead, and the
+-- first paints of the cuts they mark are folded as eval_figure_cuts_stale says, below: a settings
+-- rewrite's and a move's after the commit that publishes the marks.
 -- Each figure is kept for every cut a read folds: the project's own rows (eval_days.repo
 -- '', its own and those of the owner keys it reads under the published defaults), which a read
 -- that names no repository folds, and each repository's, which a read that names that one
@@ -78,14 +84,17 @@
 -- name; every deploy repository of it) whose figures need refolding. A move of a default
 -- repository, a settings rewrite, a large readings write, a change of a fold key or a rename
 -- can mark a cut. The mark stands until the refresher has folded every range and day of the
--- evals it names (evals.refoldStaleCuts). A default move or settings rewrite folds the first
--- paint in its commit where the mark names only computed evals. A first paint still owed is
--- folded before the rest of the cut; the boot folds owed first paints before it serves
--- (evals.FoldFirstPaintsAtBoot). The refold folds the rest newest end day first, in batches.
--- A read of the cut folds those evals' day rows until the stored
--- rows it reads of them are folded again: a first paint's from its first-paint fold on, an older
--- window's once the refold has come down past it (evals.figuresThrough). It reads every other
--- eval's stored figures throughout, and every other cut stays served.
+-- evals it names (evals.refoldStaleCuts). A large readings write folds, in its own transaction,
+-- the first paint of each cut it marks whose mark names its eval alone. A default move or a
+-- settings rewrite marks in the commit that publishes it and folds no first paint there: once that
+-- commit and its drain have published the write, the refresher folds the first paint of each cut
+-- the write marked whose mark names only computed evals, each cut in a transaction of its own
+-- (evals.foldMarkedFirstPaints). A first paint still owed is folded before the rest of the cut;
+-- the boot folds owed first paints before it serves (evals.FoldFirstPaintsAtBoot). The refold
+-- folds the rest newest end day first, in batches. A read of the cut folds those evals' day rows
+-- until the stored rows it reads of them are folded again: a first paint's from its first-paint
+-- fold on, an older window's once the refold has come down past it (evals.figuresThrough). It
+-- reads every other eval's stored figures throughout, and every other cut stays served.
 --   generation  1 for the first mark, one more for each move that marks the cut again, which sets
 --               ready_through and next_day back to null: the first-paint fold records its
 --               ready_through, and the refold's batch that reaches the cut's first end day deletes
@@ -110,14 +119,20 @@
 -- or deleted figures of (a range's end day, the day after a day's) for the figures walk of the
 -- building rebuild that has folded them (eval_rebuild_reverify, migration 20261117100021), whatever
 -- process's statement it was: the flip's pass folds those end days again before the flip. They
--- write nothing while no rebuild is building.
+-- write nothing while no rebuild is building. A seventh, eval_rebuild_reverify_figures_locked, a
+-- row-level trigger on eval_rebuild_reverify, takes the figures lock of the project of each end
+-- day of the stored figures a statement queues there, whoever queues it, and writes nothing.
 --
--- Four new tables, all empty, and the triggers with their two functions: nothing existing is read
--- or rewritten, and the release before this one neither reads nor writes any, so the two builds
--- roll together (cmd/dispatch/README.md, "Database migrations"). The foreign keys to projects take
--- SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project write
--- and no project read, as 20261117100006's do. The census answers 0, and rolling back past it is
--- an image rollback alone.
+-- Four new tables, all empty, the seven triggers with their three functions
+-- (eval_rebuild_queue_range_figures, eval_rebuild_queue_day_figures and
+-- eval_rebuild_queue_figures_lock), and the figures lock's two functions (eval_figures_lock_key and
+-- eval_figures_lock): nothing existing is read or rewritten, and the release before this one
+-- neither reads nor writes any of them and queues no end day of the stored figures, the one row the
+-- new trigger acts on, so the two builds roll together (cmd/dispatch/README.md, "Database
+-- migrations"). The foreign keys to projects take SHARE ROW EXCLUSIVE on projects for the length of
+-- this transaction, which holds a project write and no project read, as 20261117100006's do, and
+-- the trigger on eval_rebuild_reverify takes the same lock on that table, which holds its writes
+-- and no read. The census answers 0, and rolling back past it is an image rollback alone.
 create table eval_range_figures (
     project_key text not null references projects (key) on delete cascade,
     repo text not null,
@@ -227,3 +242,44 @@ create trigger eval_day_figures_rebuild_updated after update on eval_day_figures
   referencing new table as touched for each statement execute function eval_rebuild_queue_day_figures();
 create trigger eval_day_figures_rebuild_deleted after delete on eval_day_figures
   referencing old table as touched for each statement execute function eval_rebuild_queue_day_figures();
+
+-- eval_figures_lock_key is the two keys of project's figures lock (eval_figures_lock), the one
+-- place they are spelled: the first the namespace of every figures lock, "FIGS" (0x46494753), and
+-- the second the project's hashtext. It is the two-key form, which Postgres keeps apart from the
+-- single-key locks (evals' lockEvals among them), and no other family of the module's two-key
+-- locks takes its first key: each of those takes a namespace of its own, four ASCII bytes (the
+-- list at store.OwnerLockNamespace), the delivery changes' 6900 or the Legion observations' 6901,
+-- or the hashtext of a name, none of them this value. A test that reads the lock out of pg_locks
+-- reads its keys here.
+create function eval_figures_lock_key(project text, out namespace integer, out project_hash integer)
+language sql immutable parallel safe as $$
+  select x'46494753'::integer, hashtext(project)
+$$;
+
+-- eval_figures_lock takes, in the calling transaction, project's figures lock, which it holds to
+-- its end: the lock every writer of the project's stored figures takes before its first stored row
+-- of them (evals' lockProjectFigures), a rebuild's flip takes for every project it writes figures
+-- of (evals' flipStatements), and eval_rebuild_queue_figures_lock takes below.
+create function eval_figures_lock(project text) returns void language sql as $$
+  select pg_advisory_xact_lock(lock_keys.namespace, lock_keys.project_hash)
+  from eval_figures_lock_key(project) lock_keys
+$$;
+
+-- eval_rebuild_queue_figures_lock takes, before each end day of the stored figures a statement
+-- queues for the rebuild (eval_rebuild_reverify, family `figures`), the figures lock of the end
+-- day's project (eval_figures_lock), which its transaction holds to its end. The queue's two
+-- functions above (eval_rebuild_queue_range_figures, eval_rebuild_queue_day_figures) and the
+-- rebuild's own queue of the days it builds again (evals' queueFigureEnds), which writes no stored
+-- figure, queue the same end days of a project, which name no eval, each in an order of its own
+-- and over several statements, and an insert of an end day another open transaction queued waits
+-- for that transaction. Under the lock one open transaction at a time holds queued end days of a
+-- project, and any other waits for it before it queues its first, holding none, so no two wait for
+-- each other's end days.
+create function eval_rebuild_queue_figures_lock() returns trigger language plpgsql as $$
+begin
+  perform eval_figures_lock(new.project_key);
+  return new;
+end $$;
+
+create trigger eval_rebuild_reverify_figures_locked before insert on eval_rebuild_reverify
+  for each row when (new.family = 'figures') execute function eval_rebuild_queue_figures_lock();

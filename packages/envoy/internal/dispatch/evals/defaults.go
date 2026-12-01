@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,19 +24,20 @@ import (
 // defaults, the marks of the stored cuts it moves, the project's own rows ("") among them, each
 // naming the evals whose rows it moved there. Once that commit and its drain have published the
 // move, the page folds under the new defaults the first paint of each marked cut whose mark names
-// no logged eval, each cut in a transaction of its own (figures.go, foldMarkedFirstPaints). So a
-// read in one snapshot answers the old defaults whole, their figures among them, or the new ones
-// whole: a read of a first paint of a cut the move marked from the stored figures of its first
-// paint once that is folded, after the commit or in the first batch of the pass's refold, and from
-// the day rows of the evals the mark names before; a read of an older range from those day rows
-// until the stored rows it reads of them are folded again (refoldStaleCuts); and every other eval
-// of the cut from its stored figures, whose rows the move did not move. A default moves more than
-// its own project's reads: a pull request whose issue is held through a project's default
-// repository (a condition of its attribution list, delivery_days.go) counts for that project while
-// its default is the pull request's repository and for the repository's other readers otherwise, so
-// the move moves what each of them reads. The move rewrites no day row and no member: every owner
-// key's rows are written whatever the defaults are, its zero rows from its own first input day on,
-// and the published defaults decide who reads them (eval_project_owners).
+// no logged eval, each cut in a transaction of its own (figures_refresher.go,
+// foldMarkedFirstPaints). So a read in one snapshot answers the old defaults whole, their figures
+// among them, or the new ones whole: a read of a first paint of a cut the move marked from the
+// stored figures of its first paint once that is folded, after the commit or in the first batch of
+// the pass's refold, and from the day rows of the evals the mark names before; a read of an older
+// range from those day rows until the stored rows it reads of them are folded again
+// (refoldStaleCuts); and every other eval of the cut from its stored figures, whose rows the move
+// did not move. A default moves more than its own project's reads: a pull request whose issue is
+// held through a project's default repository (a condition of its attribution list,
+// delivery_days.go) counts for that project while its default is the pull request's repository and
+// for the repository's other readers otherwise, so the move moves what each of them reads. The move
+// rewrites no day row and no member: every owner key's rows are written whatever the defaults are,
+// its zero rows from its own first input day on, and the published defaults decide who reads them
+// (eval_project_owners).
 
 // The eval tables' lock order. A transaction that takes locks of more than one of these steps
 // takes them in this order, and those of one step in the order the step gives, so two writers wait
@@ -48,7 +48,8 @@ import (
 //     stored figures in a transaction of its own (lockLogged). The commit of a refresher's page,
 //     the transaction of a settings rewrite and the fold of the first paints after them
 //     (foldMarkedFirstPaints) take none: the day rows and stored figures they write are of
-//     computed evals, whose rows are the refresher's alone.
+//     computed evals, whose rows are the refresher's alone. A rebuild's flip takes none either,
+//     and writes the stored figures of logged evals too, under the lock of step 5.
 //  2. eval_days: its rows, in the byte order of their keys (writeDays); or, in the boot's rename
 //     pass, the whole table in share row exclusive mode, before any other lock of the pass's line
 //     of the eval tables (store's repoRenameLines).
@@ -57,7 +58,16 @@ import (
 //     day row (recordOwners), and the rename pass writes them behind eval_days' lock.
 //  4. eval_day_members and eval_days_owed, in either order: only the refresher, whose lease runs
 //     one pass at a time, and the rename pass, behind eval_days' lock, write them.
-//  5. The stored figures (eval_range_figures, eval_day_figures).
+//  5. The stored figures (eval_range_figures, eval_day_figures) of a project and the end days of
+//     them queued for the rebuild that is building (eval_rebuild_reverify, family `figures`):
+//     first the project's figures lock (lockProjectFigures), held to the commit, and then its
+//     stored rows and queued end days. Every writer of the stored figures takes it before its first
+//     stored row of the project (writeFigures, figurePlan.foldAndWrite), a rebuild's flip takes it
+//     for every project it staged figures of before its first (flipStatements), and the queue's
+//     trigger takes it before each end day it queues, whoever queues it (migration
+//     20261120072042), the rebuild's own queue of the days it builds again (queueFigureEnds)
+//     among them. Only transactions of the refresher take the lock of more than one project, such
+//     as a page's commit, the flip and the rebuild's queue.
 //  6. eval_days_defaults, in the byte order of its keys, each row a transaction moves locked before
 //     it writes any: publishDefaults locks every published row (readPublishedDefaults), and the
 //     rename pass those of every pair's old name in one statement (store's lockRenamedDefaults).
@@ -70,18 +80,31 @@ import (
 //     and so ahead of its owner and member writes too, as step 6 says: a rebuild's stage writes no
 //     mark either.
 //
-// The commit of a move and the transaction of a settings rewrite write marks (7) and fold no first
-// paint: the stored figures a page's commit writes are those of the days its spans write (5),
-// before its marks. The fold of the first paints after them (foldMarkedFirstPaints), a batch of a
-// stale cut's refold and the boot's fold (FoldFirstPaintsAtBoot) write the stored figures (5) and
-// then the mark (7): every writer of both is the refresher, or the boot under its lease, which runs
-// one pass at a time (a rewrite and the fold after it run in the pass's page, as the commit of a
-// move and the fold after it do), or a write that marks its own eval's cuts in its transaction,
-// before it folds a first paint (a readings write past inlineFoldDaySeries, foldWrittenPaints) or
-// with no fold (a register write that moves the eval's fold key), and the rename pass marks and no
-// stored figure. Such a readings write folds its own logged eval's stored rows alone, which the
-// fold after a commit, of computed evals alone, never writes, so the two wait on no common row in a
-// cycle.
+// The writers that take more than one step take them in that order: a readings write its eval's
+// lock, its day rows and its eval's stored figures, and, past inlineFoldDaySeries, the marks of the
+// cuts its rows reach after those figures (1, 2, 5, 7: foldWrittenPaints); a register write its
+// eval's lock, the day rows it relists and, where it moves a logged eval's fold key, the marks of
+// the eval's cuts (1, 2, 7); the zero fill its evals' locks, their rows and their stored figures
+// (1, 2, 5); the commit of a page the rows, owner rows and members of its spans, then their stored
+// figures, then the defaults and the marks of the move it publishes (2 to 7); the transaction of a
+// settings rewrite its rows, owner rows and members and then its marks, and no stored figure (2
+// to 4, 7); the fold of the first paints after a commit, a stale cut's first-paint batch
+// (FoldFirstPaint) and each other batch of its refold the locks of the logged evals they fold, the
+// stored figures of the cut and then its mark (1, 5, 7); a batch of a figures walk the locks of
+// the project's logged evals and then its stored figures (1, 5); a rebuild's flip its day rows,
+// owner rows and members and then its stored figures (2 to 5); and the rename pass steps 2, 6, 7,
+// 3 and 4, as steps 6 and 7 say.
+//
+// So no two of them wait for each other in a cycle. At step 5 the figures lock lets one open
+// transaction at a time hold a project's stored rows or queued end days, and one that waits for it
+// holds no row or end day of the project, nor any lock of steps 6 or 7; and no two transactions
+// that take the locks of more than one project run at once, since only the refresher's do, one pass
+// at a time. The rebuild takes end days it has folded again off its queue with no lock, in
+// transactions that take no lock a writer of the stored figures holds, so an insert of such an end
+// day waits only for that transaction's commit. A readings write past inlineFoldDaySeries and the
+// refresher's fold of a first paint of one of its cuts, of another eval's rows, both write the
+// stored figures and then a mark of the cut, so neither holds a mark while it waits for the
+// figures lock the other holds.
 
 // defaultsMove is what a page publishes of the projects' default repositories (syncDefaults):
 // every project's default repository as it stands (live, by project), the projects whose published
@@ -175,7 +198,7 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // change under the deploy repository (delivery.JudgingMoved). It takes the defaults' locks and
 // then the marks', and no eval lock, in the eval tables' lock order, and folds no first paint:
 // the page folds those of the cuts it marks once the commit and its drain have published the
-// move, each cut in a transaction of its own (commitPage, foldMarkedFirstPaints). The
+// move, each cut in a transaction of its own (page, foldMarkedFirstPaints). The
 // projects it moves are those whose own default it moves, and every project whose owner keys
 // (eval_project_owners, with whether it reads each through the repository) the new defaults move,
 // read in tx before and after the write: a default move moves the readers of every key a list of
@@ -184,22 +207,22 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // stored under legionfacts.DefaultRepo (cutOf), where its own default moves, and, for each owner
 // key it gains, loses or reads otherwise through the repository, that of the key's repository and
 // the project's own rows (""), each of which folds the key's rows (noteMovedCuts). It folds the
-// history of none of them: on the farm at ten times INFRA's rate, Postgres just restarted, the fold
-// of the project's own rows over every day of its delivery evals that the commit made before took
-// 3.45 s of the 3.9 s from the PUT to the commit, past R14's 2 s, and at INFRA's size the two
-// defaults' cuts hold about 290,000 range rows. Of those cuts the marks name the evals that hold
-// its rows under legionfacts.DefaultRepo, 6 of INFRA's 40, and those of the owner keys it gains or
-// loses, and every other eval's stored figures of them stand, read as they are meanwhile. Every
-// write of the commit lands together, so a read answers the old defaults and figures or the new
-// ones, and a first paint of a cut the move marked from the day rows of the evals its mark names
-// until the fold after the commit or the pass's refold has folded it. The refresher's pass whose
-// page commits the move folds each marked cut again once the work of the pass before its refold is
-// done, its pages, and, in a pass that builds the gap's batch of the walks, that batch and the
-// figures walk's too (refresh): first each first paint still owed, and then the rest of the marked
-// evals, newest end day first, batch after batch, each in a short transaction of its own
-// (refoldStaleCuts). It answers what the commit published, which the page logs once it commits
-// (movePublished.log), and the marks it wrote, whose cuts' first paints the page folds after its
-// drain.
+// history of none of them: on the farm at ten times INFRA's rate, Postgres just restarted, a fold
+// of the project's own rows over every day of its delivery evals in the commit took 3.45 s of the
+// 3.9 s from the PUT to the commit, past the 2 s a move has to reach every open page, and at
+// INFRA's size the two defaults' cuts hold about 290,000 range rows. Of those cuts the marks name
+// the evals that hold its rows under legionfacts.DefaultRepo, 6 of INFRA's 40, and those of the
+// owner keys it gains or loses, and every other eval's stored figures of them stand, read as they
+// are meanwhile. Every write of the commit lands together, so a read answers the old defaults and
+// figures or the new ones, and a first paint of a cut the move marked from the day rows of the
+// evals its mark names until the fold after the commit or the pass's refold has folded it. The
+// refresher's pass whose page commits the move folds each marked cut again once the work of the
+// pass before its refold is done, its pages, and, in a pass that builds the gap's batch of the
+// walks, that batch and the figures walk's too (refresh): first each first paint still owed, and
+// then the rest of the marked evals, newest end day first, batch after batch, each in a short
+// transaction of its own (refoldStaleCuts). It answers what the commit published, which the page
+// logs once it commits (movePublished.log), and the marks it wrote, whose cuts' first paints the
+// page folds after its drain.
 func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove) (movePublished, error) {
 	projects := slices.AppendSeq(make([]string, 0, len(move.live)), maps.Keys(move.live))
 	slices.Sort(projects)
@@ -293,90 +316,6 @@ func (p movePublished) log(began, committed time.Time) {
 		"evals", p.evals, "transaction_ms", committed.Sub(began).Milliseconds())
 }
 
-// markedPaints is how many first paints foldMarkedFirstPaints folded, and how long the fold took
-// as its caller timed it (rewriteTimes).
-type markedPaints struct {
-	folded int
-	took   time.Duration
-}
-
-// foldMarkedFirstPaints folds, as the pass's build (r.build), the first paints of the cuts of
-// marked, the marks a commit wrote (markStaleCuts), in the key order of the cuts
-// (compareStaleCuts), once that commit and its drain have published what it wrote (commitPage
-// after publishDefaults, rewriteSettings): each cut in a transaction of its own on the store's pool
-// (foldMarkedFirstPaint), which reads the cut's mark again and folds its first paint where the
-// mark owes one and names only computed evals. paintOf selects the end days and day rows to fold:
-// the settings rewrite also folds the day rows back to the paint's reach (paintReached).
-//
-// It takes no eval lock: computed evals need none under the refresher's lease. A cut whose mark
-// names a logged eval, explicitly or by naming every eval, is left owed: the pass's refold folds it
-// under the logged evals' locks before any other batch (refoldStaleCuts, FoldFirstPaint), and a
-// read folds the marked evals' day rows until then. It stops after a fold where a wake is owed
-// (duty.WakeOwed), so a change saved meanwhile waits behind one cut's fold, not all of them, and
-// the pass's refold, which folds owed first paints first, folds the rest. Its folds are not the
-// walks' (refresh.walkBuilt): a page's own change, once drained, wakes the loop, and a fold counted
-// there would let that wake stop a pass's walks before their first write (refresh.yields). It
-// answers how many first paints it folded.
-func (r *refresh) foldMarkedFirstPaints(ctx context.Context, marked map[staleCut]cutMark, paintOf func(time.Time) figureEnds) (markedPaints, error) {
-	var paints markedPaints
-	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
-		paint, err := foldMarkedFirstPaint(ctx, r.store.database.Pool, r.build, cut, paintOf)
-		if err != nil {
-			return markedPaints{}, err
-		}
-		if !paint.Folded {
-			continue
-		}
-		paints.folded++
-		if duty.WakeOwed(ctx) {
-			break
-		}
-	}
-	return paints, nil
-}
-
-// foldMarkedFirstPaint is foldMarkedFirstPaints' fold of one cut, in a transaction of its own on
-// pool: it reads the cut's mark and its project's scope, and folds nothing where no mark holds the
-// cut, its project's figures are folded nowhere (readFigureScope) or the mark owes no first paint
-// (cutMark.owesFirstPaint); it reads the evals the mark names, every eval of the project where it
-// names none, and folds nothing where one of them is logged; otherwise it folds the first paint
-// paintOf selects of the scope's last end day (foldPaintOf), which records it with the mark only
-// where the mark's generation is still the one it read, commits, and logs the fold as a batch of
-// the refold logs a first paint (logFirstPaint). It answers what it folded.
-func foldMarkedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut staleCut, paintOf func(time.Time) figureEnds) (FirstPaint, error) {
-	began := time.Now()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return FirstPaint{}, fmt.Errorf("begin the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
-	}
-	defer tx.Rollback(ctx)
-	mark, held, err := readCutMark(ctx, tx, cut)
-	if err != nil || !held {
-		return FirstPaint{}, err
-	}
-	scope, ok, err := readFigureScope(ctx, tx, build, cut.project)
-	if err != nil || !ok || !mark.owesFirstPaint(scope) {
-		return FirstPaint{}, err
-	}
-	entries, err := readEntries(ctx, tx, cut.project, mark.evals)
-	if err != nil {
-		return FirstPaint{}, err
-	}
-	if slices.ContainsFunc(entries, func(entry Entry) bool { return !entry.Definition.Computed() }) {
-		return FirstPaint{}, nil
-	}
-	paint, err := foldPaintOf(ctx, tx, scope, cut, mark, entries, paintOf(scope.through))
-	if err != nil {
-		return FirstPaint{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return FirstPaint{}, fmt.Errorf("commit the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
-	}
-	paint.Transaction = time.Since(began)
-	logFirstPaint(cut, paint)
-	return paint, nil
-}
-
 // movedCut is what a move of the default repositories moves of one cut of a project's stored
 // figures (noteMovedCuts): the project's own rows stored under legionfacts.DefaultRepo, where its
 // published default moves to or from the cut's repository (ownDefault), and the rows of each owner
@@ -431,11 +370,12 @@ func noteMovedCuts(cuts map[staleCut]*movedCut, project, was, now string, before
 // legionfacts.DefaultRepo (DefaultRowEvalsQuery); and of a cut whose owner keys it moves, each of
 // the project's evals of a slug a listed row of one of those keys holds (ownerEvalsQuery, asReader).
 // It answers each cut's ids in byte order, and leaves out a cut that holds no row the move moved,
-// whose stored figures stand. The reads are bounded by eval_days' indexes, inside R14's 2 s: the
-// first one range of eval_days_window for each project whose default moves, every listed row it
-// holds under legionfacts.DefaultRepo (at INFRA's size, 21,993 rows of 6 of its 40 evals); the
-// second a walk of each owner key's eval ids through eval_days_stamps, one probe for each eval of
-// it and one past the last, in statements of at most statementBytes.
+// whose stored figures stand. The reads are bounded by eval_days' indexes, inside the 2 s a move
+// has to reach every open page: the first one range of eval_days_window for each project whose
+// default moves, every listed row it holds under legionfacts.DefaultRepo (at INFRA's size, 21,993
+// rows of 6 of its 40 evals); the second a walk of each owner key's eval ids through
+// eval_days_stamps, one probe for each eval of it and one past the last, in statements of at most
+// statementBytes.
 func staleMarksOf(ctx context.Context, tx pgx.Tx, cuts map[staleCut]*movedCut) (map[staleCut][]string, error) {
 	var projects, owners []string
 	for cut, moved := range cuts {
@@ -498,16 +438,15 @@ func staleMarksOf(ctx context.Context, tx pgx.Tx, cuts map[staleCut]*movedCut) (
 }
 
 // DefaultRowEvalsQuery reads the evals of each project $1 names that hold a listed row stored
-// under legionfacts.DefaultRepo, each row a project and one of its evals: the evals a move of the
-// project's published default names in the cuts of the two defaults (staleMarksOf), the evals the
-// boot's rename pass names in the cuts of a renamed default, which its statement reads with the
-// same predicate (store's markRenamedCuts, which cannot import this package), and the bench's k16
-// fallback marks its default's cut with, as a move of that default marks it. One range of
-// eval_days_window (project_key, repo, day) for each project, bounded by its key and that
-// repository, every row of which it reads.
+// under legionfacts.DefaultRepo (store.DefaultDayRow), each row a project and one of its evals:
+// the evals a move of the project's published default names in the cuts of the two defaults
+// (staleMarksOf), and the evals the boot's rename pass names in the cuts of a renamed default,
+// which its statement (store's markRenamedCuts) reads by the same predicate, as store cannot
+// import this package. One range of eval_days_window (project_key, repo, day) for each project,
+// bounded by its key and that repository, every row of which it reads.
 const DefaultRowEvalsQuery = `
 	select distinct d.project_key, d.eval_id from eval_days d
-	where d.project_key = any($1::text[]) and d.repo = '` + legionfacts.DefaultRepo + `' and d.listed
+	where d.project_key = any($1::text[]) and ` + store.DefaultDayRow + `
 `
 
 // ownerEvalsQuery reads the evals of each owner key $1 names that hold a listed row (staleMarksOf):

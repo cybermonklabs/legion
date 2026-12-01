@@ -408,8 +408,10 @@ func (w *pageWork) restarts(projects []string) []walkKey {
 // it, brings the delivery and CI rows to the delivery settings it reads (syncSettings), writes the
 // days the page names, and moves the cursors in a transaction of its own, which also records the
 // walks the page begins again and the rebuild it begins, and, where the page's days move what days
-// it does not name hold, writes them and those days (apply, commitPage). It then writes each day a
-// write left owed (writeOwed). It answers whether a feed holds more rows.
+// it does not name hold, writes them and those days (apply, commitPage). Where that commit
+// published a move of the default repositories, it next folds the first paints of the cuts the move
+// marked (foldMarkedFirstPaints). It then writes each day a write left owed (writeOwed). It answers
+// whether a feed holds more rows.
 //
 // A database holding no cursor row has committed no pass: the cursors start at the feeds' heads,
 // and a rebuild of every family begins (rebuild.go), which builds every day the feeds' history
@@ -508,10 +510,17 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 		return false, err
 	}
 	parts.mark(partWork)
-	if err := r.commitPage(ctx, moved, work.restarts(r.projects), work, rebuilds); err != nil {
+	marked, err := r.commitPage(ctx, moved, work.restarts(r.projects), work, rebuilds)
+	if err != nil {
 		return false, err
 	}
 	parts.mark(partCommit)
+	// Once the commit and its drain have published a move of the default repositories, the first
+	// paints of the cuts it marked are folded (commitPage).
+	if _, err := r.foldMarkedFirstPaints(ctx, marked, firstPaintOf); err != nil {
+		return false, err
+	}
+	parts.mark(partFirstPaints)
 	if err := r.writeOwed(ctx); err != nil {
 		return false, err
 	}

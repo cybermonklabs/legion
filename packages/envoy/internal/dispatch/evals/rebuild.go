@@ -1749,12 +1749,16 @@ func (r *refresh) walkBack(ctx context.Context, rb *rebuildState, family dayFami
 // 20261117100021) queue none of the flip's own; then the staged rows, the members and the figures,
 // the order every writer of the three takes them in, each written in the byte order of its keys;
 // the figures each written only where the stored figure stands as it was staged (a figure a
-// readings write moved since is left as it stands), their rows locked in that order first; an
-// eval_days change of each eval whose figures the rebuild staged, which widens the change its rows
-// logged in the transaction where they moved; and the serving records, the walks and the figures'
-// marker. The refresher's lease keeps every other writer of the rebuild's record out of the
-// transaction. A staged row of a project deleted since is left; an owner key's (owners.go) belongs
-// to its repository, no project, and is written.
+// readings write moved since is left as it stands), their rows locked in that order first, once
+// the flip holds the figures lock of every project it staged figures of, taken in the byte order
+// of their keys (lockProjectFigures): every other writer of a project's stored figures takes that
+// lock before its first stored row, a readings write of a logged eval, whose rows the flip writes
+// too with no lock of the eval, among them, so no such write holds a stored row the flip locks
+// while the flip holds one it waits for; an eval_days change of each eval whose figures the
+// rebuild staged, which widens the change its rows logged in the transaction where they moved; and
+// the serving records, the walks and the figures' marker. The refresher's lease keeps every other
+// writer of the rebuild's record out of the transaction. A staged row of a project deleted since
+// is left; an owner key's (owners.go) belongs to its repository, no project, and is written.
 var flipStatements = []struct{ what, sql string }{
 	{"rebuild flipped", `update eval_rebuilds set state = 'flipped', updated_at = now() where id = $1 and state = 'building'`},
 	{"day rows written", `
@@ -1794,6 +1798,16 @@ var flipStatements = []struct{ what, sql string }{
 		delete from eval_day_members m using eval_rebuild_members s
 		where s.rebuild_id = $1 and s.op = 'd' and m.project_key = s.project_key and m.family = s.family
 			and m.deploy_repo = s.deploy_repo and m.row_key = s.row_key and m.day = s.from_day`},
+	{"figures locks taken", `
+		select eval_figures_lock(staged.project_key)
+		from (
+			select project_key from (
+				select project_key from eval_rebuild_range_figures where rebuild_id = $1
+				union
+				select project_key from eval_rebuild_day_figures where rebuild_id = $1
+			) projects
+			order by project_key collate "C"
+		) staged`},
 	{"range figures locked", `
 		select 1 from eval_range_figures f join eval_rebuild_range_figures s on s.project_key = f.project_key and s.repo = f.repo
 			and s.days = f.days and s.end_day = f.end_day and s.eval_id = f.eval_id and s.deploy_repo = f.deploy_repo

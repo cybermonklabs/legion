@@ -194,7 +194,8 @@ func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
 	if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
 		Repo: quayRepo, Number: 1, Title: "PIER-1: change the pier", URL: "https://github.com/" + quayRepo + "/pull/1", Author: "dev-ana",
 		CreatedAt: new(at(8)), MergedAt: new(at(9)), Sessions: []string{},
-		Attribution: &delivery.AttributionInputs{TitleKeys: []string{"PIER-1"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}},
+		Attribution: &delivery.AttributionInputs{TitleKeys: []string{"PIER-1"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{},
+			BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}},
 	}); err != nil {
 		t.Fatalf("write %s#1: %v", quayRepo, err)
 	}
@@ -230,9 +231,9 @@ func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
 
 // A pull request whose issue is held only through its project's default repository counts by a
 // read-time selection, which a move of that default makes within the page that publishes it and
-// with no day row written (dispatch://INFRA-2916, R15 and R14), over seedPierAndQuay's history:
-// no issue is held for the pull request, and QUAY counts it, the deploy run that ships it and its
-// PR-checks run through the repository, and PIER counts none of them. Once PIER's default moves to
+// with no day row written, over seedPierAndQuay's history: no issue is held for the pull request,
+// and QUAY counts it, the deploy run that ships it and its PR-checks run through the repository,
+// and PIER counts none of them. Once PIER's default moves to
 // acme/quay, PIER-1 resolves to acme/quay: right after the page that publishes the move (pageAlone),
 // and again once the refresher settles, PIER counts all three through its issue (via 0) and QUAY
 // none, and each project's eval list read of every offered range answers the fold of its day rows;
@@ -1034,13 +1035,13 @@ func TestAMoveOfADefaultRefoldsTheEvalsOfItsDefaultRowsAlone(t *testing.T) {
 // a project no row holds; it marks a cut a mark holds already, whose first paint is folded and
 // whose refold has begun, at the next generation with its first paint and its refold to begin
 // again, naming the evals of both marks once each, in byte order; a cut whose mark names every eval
-// (null), as the bench's worst case marks it, stays named for every eval; and it answers each mark
-// it wrote as the mark reads back, whose cuts the fold after a move's commit folds the first
-// paints of (foldMarkedFirstPaints). Red where a mark that stands takes the second move's evals
-// alone, which leaves the stored figures of the evals only the first move moved folded under the
-// defaults before it, where a null mark takes the second move's, or where a mark keeps the first
-// paint of the generation before it, whose stored figures a read would then state though they fold
-// the rows under the defaults before the move.
+// (null) stays named for every eval; and it answers each mark it wrote as the mark reads back,
+// whose cuts the fold after a move's commit folds the first paints of (foldMarkedFirstPaints).
+// Red where a mark that stands takes the second move's evals alone, which leaves the stored
+// figures of the evals only the first move moved folded under the defaults before it, where a
+// null mark takes the second move's, or where a mark keeps the first paint of the generation
+// before it, whose stored figures a read would then state though they fold the rows under the
+// defaults before the move.
 func TestAMarkOfAMarkedCutNamesTheEvalsOfBoth(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -1094,10 +1095,11 @@ func TestAMarkOfAMarkedCutNamesTheEvalsOfBoth(t *testing.T) {
 }
 
 // TestTheReadsOfTheEvalsAMoveMovesAreBoundedByIndexes: the reads of the evals a move of a default
-// repository moves in a cut (staleMarksOf), which run in the move's commit inside R14's 2 s, read
-// eval_days through bounded ranges of its indexes. Over a project's rows of four evals, two of
-// which hold listed ':default' rows, one only unlisted ones, and an owner key's rows of two evals,
-// each over 120 days of two series: the read of the project's ':default' evals is one range of
+// repository moves in a cut (staleMarksOf), which run in the move's commit inside the 2 s a move
+// has to reach every open page, read eval_days through bounded ranges of its indexes. Over a
+// project's rows of four evals, two of which hold listed ':default' rows, one only unlisted ones,
+// and an owner key's rows of two evals, each over 120 days of two series: the read of the
+// project's ':default' evals is one range of
 // eval_days_window bounded by the project and ':default', under the generic plan pgx's cached
 // statement can settle on and under the plan of its values, each run, and reads exactly the 480
 // listed ':default' rows; the walk of the owner

@@ -1542,10 +1542,10 @@ func (r *refresherRig) seedLegionDefault(t *testing.T, defaultRepo string) strin
 // unlisted rows, the key's ':default' rows or the other project's. Its generic plan
 // reads eval_days through eval_days_window alone, each range bounded by its key, a repository (the
 // cut's or ':default') and the days, and its analyzed plan of acme/main reads exactly EVAL's and the
-// key's listed rows of acme/main and EVAL's of ':default' in those days. Red against the statement
-// before it, which read every key's ':default' rows of those days beside them (240 rows here, where
-// the cut holds 180) and, on the farm at INFRA's size, every listed row of the keys in the range,
-// 703 ms a call; and red without the lateral's `offset 0`, whose generic plan reads
+// key's listed rows of acme/main and EVAL's of ':default' in those days. Red against a statement
+// that reads every key's ':default' rows of those days beside them (240 rows here, where the cut
+// holds 180) and, on the farm at INFRA's size, every listed row of the keys in the range, 703 ms a
+// call; and red without the lateral's `offset 0`, whose generic plan reads
 // eval_days_window by the repository and the days alone, every project's rows of the repository.
 func TestTheReadOfOneCutsDeployRepositoriesReadsItsRowsAlone(t *testing.T) {
 	t.Parallel()
@@ -1893,8 +1893,8 @@ func TestTheMovedDaysAreFoundThroughEachKeyAndCutTheProjectReadsThem(t *testing.
 
 // TestTheStampsOfAFoldAreReadByProbesOfTheDaysItsSpansNameAndNoOtherRow: a closed issue's one-day
 // change moves 6 Legion evals' one day, and movedFigureDays, which every such change runs, reads
-// those evals' rows of that day and no other row of eval_days or of eval_day_figures (k29 of
-// dispatch://INFRA-2916). Over 7 keys (the project's, two other projects', two of the owner keys it
+// those evals' rows of that day and no other row of eval_days or of eval_day_figures. Over 7 keys
+// (the project's, two other projects', two of the owner keys it
 // reads, one it does not and one it is a sharer of), 6 evals, 2 series, 3 cuts and 120 days (30,240
 // rows of eval_days; 8,640 stored day figures of 3 projects over 6 evals, 2 cuts, 2 deploy
 // repositories and 120 days), with eval_day_owners never analyzed, as the farm's was when it
@@ -1904,8 +1904,8 @@ func TestTheMovedDaysAreFoundThroughEachKeyAndCutTheProjectReadsThem(t *testing.
 // probes (3 keys the project reads, 6 spans) bounded by the key, the eval, the writer and the days,
 // and reads exactly the 108 rows they name. The stored day figures' reads eval_day_figures through
 // eval_day_figures_eval_day alone, bounded by the project, the eval and the days, and exactly the
-// 24 rows of the day. Red against the statements before them, which joined eval_project_owners to
-// eval_days and the spans to eval_day_figures plainly: on the farm the first is a hash join over a
+// 24 rows of the day. Red against statements that join eval_project_owners to eval_days and the
+// spans to eval_day_figures plainly: on the farm the first is a hash join over a
 // seq scan of eval_days that reads all 30,240 rows (22 ms, where the probes take 0.5 ms), and the
 // second a bitmap scan of the project's 2,880 stored day rows.
 func TestTheStampsOfAFoldAreReadByProbesOfTheDaysItsSpansNameAndNoOtherRow(t *testing.T) {

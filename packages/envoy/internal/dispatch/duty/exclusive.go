@@ -33,7 +33,7 @@ type Leases interface {
 // the owner lock gate's (store.OwnerLockGateNamespace, "OWNG"), the test hooks' (the api
 // package's testHookLockNamespace, "HOOK", taken only under
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
-// a conditional edit's admission's
+// the stored eval figures' (evals.lockProjectFigures, "FIGS"), a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
 // lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
 // lockDeploymentIssueDependencies) and the boot's repository rename pass's

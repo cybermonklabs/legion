@@ -6,22 +6,23 @@ body: |-
   14, 28 or 84 days, and each one day longer) and of each day, of a project's own rows and of each
   repository's; `eval_figures_built`, how far each project's figures are built; and
   `eval_figure_cuts_stale`, the stale marks of the cuts whose figures a write left to be folded
-  again; with triggers that queue a building rebuild's checks of the figures. The day-row
-  refresher writes and folds them: most writes of day rows fold the figures of the days they moved
-  in their own transaction, the walks fold theirs at the end of each batch, the refresher's
-  figures walk builds each project's figures once and then each new day's ranges, and its read of
-  the change log from the figures' own cursor folds the days a write left unfolded. A release
-  folds them again aside in its rebuild, and its flip writes only those its rules move. A move of
-  a project's default repository and a rewrite after a delivery settings change mark stale, in the
-  transaction that publishes them, the cuts whose rows they move, and fold no first paint there;
-  once that commit and its drain have published the write, the refresher folds the first paint of
-  each marked cut whose mark names only computed evals, one transaction a cut, and stops between
-  two cuts when another change is waiting. A readings write above 5,000 day-and-series pairs, a
-  register write that changes what a logged eval folds by and the boot's repository rename pass
-  mark the cuts they reach too. Every refresher pass folds the marked cuts again in batches of
-  about 250 ms, any first paint still owed first, and a server folds every owed first paint before
-  it serves, for at most 30 s. Until a cut's first paint is folded, a read of the cut folds the day
-  rows of the evals its mark names, which answer the same values. Each first-paint fold logs an
-  INFO line of its own, the line of a published move counts the cuts it marked and the evals their
-  marks name, and a settings rewrite logs one line with the time of each of its parts, its commit
-  and drain apart from the first-paint folds after them.
+  again; with triggers that queue a building rebuild's checks of the figures, and a lock of each
+  project's figures, which every writer of them takes first and each queued check takes too. The
+  day-row refresher writes and folds them: most writes of day rows fold the figures of the days
+  they moved in their own transaction, the walks fold theirs at the end of each batch, the
+  refresher's figures walk builds each project's figures once and then each new day's ranges, and
+  its read of the change log from the figures' own cursor folds the days a write left unfolded. A
+  release folds them again aside in its rebuild, and its flip writes only those its rules move. A
+  move of a project's default repository and a rewrite after a delivery settings change mark
+  stale, in the transaction that publishes them, the cuts whose rows they move, and fold no first
+  paint there; once that commit and its drain have published the write, the refresher folds the
+  first paint of each marked cut whose mark names only computed evals, one transaction a cut, and
+  stops between two cuts when another change is waiting. A readings write above 5,000
+  day-and-series pairs, a register write that changes what a logged eval folds by and the boot's
+  repository rename pass mark the cuts they reach too. Every refresher pass folds the marked cuts
+  again in batches of about 250 ms, any first paint still owed first, and a server folds every
+  owed first paint before it serves, for at most 30 s. Until a cut's first paint is folded, a read
+  of the cut folds the day rows of the evals its mark names, which answer the same values. Each
+  first-paint fold logs an INFO line of its own, the line of a published move counts the cuts it
+  marked and the evals their marks name, and a settings rewrite logs one line with the time of
+  each of its parts, its commit and drain apart from the first-paint folds after them.
