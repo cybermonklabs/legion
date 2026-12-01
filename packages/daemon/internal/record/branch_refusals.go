@@ -33,12 +33,6 @@ const (
 	BranchWriteMove   = "move"
 )
 
-// BranchRefusedNotice is the architect's notice of a branch row refused for good: the branch, the
-// write, the refusal's kind and the row's error, told once for each generation of the issue
-// (Store.RefuseBranch). No earlier release decodes it, so the way back of migration
-// 20261130081103 deletes its unsent rows.
-const BranchRefusedNotice NoticeKind = "branch-refused"
-
 // branchRefusalColumns is the columns of branch_refusals a read scans (scanBranchRefusal), in its
 // order.
 const branchRefusalColumns = `branch_refusals.issue, branch_refusals.generation, branch_refusals.row_id, branch_refusals.branch_write,

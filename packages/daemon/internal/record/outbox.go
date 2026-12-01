@@ -4319,6 +4319,12 @@ const BaseMergedNotice NoticeKind = "base-merged"
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
+// BranchRefusedNotice is the architect's notice of a branch row refused for good: the branch, the
+// write, the refusal's kind and the row's error, told once for each generation of the issue
+// (Store.RefuseBranch). No earlier release decodes it, so the way back of migration
+// 20261130081103 deletes its unsent rows.
+const BranchRefusedNotice NoticeKind = "branch-refused"
+
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left
 // that volume still above its low mark, or of the trimmer having switched itself off: the one
 // word anybody in Legion gets that the disk the roles of an issue share is filling under them
