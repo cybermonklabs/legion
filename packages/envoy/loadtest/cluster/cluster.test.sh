@@ -41,9 +41,9 @@
 # `-n <namespace>`; every render of postgres.yaml that up and db-size apply passes the Postgres
 # container `-c jit=off`; each step and replay writes pg-stats-before.json and pg-stats-after.json;
 # up gives the copy's NATS the buckets a listener copies, on 3 replicas, through fixturebuckets
-# over a port-forward of svc/nats, after a read of the lock and before the listener starts, and a
-# step's reset removes the fixture's marker stream with the buckets so that it makes them again; a
-# step's reset looks up the nats-box pod once; loadgen, envoy-dispatch and seed.json go into the
+# over a port-forward of svc/nats, after a read of the lock and before the listener starts; a
+# step's reset removes the fixture's marker stream with the buckets so that it makes them again;
+# a step's reset looks up the nats-box pod once; loadgen, envoy-dispatch and seed.json go into the
 # runner only when it does not hold them, and a step's directory is removed from the runner once
 # copied back; up builds the stored-order checker from the dispatch commit's own archive with
 # GOWORK=off and CGO_ENABLED=0 and records its fields (dispatch_commit, built_from, overlay_source
@@ -199,12 +199,12 @@
 # first read of the forwarded port never meets a missing file; (hh) the suite's waits end at the
 # pool's bound for the suite, which envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS,
 # where it is set, naming their fact, and only on their fact where it is not; (ii) up labels each
-# pod it makes (six manifests applied and the runner pod created) with the first of
-# OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, names it in one
-# note and records it in state.json, and the pods db-size and redeploy make later carry that
-# session whatever session runs them; with none set, up says so in one note, records session null
-# and labels no pod; and it refuses a session that is no Kubernetes label value, naming the
-# variable, before it creates or builds anything.
+# pod it makes (six manifests applied and the runner pod created) with the first of OMP_SESSION_ID,
+# DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, names it in one note and records
+# it in state.json, and the pods db-size and redeploy make later carry that session whatever
+# session runs them; with none set, up says so in one note, records session null and labels no pod;
+# and it refuses a session that is no Kubernetes label value, naming the variable, before it
+# creates or builds anything.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits)
@@ -1857,7 +1857,7 @@ grep -q -- "pass --run $other_run" "$tmp/out" || fail "down's refusal of another
 [ -f "$fake/lock.json" ] || fail "down deleted another run's lock without --run"
 pass "down refuses another run's lock unless --run names it"
 
-# ---- prebuilt binaries: LOADTEST_CLUSTER_LOADGEN and LOADTEST_CLUSTER_CHECKER -----------------------
+# ---- prebuilt binaries: LOADTEST_CLUSTER_LOADGEN, LOADTEST_CLUSTER_CHECKER and LOADTEST_CLUSTER_FIXTUREBUCKETS ----
 
 prebuilt=$tmp/prebuilt
 mkdir -p "$prebuilt"
@@ -1868,8 +1868,11 @@ go build -o "$prebuilt/loadgen" ./loadtest
 printf '# prebuilt elsewhere\n' >>"$prebuilt/loadgen"
 chmod -x "$prebuilt/loadgen"
 printf '#!/usr/bin/env bash\necho "prebuilt checker: $*"\n' >"$prebuilt/envoy-dispatch"
+go build -o "$prebuilt/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+printf '# prebuilt elsewhere\n' >>"$prebuilt/fixturebuckets"
 reset_fake
 export LOADTEST_CLUSTER_LOADGEN=$prebuilt/loadgen LOADTEST_CLUSTER_CHECKER=$prebuilt/envoy-dispatch
+export LOADTEST_CLUSTER_FIXTUREBUCKETS=$prebuilt/fixturebuckets
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up accepted a LOADTEST_CLUSTER_LOADGEN that is not executable"
 grep -qF "up: LOADTEST_CLUSTER_LOADGEN='$prebuilt/loadgen' names no executable file" "$tmp/out" ||
@@ -1881,11 +1884,14 @@ chmod +x "$prebuilt/loadgen" "$prebuilt/envoy-dispatch"
 reset_fake
 rm -f -- "$fake/go.log"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC == 0)) || fail "up with both binaries prebuilt exited $RC: $(tail -5 "$tmp/out")"
-! grep -q '^build' "$fake/go.log" 2>/dev/null || fail "up ran go build with both binaries prebuilt: $(cat "$fake/go.log")"
+((RC == 0)) || fail "up with all binaries prebuilt exited $RC: $(tail -5 "$tmp/out")"
+! grep -q '^build' "$fake/go.log" 2>/dev/null || fail "up ran go build with all binaries prebuilt: $(cat "$fake/go.log")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 cmp -s "$prebuilt/loadgen" "$run_dir/loadgen" || fail "the run's loadgen is not the prebuilt one"
 cmp -s "$prebuilt/envoy-dispatch" "$run_dir/envoy-dispatch" || fail "the run's stored-order checker is not the prebuilt one"
+cmp -s "$prebuilt/fixturebuckets" "$run_dir/fixturebuckets" || fail "the run's fixturebuckets is not the prebuilt one"
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+  fail "up did not provision the copy's NATS with prebuilt fixturebuckets"
 jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$prebuilt/envoy-dispatch" | cut -d' ' -f1)" \
   '.stored_order == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s, prebuilt: true}' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record the prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
@@ -1897,8 +1903,8 @@ run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
 cmp -s "$prebuilt/envoy-dispatch-2" "$run_dir/envoy-dispatch" || fail "redeploy did not install the prebuilt checker"
 jq -e --arg s "$(sha256sum <"$prebuilt/envoy-dispatch-2" | cut -d' ' -f1)" '.stored_order.sha256 == $s and .stored_order.prebuilt == true and .stored_order.renderer_matches' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record redeploy's prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
-unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER
-pass "up copies prebuilt loadgen and checker binaries in place of their go builds, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
+unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER LOADTEST_CLUSTER_FIXTUREBUCKETS
+pass "up copies prebuilt loadgen, checker and fixturebuckets binaries without running go build, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
 
 # The child's TMPDIR does not exist. If setup ran, mktemp would create nothing there and
 # set -e would make the child exit 1, not 2.

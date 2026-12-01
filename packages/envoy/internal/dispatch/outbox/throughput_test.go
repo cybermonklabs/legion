@@ -560,9 +560,8 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 		t.Fatalf("connect the outbox's client through the latency proxy: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	reader := testnats.Connect(t, url)
+	reader := bustest.Connect(t, url)
 	t.Cleanup(reader.Close)
-	bustest.Fixture(reader)
 	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
 		if rig.marks.took(message) {

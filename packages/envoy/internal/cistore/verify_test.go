@@ -498,8 +498,6 @@ func answeredVerifyWait(t *testing.T) (*Store, *natsgo.Conn, *summarizer, *recPu
 	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
-	// The store's own connection is a fixture's (bustest.Connect, as connectNATS gives the other
-	// tests), so its open creates the CI bucket, since no listener creates one.
 	storeConn := bustest.Connect(t, url)
 	t.Cleanup(storeConn.Close)
 	s := openVerifyingStore(t, storeConn)

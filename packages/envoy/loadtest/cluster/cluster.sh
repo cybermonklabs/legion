@@ -138,10 +138,12 @@
 # overlay_files, registration (the file the overlay edited, or null), renderer_matches and the
 # binary's sha256; up builds the checker before it takes the lock.
 #
-# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so two variables let
+# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
 # checks before the lock as it checks the one it builds (loadgen_mints).
+# LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
+# of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
 # built from (above), which up copies in place of build_at_commit and redeploy installs as the
 # checker of the commit it deploys. up refuses, before it creates anything, a variable that names
@@ -3831,6 +3833,7 @@ up_run() {
   stored_order_args "$commit" "$so_source" "$so_checker"
   prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
   prebuilt_valid LOADTEST_CLUSTER_CHECKER up
+  prebuilt_valid LOADTEST_CLUSTER_FIXTUREBUCKETS up
   if [ -n "$bt_commit" ]; then
     valid commit "$bt_commit" || die "up: --browsertype-commit '$bt_commit' is not a full 40-hex commit sha"
     commit_source browsertype-commit "$bt_commit" packages/envoy/loadtest/browsertype \
@@ -3920,9 +3923,14 @@ up_run() {
   chmod 600 "$STATE"
   start_daemon heartbeat
 
-  note "building fixturebuckets (static) into $FIXTUREBUCKETS"
-  (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
-    die "go build of fixturebuckets failed"
+  if [ -n "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-}" ]; then
+    install -m 755 -- "$LOADTEST_CLUSTER_FIXTUREBUCKETS" "$FIXTUREBUCKETS" ||
+      die "up: copying the prebuilt fixturebuckets $LOADTEST_CLUSTER_FIXTUREBUCKETS (LOADTEST_CLUSTER_FIXTUREBUCKETS) failed"
+  else
+    note "building fixturebuckets (static) into $FIXTUREBUCKETS"
+    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
+      die "go build of fixturebuckets failed"
+  fi
   mint_identity
   if [ -n "$bt_commit" ]; then
     # shellcheck disable=SC2016 # $c and $s are jq's variables

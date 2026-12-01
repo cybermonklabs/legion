@@ -355,7 +355,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			client.mu.Unlock()
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			return runCall(func() (struct{}, error) {
-				client.keepPass(&cfg, nil, refusedBuckets{})
+				client.keepPass(&cfg, nil, nil)
 				records := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream")
 				if len(records) != 1 {
 					return struct{}{}, fmt.Errorf("the pass logged %d failures to restore the stream, want 1", len(records))

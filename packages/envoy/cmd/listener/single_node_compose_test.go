@@ -43,6 +43,7 @@ type composeService struct {
 // health check to a curl that fails on the 503 "waiting" a held start answers, so `up --wait`
 // fails rather than passes a listener that serves nothing.
 func TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(singleNodeComposeRead)
 	if err != nil {
 		t.Fatalf("read %s: %v", singleNodeComposePath, err)

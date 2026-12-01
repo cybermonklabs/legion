@@ -153,10 +153,10 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string, refused refu
 // the read after an update that drew no answer, is sent again while the server leaves it
 // unanswered (readAgain, updateStream), and those reads end when the client stops (ctx) or the
 // step's hang guard passes, the one a start's step takes (startHangGuard), or a test's
-// (withKeeperStepGuard), armed on the client's clock (WithClock); each read's own limit stays on
+// (withKeeperStepGuard), armed on the client's clock (WithClock). Each read's own limit stays on
 // the wall clock (readLimitOf). The step's update is one send under the JetStream context's own
-// wait, which the connection's close at a stop ends too (awaitKeeper); the next pass, 30 s later,
-// makes the step again either way.
+// wait, which the connection's close at a stop ends too (awaitKeeper). The next pass makes the
+// step again unless a bucket's grant backoff is still active (keepBuckets).
 func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) error) error {
 	guard := startHangGuard
 	if c.keeperStepGuard > 0 {
@@ -170,9 +170,8 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 // keepBuckets raises each of buckets back to replicas copies, one keeper step each: the read of
 // the bucket's stream (readBucketStream), then the update that raises it when the read found
 // fewer copies (raiseStream); and logs what each raise came to. One copy needs no read, since every
-// stream has at least one, so a keeper of one copy asks nothing. A bucket that does not exist yet,
-// one the program opens only for a feature it has not configured, is skipped without a line: the
-// program creates it at the deployment's copies when it opens it.
+// stream has at least one, so a keeper of one copy asks nothing. An absent bucket is skipped
+// without a line. The keeper never creates it.
 //
 // A request of a raise the server refuses for want of a grant (grantRefused), the read or the
 // update, holds that bucket's next ask for keeperNoGrantBackoff (refusedBuckets), while every

@@ -135,6 +135,10 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	if _, found, err := known.Read(ctx, "ses_before_delete"); err != nil || !found {
 		t.Fatalf("control: the leader read with the bucket there = found %t, %v; want the record", found, err)
 	}
+	beforeDelete, err := known.AdmitRegistration(ctx, "ses_after_delete", "principal-a")
+	if err != nil {
+		t.Fatalf("control: the admission for the write after the delete = %v, want nil before the delete", err)
+	}
 
 	operator := testnats.Connect(t, uri)
 	js, err := operator.JetStream()
@@ -151,7 +155,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	if !errors.Is(err, ErrKnownSessionsUnavailable) || !admission.notOpen {
 		t.Fatalf("a registration's admission over the deleted bucket = %+v, %v; want a not-open admission and %v", admission, err, ErrKnownSessionsUnavailable)
 	}
-	if err := known.RecordRegistrationWithin(ctx, Admission{}, KnownSession{SessionID: "ses_after_delete", Principal: "principal-a"}); !errors.Is(err, ErrKnownSessionsUnavailable) {
+	if err := known.RecordRegistrationWithin(ctx, beforeDelete, KnownSession{SessionID: "ses_after_delete", Principal: "principal-a"}); !errors.Is(err, ErrKnownSessionsUnavailable) {
 		t.Fatalf("a registration's write admitted before the delete, over the deleted bucket = %v, want %v", err, ErrKnownSessionsUnavailable)
 	}
 	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_after_delete"}); err != nil {

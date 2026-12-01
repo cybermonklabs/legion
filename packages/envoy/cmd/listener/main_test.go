@@ -1383,12 +1383,7 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 
 func setupAdminTestRegistry(t *testing.T, interests map[string][]string) *store.Registry {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -1461,12 +1456,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 // a NATS failure answered 404 would have it tell the session something nobody knows.
 func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -1572,12 +1562,7 @@ type interestRowLastSeen struct {
 // options after it, so a row that names a clock of its own (session.WithSessionClock) runs on that.
 func setupInterestLastSeenTest(t *testing.T, interests []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	rowsWritten := time.Now().Add(-3 * time.Minute)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return rowsWritten }))
 	if err != nil {
@@ -1719,12 +1704,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -1863,12 +1843,7 @@ func TestSessionsHandler_JoinsRegistries(t *testing.T) {
 
 func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -5103,33 +5078,27 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 			3,
 		)
 	}()
-	// Ten probes on the monitor's clock, moved to each tick it arms (tickSelfHealthMonitor's rule),
-	// with no report from the monitor among them.
-	var report string
-	testwait.Until(t, "the monitor to probe ten times over the missing role bucket", func() (string, bool) {
+	testwait.Until(t, "ten self-health probes with the role bucket missing", func() (int32, bool) {
+		armed := clk.Armed()
 		select {
-		case report = <-ended:
-			return report, true
+		case <-ended:
+			t.Fatalf("the monitor restarted the listener over a missing role bucket after %d probes and %d rebuilds", probes.Load(), rebuilds.Load())
 		default:
 		}
-		if n := probes.Load(); n >= 10 {
-			return fmt.Sprintf("%d probes", n), true
+		count := probes.Load()
+		if len(armed) != 0 {
+			if count >= 10 {
+				return count, true
+			}
+			clk.Set(armed[0])
 		}
-		armed := clk.Armed()
-		if len(armed) == 0 {
-			return fmt.Sprintf("the monitor working on its tick at %s after %d probes", clk.Now().Format(time.TimeOnly), probes.Load()), false
-		}
-		clk.Set(armed[0])
-		return fmt.Sprintf("moved to the tick at %s after %d probes", armed[0].Format(time.TimeOnly), probes.Load()), false
+		return count, false
 	})
-	if report != "" {
-		t.Fatalf("the monitor %s the listener over a missing role bucket after %d probes and %d rebuilds", report, probes.Load(), rebuilds.Load())
-	}
 	cancel()
-	testwait.Receive(t, "the monitor to return after its context ended", done)
+	testwait.Receive(t, "the monitor to return after its cancel", done)
 	select {
-	case report := <-ended:
-		t.Fatalf("the monitor %s the listener over a missing role bucket", report)
+	case <-ended:
+		t.Fatal("the monitor restarted the listener over a missing role bucket")
 	default:
 	}
 	if got := rebuilds.Load(); got != 0 {
@@ -5253,11 +5222,10 @@ const listenerTestParallelism = 8
 // client of the server for up to 1.7 s while parallel tests run beside it (testnats.Accounts).
 const listenerTestAccounts = 1024
 
-// openInterestRegistryAlone opens the interest registry, as the listener opens it, on a connection
-// of its own to client's server, and waits for its cache. The connection is a fixture's
-// (bustest.Connect), so the registry's open creates the buckets it reads, since no listener
-// creates one. Its KV watchers read through that connection alone, so closing it ends them while
-// client stays connected (endInterestWatcherWhileConnected).
+// openInterestRegistryAlone opens the interest registry on a fixture connection of its own to
+// client's server, creating its buckets, and waits for its cache. Its KV watchers read through
+// that connection alone, so closing it ends them while client stays connected
+// (endInterestWatcherWhileConnected).
 func openInterestRegistryAlone(t *testing.T, client *bus.Client) (*store.Registry, *natsgo.Conn) {
 	t.Helper()
 	conn := bustest.Connect(t, client.Conn.ConnectedUrl())

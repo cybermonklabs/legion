@@ -303,6 +303,9 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				requirePrintsNoCredential(t, "the error", printed, credentials)
 				for _, name := range row.names {
 					require.Contains(t, printed, name, "the error does not name what it is about")
+					if strings.Contains(name, ErrUnreadableNATSURL.Error()) {
+						require.ErrorIs(t, err, ErrUnreadableNATSURL)
+					}
 				}
 				if strings.Contains(printed, "could not be read") {
 					require.NotContains(t, printed, dir, "a file that could not be read is named by its variable, never its path")

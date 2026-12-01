@@ -560,10 +560,9 @@ type Writer struct {
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
-// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop,
-// and it creates nothing — the listener's Open stays the one owner of the bucket, its TTL and its
-// copies. It fails with what bus.OpenKeyValue gives when the bucket does not exist, so a caller
-// binds it again later rather than making one of its own.
+// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop.
+// It creates nothing. If bus.OpenKeyValue reports that the bucket does not exist, the caller
+// can bind it again later rather than making one of its own.
 //
 // requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
 // lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a

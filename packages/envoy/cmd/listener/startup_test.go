@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -314,7 +315,13 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 // and body.
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	return do(t, listenerRequest(t, context.Background(), port, method, path, body))
+}
+
+// listenerRequest builds a request to the listener as the test's shared-token caller.
+func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -322,7 +329,7 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	return do(t, request)
+	return request
 }
 
 // countRecords counts the JSON records in the listener's output whose msg is name and that match

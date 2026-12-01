@@ -1265,11 +1265,11 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 }
 
 // ConnectSeed connects to uri as the nkey user whose seed is seed (SeedOption), or with no
-// credential when seed is "", with main's one-second connect timeout (connectSeedTimeout) and no
-// reconnect, then opts, and returns the connection or the server's answer: a test that expects a
-// refusal reads it from the error. It makes one try, whose dial and handshake that timeout bounds,
-// which a caller may replace by passing natsgo.Timeout among opts; a test whose verdict needs the
-// server's answer connects through AwaitConnectSeed instead.
+// credential when seed is "", with a one-second connect timeout (connectSeedTimeout) and no
+// reconnect, then opts. It returns the connection or the server's answer: a test that expects a
+// refusal reads it from the error. It makes one try, whose dial and handshake that timeout
+// bounds, which a caller may replace by passing natsgo.Timeout among opts; a test whose verdict
+// needs the server's answer connects through AwaitConnectSeed instead.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
 	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
@@ -1445,8 +1445,8 @@ func (a dialAttempt) String() string {
 // that fails is made again until that end (until, testDeadline). Each account info is bounded by
 // readWait and sent again when it runs out (waitForJetStream): only the leader of a cluster's meta
 // group answers one, so a member asked while that group has no leader answers nothing
-// (nats-server v2.15.1, jsAccountInfoRequest). opts are the connection's after the wait's dial
-// options, a credential (SeedOption) among them for a server that admits no client without one.
+// (nats-server v2.15.1, jsAccountInfoRequest).
+// opts follow the wait's dial options and can supply a credential (SeedOption).
 func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	return connectAs(t, uri, "", opts...)

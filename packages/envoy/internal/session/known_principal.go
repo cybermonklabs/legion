@@ -109,19 +109,16 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 // opened since: the admission read no record to fence the write on, so a compare-and-swap at
 // its revision would be made over a record nobody read. The route admits such a registration
 // with no principal recorded, and the claim route refuses every handover while the bucket is not
-// open. So is a write that finds the bucket deleted under the store's watcher since its admission
-// (errKnownBucketGone), which wrote nothing. A nil store, the listener's that could build no
-// JetStream context at all and a test's, answers nil, as every one of its writes does.
+// open. A write that finds the bucket deleted under the store's watcher since its admission also
+// writes nothing and answers ErrKnownSessionsUnavailable. A nil store, the listener's that could
+// build no JetStream context at all and a test's, answers nil, as every one of its writes does.
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
 	}
 	record.PrincipalRecorded = true
 	err := s.writeWithin(ctx, record, true, &admission)
-	if errors.Is(err, errKnownBucketGone) {
-		return ErrKnownSessionsUnavailable
-	}
-	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) {
+	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) || errors.Is(err, ErrKnownSessionsUnavailable) {
 		return err
 	}
 	held, readErr := s.leaderRecordOf(ctx, record.SessionID, record.Principal)
@@ -152,9 +149,8 @@ type Admission struct {
 	// unchanged needs (writeWithin).
 	holds bool
 	// notOpen says the admission found the store's bucket not open and read nothing
-	// (ErrKnownSessionsUnavailable), so the registration's write writes nothing either. A store
-	// whose bucket was open at the admission keeps it open, so no other admission's write meets
-	// a bucket that is not open.
+	// (ErrKnownSessionsUnavailable), so the registration's write writes nothing either. A write
+	// admitted with the bucket open can still find it deleted (RecordRegistrationWithin).
 	notOpen bool
 }
 
@@ -185,12 +181,12 @@ type Admission struct {
 // is not open can read and write nothing, and answers ErrKnownSessionsUnavailable with an
 // Admission whose write writes nothing (notOpen): the route admits that registration with no
 // principal recorded and a warning, and every handover is refused on that listener until the
-// bucket opens (cmd/listener's handoverRefusal). It opens once an attempt of the store's own
-// succeeds (repairUntilStopped, at most knownBucketRetryMax apart), which on a listener whose
-// NATS grant does not carry the bucket is not before the grant does, so a 503 would refuse every
-// registration and heartbeat for as long as that lasts. So does a store whose bucket was deleted
-// under its watcher (knownBucketGone), whose read or clear then fails: the listener serves without
-// that bucket too, until the operator creates it again and the watcher follows it. A nil store, the
+// bucket opens (cmd/listener's handoverRefusal). If the bucket never opened, the store retries
+// (repairUntilStopped, at most knownBucketRetryMax apart), and needs a grant that carries the
+// bucket to open it, so a 503 would refuse every registration and heartbeat for as long as that
+// lasts. A bucket deleted under the running store's watcher (knownBucketGone) stays not open until
+// an operator creates it with `envoy-infra buckets create` and the watcher follows it. The listener
+// serves without the bucket but refuses every claim's handover meanwhile. A nil store, the
 // listener's that could build no JetStream context at all and a test's, admits every registration,
 // as each of its writes answers nil.
 //
@@ -225,7 +221,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored)
 	if err != nil {
-		if knownBucketGone(ctx, kv) {
+		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
