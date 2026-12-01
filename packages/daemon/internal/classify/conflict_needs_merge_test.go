@@ -17,13 +17,13 @@ import (
 // acceptance, which on the default steps is every accepting, or held from one of them - nothing is
 // acted on, whatever the rules: the conflict waits for merging, where the merger merges the base
 // forward. So is a parent held from merging for its children on the line of the retro beside the
-// merge, as the same parent held from retro is on the line before: the hold stands in place of its
-// merge, and the merge is not its next act (record.MergeIsDue). Testing and active review do not
-// request a merge for any rule. A required context is green by a check run on the head that
-// succeeded, or by a success status the record keeps for the head once a settlement stands for it;
-// a failed run, a run or a status of another head, and a status kept while no settlement stands
-// for the head are not green. Each reason the decision answers is one a merge forward's ask can be
-// queued with, to the role it goes to, so no act can name a reason its message cannot state.
+// merge, as the same parent held from retro is on the line before: both stand at their retro
+// (record.StandsAt). Testing and active review do not request a merge for any rule. A required
+// context is green by a check run on the head that succeeded, or by a success status the record
+// keeps for the head once a settlement stands for it; a failed run, a run or a status of another
+// head, and a status kept while no settlement stands for the head are not green. Each reason the
+// decision answers is one a merge forward's ask can be queued with, to the role it goes to, so no
+// act can name a reason its message cannot state.
 func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	const head, other = "h2", "h1"
 	issueIn := func(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208", Phase: at} }

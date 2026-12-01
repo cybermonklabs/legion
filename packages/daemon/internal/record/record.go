@@ -589,7 +589,9 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
 // issue beneath it still in the workflow, a root that rests on its approval still in the
 // workflow, or an open Dispatch child of it (workflow's acceptanceHeld, dispatch://INFRA-3320 R8).
-// From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
+// From is the phase the pass of the last step moved into, the place its task stands at (PlacedAt),
+// and the issue stands at its retro on every line (StandsAt), which holds no slot: the retro starts
+// once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
@@ -813,18 +815,6 @@ func (i Issue) AwaitingPerson() bool { return i.Phase == phase.AwaitingPerson &&
 // waits in the line for the resume of its architect, on the row it held through the wait
 // (KeepsSlot).
 func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.AnsweredAt != nil }
-
-// WorkingPhase is the phase the issue's worker works: the phase its hold left while it is held —
-// the one whose worker's claim failed — and the phase it stands in otherwise. It is the one rule:
-// workflow.RoleFor(i.WorkingPhase()) is the role whose failure holds the issue, the role the
-// stranded report names, and the role the operator's retry of a phase worker acts for (api's
-// retryClaim), which read it here rather than each keeping a copy to drift from.
-func (i Issue) WorkingPhase() phase.Phase {
-	if i.Hold != nil {
-		return i.Hold.From
-	}
-	return i.Phase
-}
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
 // Dispatch's time of it (At), each zero when unknown. Dispatch appends an issue's events under the

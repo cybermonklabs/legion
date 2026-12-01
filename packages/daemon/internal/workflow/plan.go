@@ -458,7 +458,7 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return noRunReported, err
 	case left:
 		return leftPhaseReported, nil
-	case record.HeldFor(issue, record.HoldTaskStopped) && issue.Hold.From == reported:
+	case record.HeldFor(issue, record.HoldTaskStopped) && record.PlacedAt(issue) == reported:
 		w, err := e.walk(ctx, tx, issue)
 		if err != nil || !planHold(issue, w.Stored) {
 			return noRunReported, err

@@ -152,12 +152,35 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // worker whose claim fails leaves its issue at phase.Held with Hold.From naming the phase it was
 // working (workflow's claimFailed), and the work has reached exactly where it had before.
 //
+// A parent held for its children (HeldForChildren) stands at its retro on every line, whatever
+// its hold is from: retro on the line of a run whose row of run_retros holds retro_beside_merge
+// false, and merging on the line of the retro beside the merge. That hold stands in place of the
+// retro, and of the merge too where it is from merging, and only its release starts either
+// (workflow's StartHeldRetro). So no rule reads such a parent at its merge: no merger is asked,
+// started, told or woken for it while the hold stands, as none is where the hold is from retro.
+// The place its task stands at on its walk is PlacedAt's, which stays the hold's From.
+//
 // It is the one reading of where an issue stands, and the rules that must never read a held
 // issue differently all take it: the phase half of the slot rule (PhaseKeepsSlot, through
 // KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it).
 // A hold the record names no phase for answers phase.Held itself, which is all the daemon knows
 // of it.
 func StandsAt(issue Issue) phase.Phase {
+	if HeldForChildren(issue) {
+		return phase.Retro
+	}
+	return PlacedAt(issue)
+}
+
+// PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
+// phase, or, where that phase is phase.Held and the record names the phase the hold came from,
+// that phase (Hold.From), since a hold keeps the task's place and overlays the phase that place
+// derives. It answers as StandsAt does for every issue but a parent held for its children, whose
+// task stands at its merge's place on the line of the retro beside the merge. A reader that
+// locates the task on its walk, ends or names the step it stands in, restores the phase a hold
+// overlays or writes a new hold over the same place reads this; a reader that decides what the
+// issue's standing asks of a role reads StandsAt.
+func PlacedAt(issue Issue) phase.Phase {
 	if issue.Phase == phase.Held && issue.Hold != nil {
 		return issue.Hold.From
 	}
@@ -167,10 +190,8 @@ func StandsAt(issue Issue) phase.Phase {
 // StandsIn says whether issue stands in one of phases (StandsAt), counting a hold from one of
 // them as standing there. It is the one shape every question about where an issue stands in a
 // list of phases is written over — the workflow's open review round among them — so no two of
-// those questions read a held issue differently; Accepted, InSlotlessPhase and MergeIsDue read
-// StandsAt as they do, Accepted through AcceptedPhase. Whether the merge is the issue's next act is
-// MergeIsDue's question, not this one's: a parent held from merging for its children stands in
-// merging here and is not at its merge.
+// those questions read a held issue differently; Accepted and InSlotlessPhase read StandsAt as
+// they do, Accepted through AcceptedPhase.
 func StandsIn(issue Issue, phases ...phase.Phase) bool {
 	return slices.Contains(phases, StandsAt(issue))
 }
@@ -269,25 +290,6 @@ func HeldFor(issue Issue, reason HoldReason) bool {
 // (HoldForChildren).
 func HeldForChildren(issue Issue) bool {
 	return HeldFor(issue, HoldForChildren)
-}
-
-// MergeIsDue says whether the merge is the issue's next act now: it stands in merging, or is held
-// from it (StandsAt) by a failed merger's claim, an escalation, a stopped task or any other hold but
-// one, the hold of a parent for its children (HeldForChildren). That hold, from merging on the line
-// of the retro beside the merge, stands in place of the parent's merge and its retro until its
-// release starts both (workflow's StartHeldRetro), so no merger works the parent meanwhile and
-// nothing of its merge is asked of anyone, as on the line of the release before, where the same
-// hold is from retro.
-//
-// It is the one reading of that question, and every rule that acts on the merge as the issue's next
-// act asks it, so none of them reads the held parent as an issue at its merge: classify's
-// ConflictNeedsMerge (a confirmed conflict is the merger's to merge forward), the workflow's
-// mergeForwardOnEntry (a move asks about a conflict already recorded), its leftMergeForwardAt (a
-// message to the merger is still to be delivered), its tellChecks (the merger is told a settlement
-// in the implementer's place), its awaitsMerge (a merge closes the issue) and RetroTaskHolds (the
-// retro beside the merge takes its task).
-func MergeIsDue(issue Issue) bool {
-	return StandsAt(issue) == phase.Merging && !HeldForChildren(issue)
 }
 
 // Ancestors is every issue above issue inside its own tree, nearest first and the tree's own

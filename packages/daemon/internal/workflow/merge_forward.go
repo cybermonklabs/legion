@@ -122,7 +122,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // mergeForwardOnEntry applies the merge policy of the phase the transition just entered.
 // Implementing owns changes to the branch and clears the old ask. Testing and reviewing
 // withdraw an earlier implementer ask before it can hold the new round. Other phases keep an
-// ask their role still owes. Without an owed ask, a move to the issue's merge (record.MergeIsDue)
+// ask their role still owes. Without an owed ask, a move into merging (record.StandsIn)
 // asks the merger about a recorded conflict. An outstanding ask carried to another phase is
 // reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
@@ -154,7 +154,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 		}
 		return e.holdStartedWorker(ctx, tx, issue, pr)
 	}
-	if classify.ConflictRound(*pr) && (open || record.MergeIsDue(issue)) {
+	if classify.ConflictRound(*pr) && (open || record.StandsIn(issue, phase.Merging)) {
 		if why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil); why != "" {
 			if err := e.mergeForward(ctx, tx, issue, w.Line, pr, why); err != nil {
 				return err
@@ -667,11 +667,9 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 // the hold end at the landing (record.MergeForward.Landed): role-message rows run in no order of
 // the issue's, so a hold still queued would reach the worker after its landed and tell it to wait
 // for a head that already came, and an ask would ask for a merge already pushed. A message to the
-// merger ends when the merge is no longer the issue's next act (record.MergeIsDue): a backward move
-// gives the workspace to an earlier phase, where the merger must not be woken to write or merge,
-// and a parent held from merging for its children has no merge to make until the release of that
-// hold, which stands in place of its merge and its retro. An ask and a hold end
-// once the merge of their head is owed to nobody where the issue stands
+// merger ends when the issue no longer stands in merging (record.StandsIn): a backward move gives
+// the workspace to an earlier phase, where the merger must not be woken to write or merge. An ask
+// and a hold end once the merge of their head is owed to nobody where the issue stands
 // (record.MergeForwardOwedAt), the one rule the hold at a start, the fence and the landed message
 // read too, and an ask ends once the record's ask of its head names another role
 // (record.MergeForward.Asked): one merge of one head has one asked role at a time, and the merger
@@ -694,10 +692,7 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 		return "the record holds no pull request for the issue"
 	case pr.State != record.PullRequestOpen:
 		return fmt.Sprintf("the pull request is %s", pr.State)
-	case role == claim.RoleMerger && !record.MergeIsDue(issue):
-		if record.HeldForChildren(issue) {
-			return fmt.Sprintf("the issue is held from %s for its children, a hold that stands in place of its merge until its release", record.StandsAt(issue))
-		}
+	case role == claim.RoleMerger && !record.StandsIn(issue, phase.Merging):
 		return fmt.Sprintf("the issue no longer stands in merging, at phase %s", record.StandsAt(issue))
 	case pr.MergeForward == nil:
 		return "the record holds no merge forward"

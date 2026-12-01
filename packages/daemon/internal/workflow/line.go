@@ -206,7 +206,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 // and of admission: no other code of either package calls a store's PutIssue. issues.phase and the
 // place of the run's task are two records of where the issue stands, and WriteIssue refuses a
 // write in which they disagree: the issue stands in the phase its task's place and state derive
-// (record.PhaseAt), a hold overlays that phase and names it (record.StandsAt), and a root that
+// (record.PhaseAt), a hold overlays that phase and names it (record.PlacedAt), and a root that
 // waits on a person
 // before its first step stands in awaiting_person over the admitted of a task at no act. That root
 // stands there itself: no hold is from awaiting_person, which the issues table refuses
@@ -233,7 +233,7 @@ func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // in the same transaction.
 func (e *Engine) writeIssueOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
 	if w.Stored {
-		at, task := record.StandsAt(issue), record.PhaseAt(w.Line, w.Place, w.State)
+		at, task := record.PlacedAt(issue), record.PhaseAt(w.Line, w.Place, w.State)
 		stands := string(at)
 		switch {
 		case issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil:

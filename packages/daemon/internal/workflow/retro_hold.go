@@ -119,7 +119,7 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 			return err
 		}
 	}
-	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, record.StandsAt(parent)))
+	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, record.PlacedAt(parent)))
 }
 
 // heldParentWait is why parent, held before its retro (record.HoldForChildren), still waits,
@@ -152,9 +152,9 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 // tree runs nothing yet (intake.RetryOfHeldParentUntilTreeRuns).
 func (w heldParentWait) refusal() *intake.Refusal {
 	if w.held.code != "" {
-		return intake.RetryOfHeldParent(w.parent.Key, record.StandsAt(w.parent), w.held.holding())
+		return intake.RetryOfHeldParent(w.parent.Key, record.PlacedAt(w.parent), w.held.holding())
 	}
-	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, record.StandsAt(w.parent), w.parent.Tree, w.lingers)
+	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, record.PlacedAt(w.parent), w.parent.Tree, w.lingers)
 }
 
 // reason is the reason posted beside the status a todo on the held root is set back to, which the
@@ -164,9 +164,9 @@ func (w heldParentWait) refusal() *intake.Refusal {
 // which only the architect's retro-held notice gives (retroHeldNotice).
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
-		return intake.HeldParentWaitsForChildren(w.parent.Key, record.StandsAt(w.parent), w.held.holding())
+		return intake.HeldParentWaitsForChildren(w.parent.Key, record.PlacedAt(w.parent), w.held.holding())
 	}
-	return intake.HeldParentWaitsForTree(w.parent.Key, record.StandsAt(w.parent), w.parent.Tree, w.lingers)
+	return intake.HeldParentWaitsForTree(w.parent.Key, record.PlacedAt(w.parent), w.parent.Tree, w.lingers)
 }
 
 // releaseHeldParents is where a parent held before its retro (record.HoldForChildren) is released

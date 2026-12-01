@@ -114,10 +114,10 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
 	}
-	if recorded == nil || s.roleFor(recorded.WorkingPhase()) != c.Role {
+	if recorded == nil || s.roleFor(record.StandsAt(*recorded)) != c.Role {
 		return 0, "", nil, false
 	}
-	working := recorded.WorkingPhase()
+	working := record.StandsAt(*recorded)
 	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh})
 	if recorded.Phase == phase.Held {
 		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision}

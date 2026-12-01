@@ -1486,18 +1486,19 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 
 // MergeForwardStands says whether a merge forward is asked, and stands, where issue stands, on
 // line, the phases its task walks (the workflow's Walk.Line: one for each step, then retro and
-// merging; phase.Order for an issue with no plan rows): implementing, where the work already is,
-// or any phase after implementing on that line (dispatch://INFRA-4374 R1). On the default steps
-// that is testing, reviewing, accepting, retro and merging. Where the task places a planner step
-// after the implementer, its planning is one too, since it works on a branch whose pull request is
-// open. The issue keeps that phase while the role asked (record.MergeForwardAsker) merges. An
-// issue that stands anywhere else - admitted, awaiting_person, a planning before the implementer,
-// or out of the workflow - has no pull request work to merge forward and is asked for none. A hold
-// counts as standing in the phase it is held from (record.StandsAt). Where the merge comes next
-// before merging - retro, or accepting where no step of the task follows the acceptance
-// (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges the base forward once
-// the issue reaches merging (cybermonklabs/legion#4979), and an ask made before stands there until
-// it lands.
+// merging, or merging alone on the line of the retro beside the merge; phase.Order for an issue
+// with no plan rows): implementing, where the work already is, or any phase after implementing on
+// that line (dispatch://INFRA-4374 R1). On the default steps that is testing, reviewing,
+// accepting, retro and merging. The retro and the merge come after every step, whether or not line
+// holds the retro. Where the task places a planner step after the implementer, its planning is one
+// too, since it works on a branch whose pull request is open. The issue keeps that phase while the
+// role asked (record.MergeForwardAsker) merges. An issue that stands anywhere else - admitted,
+// awaiting_person, a planning before the implementer, or out of the workflow - has no pull request
+// work to merge forward and is asked for none. A hold counts as standing in the phase it is held
+// from (record.StandsAt). Where the merge comes next before merging - retro, or accepting where no
+// step of the task follows the acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge):
+// the merger merges the base forward once the issue reaches merging (cybermonklabs/legion#4979),
+// and an ask made before stands there until it lands.
 func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 	at := record.StandsAt(issue)
 	implementing, here := -1, -1
@@ -1509,7 +1510,7 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 			here = i
 		}
 	}
-	return at == phase.Implementing && implementing >= 0 || implementing >= 0 && here > implementing
+	return implementing >= 0 && (at == phase.Implementing || record.AcceptedPhase(at) || here > implementing)
 }
 
 // ConflictDefersForRound reports whether the issue stands in testing or reviewing, the tester's
@@ -1531,22 +1532,20 @@ func ConflictDefersForRound(issue record.Issue) bool {
 // is the contexts green on the head, sorted (GreenContexts). The first case that holds, in this
 // order, is the answer:
 //
-//   - Merging, or held from it by any hold but a parent's for its children (record.MergeIsDue):
-//     record.ConflictMergeNext. The merger merges the base forward.
+//   - Merging, or held from it (record.StandsIn): record.ConflictMergeNext. The merger merges the
+//     base forward.
 //   - Reviewing, not held, after a technical handoff at the conflicting head
 //     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
-//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, an acceptance that no step
-//     of the task follows, and a parent held for its children, from retro or from merging
-//     (MergeComesNext): empty. The round goes on at this head, or the merger merges the base
-//     forward once the issue reaches merging; a parent held for its children reaches it at the
-//     release of that hold, which stands in place of its merge and its retro.
+//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
+//     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
+//     merger merges the base forward once the issue reaches merging.
 //   - Every other phase needs a head that merges: record.ConflictRulesUnread when the base's
 //     rules are unread, record.ConflictRequiresCurrent when a rule requires the head to be
 //     current with the base, record.ConflictCheckNotGreen when a required context is not in
 //     green, and empty when none of these holds.
 func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
 	switch {
-	case record.MergeIsDue(issue):
+	case record.StandsIn(issue, phase.Merging):
 		return record.ConflictMergeNext
 	case issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
 		return technicalReviewNeedsMerge(pr, rules)

@@ -64,12 +64,12 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 }
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
-// its close, and where its issue is at its merge at the retro's own run (MergeIsDue), the retro
-// beside the merge: in merging, or held from it by any hold but the one for its children, so a
-// merger whose claim failed, an escalation or a stopped task leaves the retro going on. Anywhere
-// else it is dropped: the merger sent the work back and the issue stands in implementing, or is
-// held from there, or a parent is held from merging for its children, whose release gives the task
-// again, or a todo took it into a later run.
+// its close, and where its issue stands in merging at the retro's own run (StandsAt), the retro
+// beside the merge: in merging, or held from it, so a merger whose claim failed, an escalation or a
+// stopped task leaves the retro going on. Anywhere else it is dropped: the merger sent the work back
+// and the issue stands in implementing, or is held from there, or a parent is held for its
+// children, which stands at its retro, whose release gives the task again, or a todo took it into a
+// later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}

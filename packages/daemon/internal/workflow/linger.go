@@ -444,21 +444,16 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	return nil
 }
 
-// awaitsMerge says whether issue awaits its merge: in merging, or held from merging (a failed
-// merger's claim, an escalation, a stopped task's, or the hold the upgrade's data move left an
-// issue that was held in production_check), the merge being its next act (record.MergeIsDue). The
-// merge is what ends merging, so a merged pull request there is a close still waiting on the rest
-// of the tree rather than a merger still at work. It stays a question of its own rather than
-// folding into record.Accepted: a root in retro has been accepted and does not await its merge, and
-// this is what closes an issue at its merge (merged, closeMerged) and what closes an issue on a
-// merge already recorded (closeAwaitingMerge, the boot's sweepMerged). A parent held from merging
-// for its children (record.HeldForChildren) awaits no merge: that hold stands in place of its merge
-// and its retro while an issue beneath it, a root that rests on its approval or an open Dispatch
-// child holds it, as the same hold from retro does, and its release moves it into merging, which
-// closes it on a merge already made (StartHeldRetro). It still waits to close on that merge, which
-// a later pull request must not replace (waitsToCloseOnMerge).
+// awaitsMerge says whether issue awaits its merge: it stands in merging, or is held from merging
+// (a failed merger's claim, an escalation, a stopped task's, or the hold the upgrade's data move
+// left an issue that was held in production_check), read by the one predicate written over a hold
+// (record.StandsIn). The merge is what ends merging, so a merged pull request there is a close
+// still waiting on the rest of the tree rather than a merger still at work. It stays a question of
+// its own rather than folding into record.Accepted: a root in retro has been accepted and does not
+// await its merge, and this is what closes an issue at its merge (merged, closeMerged) and what
+// closes an issue on a merge already recorded (closeAwaitingMerge, the boot's sweepMerged).
 func awaitsMerge(issue record.Issue) bool {
-	return record.MergeIsDue(issue)
+	return record.StandsIn(issue, phase.Merging)
 }
 
 // waitsToCloseOnMerge says whether issue waits to close on a merge the record holds for it, so a
@@ -601,7 +596,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 //
 // The non-done clause reads the member's phase itself rather than a predicate written over a
 // hold, because the phase is the spec's own rule and a hold from the merge phase is a state no
-// live daemon writes: a hold is written only where phase.RoleFor(issue.WorkingPhase()) is the
+// live daemon writes: a hold is written only where phase.RoleFor(record.StandsAt(issue)) is the
 // role whose claim died (claimFailed), and the merger holds that phase, so its own death leaves
 // the issue held from merging with its claim failed rather than held from a phase nobody works.
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {

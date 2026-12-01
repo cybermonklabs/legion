@@ -76,7 +76,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // — nothing will wake it, and it is suspended, failed or retired and one of:
 //
 //   - A worker of its issue's phase: the role phase.RoleFor gives the phase its worker works
-//     (record.Issue.WorkingPhase), which a held issue keeps from the phase it left. Only a start
+//     (record.StandsAt), which a held issue keeps from the phase it left. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded
@@ -103,7 +103,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // rule's (supervise.RequestAskedRetry). So the rule this report states is unchanged in meaning — a
 // claim no queued start will reach — and what was wrong was the states it read.
 //
-// Two shapes of retired worker reach the report through record.Issue.WorkingPhase. One is a
+// Two shapes of retired worker reach the report through record.StandsAt. One is a
 // retired claim of the issue's own phase: the worker that left the phase it still owns. The
 // other is a retired claim of the phase a hold took the issue from, which is why a held issue's
 // retired worker is reported until its architect's retry_or_escalate queues that phase's start;
@@ -216,7 +216,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-		case c.Role != claim.RoleArchitect && phase.RoleFor(issue.WorkingPhase()) == c.Role:
+		case c.Role != claim.RoleArchitect && phase.RoleFor(record.StandsAt(issue)) == c.Role:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
 				continue
 			}

@@ -44,7 +44,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 			return nil, err
 		}
 	}
-	from := record.StandsAt(issue)
+	from := record.PlacedAt(issue)
 	if step, ok := standingStep(w, issue); ok {
 		if err := e.nameEnd(ctx, issue, step, end); err != nil {
 			return nil, err
@@ -82,7 +82,7 @@ func StoppedStepRole(issue record.Issue) claim.Role {
 	if !record.HeldFor(issue, record.HoldTaskStopped) {
 		return ""
 	}
-	if role := phase.RoleFor(issue.Hold.From); role != claim.RoleArchitect {
+	if role := phase.RoleFor(record.PlacedAt(issue)); role != claim.RoleArchitect {
 		return role
 	}
 	return ""
@@ -216,7 +216,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
-	from := record.StandsAt(*issue)
+	from := record.PlacedAt(*issue)
 	why := fmt.Sprintf("task %s of %s was stopped by its owner", w.Task, issue.Key)
 	refusal, err := e.stopTask(ctx, tx, *issue, w, why, why, stepStopped)
 	if err != nil || refusal != nil {
@@ -278,7 +278,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return err
 		}
 	}
-	from, first := record.StandsAt(issue), steps[0]
+	from, first := record.PlacedAt(issue), steps[0]
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err

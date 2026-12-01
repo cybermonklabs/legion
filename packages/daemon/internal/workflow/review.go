@@ -662,11 +662,8 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
 // a role holder with a message. In merging the implementer is not told: the merge and what breaks
 // it are the merger's to decide, and the merger asks the implementer when it needs it
-// (cybermonklabs/legion#4979). A held issue keeps the worker of Hold.From (record.StandsAt), and a
-// hold from merging keeps the merger alone (record.MergeIsDue), except a parent held for its
-// children: that hold, from merging on the line of the retro beside the merge and from retro on the
-// line before, stands in place of its merge and its retro, so no worker of either works it, and
-// the implementer, whose code the checks ran on, is told on both lines, and no merger.
+// (cybermonklabs/legion#4979). A held issue keeps the worker of the phase it stands at
+// (record.StandsAt).
 // A role named twice, the implementer holding the phase, is told once, and a phase no worker holds
 // names none (addressRoles). told is what the settlement standing for the head said before this
 // one (settledView), so a second settlement of the same head that leaves the same conclusions
@@ -743,12 +740,9 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		recipients = append(recipients, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key})
 	}
-	roles := []claim.Role{claim.RoleImplementer}
-	switch {
-	case record.MergeIsDue(*issue):
-		roles = []claim.Role{claim.RoleMerger}
-	case !record.HeldForChildren(*issue):
-		roles = []claim.Role{RoleFor(record.StandsAt(*issue)), claim.RoleImplementer}
+	roles := []claim.Role{RoleFor(record.StandsAt(*issue))}
+	if !record.StandsIn(*issue, phase.Merging) {
+		roles = append(roles, claim.RoleImplementer)
 	}
 	for _, role := range roles {
 		if role == claim.RoleArchitect || role == woken {

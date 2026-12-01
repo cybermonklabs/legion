@@ -604,10 +604,9 @@ func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullReque
 
 // A hold keeps the phase's work where it stood, so its worker still needs the CI result.
 // In merging that worker is the merger, and the implementer is not a substitute for it. A parent
-// held for its children is the one hold that keeps no phase's work: it stands in place of its
-// merge and its retro, from merging on the line of the retro beside the merge and from retro on the
-// line before, so on both lines the implementer, whose code the checks ran on, is told, and no
-// merger (record.MergeIsDue).
+// held for its children stands at its retro on both lines (record.StandsAt), from merging on the
+// line of the retro beside the merge and from retro on the line before, so on both lines the
+// implementer, whose code the checks ran on, is told, and no merger.
 func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
