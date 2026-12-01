@@ -7,9 +7,9 @@ package api
 //
 // The launcher wire gains two members, so that the kills signal counts every kill for which an issue
 // pod's launcher writes its line `launcher: memory guard: ended`, the kill of a process of no role
-// included, as the replay counts those lines. The daemon's answer to the hello of every issue pod's
-// launcher carries `noRoleKills` (`shimwire.LauncherHelloAck.NoRoleKills`), and its answer to the
-// controller pod's launcher never does, since no kill of the controller's pod counts.
+// included. The daemon's answer to the hello of every issue pod's launcher carries `noRoleKills`
+// (`shimwire.LauncherHelloAck.NoRoleKills`), and its answer to the controller pod's launcher never
+// does, since no kill of the controller's pod counts.
 // `launcher_memory_kill` gains `noRole` (`shimwire.LauncherMemoryKill.NoRole`), set on the report of
 // a process of no role of an issue pod: the test database's server, or a process a `kubectl exec`
 // started. The launcher sends such a report once, on the connection of the first role of the pod

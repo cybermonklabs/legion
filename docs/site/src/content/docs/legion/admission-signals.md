@@ -14,7 +14,6 @@ The daemon computes the signals whether the rule is on or off, shows them in `le
 So you can read the signals for as long as you like before you turn the rule on.
 
 This page uses the words of [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label).
-[Replaying a recorded window](/legion/legion/replay/#the-signals) reads the same signals over a window that a daemon recorded, with the same code, and its comparison gives the limits that a record supports.
 
 ## What the rule does
 
@@ -37,7 +36,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   Without such a change, a pass would decide what the pass before it decided.
   While the rule is off every hold is 0, so a report runs no pass, and a turn's start or end runs one only where it moves the idle share by its step.
   A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone.
-  `legion replay` under `signals` and `signals-backoff` runs a turn's pass by the same rule (`signals.SeriesMoved`); [Replaying a recorded window](/legion/legion/replay/#signals-and-signals-backoff) says what it compares with and where the replay runs none.
+  The rule of which report or turn runs a pass has one definition, `signals.SeriesMoved` in the daemon's package `internal/signals`.
 
 - While the rule is on, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it with no event, as when a kill leaves its hour.
   At that moment the timer fires and runs an admission pass, which can start the issues below P0 that the crossing lets start.
@@ -50,15 +49,15 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   The timer never fires on a period.
   While the project is paused, no pass, report or turn sets the timer, a firing starts nothing, and the resume's own pass sets the timer again.
   When the rule is turned off, the next pass of a project that is not paused clears the timer.
-  `legion replay` keeps a due deadline by the same rule (`signals.KeepsDue`); [Replaying a recorded window](/legion/legion/replay/#signals-and-signals-backoff) says where its deadline differs from the daemon's.
+  Whether a pass, a report or a turn leaves a timer whose moment has come to its firing has one definition too, `signals.KeepsDue` in `internal/signals`.
 
 - While the rule is on, the controller's tick does everything it did before, except start an issue below P0 that takes a slot.
 
-- The rule is the one that `legion replay` runs as `signals`, so a replay of a recorded window gives the daemon's own decisions.
+- While the rule is on, each admission pass decides each start below P0 that takes a slot by one definition, `signals.Decide` in the daemon's package `internal/signals`.
 
 ## The five signals
 
-Each signal has one definition, in the daemon's package `internal/signals`, which both the admission pass and `legion replay` call (`replay.SignalDefinitions()` lists the five).
+Each signal has one definition, in the daemon's package `internal/signals`, by which both the admission pass and the read of `legion state` compute it (`signals.Names()` lists the five).
 Lower is better for each.
 
 The provider's signal has one part, its headroom.
@@ -77,7 +76,9 @@ A holder's state is the one that the `slots` line of `legion state` gives it ([O
 Its idle time runs from the end of its last turn, or from the moment it took its slot where that is later.
 With no holder, the share is 0.
 
-**Not recorded**: never, since every input is the daemon's own: its slots, and the start and the end of each turn.
+**Not recorded**: where the daemon's read of the slot holders' claims fails, at an admission pass or at a read of the state (`the daemon's read of the slot holders' claims failed: <why>`).
+Such a pass goes on, and admits by the other signals and the cap.
+Every input is the daemon's own, its slots and the start and the end of each turn, so the share waits for no span to fill.
 
 ### `queue`
 
@@ -353,4 +354,5 @@ A refused file is refused whole, so none of its keys takes effect.
 
 - Make sure every host reports its model requests: a session on a plugin before admission by signals leaves each minute of its turns not recorded, and so the provider's headroom.
 
-- The value of each limit is the owner's decision: [the comparison of `legion replay`](/legion/legion/replay/#the-signals) reads what each limit would have done over a recorded window.
+- The value of each limit is the owner's decision.
+  A limit set while the rule is off holds nothing, and `legion state` still gives each value against it, so the owner can read what a limit would do before the rule is on.

@@ -81,9 +81,9 @@ func (a Ask) Waits() bool { return a.Open && a.Human }
 
 // WaitsOnDefaultOf says whether the approvals signal counts the ask, assignee being the assignee
 // of its issue ("" for none) and defaultAssignee the project's: the ask is open and waits on a
-// person (Waits) who is the project's default assignee (WaitsOnDefault). The replay's state
-// (ApprovalState.Waiting) and the daemon's count of its store (record.Postgres.ApprovalsOf) both
-// count by it.
+// person (Waits) who is the project's default assignee (WaitsOnDefault). The state a caller folds
+// from the events (ApprovalState.Waiting) and the daemon's count of its store
+// (record.Postgres.ApprovalsOf) both count by it.
 func (a Ask) WaitsOnDefaultOf(assignee, defaultAssignee string) bool {
 	return a.Waits() && WaitsOnDefault(a.AskedOf, assignee, defaultAssignee)
 }

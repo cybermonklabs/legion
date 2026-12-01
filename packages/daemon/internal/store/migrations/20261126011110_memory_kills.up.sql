@@ -26,8 +26,8 @@
 --     input writes the row (intake.DaemonBooted, record.Store.BeginSignalInput) and no later boot
 --     moves it. This release writes the row of the input 'kills' (signals.Kills).
 --
--- Every time is written from the daemon's clock, never by a column default: a replay of a recorded
--- window writes its simulated times there.
+-- Every time is written by the daemon, never by a column default: a kill's is the moment its
+-- report names (memory_kills.at), and kept_since is the daemon's clock's.
 --
 -- The migration adds two tables and changes none that an earlier release reads, so a daemon of the
 -- release before runs over the migrated database, as a rollback leaves it: it keeps no kill and

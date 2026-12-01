@@ -291,25 +291,24 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, At: at, Report: eventID}, nil
 }
 
-// DefaultAssigneeEvent is the type of Dispatch's settings event that moves a project's default
-// assignee (Dispatch's putProjectDefaultAssignee): the one name the daemon's decode of it and the
-// replay's read of a window's settings events (replay.ParseSettingsEvent) both read.
-const DefaultAssigneeEvent = "settings.project_default_assignee.updated"
+// defaultAssigneeEvent is the type of Dispatch's settings event that moves a project's default
+// assignee (Dispatch's putProjectDefaultAssignee): the one name the durable's subject
+// (defaultAssigneeSubject) and the daemon's decode of the event (decodeDefaultAssignee) both read.
+const defaultAssigneeEvent = "settings.project_default_assignee.updated"
 
-// defaultAssigneeSubject is the subject Dispatch publishes project's DefaultAssigneeEvent on (its
+// defaultAssigneeSubject is the subject Dispatch publishes project's defaultAssigneeEvent on (its
 // outbox's notifications.dispatch.project.<project>.<type>): the one settings subject the
 // Dispatch durable's filter takes beside the issue events (OpenConsumers), since the approvals
 // signal reads the project's default assignee and no other setting.
 func defaultAssigneeSubject(project string) string {
-	return "notifications.dispatch.project." + project + "." + DefaultAssigneeEvent
+	return "notifications.dispatch.project." + project + "." + defaultAssigneeEvent
 }
 
 // decodeDefaultAssignee decodes Dispatch's move of project's default assignee, as its event log
 // and its stream carry it (the event, with its payload {project, assignee}), into
 // DispatchDefaultAssignee. An event that lacks its id, sequence or time, is of another type or
 // project, or names no assignee is poison: Dispatch writes every one with all of them, since a
-// project always names a default (its putProjectDefaultAssignee refuses a body that names none),
-// as the replay reads the same event (replay.ParseSettingsEvent).
+// project always names a default (its putProjectDefaultAssignee refuses a body that names none).
 func decodeDefaultAssignee(project, payload string) (Fact, error) {
 	var event struct {
 		ID        int64     `json:"id"`
@@ -327,7 +326,7 @@ func decodeDefaultAssignee(project, payload string) (Fact, error) {
 	switch {
 	case event.ID <= 0 || event.Seq <= 0 || event.CreatedAt.IsZero():
 		return nil, fmt.Errorf("Dispatch's default assignee event lacks its id, seq or created_at")
-	case event.Type != DefaultAssigneeEvent:
+	case event.Type != defaultAssigneeEvent:
 		return nil, fmt.Errorf("Dispatch's default assignee subject carries an event of type %q", event.Type)
 	case event.Project != project:
 		return nil, fmt.Errorf("Dispatch's default assignee event of %s names the project %q", project, event.Project)
@@ -837,12 +836,12 @@ func resolvedOnly(changed []string) bool {
 
 // askPayload is what the daemon reads of an ask.* event's payload, which is the ask itself
 // (Dispatch's model.AskEventPayload and AskEditEventPayload): what the approvals signal reads of
-// it (AskTurnPayload), the author of an opening, settlement's restored mark, an approval request's
+// it (askTurnPayload), the author of an opening, settlement's restored mark, an approval request's
 // document with the version it now names and the version its agent last handed to the person, and
 // a close's resolution (Dispatch's model.AskResolution), which says why a resolved ask needs no
 // human answer and carries the person's note and Dispatch's own words apart.
 type askPayload struct {
-	AskTurnPayload
+	askTurnPayload
 	Author struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
@@ -850,7 +849,7 @@ type askPayload struct {
 	Restored bool `json:"restored"`
 	Approval *struct {
 		ArtifactID string `json:"artifact_id"`
-		AskVersions
+		askVersions
 	} `json:"approval"`
 	Resolution *struct {
 		Kind          string `json:"kind"`
@@ -860,35 +859,34 @@ type askPayload struct {
 	kind string
 }
 
-// AskTurnPayload is what the approvals signal reads of an ask event's payload, the ask as its row
+// askTurnPayload is what the approvals signal reads of an ask event's payload, the ask as its row
 // holds it after the event: its id, its kind, its state (nil where the payload carries none), and
 // the person it is handed to (AskedOf), JSON null for nobody and absent from an event recorded
 // before Dispatch had it, which says nothing of it. An approval request's versions sit in the
-// payload's approval beside its document (AskVersions). The daemon's decode of an ask event
-// (askPayload) and the replay's read of a window's events both read it, and AskTurn turns it into
-// the event the signal reads.
-type AskTurnPayload struct {
+// payload's approval beside its document (askVersions). The daemon's decode of an ask event
+// (askPayload) reads it, and its method turn makes of it the event the signal reads.
+type askTurnPayload struct {
 	ID      string          `json:"id"`
 	Kind    string          `json:"kind"`
 	State   *string         `json:"state"`
 	AskedOf json.RawMessage `json:"asked_of"`
 }
 
-// AskVersions is an approval request's versions as its ask event's payload names them: the
+// askVersions is an approval request's versions as its ask event's payload names them: the
 // version of the document the request now names, and the version its agent last handed to the
 // person.
-type AskVersions struct {
+type askVersions struct {
 	Version          *int `json:"version"`
 	RequestedVersion *int `json:"requested_version"`
 }
 
-// AskTurn is the ask event of type typ on issue, of p, as the approvals signal reads it
+// turn is the ask event of type typ on issue, of p, as the approvals signal reads it
 // (signals.AskEvent): its kind by the part of typ after `ask.`, its ask and issue, its state
 // (open, or any other state as closed, nothing where the payload carries none), an approval
 // request's versions (approval, nil where the payload names none), and its asked_of person where
-// the payload names one, null included. It is the one reading of an ask event's turn, the daemon's
-// and the replay's. An asked_of that is no person gives the turn read without it, and the error.
-func (p AskTurnPayload) AskTurn(typ, issue string, approval *AskVersions) (signals.AskEvent, error) {
+// the payload names one, null included. It is the one reading of an ask event's turn. An asked_of
+// that is no person gives the turn read without it, and the error.
+func (p askTurnPayload) turn(typ, issue string, approval *askVersions) (signals.AskEvent, error) {
 	turn := signals.AskEvent{Kind: signals.AskEventKind(strings.TrimPrefix(typ, "ask.")), Ask: p.ID, Issue: issue}
 	if p.State != nil {
 		turn.State = signals.ReportsClosed
@@ -909,15 +907,15 @@ func (p AskTurnPayload) AskTurn(typ, issue string, approval *AskVersions) (signa
 	return turn, nil
 }
 
-// askTurn is event, of ask, as the approvals signal reads it (AskTurnPayload.AskTurn), an asked_of
+// askTurn is event, of ask, as the approvals signal reads it (askTurnPayload.turn), an asked_of
 // that is no person taken as absent and named in unread, as eventPerson names a member that is
 // no person.
 func askTurn(event dispatchEvent, ask askPayload, unread *[]string) signals.AskEvent {
-	var versions *AskVersions
+	var versions *askVersions
 	if ask.Approval != nil {
-		versions = &ask.Approval.AskVersions
+		versions = &ask.Approval.askVersions
 	}
-	turn, err := ask.AskTurn(event.Type, event.IssueKey, versions)
+	turn, err := ask.turn(event.Type, event.IssueKey, versions)
 	if err != nil {
 		*unread = append(*unread, fmt.Sprintf("asked_of %s is no person: %v", ask.AskedOf, err))
 	}
@@ -1176,11 +1174,11 @@ func (e QueueTimelineEvent) Signal() signals.QueueEvent {
 
 // ParseQueueTimelineEvent reads item, an event of pull request number's timeline as GitHub's REST
 // timeline API serves it (GET /repos/<owner>/<name>/issues/<n>/timeline): the one reading of a
-// merge-queue event, the daemon's read of a timeline and the replay's read of a window's queue
-// file alike. It refuses an item that is no merge-queue event or that has no created_at, one whose
-// created_at is the zero time, one with no event id, and one whose url names no repository
-// (queueEventURL), each refusal saying which, rather than an event with a time or a repository
-// made up.
+// merge-queue event, which the daemon's read of a timeline makes of each (daemon's
+// parseQueueTimeline). It refuses an item that is no merge-queue event or that has no created_at,
+// one whose created_at is the zero time, one with no event id, and one whose url names no
+// repository (queueEventURL), each refusal saying which, rather than an event with a time or a
+// repository made up.
 func ParseQueueTimelineEvent(number int, item []byte) (QueueTimelineEvent, error) {
 	var event struct {
 		ID        *int64     `json:"id"`

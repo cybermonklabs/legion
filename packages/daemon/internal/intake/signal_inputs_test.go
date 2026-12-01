@@ -124,9 +124,8 @@ func TestDecodeSignalInputs(t *testing.T) {
 
 // A merge-queue event of a pull request's timeline is read with GitHub's own created_at, so an
 // event that names the zero time is refused as one with no created_at is, by the one reading of a
-// queue event (ParseQueueTimelineEvent) that the daemon's read of a timeline and the replay's read
-// of a window's queue file both make: neither keeps a move at a time GitHub never gave it. The
-// same event at a real time is read.
+// queue event (ParseQueueTimelineEvent) that the daemon's read of a timeline makes: it keeps no
+// move at a time GitHub never gave it. The same event at a real time is read.
 func TestParseQueueTimelineEventRefusesTheZeroTime(t *testing.T) {
 	t.Parallel()
 	item := func(createdAt string) []byte {

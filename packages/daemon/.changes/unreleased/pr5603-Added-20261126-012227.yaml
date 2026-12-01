@@ -29,10 +29,12 @@ body: |-
   read records `read_error` on `signal_inputs`, so the queue reads absent with its reason rather
   than as an empty queue. A migration adds `queue_events`, `queue_progress`, each pull request's
   counts of the entries and the exits kept of it, which the six-hour delete of its events does not
-  remove, and `signal_inputs.read_error`, and its header carries the way back; a second migration,
-  above every list of the outbox's kind check, adds the `queue_timeline_read` outbox kind, and its
-  header carries a way back too, which deletes its version row so that the roll forward writes its
-  list again. The first one's way back deletes that kind's rows.
+  remove, and `signal_inputs.read_error`, and its header carries the way back; a second migration
+  adds the `queue_timeline_read` outbox kind to the outbox's kind check, and a third,
+  `20261201195152`, above every other list of that check, writes it again after the list of
+  `20261129041016_drop_merge_holds`, which names no `queue_timeline_read`, with the kind added.
+  Each of those two carries a way back in its header too, which deletes its version row so that
+  the roll forward writes its list again. The first one's way back deletes that kind's rows.
 
   The daemon also keeps what the approvals signal of admission by signals needs: each ask of the
   project's issues with the person it was handed to (`asked_of`) and whose turn it is, each issue's
@@ -87,25 +89,24 @@ body: |-
   under its id with the later end. The turn-outcome report is unchanged.
 
   Each admission pass now reads the five series of admission by signals from what the daemon
-  keeps, with the replay's one definition of each: the idle share of the slot holders, the merge
-  queue's wait, the provider's headroom, the kills and the approvals. A series counted over a span
-  reads as not recorded, with its reason, until its span is whole after the first boot that kept
-  its input. While a project's settings turn admission by signals on, an issue below P0 that takes
-  a slot starts only while every series that has a limit reads under it and the cap has room; a P0
-  issue, every other hold and every holder's slot stand as with it off, and the tick starts no
-  issue below P0 that takes a slot. Each start a signal held is logged once its fact commits as
-  `admission: a signal held a start`, with the issue, the signal and part, its value and its limit.
-  Until a person sets them, every project is off with no limit.
+  keeps, with the one definition of each in `internal/signals`: the idle share of the slot
+  holders, the merge queue's wait, the provider's headroom, the kills and the approvals. A series
+  counted over a span reads as not recorded, with its reason, until its span is whole after the
+  first boot that kept its input. While a project's settings turn admission by signals on, an
+  issue below P0 that takes a slot starts only while every series that has a limit reads under it
+  and the cap has room; a P0 issue, every other hold and every holder's slot stand as with it off,
+  and the tick starts no issue below P0 that takes a slot. Each start a signal held is logged once
+  its fact commits as `admission: a signal held a start`, with the issue, the signal and part, its
+  value and its limit. Until a person sets them, every project is off with no limit.
 
   Each fact that keeps an input runs the pass only where it changed a row, so the same input
   brought again runs none. A report of model requests and the start or end of a slot holder's turn
   (a new supervision fact, `TurnEdge`) run the pass only where a series' hold moved against the last
   committed pass's, or a series but the headroom moved by its step against the last value a pass
   recorded. While the rule is on, each project has one timer that runs an admission pass at the
-  next moment a series with a limit would cross it with no new event, and `legion replay` keeps a
-  due deadline by the same rule (`signals.KeepsDue`); the page "Admission by signals" of the docs
-  says when the timer is set, kept and fired. A migration adds `signal_deadlines`; its header
-  carries the way back.
+  next moment a series with a limit would cross it with no new event; the page "Admission by
+  signals" of the docs says when the timer is set, kept and fired. A migration adds
+  `signal_deadlines`; its header carries the way back.
 
   A person turns admission by signals on or off and sets or clears each signal's limit while the
   daemon runs: `legion project signals on|off --reason …`, `set-limit --signal … [--part …] --limit
@@ -131,8 +132,9 @@ body: |-
   `admission-signals` entry is served neither. A migration adds `signal_settings`, `signal_changes`
   and `signal_change_ids`; its header carries the way back.
 
-  The replay's kill matcher reads the daemon's line of a kill of a process of no role as its record
-  of the launcher's kill of role `none`.
+  The daemon logs each kill of a process of no role once its fact commits, with the issue, the
+  connection of the role that carried the report, the pod and the kill:
+  `workflow: a memory kill of a process of no role is told to no role`.
 time: 2026-11-26T01:22:27Z
 custom:
     Issue: pr5603

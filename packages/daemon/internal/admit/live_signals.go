@@ -106,13 +106,12 @@ func (r LiveReading) Deadline() (signals.Crossing, bool) {
 }
 
 // LiveSignals reads the five series of a project from what the daemon keeps of their inputs, with
-// the one definition of each (package signals) that the replay of a recorded window reads its own
-// record with: the slot holders and their states (signals.IdleAt), the merge queue's events
-// (signals.QueueAt), the provider's minutes of the model requests the hosts report
-// (signals.ProviderAt), the kills of the project's issue pods (signals.KillsAt) and the asks that
-// wait on the project's default assignee (record.Approvals, by signals.ApprovalState's rule). Each
-// read runs in the transaction given, so a pass reads what its own fact kept. The admission that
-// reads them builds them (Admission.UseLiveSignals).
+// the one definition of each (package signals): the slot holders and their states
+// (signals.IdleAt), the merge queue's events (signals.QueueAt), the provider's minutes of the
+// model requests the hosts report (signals.ProviderAt), the kills of the project's issue pods
+// (signals.KillsAt) and the asks that wait on the project's default assignee (record.Approvals, by
+// signals.ApprovalState's rule). Each read runs in the transaction given, so a pass reads what its
+// own fact kept. The admission that reads them builds them (Admission.UseLiveSignals).
 type LiveSignals struct {
 	admission *Admission
 	settings  SignalSettings

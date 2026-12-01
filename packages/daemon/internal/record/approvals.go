@@ -279,7 +279,8 @@ func (s *Postgres) DefaultAssigneeSeq(ctx context.Context, tx pgx.Tx, project st
 // ApprovalsOf is the approvals signal's input of project as the store holds it: not recorded, with
 // the reason, where the boot's read of Dispatch failed (SetSignalInputReadError) or no default
 // assignee of the project is known (NoDefaultAssignee); else each open ask kept that the approvals
-// signal counts, by the replay's own rule (signals.Ask.WaitsOnDefaultOf, signals.ApprovalState).
+// signal counts, by the signal's one definition (signals.Ask.WaitsOnDefaultOf, which
+// signals.ApprovalState counts by too).
 func (s *Postgres) ApprovalsOf(ctx context.Context, tx pgx.Tx, project string) (Approvals, error) {
 	_, _, readError, err := s.SignalInputStatus(ctx, tx, project, signals.Approvals)
 	if err != nil {

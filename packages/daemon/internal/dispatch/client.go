@@ -167,7 +167,7 @@ func (c *HTTPClient) GetIssue(ctx context.Context, key string) (Issue, error) {
 // OpenAsks reads GET /api/v1/asks/open?project=<project>: the project's open asks and its default
 // assignee, which Dispatch reads in one statement, so no move of the default falls between the
 // two. It keeps the asks of issues alone: an ask of a project's document is no ask of an issue, and
-// the approvals signal counts the asks of issues, as the replay does. A Dispatch before
+// the approvals signal counts the asks of issues (signals.Ask.WaitsOnDefaultOf). A Dispatch before
 // default_assignee answers none, and so does one that stores no default of the project (JSON null):
 // OpenAsks.DefaultAssignee is then "", never a person guessed from the one an ask waits on
 // (waiting_on_person). An answer that lists an ask of an issue with no id or no key is an error

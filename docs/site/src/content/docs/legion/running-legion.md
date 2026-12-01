@@ -1771,8 +1771,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   A daemon that keeps admission by signals prints one more line after the `slots` line, which the sample above leaves out, `signals: admission by signals on; idle 0.25 limit 0.5 does not hold; queue not recorded (the daemon has not begun keeping the merge queue's events) limit none does not hold; …`: whether the rule is on, and each of its five series by its signal and part, with its value or `not recorded` and the reason, its limit or `limit none`, and whether it holds admission, since when where a pass dated the hold.
   [Admission by signals](/legion/legion/admission-signals/) says what each signal is, how to read it here and in `--json`, and how a person turns the rule on and off and sets or clears each limit.
 
-  The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
-  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
+  The daemon holds the definitions of these five signals, which admission can read below P0, in `packages/daemon/internal/signals`.
+  The daemon registers the reader of its live signals at every boot (`Admission.UseLiveSignals`), so an admission pass reads the five signals as the daemon computes them from what it keeps of their inputs.
+  Admission by signals is off until a person turns it on, and while it is off the pass admits below P0 under the cap.
   Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
   Lower is better for each, and a signal holds a start where its value is at or above its limit.
 
@@ -1786,14 +1787,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `provider`: the share of the project's limit that its uncached input tokens used in the last whole minute before the moment, over the limit in force in that minute.
     The provider's refusals hold no start.
 
-  - `kills`: the number of the memory guard's kills of the project's issue pods in the hour before the moment.
+  - `kills`: the number of the memory kills in the project's issue pods in the hour before the moment: each process that the memory guard ended and each that the pod's microVM kernel stopped, of a role or of no role.
 
   - `approvals`: the number of open asks, approval requests among them, that wait on the project's default assignee at the moment.
     An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
 
   A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
-  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
-  A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
+  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 that takes a slot while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no such issue.
+  A P0 issue starts outside the cap as it does with the rule off, and no pass takes a slot from a holder because a signal is over its limit.
 
   The `waiting line` block under it names the issues of `admission.waiting`, in the order the
   daemon promotes them.

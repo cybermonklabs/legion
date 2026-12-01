@@ -71,7 +71,7 @@ func deadlineFires(committed record.SignalDeadline, firing intake.SignalDeadline
 
 // deadlineRuns says whether fact, a firing of the deadline, runs its pass (deadlineFires) where
 // the daemon keeps the deadline (UseLiveSignals), and whether it is early. Where admission keeps
-// none, every firing runs its pass, as a replay's would.
+// none, every firing runs its pass.
 func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.SignalDeadline) (runs, early bool, err error) {
 	if a.live == nil {
 		return true, false, nil
@@ -128,17 +128,16 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // committed one, be written under a fence one higher and leave the firing stale, running no pass,
 // and the issue the crossing lets start would wait for the next event. A pass that may start such
 // an issue runs that start itself, and computes the next deadline. A deadline not yet due is
-// computed again by every writer. A replay of a recorded window keeps its deadline by the same
-// rule (replay's recomputeDeadline).
+// computed again by every writer.
 //
 // The deadline is compared, written and armed at its moment rounded up to the microsecond
-// (signals.DeadlineAt, in nextDeadline; the replay keeps its deadline at the same moment), the
-// precision of signal_deadlines.due, whose write drops what lies below it. A crossing can fall
-// between two microseconds, as one of the queue's wait under a limit of ten or more decimal digits
-// of hours does (signals.QueueNext). Kept unrounded, its firing would name a moment other than the
-// one committed, and so be stale and run no pass, and each pass would find the committed moment
-// other than the one it computed and raise the fence again. It is rounded up rather than down, so
-// the firing comes at or after the crossing, and its pass judges the crossing as passed.
+// (signals.DeadlineAt, in nextDeadline), the precision of signal_deadlines.due, whose write drops
+// what lies below it. A crossing can fall between two microseconds, as one of the queue's wait
+// under a limit of ten or more decimal digits of hours does (signals.QueueNext). Kept unrounded,
+// its firing would name a moment other than the one committed, and so be stale and run no pass,
+// and each pass would find the committed moment other than the one it computed and raise the fence
+// again. It is rounded up rather than down, so the firing comes at or after the crossing, and its
+// pass judges the crossing as passed.
 //
 // No pass of a paused project writes the deadline, since such a pass returns at the pause before
 // it judges the line (promoteHolds), and a report or a turn edge of a paused project writes nothing

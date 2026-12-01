@@ -31,7 +31,8 @@ The engine logs each read of a pull request's merge state that the record takes,
 `internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
-The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+The daemon registers the reader of its live signals at every boot (`Admission.UseLiveSignals`), so an admission pass reads the five signals as the daemon computes them from what it keeps of their inputs.
+Admission by signals is off until a person turns it on, and while it is off the pass admits below P0 under the cap.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;

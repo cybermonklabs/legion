@@ -285,11 +285,10 @@ func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 // hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro).
 const PhaseHeldLine = "workflow: a phase is held"
 
-// MemoryKillNoRoleLine is the line the engine writes once its fact commits for each memory kill of
+// memoryKillNoRoleLine is the line the engine writes once its fact commits for each memory kill of
 // a process of no role that an issue pod's launcher reported (memoryGuardKill), naming the issue,
-// the role's connection the launcher reported it on, the pod and the kill. A replay of a recorded
-// window reads a kill of no role from this line (internal/replay's readNoRoleKill).
-const MemoryKillNoRoleLine = "workflow: a memory kill of a process of no role is told to no role"
+// the role's connection the launcher reported it on, the pod and the kill.
+const memoryKillNoRoleLine = "workflow: a memory kill of a process of no role is told to no role"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
 // (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
@@ -2195,7 +2194,7 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.MemoryGuardKill) (intake.Result, error) {
 	report := fact.Report
 	if report.NoRole {
-		e.logOnCommit(ctx, MemoryKillNoRoleLine,
+		e.logOnCommit(ctx, memoryKillNoRoleLine,
 			"issue", fact.Issue, "connection", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID,
 			"cause", report.Cause, "sizeBytes", report.SizeBytes, "limitBytes", report.LimitBytes)
 		return intake.Result{}, nil

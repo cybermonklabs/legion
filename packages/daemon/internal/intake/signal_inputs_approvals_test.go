@@ -66,11 +66,10 @@ type askLifecycleRow struct {
 	after     signals.Ask
 }
 
-// askLifecycleRows is every kind of event of an ask that the approvals signal reads, as the replay
-// reads each (replay's readAskEvent): the opening and a restored one, the hand-on of the ask to a
-// person and its clearing, an edit of a question and the edit that moves an approval request, a
-// hand-back, an answer and a resolution, a restored close, and a reply of each kind, one that comes
-// from a callback among them.
+// askLifecycleRows is every kind of event of an ask that the approvals signal reads: the opening
+// and a restored one, the hand-on of the ask to a person and its clearing, an edit of a question
+// and the edit that moves an approval request, a hand-back, an answer and a resolution, a restored
+// close, and a reply of each kind, one that comes from a callback among them.
 func askLifecycleRows() []askLifecycleRow {
 	const ask = "ask-1"
 	open := signals.Ask{ID: ask, Issue: "LEGION-7", Open: true, Human: true}
@@ -216,7 +215,7 @@ func testProjectDefaultAssignee(t *testing.T) {
 
 // An issue event names the issue's assignee, a login, null for none, or nothing at all from a
 // Dispatch that predates assignees, which says nothing of it (as claims are). The real events of
-// the capture carry it, so the decoder reads the member the replay reads from the same events.
+// the capture carry it, so the decoder reads the member Dispatch's own events name it by.
 func testIssueAssignee(t *testing.T) {
 	t.Helper()
 	original := readDispatchEnvelope(t, "issue-updated.json")
