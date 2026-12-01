@@ -356,7 +356,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		}
 		childrenWaitChildren = issue.ChildrenWait.Children
 	}
-	// These columns are named in neither half of this statement, so a copy of the issue read before a
+	// These columns are named nowhere in the update set, so a copy of the issue read before a
 	// write of any of them never writes the stored value back: repo, default_branch and
 	// github_repo; repo_before and repo_corrected_at, which are CorrectIssueRepository's alone;
 	// repo_change_pending and repo_change_reason, which are NoteIssueRepositoryChange's and which

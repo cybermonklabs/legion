@@ -107,8 +107,9 @@ func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Is
 // away), so a row read back always carries the moment it was written, which no fixture can name;
 // and the merge snapshot is no write of PutIssue's either, so a row PutIssue wrote reads none.
 // close_wait is jsonb, so Postgres returns it with its keys reordered, not byte for byte as it was
-// written: it is compared on its own, decoded, where a test writes one. Every comparison below is
-// of the fields PutIssue writes, so the three are checked here, once, and left out of them.
+// written: it is compared on its own, decoded, where a test writes one. So written checks moved_at
+// and the merge here, once, and takes off only moved_at and close_wait: every comparison below is
+// of the fields PutIssue writes.
 func written(t *testing.T, got *Issue) *Issue {
 	t.Helper()
 	if got == nil {
