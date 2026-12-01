@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -693,10 +694,12 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 }
 
 // writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
-// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base holds no
-// copy of fails the arm, since a pane reading it would run a prompt of neither commit.
+// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
+// holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
+// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
+// exists but cannot be read, or any other stat error, fails the arm.
 func (s *sessionsLive) writeBasePrompts(stateDir string) error {
-	written, differ := 0, 0
+	written, differ, left := 0, 0, 0
 	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
 		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
 		to := filepath.Join(stateDir, "prompts", pair[1])
@@ -708,8 +711,18 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := os.Stat(filepath.Join(from, rel)); err != nil {
-				return fmt.Errorf("the snapshot holds %s, which the base commit's prompts hold no copy of: %w", path, err)
+			_, err = os.Stat(filepath.Join(from, rel))
+			if errors.Is(err, fs.ErrNotExist) {
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+				left++
+				fmt.Printf("   the base arm: leaves out %s, which the base commit %s does not hold\n",
+					filepath.Join("prompts", pair[1], rel), s.baseCommit)
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("the snapshot holds %s, and the base commit's copy of it cannot be read: %w", path, err)
 			}
 			return nil
 		}); err != nil {
@@ -740,7 +753,7 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 			return err
 		}
 	}
-	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's\n",
-		written, s.baseCommit, stateDir, differ)
+	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
+		written, s.baseCommit, stateDir, differ, left)
 	return nil
 }

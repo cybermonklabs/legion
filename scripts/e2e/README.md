@@ -6130,6 +6130,7 @@ There are two arms.
 The head arm launches each pane on the role prompts the daemon snapshots below its state directory at boot (`prompts.New`).
 The base arm writes the base's prompt files (`git archive <base> packages/daemon/internal/prompts/{roles,go}`, extracted into a scratch directory removed on exit) over that snapshot before the first pane starts:
 a pane reads its role prompt from those files at launch, so the arm needs no second daemon.
+A file of that snapshot the base commit holds no copy of, such as `prompts/go/sub-owner.md` at a base older than #6112, is left out: it is removed from the snapshot and named on a line of the driver's output, so a pane that reads it fails loudly and no pane runs a prompt of neither commit.
 The addressing the daemon appends after them, and the skills the plugins carry, are this checkout's in both arms.
 Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's.
 
