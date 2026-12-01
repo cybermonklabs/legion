@@ -125,9 +125,12 @@ func countLines(lines []string, substr string) int {
 // disk, so the answer names that commit, the shim's log line says so, and the role's next `jj
 // status` finds the working copy fresh. The same holds where the rewrite lands during the
 // adoption, after its change, and where the other role abandoned the working-copy commit, whose
-// change the update writes the edits into. A refusal after the update, or an update cut off at
-// its bound once it wrote, still names the commit. A freshness check that cannot read the working
-// copy runs no update (TestAnAdoptionTakesNoEditOffTheDiskOfAWorkingCopyItDoesNotReadStale).
+// change the update writes the edits into. No jj command writes beside the adoption's change in
+// any of them: a change after the update loads the head the update left, so no rewrite for git's
+// HEAD follows it (`jj metaedit --force-rewrite`, exportHeadArgs). A refusal after the update, or
+// an update cut off at its bound once it wrote, still names the commit. A freshness check that
+// cannot read the working copy runs no update
+// (TestAnAdoptionTakesNoEditOffTheDiskOfAWorkingCopyItDoesNotReadStale).
 //
 // The jj is the pinned one (fixturegit.PinnedJJ): the check reads jj's debug output, which no
 // release holds stable, so a bump that changes its shape fails here by name. The shim runs it
@@ -149,6 +152,9 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 		o := newOtherRole(w)
 		return rewriteAfterMetaedit(o, o.change("other.txt", "another role's file\n", "another role's change"))
 	}
+	// updateEnded is the file the recording jj of the row "stale, update cut off after it wrote"
+	// writes once the real update has ended with success.
+	updateEnded := filepath.Join(t.TempDir(), "update-stale-ended")
 	for _, tc := range []struct {
 		name string
 		// arrange sets the workspace up and answers the cases of the shim's recording jj.
@@ -165,16 +171,24 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 		// ran after the adoption's change, at the freshness check that follows it.
 		updates     int
 		afterChange bool
+		// updateEnded, where set, is the file the row's recording jj writes once the real update
+		// has ended with success: the row's update wrote before its bound cut it off.
+		updateEnded string
 	}{
 		{name: "stale with edits", arrange: staleByRebase, edits: true, ok: true, held: true, updates: 1},
 		{name: "stale, clean", arrange: staleByRebase, ok: true, updates: 1},
+		// The update's bound is the budget less its reserve, the smaller of 5 s and a quarter: 15 s
+		// of 20 s, counted from the frame's start, which leaves the commands before the update and
+		// the real update itself the time to end on a loaded runner. Once the real update has ended
+		// with success, the recording jj marks it and sleeps past the bound, which cuts the update
+		// off after it wrote.
 		{name: "stale, update cut off after it wrote",
 			arrange: func(w podWorkspace) string {
 				staleByRebase(w)
-				return "*' workspace update-stale '*) \"$REAL\" \"$@\"; exec sleep 60 ;;\n"
+				return "*' workspace update-stale '*) \"$REAL\" \"$@\" && : > " + shellQuoted(updateEnded) + "; exec sleep 60 ;;\n"
 			},
-			// The update's bound is the budget less its reserve, the smaller of 5 s and a quarter.
-			edits: true, budget: 6_000, errorHas: []string{"Command timed out after 4.5 s", "workspace update-stale"}, held: true, updates: 1},
+			edits: true, budget: 20_000, errorHas: []string{"Command timed out after 15 s", "workspace update-stale"}, held: true, updates: 1,
+			updateEnded: updateEnded},
 		{name: "stale, refused after the update",
 			arrange: func(w podWorkspace) string {
 				staleByRebase(w)
@@ -220,6 +234,12 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 			if got.OK != tc.ok {
 				t.Fatalf("the shim answered %#v, want ok=%v; log:\n%s", got, tc.ok, shim.log)
 			}
+			if tc.updateEnded != "" {
+				if _, err := os.Stat(tc.updateEnded); err != nil {
+					t.Fatalf("the real jj workspace update-stale did not end with success before the update's bound (%v), so the row cut off no update that wrote; the shim answered %#v; log:\n%s",
+						err, got, shim.log)
+				}
+			}
 			for _, want := range tc.errorHas {
 				if !strings.Contains(got.Error, want) {
 					t.Errorf("the refusal %q does not say %q", got.Error, want)
@@ -228,6 +248,9 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 			ran := commandsRan(t, log)
 			if n := countLines(ran, "workspace update-stale"); n != tc.updates {
 				t.Errorf("jj workspace update-stale ran %d time(s), want %d; jj ran:\n%s", n, tc.updates, strings.Join(ran, "\n"))
+			}
+			if n := countLines(ran, "--force-rewrite"); n != 0 {
+				t.Errorf("jj metaedit --force-rewrite ran %d time(s), want none: no jj command wrote beside the adoption's change; jj ran:\n%s", n, strings.Join(ran, "\n"))
 			}
 			if tc.afterChange {
 				change := slices.IndexFunc(ran, func(line string) bool { return strings.Contains(line, " metaedit ") })

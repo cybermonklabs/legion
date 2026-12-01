@@ -219,8 +219,9 @@ func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdi
 // other (overlappedChange), and the test takes the lock between the two, as a snapshot that loaded
 // the repository before the change still holds it after the change. The snapshot has let go of
 // each lock it took, git's among them, before the change starts, so the pod's workspace serves.
-// The adoption waits before the check after its change, says so in one line, and the check then
-// reads the snapshot's operation, merged with the change's in either order.
+// The adoption waits before the check after its change and says so in one line while its change
+// is still the last jj command it ran; only then does the check read the working copy (`jj debug
+// working-copy`), and it reads the snapshot's operation, merged with the change's in either order.
 //
 // Either way R1 and R4 hold, as
 // TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit holds them.
@@ -279,6 +280,17 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 			}
 			waits := "the adoption waits for jj's working-copy lock " + lock + ", which a jj command that snapshots the workspace holds, " + tc.when + ":"
 			shim.log.await(t, waits, 1)
+			// change is where in what jj ran the change is: the last command when the adoption
+			// writes its wait at the check after its change, which waits before its first read.
+			change := -1
+			if tc.atTheCheck {
+				ran := commandsRan(t, log)
+				change = len(ran) - 1
+				if !strings.Contains(ran[change], " metaedit ") {
+					t.Errorf("when the adoption logged its wait %s, jj had last run %q, want the change's metaedit: the check reads only once the lock is free; jj ran:\n%s",
+						tc.when, ran[change], strings.Join(ran, "\n"))
+				}
+			}
 			release()
 			frame := p.next(t)
 			got, ok := frame.(shimwire.AdoptWorkingCopyResult)
@@ -292,6 +304,11 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 			if tc.atTheCheck {
 				if !w.merged() {
 					t.Fatalf("the repository's operation log holds no merge of two operations: the overlap was not made; log:\n%s", shim.log)
+				}
+				ran := commandsRan(t, log)
+				if !slices.ContainsFunc(ran[change+1:], func(command string) bool { return strings.Contains(command, " debug working-copy ") }) {
+					t.Errorf("jj ran no debug working-copy after the change, want the check after the change to read the working copy once the lock was free; jj ran:\n%s",
+						strings.Join(ran, "\n"))
 				}
 			} else {
 				for _, command := range commandsRan(t, log) {
@@ -404,7 +421,10 @@ func (w podWorkspace) requireJJWaitsFor(lock string) {
 // past the start's, refuses that frame before it runs any jj command, with a reason that names the
 // lock and the wait, and the shim's log says once that it waited. A workspace read sent to another
 // role's shim while an adoption holds the lock says once that it waits, and runs its first jj
-// command, the read's one snapshot, only once the adoption's last command has ended.
+// command, the read's one snapshot, only once the adoption's last command has ended. So does an
+// adoption sent to another role's shim while a workspace read or a start at the branch holds the
+// lock: it says once that it waits, runs no jj command while the holder's last one runs, and runs
+// its first once that one has ended.
 func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) {
 	t.Run("the lock held past the adoption's budget", func(t *testing.T) {
 		// A workspace needs no more than its .jj directory for the lock, and the adoption runs no
@@ -494,4 +514,87 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 			}
 		}
 	})
+
+	for _, holder := range []struct {
+		name string
+		// what is the holder as its shim names it, and request its frame.
+		what    string
+		request shimwire.Frame
+		// last is in the holder's last jj command, as the recording jj's case reads it (" $* "),
+		// and in no other command of either frame's. The recording jj holds that command until
+		// the test lets it go, and then runs then, shell of its own ("" for the real jj).
+		last, then string
+		// answered holds the holder's answer.
+		answered func(t *testing.T, frame shimwire.Frame)
+	}{
+		{name: "an adoption waits for a workspace read that holds it", what: "workspace read",
+			request: shimwire.WorkspaceWork{ID: "read", Issue: "WIDGETS-42", TimeoutMs: 60_000},
+			// The read's second command lists the work commits (workspace.WorkRevset).
+			last: "working_copies()",
+			answered: func(t *testing.T, frame shimwire.Frame) {
+				if got, ok := frame.(shimwire.WorkspaceWorkResult); !ok || !got.OK {
+					t.Fatalf("the reading shim answered %#v, want a successful read", frame)
+				}
+			}},
+		{name: "an adoption waits for a start at the branch that holds it", what: "start at the branch",
+			request: shimwire.StartAtBranch{ID: "start", Bookmark: "legion/WIDGETS-42", Base: "main",
+				MergedHead: strings.Repeat("a", 40), TimeoutMs: 60_000},
+			// The start's fetch, its third command, is its last here: the recording jj fails it as a
+			// fetch from an origin out of reach fails (the clone's origin is GitHub's URL).
+			last: " git fetch ", then: "echo 'Error: origin is out of reach' >&2; exit 1",
+			answered: func(t *testing.T, frame shimwire.Frame) {
+				if got, ok := frame.(shimwire.StartAtBranchResult); !ok || got.OK || !strings.Contains(got.Error, "origin is out of reach") {
+					t.Fatalf("the starting shim answered %#v, want the start's refusal at its fetch, its last command", frame)
+				}
+			}},
+	} {
+		t.Run(holder.name, func(t *testing.T) {
+			jj := fixturegit.PinnedJJ(t)
+			w := newPodWorkspace(t, jj)
+			release := filepath.Join(t.TempDir(), "release")
+			bin, log := recordingJJ(t, jj, "*'"+holder.last+"'*) while [ ! -e "+shellQuoted(release)+" ]; do sleep 0.01; done\n"+holder.then+" ;;\n")
+			holding, _ := w.startShim(bin)
+			adopting, adopter := w.startShim(bin)
+
+			holding.send(t, holder.request)
+			held := testwait.Until(t, "the "+holder.what+"'s last jj command to wait for the test", func() ([]string, bool) {
+				data, _ := os.ReadFile(log)
+				ran := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+				return ran, strings.Contains(" "+ran[len(ran)-1]+" ", holder.last)
+			})
+			adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 60_000})
+			// An adoption that does not wait runs its first jj command at once, which ends this
+			// wait as its line would.
+			waits := "the adoption waits for the workspace lock " + filepath.Join(w.dir, ".jj", "legion-workspace.lock")
+			testwait.Until(t, "the adoption to wait for the workspace lock or to run a jj command", func() (string, bool) {
+				return "the adopting shim's log: " + adopter.log.String(), adopter.log.count(waits) > 0 || len(commandsRan(t, log)) > len(held)
+			})
+			if ran := commandsRan(t, log); len(ran) > len(held) {
+				t.Fatalf("jj ran %q while the %s's last command ran, want no command of the adoption's until that one has ended; jj ran:\n%s",
+					ran[len(held):], holder.what, strings.Join(ran, "\n"))
+			}
+			if n := adopter.log.count(waits); n != 1 {
+				t.Errorf("the adopting shim's log says %d time(s) that the adoption waits for the workspace lock, want once:\n%s", n, adopter.log)
+			}
+			if err := os.WriteFile(release, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			holder.answered(t, holding.next(t))
+			if got, ok := adopting.next(t).(shimwire.AdoptWorkingCopyResult); !ok || !got.OK {
+				t.Fatalf("the adopting shim answered %#v, want a successful adoption", got)
+			}
+			// The holder runs nothing after its last command, and every command of the adoption
+			// carries --ignore-working-copy: after the holder's commands come the adoption's alone.
+			ran := commandsRan(t, log)
+			if len(ran) == len(held) {
+				t.Fatalf("the adoption ran no jj command; jj ran:\n%s", strings.Join(ran, "\n"))
+			}
+			for _, command := range ran[len(held):] {
+				if !strings.Contains(command, "--ignore-working-copy") {
+					t.Errorf("jj ran %q after the %s's last command, want only the adoption's commands; jj ran:\n%s", command, holder.what, strings.Join(ran, "\n"))
+				}
+			}
+		})
+	}
 }

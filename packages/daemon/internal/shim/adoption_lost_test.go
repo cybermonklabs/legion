@@ -30,11 +30,13 @@ func (w podWorkspace) recordedOperation() string {
 // hint is `jj workspace update-stale`. The adoption reads that working copy as stale and runs the
 // update once, which recovers it into a described recovery commit with the edits kept on disk;
 // it then runs `jj new` on that commit and answers success, naming no commit, and its log says
-// the recorded operation no longer loads. The role's next `jj status` exits 0 and reports no
-// stale working copy, both edits are on disk and in @-, the recovery commit, and @ is undescribed
-// and authored by the adoption's identity. That holds where @'s tree is still the one the working
-// copy recorded, which the check reads stale by the recorded operation alone, and where the other
-// role first rebased @ onto its change of another file, which the check reads stale by the tree.
+// the recorded operation no longer loads. No jj command wrote beside that `jj new`, which loads the
+// head the update left, so no rewrite for git's HEAD follows it (`jj metaedit --force-rewrite`).
+// The role's next `jj status` exits 0 and reports no stale working copy, both edits are on disk
+// and in @-, the recovery commit, and @ is undescribed and authored by the adoption's identity.
+// That holds where @'s tree is still the one the working copy recorded, which the check reads
+// stale by the recorded operation alone, and where the other role first rebased @ onto its change
+// of another file, which the check reads stale by the tree.
 //
 // The jj is the pinned one (fixturegit.PinnedJJ), which the shim runs through a recording wrapper.
 func TestAnAdoptionRecoversAWorkingCopyWhoseRecordedOperationNoLongerLoads(t *testing.T) {
@@ -73,6 +75,9 @@ func TestAnAdoptionRecoversAWorkingCopyWhoseRecordedOperationNoLongerLoads(t *te
 			ran := commandsRan(t, log)
 			if n := countLines(ran, "workspace update-stale"); n != 1 {
 				t.Errorf("jj workspace update-stale ran %d time(s), want 1; jj ran:\n%s", n, strings.Join(ran, "\n"))
+			}
+			if n := countLines(ran, "--force-rewrite"); n != 0 {
+				t.Errorf("jj metaedit --force-rewrite ran %d time(s), want none: no jj command wrote beside the adoption's jj new; jj ran:\n%s", n, strings.Join(ran, "\n"))
 			}
 			if n := shim.log.count("the operation the working copy recorded no longer loads"); n != 1 {
 				t.Errorf("the shim's log says %d time(s) that the recorded operation no longer loads, want once; log:\n%s", n, shim.log)
