@@ -26,8 +26,11 @@ DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
-# The reference set's v1 judge-prompt.md hash is pinned like the held-out salt.
+# JudgePrompt.hash of the System and User blocks parsed from INFRA-4896's judge-prompt.md.
+# It is the same in every published version so far and is pinned like the held-out salt.
 _REFERENCE_PROMPT_HASH = "6288ad93f06f"
+# The model that produced the reference set's stored pool grades.
+_REFERENCE_JUDGE_MODEL = "claude-opus-5-5"
 _FIELDS = re.compile(r"\{(query|project|context|item_text)\}")
 # The gateway can throttle for minutes. The waits add up to about eight minutes.
 _GATEWAY_WAITS = (2, 5, 15, 30, 60, 120, 240)
@@ -145,7 +148,10 @@ class JudgePrompt:
 
     @cached_property
     def hash(self):
-        return hashlib.sha256(f"{self.system}\n{self.user}".encode()).hexdigest()[:12]
+        # The one-line encoding names judgments already stored. The JSON pair
+        # keeps different System/User splits of the same text apart.
+        text = json.dumps([self.system, self.user]) if "\n" in self.system else f"{self.system}\n{self.user}"
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
 
     def fill(self, query, item_text):
         fields = {"query": query.text, "project": query.filters.get("project") or "none",
@@ -306,7 +312,9 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     model = judge_model or set_model
     set_prompt = query_set.meta["judge_prompt"]
     prompt_name = set_prompt if judge_prompt is None else judge_prompt
-    set_judge = model == set_model
+    reference = artifacts is not None and artifacts.issue == REFERENCE_SET_ISSUE
+    pool_model = _REFERENCE_JUDGE_MODEL if reference else set_model
+    set_judge = model == pool_model
     if artifacts is None and prompt_name != set_prompt:
         raise ScoreRefused(f"cannot use judge prompt {prompt_name!r} without the set's artifacts")
     if no_judge and artifacts is None and not set_judge:
@@ -320,16 +328,16 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     from_sample = second_judge is None and sample_model is not None
     second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
                                         from_sample=from_sample)
-    second_uses_pool = second_model == set_model
-    if prompt is not None and artifacts.issue == REFERENCE_SET_ISSUE:
-        matches_header = prompt.hash == _REFERENCE_PROMPT_HASH
+    second_uses_pool = second_model == pool_model
+    if reference:
+        matches_pool_prompt = prompt.hash == _REFERENCE_PROMPT_HASH
     elif prompt is not None and prompt_name != set_prompt and (set_judge or second_uses_pool):
         original = load_prompt(artifacts, set_prompt) if set_prompt in artifacts.documents else None
-        matches_header = original is not None and prompt.hash == original.hash
+        matches_pool_prompt = original is not None and prompt.hash == original.hash
     else:
-        matches_header = True
-    set_judge = set_judge and matches_header
-    second_uses_pool = second_uses_pool and matches_header
+        matches_pool_prompt = True
+    set_judge = set_judge and matches_pool_prompt
+    second_uses_pool = second_uses_pool and matches_pool_prompt
     if not (set_judge and second_model == sample_model):
         sample = {}
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)

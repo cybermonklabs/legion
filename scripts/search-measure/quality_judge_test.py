@@ -58,6 +58,10 @@ Answer: {"score": 2}
 
 The item is a parcel record.
 '''
+MOVED_LINE = "Follow the parcel rubric."
+TWO_LINE_SYSTEM_PROMPT = PROMPT.replace("Give each parcel result a grade.",
+                                        f"Give each parcel result a grade.\n{MOVED_LINE}")
+MOVED_LINE_PROMPT = PROMPT.replace("Query: ", f"{MOVED_LINE}\nQuery: ")
 EXTRA_A = "issue:ACME-2"
 EXTRA_B = "issue:ACME-3"
 KEY_ENV = "PARCEL_TEST_GATEWAY_KEY"
@@ -75,6 +79,14 @@ number = len(list(root.glob(f"{issue}.*.{name}"))) + 1
 path = pathlib.Path(args[args.index("--path") + 1])
 (root / f"{issue}.{number}.{name}").write_bytes(path.read_bytes())
 '''
+
+
+class JudgePromptTest(unittest.TestCase):
+    def test_hash_distinguishes_a_line_moved_between_blocks(self):
+        pinned = JudgePrompt.parse(TWO_LINE_SYSTEM_PROMPT)
+        moved = JudgePrompt.parse(MOVED_LINE_PROMPT)
+        self.assertEqual(f"{pinned.system}\n{pinned.user}", f"{moved.system}\n{moved.user}")
+        self.assertNotEqual(pinned.hash, moved.hash)
 
 
 class JudgeTest(unittest.TestCase):
@@ -169,10 +181,10 @@ class JudgeTest(unittest.TestCase):
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
                     "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
 
-    def set_bytes(self, *, frozen=True):
+    def set_bytes(self, *, frozen=True, judge_model=SET_MODEL):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
                 for qid in ("A001", "A002", "A003", self.held_id)] + [person()]
-        return data(*rows, meta={**header(frozen=frozen), "judge_model": SET_MODEL})
+        return data(*rows, meta={**header(frozen=frozen), "judge_model": judge_model})
 
     def put(self, name, contents, *, version=1):
         (self.directory / f"{self.issue}.{version}.{name}").write_bytes(contents)
@@ -237,10 +249,10 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 
-    def score_reference(self, markdown):
+    def score_reference(self, markdown, *, pinned_prompt=PROMPT, judge_model=SET_MODEL):
         sample = (self.directory / f"{ISSUE}.1.judge2-sample-v1.jsonl").read_bytes()
         self.issue = REFERENCE_SET_ISSUE
-        set_bytes = self.set_bytes(frozen=False)
+        set_bytes = self.set_bytes(frozen=False, judge_model=judge_model)
         self.put("set-v1.jsonl.gz", set_bytes)
         self.put("judge2-sample-v1.jsonl", sample)
         self.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": markdown}
@@ -248,7 +260,7 @@ class JudgeTest(unittest.TestCase):
         self.write_run(path, answer("A001", ITEM))
         out, err = io.StringIO(), io.StringIO()
         # The fixture's prompt stands in for version 1's prompt, whose hash the program pins.
-        with (unittest.mock.patch.object(quality_judge, "_REFERENCE_PROMPT_HASH", JudgePrompt.parse(PROMPT).hash),
+        with (unittest.mock.patch.object(quality_judge, "_REFERENCE_PROMPT_HASH", JudgePrompt.parse(pinned_prompt).hash),
               unittest.mock.patch.dict(os.environ, self.env), redirect_stdout(out), redirect_stderr(err)):
             result = main(["score", "--set-issue", self.issue, "--set-version", "1", "--run", f"trial={path}",
                            "--cache", str(self.directory / "cache"), "--gateway-key-env", KEY_ENV,
@@ -257,21 +269,30 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.invalid_requests, [])
         return out.getvalue(), quality_judge.pool_grades(read_set(set_bytes, self.issue))
 
-    def test_reference_prompt_edit_regrades_the_pool_and_second_sample(self):
-        markdown = PROMPT.replace("Give each parcel result a grade.", "Grade the parcel result's usefulness.")
+    def assert_reference_regrades(self, markdown, *, pinned_prompt=PROMPT, judge_model=SET_MODEL):
         prompt = JudgePrompt.parse(markdown)
         self.reply = lambda _: '{"score": 0}'
-        out, pool = self.score_reference(markdown)
-        self.assertIn(f"{SET_MODEL}@{prompt.hash}: {2 * len(pool)} judge calls", out)
+        out, pool = self.score_reference(markdown, pinned_prompt=pinned_prompt, judge_model=judge_model)
+        self.assertIn(f"{judge_model}@{prompt.hash}: {2 * len(pool)} judge calls", out)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
         self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa n/a over {len(pool)} pairs", out)
-        self.assertCountEqual([call["model"] for call in self.calls], [SET_MODEL, OTHER_MODEL] * len(pool))
-        for model in SET_MODEL, OTHER_MODEL:
+        self.assertCountEqual([call["model"] for call in self.calls], [judge_model, OTHER_MODEL] * len(pool))
+        for model in judge_model, OTHER_MODEL:
             judge = Judge(model, prompt)
             path = self.directory / f"{REFERENCE_SET_ISSUE}.1.{judge.filename}"
             rows = list(map(json.loads, path.read_bytes().splitlines()))
             self.assertCountEqual([(row["query"], row["item"], row["grade"], row["prompt"]) for row in rows],
                                   [(qid, key, 0, prompt.hash) for qid, key in pool])
+
+    def test_reference_prompt_edit_regrades_the_pool_and_second_sample(self):
+        markdown = PROMPT.replace("Give each parcel result a grade.", "Grade the parcel result's usefulness.")
+        self.assert_reference_regrades(markdown)
+
+    def test_reference_prompt_with_moved_line_regrades_the_pool_and_second_sample(self):
+        self.assert_reference_regrades(MOVED_LINE_PROMPT, pinned_prompt=TWO_LINE_SYSTEM_PROMPT)
+
+    def test_reference_header_model_does_not_reuse_stored_grades(self):
+        self.assert_reference_regrades(PROMPT, judge_model="cohere/parcel-judge")
 
     def test_reference_prompt_matching_pinned_hash_uses_stored_grades_and_sample(self):
         out, _ = self.score_reference(PROMPT)

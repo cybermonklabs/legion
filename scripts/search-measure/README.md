@@ -144,8 +144,7 @@ Bedrock provider aliases use the same family table as bare model names, so `bedr
 Scoring defaults to the judge model and prompt document named in the set header.
 Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
 The run uses the set's pool grades only when its judge matches the set's model and prompt hash.
-On the reference issue, the program pins the hash of the prompt text that produced version 1's grades.
-If that text changes, even the same model is a new judge and must grade the pool again.
+The prompt hash keeps the System and User blocks separate, so moving a line between them makes a new judge; on the reference issue the set's judge is `claude-opus-5-5` with the pinned hash.
 
 The second judge defaults to the model in the stored sample.
 If no stored sample exists, the command selects a default from a different family.
