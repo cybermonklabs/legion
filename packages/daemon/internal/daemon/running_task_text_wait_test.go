@@ -5,17 +5,15 @@
 // released by its architect, and reads what the daemon delivers after the version: the prompt the
 // start sends the role's own connection (takeText), or the owner-step notice the outbox publishes
 // to the owner's role topic. Each ends with the new text in the owner's part and the line the
-// workflow adds after that part, and holds no old text. A parent's testing start after the wait is
-// running_task_text_parent_test.go's.
+// workflow adds after that part, and holds no old text. A parent's held testing start, whose task
+// ends with the base-merge sentence, is running_task_text_parent_test.go's.
 package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,19 +72,10 @@ func (r *ownerStepsRig) childHoldsTheRoot() string {
 // and its merge reach the daemon on the stream as Envoy relays them. It waits for the daemon to
 // record it open, and then merged.
 func (r *ownerStepsRig) childPullRequestMerges(child string, number int) {
-	t := r.t
-	t.Helper()
-	branch := claim.IssueBranch(child)
-	r.github.open(branch, number)
-	opened, err := json.Marshal(map[string]string{
-		"action": "opened", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "head_sha": stepRecordsHead,
-		"base_ref": "main", "head_ref": branch, "head_repo": liveRepo, "title": child,
-		"url": "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(number), "updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatalf("encode the opened payload of pull request #%d: %v", number, err)
-	}
-	r.publish(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), number), "github", fmt.Sprintf("pr-%d-opened", number), string(opened))
+	r.t.Helper()
+	r.github.open(claim.IssueBranch(child), number)
+	r.publishPullRequest(livePullRequestEvent{action: "opened", number: number, issue: child, head: stepRecordsHead, base: "main",
+		title: child, updated: time.Now().UTC()}, fmt.Sprintf("pr-%d-opened", number))
 	r.waitChildPullRequest(child, number, record.PullRequestOpen)
 	r.github.merged(number)
 	r.publishMergeOf(number, child, stepRecordsHead, "main")

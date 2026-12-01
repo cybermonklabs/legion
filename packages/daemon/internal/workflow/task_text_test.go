@@ -735,7 +735,9 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	if !strings.HasSuffix(unplanned, " "+baseMergeRun) {
 		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)
 	}
-	earlier := baseMergeRun[:strings.Index(baseMergeRun, ";")] + "."
+	// earlier is a base-merge sentence in other words than today's, as another release could have
+	// written it.
+	const earlier = "Test the head merged with the tip of the base branch in a checkout of your own."
 	for _, tc := range []struct {
 		name, task, text, want string
 		holds                  bool
@@ -744,7 +746,7 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		{"b a base-merge sentence in other words", start + " " + earlier, two, retold(start+" "+earlier, two), true},
 		{"c two lines after the closing fence", start + "one line\nand another", two, start + "one line\nand another", false},
 		{"d no owners part, ending with the base-merge sentence", unplanned, two, unplanned, false},
-		{"f a later text that holds a run of three backticks", sent, fenced, retold(sent, fenced), true},
+		{"f a later text that holds a run of three backticks", sent, fenced, strings.Replace(sent, "\n```\n"+one+"\n```\n", "\n````\n"+fenced+"\n````\n", 1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := WithTaskText(tc.task, tc.text); got != tc.want || HoldsTaskText(tc.task) != tc.holds {

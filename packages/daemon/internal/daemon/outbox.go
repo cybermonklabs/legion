@@ -2247,9 +2247,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// issue's generation as the run's read found it (withTextInForce). The rewrite is made once,
 	// here, so every reader of the payload after it reads the one text: the park and the kept-pod
 	// hand-off, the publish and noticeAnswered, and a re-held copy. The read repeats on each attempt
-	// of the row. A Reason with no owners part, and an issue with no plan at that generation, go as
-	// they are; a failed read retries the row rather than publish the text the Reason was composed
-	// with.
+	// of the row. A Reason withTextInForce answers as it is goes as it was queued; a failed read
+	// retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
 		runs, generation, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {

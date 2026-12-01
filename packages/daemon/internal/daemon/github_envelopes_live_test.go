@@ -76,47 +76,6 @@ func (p *liveProof) publishSynchronizeOf(number int, issue, head, base, title st
 		base: base, title: title, updated: updated}, fmt.Sprintf("pr-%d-synchronize-%s", number, head[:8])))
 }
 
-// livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
-// action, the pull request numbered number from issue's branch into base, titled title, at head,
-// GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
-// for any other event), and, for a synchronize made by a named account, that account (sender) and
-// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
-// named none before it relayed one.
-type livePullRequestEvent struct {
-	action                   string
-	number                   int
-	issue, head, base, title string
-	updated                  time.Time
-	merge                    string
-	before, sender           string
-}
-
-// publishPullRequest publishes event under eventID, as Envoy relays a GitHub pull-request event
-// (intake's decodePullRequest reads it), and answers the published message for a caller that
-// waits for the daemon to apply it (waitProcessed).
-func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID string) string {
-	p.t.Helper()
-	fields := map[string]string{
-		"action": event.action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(event.number),
-		"head_sha": event.head, "base_ref": event.base, "head_ref": claim.IssueBranch(event.issue), "head_repo": liveRepo,
-		"title":      event.title,
-		"url":        "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(event.number),
-		"updated_at": event.updated.Format(time.RFC3339),
-	}
-	if event.merge != "" {
-		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
-	}
-	if event.sender != "" {
-		fields["before"], fields["sender"] = event.before, event.sender
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
-	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), event.number)
-	return p.publish(subject, "github", eventID, string(payload))
-}
-
 // publishSettlementOf publishes CI's settlement of the pull request numbered number at head, as
 // Envoy relays the listener's settlement (intake's decodeChecks reads it, which takes the subject
 // as part of the fact's identity): one run of each name of passed and failed, those of failed
