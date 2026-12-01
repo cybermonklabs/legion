@@ -9,9 +9,10 @@
  * heartbeat repeats (`registerSession`, packages/pi-envoy/extensions/envoy.ts), with the real
  * role claim and the real session consumer beside it: the child subscribes its relay subject and
  * reads what the stream stored for it through `createConsumerDelivery`, the one path a message
- * reaches a session by — against the real listener and real natsd test/envoy-stack.ts builds
- * from this checkout. The stall is `SIGSTOP`, which stops exactly what a loaded box stops: the
- * heartbeat, with nothing closed and nothing deregistered.
+ * reaches a session by — against the real listener and real natsd that test/envoy-stack.ts builds
+ * from this checkout or starts from the directory `LEGION_ENVOY_STACK_BIN` names. The stall is
+ * `SIGSTOP`, which stops exactly what a loaded box stops: the heartbeat, with nothing closed and
+ * nothing deregistered.
  * `SIGCONT` resumes it and `SIGKILL` ends it with no deregistration, as a killed pane leaves it.
  *
  * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`.
