@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..4fa924dc417c96c457b210b5e265b6ee960e38d4 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2a78bfd08e8a543752b4a8a4c8413dfb55e267bf 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2958,6 +2958,7 @@ var InputState = _createClass(function InputState() {
@@ -10,15 +10,21 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..4fa924dc417c96c457b210b5e265b6ee
    this.eventHandlers = Object.create(null);
    this.hideSelectionGuard = null;
  });
-@@ -3017,6 +3018,7 @@ editHandlers.keydown = function (view, _event) {
+@@ -3017,8 +3018,12 @@ editHandlers.keydown = function (view, _event) {
    if (inOrNearComposition(view)) return;
    view.input.lastKeyCode = event.keyCode;
    view.input.lastKeyCodeTime = Date.now();
 +  view.input.keyDowns++;
    if (android && chrome && event.keyCode == 13) return;
-   if (event.keyCode != 229) view.domObserver.forceFlush();
+-  if (event.keyCode != 229) view.domObserver.forceFlush();
++  if (event.keyCode != 229) {
++    view.domObserver.forceFlush();
++    if (!view.domObserver.currentSelection.eq(view.domSelectionRange())) view.domObserver.flush();
++  }
    if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
-@@ -3667,8 +3669,11 @@ handlers.focus = function (view) {
+     var now = Date.now();
+     view.input.lastIOSEnter = now;
+@@ -3667,8 +3672,11 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -32,7 +38,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..4fa924dc417c96c457b210b5e265b6ee
    }
  };
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..bd74b3e5b610cdb5657681fb505c5deb3cd9ad6f 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..61d0f6de881ee44a3515bafe393bf29917927b14 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3124,6 +3124,9 @@ class InputState {
@@ -45,7 +51,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..bd74b3e5b610cdb5657681fb505c5deb
          this.eventHandlers = Object.create(null);
          this.hideSelectionGuard = null;
      }
-@@ -3193,6 +3196,7 @@ editHandlers.keydown = (view, _event) => {
+@@ -3193,13 +3196,20 @@ editHandlers.keydown = (view, _event) => {
          return;
      view.input.lastKeyCode = event.keyCode;
      view.input.lastKeyCodeTime = Date.now();
@@ -53,7 +59,21 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..bd74b3e5b610cdb5657681fb505c5deb
      // Suppress enter key events on Chrome Android, because those tend
      // to be part of a confused sequence of composition events fired,
      // and handling them eagerly tends to corrupt the input.
-@@ -3908,9 +3912,16 @@ handlers.focus = view => {
+     if (android && chrome && event.keyCode == 13)
+         return;
+-    if (event.keyCode != 229)
++    if (event.keyCode != 229) {
+         view.domObserver.forceFlush();
++        // A caret the reader moved just before this key, whose move the browser has not reported
++        // yet (its selectionchange waits behind the key), is read now, so the key acts where the
++        // caret is and not on the selection the editor last read.
++        if (!view.domObserver.currentSelection.eq(view.domSelectionRange()))
++            view.domObserver.flush();
++    }
+     // On iOS, if we preventDefault enter key presses, the virtual
+     // keyboard gets confused. So the hack here is to set a flag that
+     // makes the DOM change code recognize that what just happens should
+@@ -3908,9 +3918,16 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
