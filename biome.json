@@ -31,6 +31,8 @@
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/infra/scripts/testdata",
+      "!!packages/envoy/cmd/cipher/testdata/broker-answers",
+      "!!packages/envoy/internal/cipher/api/testdata",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
       "!!docs/research/internet-of-cognition/published",

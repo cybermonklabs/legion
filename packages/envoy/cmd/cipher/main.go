@@ -1291,9 +1291,12 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	src := sync.OnceValue(func() source { return c.source(ctx) })
 	var kinds []SettingsKind
 	if dotted := firstDottedName(nameArgs); dotted != "" {
-		read, declared, exit := readKinds(ctx, c, dotted, stderr)
-		if exit != 0 {
-			return exit
+		read, declared, outcome := readKinds(ctx, c, dotted, stderr)
+		switch outcome {
+		case kindsTooOld:
+			return exitUsageError
+		case kindsUnread:
+			return 1
 		}
 		src, kinds = func() source { return read }, declared
 	}
@@ -1478,14 +1481,23 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	return 0 // unreachable: syscall.Exec replaces this process on success
 }
 
+// kindsRead is how readKinds' read of the broker's kinds ended.
+type kindsRead int
+
+const (
+	kindsDeclared kindsRead = iota // the broker answered its declared kinds
+	kindsTooOld                    // the broker is from before the kinds: the run exits 2
+	kindsUnread                    // the read failed otherwise: the run exits 1
+)
+
 // readKinds reads the kinds the broker declares (GET /v1/settings) for a run that names the dotted
 // name dotted, before the run asks for anything: refuseNameArgs needs them for a dotted name. The
 // read is strict, where the source line's own read is best effort (source.describe). A broker that
 // serves no settings route (a 404) or whose settings carry no kinds is from before the kinds, and
-// the run is refused as one this broker cannot carry out, exit 2; any other failed read exits 1.
-// It answers the source that answer describes, which the run's lines name in place of a read of
-// their own, and the declared kinds; or the exit status of the refusal it printed, 0 for none.
-func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) (source, []SettingsKind, int) {
+// the run is refused as one this broker cannot carry out (kindsTooOld); any other failed read is
+// kindsUnread. Each refusal's line is printed here. It answers the source that answer describes,
+// which the run's lines name in place of a read of their own, and the declared kinds.
+func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) (source, []SettingsKind, kindsRead) {
 	read := brokerSource(c.baseURL)
 	settings, err := c.Settings(ctx)
 	var refused *apiError
@@ -1496,13 +1508,13 @@ func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) 
 		// A broker from before the settings route names no kinds either.
 	default:
 		fmt.Fprintf(stderr, "agent-secrets: %s could not say which kinds it declares (GET /v1/settings), which the dotted name %s needs: %v; nothing was asked\n", read, dotted, err)
-		return source{}, nil, 1
+		return source{}, nil, kindsUnread
 	}
 	if settings.Kinds == nil {
 		fmt.Fprintf(stderr, "agent-secrets: %s declares no kinds, as a broker from before the kinds does; nothing was asked: the broker is too old for the dotted name %s\n", read, dotted)
-		return source{}, nil, exitUsageError
+		return source{}, nil, kindsTooOld
 	}
-	return read, settings.Kinds, 0
+	return read, settings.Kinds, kindsDeclared
 }
 
 // projectNotNamedHint is the line a denial for an unnamed private project adds: what the session
