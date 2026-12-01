@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -656,4 +657,97 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
+});
+
+// The reading pane's thread opens at its first unread reply under Oldest first. An order picked
+// while it is open reorders it where it stands: the pick back to Oldest first does not scroll to
+// that reply again.
+test("ThreadBody keeps its place for an order given after it opened", async () => {
+  const user = userEvent.setup();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const reply = (id: string, body: string, hour: number) =>
+    comment(id, body, {
+      author: { id: "bob", kind: "user" },
+      created_at: `2026-10-12T0${hour}:00:00Z`,
+      reply_to: "comment-1",
+    });
+  spy("listComments", [
+    comment("comment-1", "The retry budget is too small."),
+    reply("comment-2", "First reply.", 1),
+    reply("comment-3", "Second reply.", 2),
+    reply("comment-4", "Third reply.", 3),
+    reply("comment-5", "Fourth reply.", 4),
+  ]);
+  // The thread's open is written through `placeInView` (`features/doc/readers-place.ts`), which
+  // measures the column and moves it rather than calling `scrollIntoView`. So the column is laid
+  // out with its first unread turn `UNREAD_BELOW` down it, and where the column stands says
+  // where the page put the reader.
+  const column = readingColumn();
+  restores.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === column) {
+        return {
+          bottom: COLUMN_TOP + COLUMN_HEIGHT,
+          height: COLUMN_HEIGHT,
+          top: COLUMN_TOP,
+        } as DOMRect;
+      }
+      const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+      const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
+      return { bottom: top + 100, height: 100, top } as DOMRect;
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <OrderPicker />
+          <ThreadBody
+            openAtFirstUnread
+            thread={commentRow({
+              // Read through the second reply, so the third and the fourth are unread.
+              read_through: "2026-10-12T02:30:00Z",
+              reply: {
+                author: { id: "bob", kind: "user" },
+                created_at: "2026-10-12T04:00:00Z",
+                first_line: "Fourth reply.",
+                id: "comment-5",
+                kind: "reply",
+              },
+              unread_count: 2,
+            })}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: column }
+    );
+    const body = await screen.findByTestId("inbox-thread-comment");
+    const turns = () =>
+      [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) =>
+        turn.getAttribute("data-inbox-thread-turn")
+      );
+
+    // Oldest first when it opened: the two read replies folded, and the first unread one brought
+    // to the column's top.
+    await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
+    await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
+    expect(
+      body.querySelector("[data-inbox-thread-first-unread]")?.getAttribute("data-inbox-thread-turn")
+    ).toBe("comment-4");
+
+    // The reader scrolls back up to the thread's root, and then picks an order twice.
+    column.scrollTop = 0;
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
+    await user.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
+    // Both orders came after the thread opened, and neither scrolled it: the column stands where
+    // the reader left it.
+    expect(column.scrollTop).toBe(0);
+  } finally {
+    cleanup();
+    column.remove();
+  }
 });

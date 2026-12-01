@@ -220,9 +220,9 @@ ask() {
 # to success. pr-title and ci-ok are two of the jobs named for a check main's ruleset requires:
 # CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither carries the report step and
 # neither may carry the term that skips a job on a re-run attempt of a merge-group run. The third,
-# private-names, is posted on a merge group alone: exempt too, with the name and `if:` of a
-# merge-group check, the attempt term among them. Every job of the fixture is thus in exactly one
-# of ci-ok's three classes.
+# private-names, is posted on a merge group alone, and under a name of its own on a scheduled run:
+# exempt too, with the name and `if:` of a merge-group check, the attempt term among them. Every
+# job of the fixture is thus in exactly one of ci-ok's three classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
@@ -368,15 +368,15 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
   pr-title:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the pull request's text
         run: echo text
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}
-    if: github.event_name == 'merge_group' && github.run_attempt == '1'
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - name: Check the tree's names
@@ -2730,7 +2730,7 @@ check "names the job and the check" \
 # The two names, the reconcile step's if: and the ref step's run: the fixture carries, as
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}"
+prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
 reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
@@ -2908,7 +2908,7 @@ check "and asks the verdict to need it" \
 
 echo "case: the file has no pr-title job"
 root=$(fixture pr-title-absent)
-replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n    name: ${{ github.event_name == \'workflow_dispatch\' && \'pr-title (dispatch)\' || \'pr-title\' }}\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
+replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
 replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -2945,8 +2945,9 @@ check "and asks it for the report step no exempt job carries" \
   "$(contains "$out" "job ci-ok's last step is not \`uses: ./.github/actions/ci-ok-report\`")"
 
 echo "case: the private-names job, a required check posted on a merge group alone"
-names_name="    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}"
-names_if="    if: github.event_name == 'merge_group' && github.run_attempt == '1'"
+names_name="    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}"
+names_if_text="(github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'"
+names_if="    if: $names_if_text"
 root=$(fixture merge-group-check-plain-name)
 replace "$root/.github/workflows/ci.yaml" "$names_name" "    name: private-names"
 run_check "$root"
@@ -2954,13 +2955,27 @@ check "a plain name: fails" "$(is "$status" 1)"
 check "asks for the merge-group name" \
   "$(contains "$out" "job private-names carries \`name: private-names\`, and private-names is a check main's ruleset requires that another workflow posts on a pull request's head")"
 root=$(fixture merge-group-check-no-attempt)
-replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: github.event_name == 'merge_group'"
+replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
 run_check "$root"
 check "an if: with no attempt term: fails" "$(is "$status" 1)"
 check "asks for the merge-group if:" \
-  "$(contains "$out" "job private-names carries \`if: github.event_name == 'merge_group'\`: give it \`if: github.event_name == 'merge_group' && github.run_attempt == '1'\`")"
+  "$(has "$out" "job private-names carries \`if: (github.event_name == 'merge_group') || github.event_name == 'schedule'\`: give it \`if: $names_if_text\`")"
 check "and the re-run attempt term" \
   "$(contains "$out" "job private-names runs on merge_group and its if: has no \`github.run_attempt == '1'\`")"
+# An if: that admits a pull request, and one of the merge group alone, which skips the job on a
+# scheduled run: each is refused for the pinned one.
+for drift in widened merge-group-only; do
+  case $drift in
+    widened) drift_if="$names_if_text || github.event_name == 'pull_request'" label="an if: that admits a pull request too" ;;
+    merge-group-only) drift_if="github.event_name == 'merge_group' && github.run_attempt == '1'" label="an if: of the merge group alone" ;;
+  esac
+  root=$(fixture "merge-group-check-$drift")
+  replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: $drift_if"
+  run_check "$root"
+  check "$label: fails" "$(is "$status" 1)"
+  check "asks for the pinned if:" \
+    "$(has "$out" "job private-names carries \`if: $drift_if\`: give it \`if: $names_if_text\`, the conditions its name holds, so it runs on a merge group's first attempt and on a scheduled run, and nowhere else")"
+done
 root=$(fixture merge-group-check-absent)
 replace "$root/.github/workflows/ci.yaml" $'  private-names:\n'"$names_name"$'\n'"$names_if"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the tree\'s names\n        run: echo names\n' ""
 replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'"
