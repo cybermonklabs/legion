@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -234,9 +233,9 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	if creates {
 		when = "after the previous build's own write"
 	} else {
-		// The version as the previous build left it, read before this build's tick can have read
-		// its event: a tick reads an event only once a later observation of the event log has
-		// proven it, so the first tick after the write passes over it.
+		// The version as the previous build left it, read right after that build's write: this
+		// build indexes it again only in a pass of its own owed-document duties, which run every
+		// 30 s while they have nothing to do (docs.BlockIndexReconcileInterval).
 		if supertag := read.supertag(decision); supertag != refs.BlockSupertag {
 			t.Fatalf("the %s left the decision block %s it added with the supertag %s, want block: a build without the typed-node pass tags every block's node block, so this row proves nothing",
 				builds.previousName(), decision, supertag)
@@ -262,7 +261,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		}
 
 		stop(t, previous)
-		testwait.UntilPolling(t, time.Second, fmt.Sprintf("this build's drain of the live queue to index version %d of the spec", version), func() (string, bool) {
+		testwait.Until(t, fmt.Sprintf("this build's drain of the live queue to index version %d of the spec", version), func() (string, bool) {
 			owed, marked := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID)
 			return fmt.Sprintf("the live queue owes the spec %t, the spec marked %t", owed, marked), !owed && !marked
 		})

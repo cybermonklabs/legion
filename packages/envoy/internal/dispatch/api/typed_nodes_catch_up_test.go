@@ -86,7 +86,7 @@ func zeroFormsMemo[M any](func(context.Context, refs.OwedQueue, refs.Owed, M) (d
 func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) int {
 	t.Helper()
 	indexed := 0
-	testwait.UntilPolling(t, 20*time.Millisecond, "the decisions forms drain to index the spec", func() (int, bool) {
+	testwait.Until(t, "the decisions forms drain to index the spec", func() (int, bool) {
 		tick, err := documents.ReconcileRefsForms(context.Background(), refs.RefsDecisionsFormsOwed, refs.Owed{}, zeroFormsMemo(documents.ReconcileRefsForms))
 		if err != nil {
 			t.Fatalf("one pass of the decisions forms drain: %v", err)
