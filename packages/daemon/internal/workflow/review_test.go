@@ -1677,8 +1677,9 @@ func reviewStuckNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	return notices
 }
 
-// reviewClaim is LEGION-208's reviewer claim as the daemon names it, the token claim.NewToken
-// spells for the issue's project, key and role (the workflow's reviewerToken): the claim the
+// reviewClaim is LEGION-208's reviewer claim as the daemon names it here, the reviewer role's own
+// token claim.NewToken spells for the issue's project, key and role: the claim of the worker on the
+// reviewer's step where no plan row names another (the workflow's reviewersClaim), the claim the
 // fixtures record the reviewer's session on, and the claim each of the reviewer's completions
 // carries, as the claim a reviewer's agent completes under does.
 const reviewClaim claim.Token = "legion-legion-legion-208-reviewer"
@@ -2354,5 +2355,63 @@ func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
 				t.Fatalf("the warning %q does not name %s, want the repeat let go named", warned[0], want)
 			}
 		}
+	}
+}
+
+// keyedReviewClaim is the claim of an agent that started as LEGION-208's tester and works its
+// reviewer's step: its claim is the tester role's token while it works that step.
+const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
+
+// Where the reviewer's phases row names another claim on its step (record.WorkerClaim), the
+// reviewer is that claim, and the round is judged by the session the claims record holds for it
+// (workflow's reviewersClaim), never by the session of the reviewer role's own token. The reviewer
+// role's own token holds a session of its own here too (seedRoundOneRows), as a claim an earlier
+// run of the issue could leave, so a read of the wrong claim finds a session and judges by it: only
+// the review of the claim on the step decides the round and records the head it read, and a
+// review from the session of the reviewer role's own token is set aside, the line naming the
+// session of the claim on the step as the reviewer's.
+func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	const setAside = "workflow: a review decides nothing: the review App submitted it from a session that is not the reviewer's"
+	for _, tc := range []struct {
+		name     string
+		session  string
+		decides  bool
+		want     phase.Phase
+		reviewed string
+	}{
+		{name: "a request for changes from the claim on the step", session: "ses-key-a", decides: true, want: phase.Implementing, reviewed: headOne},
+		{name: "a request for changes from the session of the reviewer role's own token", session: "ses-reviewer", want: phase.Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedReviewOf(t, pool, headOne, "green")
+			row := reviewerRow(t, pool)
+			row.StepTask, row.Claim = "a", keyedReviewClaim
+			seedPhase(t, pool, row)
+			seedClaimSession(t, pool, keyedReviewClaim, "ses-key-a")
+			var logs bytes.Buffer
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
+			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, Author: testReviewApp,
+				Body:        roundReviewBody(t, pool, tc.session, "the review", headOne),
+				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
+			if got := issuePhase(t, pool); got != tc.want {
+				t.Fatalf("after the review from %s the issue is in %s, want %s: the reviewer is the claim %s, whose session is ses-key-a",
+					tc.session, got, tc.want, keyedReviewClaim)
+			}
+			got := reviewerRow(t, pool)
+			switch {
+			case !tc.decides && got.Decision != nil:
+				t.Fatalf("the round's decision = %+v, want none: only ses-key-a, the session of the claim on the reviewer's step, decides", got.Decision)
+			case tc.decides && (got.Decision == nil || got.Decision.Head != headOne):
+				t.Fatalf("the round's decision = %+v, want the request for changes of the claim on the step at %s", got.Decision, headOne)
+			}
+			if got.ReviewedHead != tc.reviewed {
+				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got.ReviewedHead, tc.reviewed)
+			}
+			if !tc.decides && (!strings.Contains(logs.String(), setAside) || !strings.Contains(logs.String(), "reviewer_session=ses-key-a")) {
+				t.Fatalf("logs = %s, want the set-aside line naming ses-key-a as the reviewer's session", logs.String())
+			}
+		})
 	}
 }

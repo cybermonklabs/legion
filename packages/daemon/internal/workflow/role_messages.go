@@ -4,7 +4,10 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
@@ -18,28 +21,47 @@ type roleRecipient struct {
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, and the issue its outbox row belongs to.
+// is published to, the role of the recipient that named it first, and the issue its outbox row
+// belongs to. The role is the recipient's and never read off the token, which names the claim's
+// agent: the worker on a role's step need not be the role's own claim.
 type addressedRole struct {
 	token claim.Token
+	role  claim.Role
 	issue string
 }
 
-// addressRoles resolves the claim token of each recipient, in the given order and without
-// duplicates. A recipient with no role is a phase no worker holds, and is skipped.
+// addressRoles resolves the claim token of each recipient, the claim of the worker on the
+// recipient's role's step (record.WorkerClaimOf over the recipients' issues' phases rows, read in
+// tx in one statement), in the given order and without duplicates, so a role named twice, or two
+// roles one agent works, is told once. A recipient with no role is a phase no worker holds, and is
+// skipped.
 //
 // A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
-// and gate notices use logUnnamable so an invalid recipient does not roll back the record.
-func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
+// and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
+// failed read of the rows is the transaction's failure under either policy.
+func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
+	}
+	issues := make([]string, 0, len(recipients))
+	for _, recipient := range recipients {
+		if recipient.role != "" && !slices.Contains(issues, recipient.issue) {
+			issues = append(issues, recipient.issue)
+		}
+	}
+	var entries map[record.PhaseRole]record.PhaseEntry
+	if len(issues) > 0 {
+		if entries, err = e.store.PhaseEntries(ctx, tx, issues); err != nil {
+			return nil, err
+		}
 	}
 	addressed := make([]addressedRole, 0, len(recipients))
 	for _, recipient := range recipients {
 		if recipient.role == "" {
 			continue
 		}
-		token, err := claim.NewToken(projectToken, recipient.issue, recipient.role)
+		token, err := record.WorkerClaimOf(projectToken, recipient.issue, recipient.role, entries)
 		if err != nil {
 			if unnamable == nil {
 				return nil, err
@@ -52,7 +74,7 @@ func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnama
 		if slices.ContainsFunc(addressed, func(a addressedRole) bool { return a.token == token }) {
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, role: recipient.role, issue: recipient.row})
 	}
 	return addressed, nil
 }

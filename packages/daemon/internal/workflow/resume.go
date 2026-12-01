@@ -196,13 +196,16 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps).
-		project, err := claim.ProjectToken(issue.Project)
+		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
+		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
+		// of the issue's phases rows), so a suspended agent on a step of another role is found
+		// under its own claim.
+		project, rows, err := e.workerRows(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
 		for _, step := range steps {
-			token, err := claim.NewToken(project, issue.Key, step.Role)
+			token, err := record.WorkerClaim(project, issue.Key, step.Role, rows)
 			if err != nil {
 				return phaseOwners{}, err
 			}

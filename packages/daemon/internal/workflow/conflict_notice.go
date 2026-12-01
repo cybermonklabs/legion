@@ -57,7 +57,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		role = claim.RoleArchitect
 	}
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
 		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number))
 	if err != nil || len(addressed) == 0 {
 		return err
@@ -118,15 +118,14 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 	return records.Enqueue(ctx, tx, row)
 }
 
+// conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns a
+// notice of that no row or earlier delivery covers (tellConflictAgain). The claim is the claim of
+// the worker on the ready's role's step (workerClaim), as claimReady reads it.
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady) error {
 	if fact.Launch == 0 || !record.InWorkflow(owner) {
 		return nil
 	}
-	project, err := claim.ProjectToken(owner.Project)
-	if err != nil {
-		return err
-	}
-	token, err := claim.NewToken(project, owner.Key, fact.Role)
+	token, err := e.workerClaim(ctx, tx, owner, fact.Role)
 	if err != nil {
 		return err
 	}

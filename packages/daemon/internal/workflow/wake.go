@@ -608,15 +608,26 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
+	// The claim a role's wake brings back is the claim of the worker on that role's step
+	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
+	// row runs no step, is its own.
+	project, rows, err := e.workerRows(ctx, tx, *issue)
+	if err != nil {
+		return nil, err
+	}
 	var woke []claim.Role
 	for _, role := range roles {
-		// Workers must serve the current run. Acceptance belongs to the issue's own
-		// architect, whose claim need not serve the accepting task's generation.
-		released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, issue.Key, role)
+		worker, err := record.WorkerClaim(project, issue.Key, role, rows)
 		if err != nil {
 			return nil, err
 		}
-		if !found || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
+		// Workers must serve the current run. Acceptance belongs to the issue's own
+		// architect, whose claim need not serve the accepting task's generation.
+		released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
+		if err != nil {
+			return nil, err
+		}
+		if !found || !released.Released() || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
 			continue
 		}
 		// The role is the settlement's to tell only when this call is what woke it: a wake another

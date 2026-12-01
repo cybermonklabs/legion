@@ -40,7 +40,9 @@ func readsAfter(d time.Duration) *Engine { return mergingEngineAt(firstConflictR
 // seedConflictIssue seeds LEGION-208 standing in at with Dispatch status status (standsIn), its
 // open pull request #42 at conflictHead onto main as pr records it otherwise, the implementer's
 // phases row, and the phases row of the phase's own worker where that is another role, as the
-// issue stands when GitHub first answers its head CONFLICTING.
+// issue stands when GitHub first answers its head CONFLICTING. Each row names its role's own claim
+// (seededClaim), as a completion of that role wrote it: the claim a later entry of a plan's step
+// on that row is read as working it (record.WorkerClaim).
 func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.PullRequest) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
@@ -51,9 +53,9 @@ func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.Pu
 		pr.Failing = []string{}
 	}
 	seedPR(t, pool, pr)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Entry: 1})
 	if worker := RoleFor(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker, Claim: claim.Token(string(worker) + "-claim"), Entry: 1})
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker, Claim: seededClaim(t, worker), Entry: 1})
 	}
 	return pool
 }
@@ -106,6 +108,90 @@ func mergeForwardMessages(t *testing.T, pool *pgxpool.Pool) []record.MergeForwar
 		}
 	}
 	return messages
+}
+
+// seededClaim is the claim of role's step that seedConflictIssue leaves, the claim a merge-forward
+// message to role reaches: the issue runs no step of a plan, so the claim the record gives each
+// role's step is the role's own (record.WorkerClaim).
+func seededClaim(t *testing.T, role claim.Role) claim.Token {
+	t.Helper()
+	return wakeTokenOf(t, "LEGION-208", role)
+}
+
+// A merge-forward message is addressed to the claim of the agent that works its role's step, read
+// when the workflow writes the row, and each claim is told once. Where the tester's row names
+// another claim on its step, `…-reviewer`, the hold is still the tester's: its role is the
+// recipient's, never the one the claim's token spells. Where one claim works the implementer's
+// and the tester's steps it is told once, by the ask, which covers the hold. The control is the
+// tester's row on no step, whose hold goes to the tester's own claim beside the implementer's ask.
+// No conflict asks a merge in the tester's round (classify.ConflictDefersForRound), so the ask in
+// testing is the one a daemon before this one made (legacyRoundAsk).
+func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
+	t.Parallel()
+	why := record.ConflictCheckNotGreen
+	both := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why)}
+	for _, tc := range []struct {
+		name string
+		row  record.PhaseRow
+		want []record.MergeForwardMessage
+	}{
+		{name: "another claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleReviewer), StepTask: "b", StepPlace: 2}, want: both},
+		{name: "the implementer's claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer), StepTask: "b", StepPlace: 2},
+			want: both[:1]},
+		{name: "the tester's own claim, on no step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer)}, want: both},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+			row := tc.row
+			row.Issue, row.Role, row.Entry = "LEGION-208", claim.RoleTester, 1
+			seedPhase(t, pool, row)
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			legacyRoundAsk(t, pool, conflictConfirmWait, why)
+			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("merge-forward messages %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The ready of a launch asks the merge forward again where its claim is the claim of the asked
+// role's worker (askAgain). The ask here is the implementer's, told launch 1, and the ready is of
+// the tester's role at launch 2: where one claim works the implementer's and the tester's steps, a
+// launch of it is a launch of the asked role's, and the ask is sent again to the implementer at
+// launch 2. The control is the tester's own claim, whose ready asks nothing.
+func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *testing.T) {
+	t.Parallel()
+	why := record.ConflictRequiresCurrent
+	for _, tc := range []struct {
+		name string
+		one  bool
+		want []record.MergeForwardMessage
+	}{
+		{name: "one claim on the implementer's and the tester's steps", one: true,
+			want: []record.MergeForwardMessage{sentAgain(implementerAsked(phase.Testing, why), 2)}},
+		{name: "the tester's own claim", want: []record.MergeForwardMessage{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := testerHeldWhileTheImplementerMerges(t)
+			asksDelivered(t, pool, 1)
+			if tc.one {
+				if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-208' and role in ('implementer', 'tester')`,
+					string(seededClaim(t, claim.RoleImplementer))); err != nil {
+					t.Fatalf("name one claim on both steps: %v", err)
+				}
+			}
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
+			asks := []record.MergeForwardMessage{}
+			for _, message := range mergeForwardMessages(t, pool) {
+				if message.Step == record.MergeForwardAsk {
+					asks = append(asks, message)
+				}
+			}
+			if !reflect.DeepEqual(asks, tc.want) {
+				t.Fatalf("after the tester's ready of launch 2 the asks queued are %+v, want %+v", asks, tc.want)
+			}
+		})
+	}
 }
 
 // conflictConfirms is the due time of every second read of a conflict the outbox holds, in the

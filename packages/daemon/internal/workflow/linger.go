@@ -181,15 +181,20 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the roles that still work the issue after it: the checking role of a merged
-	// child, the agent of the retro the close starts or keeps, and the agent of a retro after an
+	// The close spares the claims that still work the issue after it: the claim of the worker on
+	// the checking role's step of a merged child (Engine.workerClaim, the claim the check's close
+	// reaches), the agent of the retro the close starts or keeps, and the agent of a retro after an
 	// earlier close that is still open.
-	var spared []claim.Role
+	var spared []claim.Token
 	if merged && e.checkRole() != "" {
-		spared = append(spared, e.checkRole())
+		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		if err != nil {
+			return err
+		}
+		spared = spareClaim(spared, checking)
 	}
 	if plan.kind != retroCloseNone {
-		spared = spareRole(spared, plan.agent)
+		spared = spareClaim(spared, plan.agent)
 	}
 	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
 		return err
@@ -489,12 +494,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Role{}
+	spared := map[string][]claim.Token{}
 	for _, retro := range open {
-		spared[retro.Issue] = spareRole(spared[retro.Issue], retro.Agent)
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
 	if rootRetro != "" {
-		spared[root.Key] = spareRole(spared[root.Key], rootRetro)
+		spared[root.Key] = spareClaim(spared[root.Key], rootRetro)
 	}
 	root.LingerUntil = &until
 	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).

@@ -834,7 +834,10 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 
 // idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
-// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. A retro after
+// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
+// of a step is the claim the record gives its role's step (record.WorkerClaim over the role's
+// phases row, pods.IdleView.Phases): the claim the row names while it runs a step, and the role's
+// own token otherwise. A reminder due on another claim of that role holds no pod. A retro after
 // a close arms the reminder too (api's owedBy owes "the retro after the close of
 // <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
 // holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
@@ -842,6 +845,11 @@ func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleCla
 	if c.ServingGeneration != view.Generation {
 		return false
 	}
-	_, ok := openStepIn(open, c.Role)
-	return ok
+	if _, ok := openStepIn(open, c.Role); !ok {
+		return false
+	}
+	row := view.Phases[c.Role]
+	worker, err := record.WorkerClaim(view.Project, view.Issue, c.Role,
+		[]record.PhaseRow{{Issue: view.Issue, Role: c.Role, Claim: row.Claim, StepTask: row.StepTask}})
+	return err == nil && worker == c.Token
 }

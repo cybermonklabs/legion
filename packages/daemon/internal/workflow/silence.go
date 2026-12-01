@@ -144,9 +144,10 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	// A key that yields no claim token has no run, and is passed over as admission's
-	// resumeSlottedWorkers passes over one.
-	token, err := claim.NewToken(project, issue.Key, role)
+	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
+	// row PhaseWorkerOwedTurn read). A key that yields no claim token has no run, and is passed over
+	// as admission's resumeSlottedWorkers passes over one.
+	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
 	if err != nil {
 		return nil, nil
 	}

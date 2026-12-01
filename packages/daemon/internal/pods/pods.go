@@ -75,6 +75,10 @@ func RetroWakeHoldsSQL(root, now string) string {
 // conflict update, so a machine's in-memory claim shows their zero values until the claim is
 // read again.
 type IdleClaim struct {
+	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
+	// role's step, the claim record.WorkerClaim gives the role over IdleView.Phases, from another
+	// claim of that role.
+	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
 	PluginContract int

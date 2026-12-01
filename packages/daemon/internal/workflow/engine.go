@@ -3539,18 +3539,39 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return e.transition(ctx, tx, issue, TriggerGateOpened, "", record.PhaseRow{}, nil, "")
 }
 
-// everyClaim enqueues op for every claim an issue can hold but except's: its architect, which
+// everyClaim enqueues op for every claim an issue can hold but except: its architect, which
 // admission starts with a root's tree and a child's first phase start starts for a child
 // (StartFirstPhase), and each phase worker, whether or not it ever reported a handoff. The phase
 // rows record only handoffs, so they cannot list the claims; the executor treats a request for a
-// claim that does not exist as done. except is the roles left out, none for none: the roles whose
-// work goes on after a close, a merged child's checking role (Engine.checkRole), whose claim the
-// check's own close retires (closeCheck), and the agent of a retro after the close, whose end
-// retires it (finishRetroAfterClose).
-func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Role) error {
+// claim that does not exist as done. Each row names a role, and reaches the claim of the worker on
+// that role's step (record.WorkerClaim). Every claim of an issue is the claim of one of Legion's
+// roles, so the rows of those roles reach every claim it can hold. except is the claims left out,
+// none for none: the claims whose work goes on after a close, the claim of the worker on a merged
+// child's checking role's step (Engine.checkRole), which the check's own close retires
+// (closeCheck), and the agent of a retro after the close, whose end retires it
+// (finishRetroAfterClose). A role is left out where the claim of the worker on its step is one of
+// except, read from one read of the issue's phases rows (workerRows), which a request that leaves
+// none out does not make.
+func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
+	var project string
+	var rows []record.PhaseRow
+	if len(except) > 0 {
+		var err error
+		if project, rows, err = e.workerRows(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	for _, role := range claim.Roles {
-		if slices.Contains(except, role) {
-			continue
+		if len(except) > 0 {
+			// Every issue the record holds has a key of Dispatch's shape, so each of its roles names a
+			// claim token (claim.NewToken): a failure here is a record the daemon did not write.
+			worker, err := record.WorkerClaim(project, issue.Key, role, rows)
+			if err != nil {
+				return fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
+			}
+			if slices.Contains(except, worker) {
+				continue
+			}
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
@@ -3570,6 +3591,40 @@ func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue string, role cla
 	row := record.PhaseRowOf(rows, role)
 	row.Issue, row.Role = issue, role
 	return row, nil
+}
+
+// workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
+// phases rows in tx (workerClaimOf over the engine's store): what the engine tells a role's worker
+// reaches that agent, a keyed agent on a step of another role included. Where the role's row runs
+// no step of the plan, it is the role's own token.
+func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	return workerClaimOf(ctx, e.store, tx, issue, role)
+}
+
+// workerClaimOf is the claim of the agent that works role's step of issue now, read through phases
+// in tx under issue's project token (record.ReadWorkerClaim): Engine.workerClaim's read, and
+// askAgain's, which the daemon's executor reaches without an engine (MergeForwardAskEnded).
+func workerClaimOf(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.ReadWorkerClaim(ctx, phases, tx, project, issue.Key, role)
+}
+
+// workerRows is what record.WorkerClaim reads of issue: its project token and its phases rows as
+// tx reads them, failing as record.ReadWorkerClaim fails. It is for a caller that reads the claims
+// of the workers of several roles of issue from one read of the rows (everyClaim).
+func (e *Engine) workerRows(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, []record.PhaseRow, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", nil, err
+	}
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return "", nil, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
+	}
+	return project, rows, nil
 }
 
 // issueForBranch is the issue whose branch (claim.IssueBranch) branch is, when it is recorded on
