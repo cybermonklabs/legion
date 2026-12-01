@@ -42,7 +42,7 @@ import { asUser } from "./users";
 
 /**
  * The new issue page's frame (part D): the icon
- * rail, Details over the page, the Contents pane and the Outline sheet, the view row and its
+ * rail, Details beside the page, the Contents pane and the Outline sheet, the view row and its
  * chords, the frame's skeleton, and the guards that today's shell is what every other reader
  * and every other page still gets. Every row but the preference-off guard turns the new page on
  * (`phase`, `withIssuePage`).
@@ -125,6 +125,23 @@ async function boxOf(
   return box;
 }
 
+/** Details must take room from the page, not cover the column. */
+async function expectDetailsBesidePage(page: Page, width: number): Promise<void> {
+  const drawer = await boxOf(marginShell(page), "Details");
+  const rail = await boxOf(iconRail(page), "the rail");
+  const root = await boxOf(issuePage(page), "the page beside Details");
+  const column = await boxOf(page.getByTestId("issue-column"), "the column beside Details");
+  const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+  // The page's outer box excludes the rail and Details. The inset is inside that box.
+  expect(root.width, `the page does not take the space beside Details at ${width} px`).toBeCloseTo(
+    viewport - rail.width - drawer.width,
+    0
+  );
+  expect(column.x + column.width, `Details covers the column at ${width} px`).toBeLessThanOrEqual(
+    drawer.x
+  );
+}
+
 /** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
  *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
  *  box or for a box under its first leaf. */
@@ -141,9 +158,7 @@ async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<v
 
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
-test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
-  browser,
-}) => {
+test("the frame draws an icon rail, Details and the Contents pane @phone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
     await gotoIssue(page, `/issues/${key}/conversation`);
@@ -210,8 +225,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(column.x, "the page does not start at the rail's edge").toBe(56);
     expect(column.width, "the page's column is not 1384 px wide").toBe(1384);
 
-    // Details: hidden at the load; `Shift+M` opens it over the right of the page, the focus on
-    // its Close, with the prototype's edge shadow, no tab and no shade, the page as wide as it was.
+    // Details: hidden at load. Shift+M opens it beside the page and focuses Close. It retains
+    // the edge shadow, with no tab or shade.
     await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
     await presetToggle(page, "conversation").focus();
     await page.keyboard.press("Shift+M");
@@ -229,7 +244,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       page.getByTestId("details-shade"),
       "Details shades the page at 1440 px"
     ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(1384);
+    await expectDetailsBesidePage(page, 1440);
     // Escape closes it and gives the focus back to where it was taken from.
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape did not close Details").toBeHidden();
@@ -287,12 +302,15 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
-    // The pane: 260 px against the rail with no view on; under a view, no pane and the stage
-    // has the column's 1328 px.
+    // The pane: 260 px against the rail with no view on. A view gets the entire column.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
     expect(pane.x, "the pane is not against the rail").toBe(56);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1068 px").toBe(1068);
+    // Window less the rail, the Contents pane and 24 px per side.
+    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
+      viewport - rail.width - pane.width - 2 * 24
+    );
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -317,7 +335,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
+    // Window less the rail and 24 px per side. No Contents pane under a view.
+    const viewViewport = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(await stageWidth(page), "the stage under a view does not fill the column").toBe(
+      viewViewport - rail.width - 2 * 24
+    );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
     // navigation" is not drawn either: the one at 768 px is the rail's own.
@@ -437,6 +459,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
         if (open) {
+          if (width > 761) await expectDetailsBesidePage(page, width);
           await assertNoSidewaysScroll(marginShell(page), `Details at ${width} px`);
           await assertNoSidewaysScroll(
             marginShell(page).getByTestId("margin-sheet"),
@@ -557,7 +580,7 @@ test("the controls are toggles with an address each, one line at every width, an
     }
     // Conversation turns every view off from an address of the issue that is no view's.
     await gotoIssue(page, `/issues/${key}/collaborators`);
-    // `/collaborators` opens Details, which then stands over the page until the reader closes it.
+    // `/collaborators` opens Details, which stays open until the reader closes it.
     await expect(marginShell(page)).toBeVisible();
     await closeDetails(page);
     await presetToggle(page, "conversation").click();

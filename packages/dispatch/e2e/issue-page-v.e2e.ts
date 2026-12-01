@@ -209,24 +209,20 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `two pieces of text are drawn over each other at ${width} px`
       ).toEqual([]);
 
-      // The view's measure. The document is no wider than the screen. From 761 px up the body is
-      // 1180 px wide, or its column less 48 px where that is less, with 22 px above it and 120 px
-      // under it, and the table's three columns stand at 38, 36 and 26 per cent of its width; at
-      // 760 px and below the body is its column less 20 px with 10 px above it, no heading is
-      // drawn, and each statement is a card with a 4 px left edge and 8 px corners, 8 px from the
-      // next.
+      // The document is no wider than the screen. At 1440, 1024 and 800 px the body fills
+      // the window less the 56 px rail and 24 px per side. No Contents pane. At 760 px
+      // and below the body retains its 20 px reduction from the column and the card layout.
       const frame = await verificationFrame(page);
       expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
         frame.page.viewport
       );
-      if (width === 1440 || width === 1024) {
-        const measure = width === 1440 ? 1180 : frame.body.parent - 48;
+      if (width > 760) {
+        const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+        const measure = viewport - 56 - 2 * 24;
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`
         ).toBeLessThanOrEqual(1);
-      }
-      if (width > 760) {
         expect(
           [frame.body.top, frame.body.bottom],
           `the body's top and bottom margins are not 22 and 120 px at ${width} px`

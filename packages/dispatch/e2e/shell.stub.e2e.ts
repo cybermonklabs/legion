@@ -16,6 +16,7 @@ import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createIssue, createProject } from "./api";
+import { measureWidths } from "./layout-measure";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
 
@@ -319,15 +320,29 @@ test("a route with no margin reserves no gutter for a margin rail @pr", async ({
   await page.getByRole("button", { name: "Hide margin" }).click();
   await expect(page.getByTestId("margin-rail")).toBeVisible();
   const main = page.getByTestId("main-content");
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("80px");
+  const expectColumnInsets = async (where: string) => {
+    const { column } = await page.evaluate(measureWidths, { expectColumn: true });
+    if (column === undefined) throw new Error(`${where}: main has no content column`);
+    // The layout reading excludes the visible rails and panels. Only the 24 px inset
+    // remains between each edge of that space and main's content.
+    expect(column.content.left, `${where}: left content edge`).toBeCloseTo(
+      column.space.left + 24,
+      0
+    );
+    expect(column.content.right, `${where}: right content edge`).toBeCloseTo(
+      column.space.right - 24,
+      0
+    );
+  };
+  await expectColumnInsets("issue with a margin rail");
 
   await page.goto("/");
   await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("24px");
+  await expectColumnInsets("Inbox with the sidebar");
   await expect(main).toHaveAttribute("data-shell-layout", "standard");
 
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await expect(main).toHaveAttribute("data-shell-layout", "full-width");
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("24px");
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingLeft)).toBe("80px");
+  await expect(page.getByTestId("sidebar-rail")).toBeVisible();
+  await expectColumnInsets("Inbox with the sidebar rail");
 });

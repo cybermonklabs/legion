@@ -223,8 +223,7 @@ async function expectFormAtFoot(page: Page, when: string): Promise<void> {
   ).toBeLessThanOrEqual(1);
 }
 
-/** Fails unless the line stands where the outline does: its left edge and width are the
- *  outline's, at most 1,000 px (R1). */
+/** Fails unless the line aligns with the outline and both fill the content column (R1). */
 async function expectFormOnOutline(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
   // The outline is measured once, at the instant the form above was, because the row compares
@@ -239,7 +238,17 @@ async function expectFormOnOutline(page: Page, when: string): Promise<void> {
     Math.abs(box.width - (outline?.width ?? 0)),
     `the form is ${box.width.toFixed(1)} px wide and the outline ${outline?.width.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
-  expect(box.width, `the form is wider than 1,000 px ${when}`).toBeLessThanOrEqual(1000);
+  const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+  // At 1440 px subtract the 56 px rail, 260 px Contents pane and 24 px per side.
+  // At 761 px there is no rail or pane and the page retains its 14 px inset per side.
+  const width =
+    page.viewportSize()?.width === PHONE_FORM_MAX + 1
+      ? viewport - 2 * 14
+      : viewport - 56 - 260 - 2 * 24;
+  expect(
+    Math.abs(box.width - width),
+    `the form is ${box.width.toFixed(1)} px wide, not the column's ${width} px ${when}`
+  ).toBeLessThanOrEqual(1);
 }
 
 /** Fails unless the line is 10 px from each side of the viewport (R1, at 760 px and below). */

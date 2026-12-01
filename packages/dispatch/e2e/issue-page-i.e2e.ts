@@ -694,14 +694,16 @@ test("with no filter the page is the conversation, each node edited once, folded
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
 
-    // The outline's measure: at most 1000 px wide, the prototype's `#pane`, and centred in
-    // the stage, its gaps to the stage's insets on its two sides a pixel apart at most.
+    // At 1440 px, the outline fills the window less the 56 px rail, 260 px Contents pane,
+    // and 24 px per side. Its gaps to the stage's inner edges still match within one pixel.
     const place = await placeInStage(tree(page));
     expect(place, "the tree stands in no stage").not.toBeNull();
+    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+    const width = viewport - 56 - 260 - 2 * 24;
     expect(
-      place?.width ?? Number.POSITIVE_INFINITY,
-      `the tree is ${place?.width} px wide, wider than the outline's 1000 px`
-    ).toBeLessThanOrEqual(1000);
+      Math.abs((place?.width ?? 0) - width),
+      `the tree is ${place?.width} px wide, not the column's ${width} px`
+    ).toBeLessThanOrEqual(1);
     expect(
       Math.abs((place?.left ?? 0) - (place?.right ?? Number.POSITIVE_INFINITY)),
       `the tree is not centred in the stage: ${place?.left} px at its left, ${place?.right} px at its right`
