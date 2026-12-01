@@ -58,18 +58,24 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		rules  *leakguard.RuleSet
 		branch string
 		want   RefusalKind
+		prefix string
 	}{
 		{name: "a create of a name the rules match", g: &github{refs: map[string]string{"main": baseCommit}, create: created},
-			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName},
+			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName, prefix: "create a branch of acme/widgets: "},
 		{name: "a create GitHub forbids", g: &github{refs: map[string]string{"main": baseCommit},
-			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden},
+			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden,
+			prefix: "create refs/heads/legion/WIDGETS-12 on acme/widgets at "},
 		{name: "a create GitHub cannot process", g: &github{refs: map[string]string{"main": baseCommit},
-			create: refusedCreate(http.StatusUnprocessableEntity, `{"message":"Reference name is invalid","status":"422"}`)}, want: RefusedUnprocessable},
-		{name: "a create at a base GitHub does not have", g: &github{refs: map[string]string{}, create: created}, want: RefusedNotFound},
+			create: refusedCreate(http.StatusUnprocessableEntity, `{"message":"Reference name is invalid","status":"422"}`)}, want: RefusedUnprocessable,
+			prefix: "create refs/heads/legion/WIDGETS-12 on acme/widgets at "},
+		{name: "a create at a base GitHub does not have", g: &github{refs: map[string]string{}, create: created}, want: RefusedNotFound,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a create in a repository with no commit", g: &github{refs: map[string]string{"main": baseCommit}, create: created,
-			answer: answering(http.MethodGet, mainRefPath, http.StatusConflict, `{"message":"Git Repository is empty.","status":"409"}`)}, want: RefusedConflict},
+			answer: answering(http.MethodGet, mainRefPath, http.StatusConflict, `{"message":"Git Repository is empty.","status":"409"}`)}, want: RefusedConflict,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a create at a base ref with no commit", g: &github{refs: map[string]string{"main": baseCommit}, create: created,
-			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit},
+			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit,
+			prefix: "read refs/heads/main of acme/widgets: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := creating(t, tc.g, tc.rules, tc.branch)
@@ -81,8 +87,11 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 				t.Fatalf("PermanentRefusal(%q) = %q, %v; want %q", err, kind, refused, tc.want)
 			}
 			var refusal *Refusal
-			if !errors.As(err, &refusal) || refusal.Err == nil || refusal.Error() != refusal.Err.Error() {
+			if !errors.As(err, &refusal) || refusal.Err == nil {
 				t.Fatalf("the refusal %#v does not carry the failure it names", refusal)
+			}
+			if !strings.HasPrefix(refusal.Error(), tc.prefix) {
+				t.Fatalf("the refusal's error %q does not start with %q, the call it failed in", refusal.Error(), tc.prefix)
 			}
 		})
 	}

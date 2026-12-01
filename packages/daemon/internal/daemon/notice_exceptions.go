@@ -245,11 +245,14 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
 	}
-	if ended := architectEnded(tree, r.claimState(architect)); ended != "" {
+	state := r.claimState(architect)
+	if ended := architectEnded(tree, state); ended != "" {
 		// An architect this daemon supervises no claim for may still be coming: its start can be
 		// queued, as a root's first start waits behind its branch row while that row's notice runs.
-		// Such a notice is held for it (errNoticeWaits), never finished as delivered to nobody.
-		coming, err := r.architectComing(ctx, tree, architect)
+		// Such a notice is held for it (errNoticeWaits), never finished as delivered to nobody. The
+		// claim is read once above and passed to both checks, so they judge one claim, and a start
+		// that makes its claim after that read is the second read's to see (architectComing).
+		coming, err := r.architectComing(ctx, tree, architect, state)
 		if err != nil {
 			return err
 		}

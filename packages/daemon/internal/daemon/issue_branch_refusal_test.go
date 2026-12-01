@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// scripted is a scripted answer of the GitHub stand-in (nextBranchGitHub.answer): the request of
-// method at path is answered status with body, and every other request as the stand-in answers it.
+// scripted is a scripted answer of the GitHub stand-in (refsGitHub.answer): the request of method
+// at path is answered status with body, and every other request as the stand-in answers it.
 func scripted(method, path string, status int, body string) func(*http.Request) (int, string, bool) {
 	return func(r *http.Request) (int, string, bool) {
 		if r.Method != method || r.URL.Path != path {
@@ -30,23 +30,23 @@ func scripted(method, path string, status int, body string) func(*http.Request) 
 	}
 }
 
-// script makes answer the stand-in's scripted answer (nextBranchGitHub.answer), under the lock its
+// script makes answer the stand-in's scripted answer (refsGitHub.answer), under the lock its
 // handler reads it under; nil answers every request as the stand-in does.
-func (g *nextBranchGitHub) script(answer func(*http.Request) (int, string, bool)) {
+func (g *refsGitHub) script(answer func(*http.Request) (int, string, bool)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.answer = answer
 }
 
 // scriptedAnswers is how many requests the scripted answer answered.
-func (g *nextBranchGitHub) scriptedAnswers() int {
+func (g *refsGitHub) scriptedAnswers() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.answered
 }
 
 // queue writes one branch row of generation 2 into the outbox, due now, and answers its id.
-func (r *nextBranchRig) queue() int64 {
+func (r *branchRig) queue() int64 {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, "LEGION-208", record.IssueBranch{Generation: 2}, time.Now())
 	var id int64
@@ -62,7 +62,7 @@ func (r *nextBranchRig) queue() int64 {
 
 // drain runs branch row id once as a lane runs it: claimed, run, and settled under its lease
 // (runRow), with runner, the rig's own outbox unless a test brings another.
-func (r *nextBranchRig) drain(runner *outbox, id int64) {
+func (r *branchRig) drain(runner *outbox, id int64) {
 	r.t.Helper()
 	if err := runner.runRow(context.Background(), record.OutboxRow{ID: id, Kind: record.OutboxKindIssueBranch, Issue: "LEGION-208"}); err != nil {
 		r.t.Fatalf("run branch row %d: %v", id, err)
@@ -71,7 +71,7 @@ func (r *nextBranchRig) drain(runner *outbox, id int64) {
 
 // branchRow is branch row id as the outbox holds it, and whether it holds it: its attempts and the
 // error it last met.
-func (r *nextBranchRig) branchRow(id int64) (attempts int, lastError string, held bool) {
+func (r *branchRig) branchRow(id int64) (attempts int, lastError string, held bool) {
 	r.t.Helper()
 	err := r.pool.QueryRow(context.Background(), `select attempts, coalesce(last_error, '') from outbox where id = $1`, id).Scan(&attempts, &lastError)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -84,7 +84,7 @@ func (r *nextBranchRig) branchRow(id int64) (attempts int, lastError string, hel
 }
 
 // noticesTo is the kind and the role of every notice the rows queued for LEGION-208.
-func (r *nextBranchRig) noticesTo() [][2]string {
+func (r *branchRig) noticesTo() [][2]string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select payload->>'kind', coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2 order by id`,
 		"LEGION-208", string(record.OutboxKindNotice))
@@ -105,7 +105,7 @@ func (r *nextBranchRig) noticesTo() [][2]string {
 
 // refusedInState is LEGION-208's branchRefused as the state route builds it (projection.Project),
 // read in a snapshot of its own.
-func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
+func (r *branchRig) refusedInState() *api.BranchRefusedView {
 	r.t.Helper()
 	var state api.State
 	if err := store.TransactWith(context.Background(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead},
@@ -123,10 +123,32 @@ func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 	return issue.BranchRefused
 }
 
+// branchRefusal is LEGION-208's refusal as the record holds it (record.Store.BranchRefusals), read
+// directly rather than through the state (projection.Project), and nil when the record holds none.
+func (r *branchRig) branchRefusal() *record.BranchRefusal {
+	r.t.Helper()
+	var refusals []record.BranchRefusal
+	if err := store.TransactWith(context.Background(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly},
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			refusals, err = r.runner.records.BranchRefusals(ctx, tx, "LEGION")
+			return err
+		}); err != nil {
+		r.t.Fatalf("read the refused branches: %v", err)
+	}
+	for i := range refusals {
+		if refusals[i].Issue == "LEGION-208" {
+			return &refusals[i]
+		}
+	}
+	return nil
+}
+
 // wantRefusedOnce fails the test unless branch row id is gone from the outbox, the issue's
-// architect holds exactly one branch-refused notice, and the state names row id with write and
-// kind and a reason that carries carries.
-func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind ghbranch.RefusalKind, carries string) {
+// architect holds exactly one branch-refused notice, and the record names row id with write and
+// kind and a reason that carries carries. It reads the refusal from the record directly
+// (record.Store.BranchRefusals), so each check costs no projection of the whole state.
+func (r *branchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind ghbranch.RefusalKind, carries string) {
 	r.t.Helper()
 	if attempts, lastError, held := r.branchRow(id); held {
 		r.t.Fatalf("branch row %d is still queued after %d attempts (last error %q), want it ended as refused for good", id, attempts, lastError)
@@ -134,12 +156,12 @@ func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind
 	if told := r.noticesTo(); len(told) != 1 || told[0] != [2]string{string(record.BranchRefusedNotice), string(claim.RoleArchitect)} {
 		r.t.Fatalf("the notices queued are %v, want one %s notice to the architect", told, record.BranchRefusedNotice)
 	}
-	refused := r.refusedInState()
+	refused := r.branchRefusal()
 	if refused == nil {
-		r.t.Fatal("the state names no branchRefused of LEGION-208, want the refused row")
+		r.t.Fatal("the record names no branchRefusal of LEGION-208, want the refused row")
 	}
-	if refused.Row != id || refused.Write != write || refused.Kind != string(kind) || refused.At.IsZero() || !strings.Contains(refused.Reason, carries) {
-		r.t.Fatalf("the state's branchRefused = %+v, want row %d, write %s, kind %s and a reason carrying %q", refused, id, write, kind, carries)
+	if refused.Row != id || refused.Write != write || refused.Kind != string(kind) || refused.RefusedAt.IsZero() || !strings.Contains(refused.Reason, carries) {
+		r.t.Fatalf("the record's branchRefusal = %+v, want row %d, write %s, kind %s and a reason carrying %q", refused, id, write, kind, carries)
 	}
 }
 
@@ -157,19 +179,19 @@ func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 		kind    ghbranch.RefusalKind
 		carries string
 	}{
-		{name: "a create GitHub forbids", refs: map[string]string{"main": nextBaseHead}, kind: ghbranch.RefusedForbidden,
+		{name: "a create GitHub forbids", refs: map[string]string{"main": baseHead}, kind: ghbranch.RefusedForbidden,
 			answer: scripted(http.MethodPost, "/repos/acme/widgets/git/refs", http.StatusForbidden, `{"message":"create-forbidden-31c2","status":"403"}`), carries: "create-forbidden-31c2"},
-		{name: "a create GitHub cannot process", refs: map[string]string{"main": nextBaseHead}, kind: ghbranch.RefusedUnprocessable,
+		{name: "a create GitHub cannot process", refs: map[string]string{"main": baseHead}, kind: ghbranch.RefusedUnprocessable,
 			answer: scripted(http.MethodPost, "/repos/acme/widgets/git/refs", http.StatusUnprocessableEntity, `{"message":"bad-ref-90fe","status":"422"}`), carries: "bad-ref-90fe"},
-		{name: "a repository with no commit", refs: map[string]string{"main": nextBaseHead}, kind: ghbranch.RefusedConflict,
+		{name: "a repository with no commit", refs: map[string]string{"main": baseHead}, kind: ghbranch.RefusedConflict,
 			answer: scripted(http.MethodGet, "/repos/acme/widgets/git/ref/heads/main", http.StatusConflict, `{"message":"empty-6d07","status":"409"}`), carries: "empty-6d07"},
 		{name: "a base GitHub does not have", refs: map[string]string{}, kind: ghbranch.RefusedNotFound, carries: "refs/heads/main"},
-		{name: "a base ref that names no commit", refs: map[string]string{"main": nextBaseHead}, kind: ghbranch.RefusedNoCommit,
+		{name: "a base ref that names no commit", refs: map[string]string{"main": baseHead}, kind: ghbranch.RefusedNoCommit,
 			answer: scripted(http.MethodGet, "/repos/acme/widgets/git/ref/heads/main", http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`), carries: "GitHub named no commit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newNextBranchRig(t, tc.refs)
+			r := newBranchRig(t, tc.refs)
 			r.github.script(tc.answer)
 			id := r.queue()
 			r.drain(r.runner, id)
@@ -196,22 +218,22 @@ func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 		name   string
 		refs   map[string]string
 		answer func(*http.Request) (int, string, bool)
-		rig    func(*nextBranchRig)
+		rig    func(*branchRig)
 		cause  string
 	}{
-		{name: "a 502 of the create", refs: map[string]string{"main": nextBaseHead}, cause: "with 502",
+		{name: "a 502 of the create", refs: map[string]string{"main": baseHead}, cause: "with 502",
 			answer: scripted(http.MethodPost, "/repos/acme/widgets/git/refs", http.StatusBadGateway, `{"message":"Server Error"}`)},
-		{name: "the secondary limit's 403 of the create", refs: map[string]string{"main": nextBaseHead}, cause: "secondary rate limit",
+		{name: "the secondary limit's 403 of the create", refs: map[string]string{"main": baseHead}, cause: "secondary rate limit",
 			answer: scripted(http.MethodPost, "/repos/acme/widgets/git/refs", http.StatusForbidden,
 				`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)},
-		{name: "a token the daemon could not mint", refs: map[string]string{"main": nextBaseHead}, cause: "mint the implement App token",
-			rig: func(r *nextBranchRig) { r.runner.tokens = refusingOwnerTokens{} }},
-		{name: "a GitHub that answered nothing", refs: map[string]string{"main": nextBaseHead}, cause: "connection refused",
-			rig: func(r *nextBranchRig) { r.runner.githubAPI = closed.URL }},
+		{name: "a token the daemon could not mint", refs: map[string]string{"main": baseHead}, cause: "mint the implement App token",
+			rig: func(r *branchRig) { r.runner.tokens = refusingOwnerTokens{} }},
+		{name: "a GitHub that answered nothing", refs: map[string]string{"main": baseHead}, cause: "connection refused",
+			rig: func(r *branchRig) { r.runner.githubAPI = closed.URL }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newNextBranchRig(t, tc.refs)
+			r := newBranchRig(t, tc.refs)
 			r.github.script(tc.answer)
 			if tc.rig != nil {
 				tc.rig(r)
@@ -240,7 +262,7 @@ func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 // create GitHub takes clears the refusal from the state.
 func TestARefusedBranchIsToldOnceAcrossRowsAndRestarts(t *testing.T) {
 	t.Parallel()
-	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead})
+	r := newBranchRig(t, map[string]string{"main": baseHead})
 	r.github.script(scripted(http.MethodPost, "/repos/acme/widgets/git/refs", http.StatusForbidden, `{"message":"create-forbidden-c4d1","status":"403"}`))
 	first := r.queue()
 	r.drain(r.runner, first)
@@ -265,8 +287,8 @@ func TestARefusedBranchIsToldOnceAcrossRowsAndRestarts(t *testing.T) {
 	r.github.script(nil)
 	fourth := r.queue()
 	r.drain(restarted, fourth)
-	if creates, tip := r.github.writes(); len(creates) != 1 || tip != nextBaseHead {
-		t.Fatalf("creates %v, the branch at %s; want the fourth row's one create at %s", creates, tip, nextBaseHead)
+	if creates, tip := r.github.writes(); len(creates) != 1 || tip != baseHead {
+		t.Fatalf("creates %v, the branch at %s; want the fourth row's one create at %s", creates, tip, baseHead)
 	}
 	if refused := r.refusedInState(); refused != nil {
 		t.Fatalf("the state's branchRefused after the branch was created = %+v, want none", refused)

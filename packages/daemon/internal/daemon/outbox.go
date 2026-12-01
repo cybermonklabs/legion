@@ -742,14 +742,14 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		kind, _ := ghbranch.PermanentRefusal(cause)
 		refusal := record.BranchRefusal{Issue: row.Issue, Generation: value.Generation, Row: row.ID, Write: record.BranchWriteCreate,
 			Kind: string(kind), Reason: kept, RefusedAt: r.now().UTC()}
-		notice, err := record.NewOutboxRow(row.Issue, branchRefusedNotice(refusal), r.now().UTC())
-		if err != nil {
-			return err
-		}
 		var first bool
 		follow = func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			if first, err = r.records.RefuseBranch(ctx, tx, refusal); err != nil || !first {
+				return err
+			}
+			notice, err := record.NewOutboxRow(row.Issue, branchRefusedNotice(refusal), r.now().UTC())
+			if err != nil {
 				return err
 			}
 			return r.records.Enqueue(ctx, tx, notice)
@@ -1001,9 +1001,11 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return permanent
 	case record.OutboxKindIssueBranch:
 		// Permanent where GitHub, or the deployment's rules, refused the create in a way a retry
-		// meets again: a coded 4xx of the create, and a name the rules match, among them (ghbranch's
-		// refusalKind lists them). A rate limit, a 5xx, a 401, a token the daemon could not mint and
-		// a GitHub that answered nothing carry no refusal, and the row retries on its backoff.
+		// meets again (ghbranch's refusalKind lists them): a 403 that is no rate limit, a 404, a
+		// 409 or a 422 of either the base read or the create, a base ref that names no commit, and
+		// a branch name the rules match. A rate limit, a 5xx, a 401, a token the daemon could not
+		// mint and a GitHub that answered nothing carry no refusal, and the row retries on its
+		// backoff.
 		_, permanent := ghbranch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
@@ -6002,24 +6004,26 @@ func (r *outbox) branchWritten(ctx context.Context, issue string) error {
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.ClearBranchRefusals(ctx, tx, issue)
 	}); err != nil {
-		return fmt.Errorf("clear the refused branches of %s: %w", issue, err)
+		return fmt.Errorf("the branch of %s was created, and its refusals were not cleared: %w", issue, err)
 	}
 	return nil
 }
 
 // branchRefusedNotice is the owning architect's notice of a branch row GitHub refused for good
-// (finishRefused): the branch, the refusal's kind and the row's error, that Legion does not try
-// again, and that the issue's roles start without the branch. A person is who grants the App what
-// it lacks, so the notice asks the architect to ask one. The row's error carries GitHub's answer,
-// which GitHub wrote, bounded as the row kept it (storetext.FarSideError), and the notice reaches
-// the architect as text, so the error goes in as data, as readError keeps a far side's text in a
-// notice: one quoted string, labelled as the create's error, which no line or word of it can leave.
+// (finishRefused): the branch, the refusal's kind and the row's error, that this create is not
+// retried, and that the issue's next branch row — its first phase's start or a re-admission —
+// tries the create again, until one passes a role's first push must create the branch. A person
+// is who grants the App what it lacks, so the notice asks the architect to ask one. The row's
+// error carries GitHub's answer, which GitHub wrote, bounded as the row kept it
+// (storetext.FarSideError), and the notice reaches the architect as text, so the error goes in as
+// data, as readError keeps a far side's text in a notice: one quoted string, labelled as the
+// create's error, which no line or word of it can leave.
 func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 	branch := workspace.Bookmark(refusal.Issue)
 	return record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion could not create branch %s on GitHub, and it will not try again. The refusal is %s. "+
-			"The error of the create, in quotes, is: %s. The issue's roles start without it, so their first push must create it. "+
-			"Ask a person to fix the refusal.",
+		Reason: fmt.Sprintf("Legion could not create branch %s on GitHub, and this create is not retried. The refusal is %s. "+
+			"The error of the create, in quotes, is: %s. The issue's next branch row — its first phase's start or a re-admission — tries the "+
+			"create again, and until one passes a role's first push must create the branch. Ask a person to fix the refusal.",
 			branch, refusal.Kind, strconv.Quote(refusal.Reason))}
 }
 

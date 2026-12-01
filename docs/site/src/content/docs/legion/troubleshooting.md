@@ -431,18 +431,18 @@ Check, in order:
    `outbox row failed`, with `kind` `issue_branch`.
 
    A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
-   409, a create's 422, or a branch name the deployment's private-name rules match. The daemon
-   logs it once, records it, tells the owning architect once for each generation (a
-   `branch-refused` notice), and starts the issue's roles without the branch, so the first push
-   makes it. `legion state` lists it in its `refused issue branches` block:
+   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
+   private-name rules match. The daemon logs it once, records it, tells the owning architect once
+   for each generation (a `branch-refused` notice), and starts the issue's roles without the
+   branch, so the first push makes it. The daemon logs the refusal for good like this:
 
    ```text
    {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
    ```
 
-   Fix what GitHub names, such as the implement App's permissions or a ruleset on `legion/*`
-   branches. The issue's next branch row then creates the branch and clears the refusal from
-   `legion state`.
+   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
+   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
+   branch row then creates the branch and clears the refusal from `legion state`.
 6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot

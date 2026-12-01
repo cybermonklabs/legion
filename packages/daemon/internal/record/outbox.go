@@ -1228,7 +1228,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // a second refused create of the generation, and one run again after a restart, tell nobody. The
 // issue's roles start without the branch, so their first push must create it, and a later create
 // GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside the tree acts
-// on it; the owning architect reads it and asks a person to grant the App what it lacks.
+// on it; the owning architect reads it and asks a person to fix the refusal, which the notice
+// names by its kind.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"

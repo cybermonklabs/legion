@@ -6,9 +6,11 @@ body: |-
   a 404, a 409, a 422, a base ref that names no commit, and a branch name the rules match. A rate
   limit, a 5xx, a 401, a failed token mint and no answer still retry on the backoff and tell nobody.
   The owning architect gets one `branch-refused` notice for each generation of the issue; a second
-  refused row of the generation, and one run again after a restart, tell nobody. The issue's roles
-  start without the branch, so their first push must create it, and a later create GitHub takes
-  clears the refusal. `legion state` and the issue record name the refusal as `branchRefused`.
+  refused row of the generation, and one run again after a restart, tell nobody. A notice for an
+  architect whose start is queued, or has just made its claim, now waits for that architect instead
+  of finishing undelivered. The issue's roles start without the branch, so their first push must
+  create it, and a later create GitHub takes clears the refusal. `legion state` and the issue
+  record name the refusal as `branchRefused`.
 time: 2026-12-01T05:22:17Z
 custom:
     Issue: pr6640

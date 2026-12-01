@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The daemon's schema and state carry an issue branch's refusal for good, which changes no
-  behaviour on its own: no code of this release writes a refusal. Store migration
+  behaviour on its own. Store migration
   `20261130081103_branch_refusals` adds the table `branch_refusals`, which records the first
   branch row of each issue and generation that GitHub refused for good, and no later one. The
   record reads and writes it (`RefuseBranch`, `BranchRefusals` and `ClearBranchRefusals`), and

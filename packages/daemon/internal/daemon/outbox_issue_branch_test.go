@@ -17,22 +17,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// nextBaseHead is the head of the default branch an issue's branch is created at, and nextOther a
+// baseHead is the head of the default branch an issue's branch is created at, and otherCommit a
 // commit a branch GitHub already has may stand at.
 var (
-	nextBaseHead = strings.Repeat("2", 40)
-	nextOther    = strings.Repeat("4", 40)
+	baseHead    = strings.Repeat("2", 40)
+	otherCommit = strings.Repeat("4", 40)
 )
 
-// nextBranch is the branch of LEGION-208.
-const nextBranch = "legion/LEGION-208"
+// issueBranchName is the branch of LEGION-208.
+const issueBranchName = "legion/LEGION-208"
 
-// nextBranchGitHub is acme/widgets's REST API as an issue's branch row calls it: each branch of
-// refs by its exact name, and a create that adds a branch GitHub does not have and refuses one it
-// has with GitHub's "Reference already exists" 422. Every create is recorded; any other request
-// fails the test. answer, where set, answers first: a request it answers (ok) gets its status and
-// body and nothing else, and is counted in answered.
-type nextBranchGitHub struct {
+// refsGitHub is acme/widgets's REST API as an issue's branch row calls it: each branch of refs by
+// its exact name, and a create that adds a branch GitHub does not have and refuses one it has with
+// GitHub's "Reference already exists" 422. It models refs branchGitHub cannot, each by its own name
+// and commit. Every create is recorded; any other request fails the test. answer, where set,
+// answers first: a request it answers (ok) gets its status and body and nothing else, and is
+// counted in answered.
+type refsGitHub struct {
 	url      string
 	mu       sync.Mutex
 	refs     map[string]string
@@ -41,9 +42,9 @@ type nextBranchGitHub struct {
 	answered int
 }
 
-func newNextBranchGitHub(t *testing.T, refs map[string]string) *nextBranchGitHub {
+func newRefsGitHub(t *testing.T, refs map[string]string) *refsGitHub {
 	t.Helper()
-	g := &nextBranchGitHub{refs: refs}
+	g := &refsGitHub{refs: refs}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -88,58 +89,38 @@ func newNextBranchGitHub(t *testing.T, refs map[string]string) *nextBranchGitHub
 }
 
 // writes is every create GitHub answered, and where the branch stands now.
-func (g *nextBranchGitHub) writes() (creates []map[string]string, tip string) {
+func (g *refsGitHub) writes() (creates []map[string]string, tip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return append([]map[string]string(nil), g.creates...), g.refs[nextBranch]
+	return append([]map[string]string(nil), g.creates...), g.refs[issueBranchName]
 }
 
-// nextBranchRig is an outbox over a fresh database that holds LEGION-208 at generation 2, a root on
+// branchRig is an outbox over a fresh database that holds LEGION-208 at generation 2, a root on
 // acme/widgets whose recorded default branch is main, with GitHub answered by github.
-type nextBranchRig struct {
+type branchRig struct {
 	t      *testing.T
 	pool   *store.Pool
 	runner *outbox
-	github *nextBranchGitHub
+	github *refsGitHub
 }
 
-func newNextBranchRig(t *testing.T, refs map[string]string) *nextBranchRig {
+func newBranchRig(t *testing.T, refs map[string]string) *branchRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	github := newNextBranchGitHub(t, refs)
+	github := newRefsGitHub(t, refs)
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U"})
-	return &nextBranchRig{t: t, pool: pool, github: github, runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
+	return &branchRig{t: t, pool: pool, github: github, runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
 		records: records, tokens: roleTokens{}, project: "legion", githubAPI: github.url, now: time.Now}}
 }
 
 // run executes one branch row of generation 2.
-func (r *nextBranchRig) run() {
+func (r *branchRig) run() {
 	r.t.Helper()
 	if err := r.runner.execute(context.Background(), mustOutboxRow(r.t, "LEGION-208", record.IssueBranch{Generation: 2}, time.Now())); err != nil {
 		r.t.Fatalf("execute the branch row: %v", err)
 	}
-}
-
-// told is the kind and the reason of every notice the rows queued for LEGION-208.
-func (r *nextBranchRig) told() [][2]string {
-	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select payload->>'kind', payload->>'reason' from outbox where issue = $1 and kind = $2 order by id`,
-		"LEGION-208", string(record.OutboxKindNotice))
-	if err != nil {
-		r.t.Fatalf("read the notices: %v", err)
-	}
-	defer rows.Close()
-	var notices [][2]string
-	for rows.Next() {
-		var notice [2]string
-		if err := rows.Scan(&notice[0], &notice[1]); err != nil {
-			r.t.Fatalf("read a notice: %v", err)
-		}
-		notices = append(notices, notice)
-	}
-	return notices
 }
 
 // A branch row creates the issue's branch at the recorded default branch, and a second row finds
@@ -147,26 +128,25 @@ func (r *nextBranchRig) told() [][2]string {
 // is made, and nobody is told.
 func TestABranchRowCreatesTheBranchAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
-	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead})
+	r := newBranchRig(t, map[string]string{"main": baseHead})
 	r.run()
 	creates, tip := r.github.writes()
-	if len(creates) != 1 || creates[0]["ref"] != "refs/heads/"+nextBranch || creates[0]["sha"] != nextBaseHead || tip != nextBaseHead {
-		t.Fatalf("creates %v, the branch at %s; want one create at the default branch's head %s", creates, tip, nextBaseHead)
+	if len(creates) != 1 || creates[0]["ref"] != "refs/heads/"+issueBranchName || creates[0]["sha"] != baseHead || tip != baseHead {
+		t.Fatalf("creates %v, the branch at %s; want one create at the default branch's head %s", creates, tip, baseHead)
 	}
 	r.run()
 	if creates, _ := r.github.writes(); len(creates) != 1 {
 		t.Fatalf("creates %v after a second row; want the branch GitHub has left as it is", creates)
 	}
-	if told := r.told(); len(told) != 0 {
+	if told := r.noticesTo(); len(told) != 0 {
 		t.Fatalf("told %v, want nobody", told)
 	}
 }
 
 // A refusal of the branch's create stands until a create of that branch GitHub takes: a create
-// GitHub takes clears it, and a create that wrote nothing — a branch GitHub already has, which it
-// answers "Reference already exists" and takes no write of — leaves it. Cleared after every row,
-// `legion state` stopped naming a refusal no create had answered, as the state's own words promise
-// ("no refusal of a branch Legion wrote since"). The control is the create, which clears it.
+// GitHub takes clears it, and a create that writes nothing — a branch GitHub already has, which it
+// answers "Reference already exists" and takes no write of — leaves the refusal standing. The
+// control is the create, which clears it.
 func TestOnlyACreateGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -174,12 +154,12 @@ func TestOnlyACreateGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 		refs   map[string]string
 		clears bool
 	}{
-		{name: "a create of a branch GitHub has", refs: map[string]string{"main": nextBaseHead, nextBranch: nextOther}},
-		{name: "control: created", refs: map[string]string{"main": nextBaseHead}, clears: true},
+		{name: "a create of a branch GitHub has", refs: map[string]string{"main": baseHead, issueBranchName: otherCommit}},
+		{name: "control: created", refs: map[string]string{"main": baseHead}, clears: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newNextBranchRig(t, tc.refs)
+			r := newBranchRig(t, tc.refs)
 			refusal := record.BranchRefusal{Issue: "LEGION-208", Generation: 2, Row: 9, Write: record.BranchWriteCreate,
 				Kind: "forbidden", Reason: "the App cannot create a branch", RefusedAt: time.Now().UTC()}
 			if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
