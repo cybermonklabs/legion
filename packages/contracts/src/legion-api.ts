@@ -2780,10 +2780,9 @@ export function legionPlanRatingLoneField(
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
- * `verdict` is `pass`
- * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * A production check report names a `verdict` of `pass`, `pending` or `fail`.
+ * A phase completion sends the empty string. The daemon ignores a tester's verdict from a plugin
+ * below the testing-completion contract. `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -2799,11 +2798,9 @@ export function legionPlanRatingLoneField(
  * ends the retro carries and no other completion does (`PLAN_RATING_UNEXPECTED`): a whole number
  * from 1 (the plan cost the work) to 5 (the plan fit the work), and why, the two together
  * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
- * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
- * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
- * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
- * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
- * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
+ * (`PLAN_RATING_REQUIRED`). A tester can name `returnTo`, the position of an earlier step, starting
+ * at 1. The daemon uses that step only if the check states decide a failure.
+ * A production check report does not name `returnTo`. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The daemon takes it from the retro's own
@@ -2829,8 +2826,8 @@ export const LegionHandoffCompleteRequest = z
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
     { message: "planRating and planReason appear together" }
   )
-  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-    message: "returnTo is carried only by a completion with the verdict fail",
+  .refine((request) => request.returnTo === undefined || request.checkOpenedAt === undefined, {
+    message: "a production check report carries no returnTo",
   })
   .refine(
     (request) =>

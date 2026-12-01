@@ -2,7 +2,7 @@
 
 The daemon advances phases and starts each worker. Do not choose or start the next phase.
 Submit your review on GitHub. Then call the `legion` tool with `op: "handoff_complete"` and a `summary`.
-Do not send a `verdict`. The daemon refuses one from a reviewer (`VERDICT_ROLE_FORBIDDEN`).
+Do not send a `verdict`. Your review is the one you submitted on GitHub.
 Read the tester's handoff when the task names one. The daemon moves the issue out of testing from the check states Dispatch publishes.
 Read the required GitHub checks before you approve, even if the daemon already moved the issue out of testing.
 

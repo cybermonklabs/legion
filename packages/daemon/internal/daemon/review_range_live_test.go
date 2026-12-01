@@ -315,7 +315,7 @@ func (r *reviewRangeLive) pass(issue *reviewRangeIssue, round int) handoffWritte
 	}
 	test := r.write(issue.tester.session, issue.key, "test", r.smallBody(issue.key, "test", fmt.Sprintf("round %d passes", round)))
 	testedAs(t, r.st.Pool(), issue.key, head, true)
-	status, failure := issue.tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Commit: head, HandoffID: test.id, HandoffVersion: test.version})
+	status, failure := issue.tester.complete(api.HandoffCompleteRequest{Summary: "tested", Commit: head, HandoffID: test.id, HandoffVersion: test.version})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's passing completion of round %d = %d %+v, want 200", round, status, failure)
 	}

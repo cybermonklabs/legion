@@ -292,7 +292,7 @@ func (r *behindEntryFenceLive) behindAtTheHead() {
 	t := r.t
 	r.taken = r.test.handoff("test")
 	testedAs(t, r.st.Pool(), r.key, behindFenceSecondHead, true)
-	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, "pass", r.taken); status != http.StatusOK {
+	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, "", r.taken); status != http.StatusOK {
 		t.Fatalf("the behind completion at the head the record holds = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
@@ -387,7 +387,7 @@ func (r *behindEntryFenceLive) behindAfterABackwardMove() {
 func (r *behindEntryFenceLive) refused(commit string, says ...string) {
 	t := r.t
 	t.Helper()
-	status, failure := r.test.complete("tested it", commit, "pass", r.test.handoff("test"))
+	status, failure := r.test.complete("tested it", commit, "", r.test.handoff("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the behind completion at commit %q = %d %s %s, want 409 HANDOFF_STALE_ENTRY", commit, status, failure.Code, failure.Error)
 	}
@@ -424,7 +424,7 @@ func (r *behindEntryFenceLive) notCurrentPhase(taken record.PhaseRow, what, summ
 	t := r.t
 	t.Helper()
 	processed := r.testerCompletionsProcessed()
-	status, failure := r.test.complete(summary, behindFenceSecondHead, "pass", handoffID)
+	status, failure := r.test.complete(summary, behindFenceSecondHead, "", handoffID)
 	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("%s, naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE: step 5's completion moved %s to reviewing, a phase the tester does not work",
 			what, handoffID, status, failure.Code, failure.Error, r.key)

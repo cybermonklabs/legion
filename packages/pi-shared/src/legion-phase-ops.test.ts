@@ -174,23 +174,23 @@ test("a look's report names its check and its look and is posted as it is, with 
 test("a call without check_opened_at is a step's completion on every phase", async () => {
   const state = stateAtPhase("done", checkRecord());
   const { ops, lookups, posted } = runtime({ ...implementer, role: "tester" }, state);
-  await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
+  await executePhaseOp(ops, { op: "handoff_complete", summary: "Tests finished." });
   expect(lookups).toEqual(["done tester"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
-    summary: "tests pass",
-    verdict: "pass",
+    summary: "Tests finished.",
+    verdict: "",
     ...REPORT,
   });
-  for (const input of [
-    { verdict: "pending" },
-    { verdict: "pass", wake_at: NEXT_LOOK },
-    { verdict: "pass", look_id: LOOK_ID },
-  ]) {
+  for (const [input, code] of [
+    [{ verdict: "pending" }, "VERDICT_NOT_TAKEN"],
+    [{ wake_at: NEXT_LOOK }, "check_opened_at"],
+    [{ verdict: "pass", look_id: LOOK_ID }, "check_opened_at"],
+  ] as const) {
     const fresh = runtime({ ...implementer, role: "tester" }, state);
     await expect(
       executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
-    ).rejects.toThrow("check_opened_at");
+    ).rejects.toThrow(code);
     expect(fresh.routes).toEqual([]);
   }
 });
@@ -240,14 +240,13 @@ test("a tester's step completion beside an open check of its role sends its repo
   await executePhaseOp(ops, {
     op: "handoff_complete",
     summary: "failed",
-    verdict: "fail",
     return_to: 1,
   });
   expect(lookups).toEqual(["testing tester"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "failed",
-    verdict: "fail",
+    verdict: "",
     ...REPORT,
     returnTo: 1,
   });
@@ -422,8 +421,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "handoff_complete", summary: "x", plan_reason: "The plan fit the work." },
       "handoff_complete names plan_reason without plan_rating",
     ],
-    // A failed step names the step its task returns to by its place, 1 for its first, and only a
-    // completion with the verdict fail names one (INVALID_RETURN_TO, RETURN_TO_NEEDS_FAIL).
+    // A return step is named by its position, starting at 1.
     ...[0, -1, 1.5, "2"].map(
       (returnTo) =>
         [
@@ -431,13 +429,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
           "handoff_complete's return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first",
         ] as const
     ),
-    ...[{ verdict: "pass" }, {}].map(
-      (verdict) =>
-        [
-          { op: "handoff_complete", summary: "x", ...verdict, return_to: 1 },
-          "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to",
-        ] as const
-    ),
+    [{ op: "handoff_complete", summary: "x", return_to: 1 }, "RETURN_TO_NEEDS_FAIL"],
     // The pair is the schema's own rule, so it is named with the call's other problems at once.
     [
       { op: "handoff_complete", summary: " ", plan_rating: 4 },
@@ -487,9 +479,9 @@ test("each op refuses its arguments whole before any daemon request, naming ever
 
 test("handoff_complete reads the issue's phase, finds the record and commit for it and the claim's role, then mints its grant and posts them", async () => {
   const { ops, routes, posted, lookups } = runtime();
-  await expect(
-    executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
-  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  await expect(executePhaseOp(ops, { op: "handoff_complete", summary: "Done." })).resolves.toEqual(
+    daemonFixture("handoff-complete.json")
+  );
   expect(lookups).toEqual(["implementing implementer"]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
@@ -499,7 +491,7 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Done.",
-    verdict: "pass",
+    verdict: "",
     ...REPORT,
   });
 });
@@ -687,16 +679,14 @@ test("the description names the retro's rating fields, its skill and the daemon'
   expect(missing).toEqual([]);
 });
 
-// Contract 219: a tester's fail names the step its task returns to, `return_to`, which goes on the
-// wire as the daemon's `returnTo`; a completion that names none sends none.
-test("a tester's fail sends return_to as returnTo", async () => {
+// A tester names a return step without deciding whether testing failed.
+test("a tester's completion sends return_to as returnTo", async () => {
   const tester = { ...implementer, role: "tester" as const };
   const { ops, routes, posted, lookups } = runtime(tester, stateAtPhase("testing"));
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",
       summary: "The proof is thin.",
-      verdict: "fail",
       return_to: 1,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
@@ -709,25 +699,12 @@ test("a tester's fail sends return_to as returnTo", async () => {
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "The proof is thin.",
-    verdict: "fail",
+    verdict: "",
     ...REPORT,
     returnTo: 1,
   });
-  await executePhaseOp(ops, { op: "handoff_complete", summary: "Red.", verdict: "fail" });
+  await executePhaseOp(ops, { op: "handoff_complete", summary: "Tests finished." });
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
-});
-
-// The description is where the tester reads what its fail may carry and what the daemon refuses:
-// the field and the daemon's three codes, each by name.
-test("the description names return_to and the daemon's three refusals of it", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "`return_to`",
-    "RETURN_TO_NEEDS_FAIL",
-    "INVALID_RETURN_TO",
-    "RETURN_REFUSED",
-  ]);
-  expect(missing).toEqual([]);
 });
 
 // A host that carries request_backward_move or read_build states it in its own text with the
@@ -781,14 +758,14 @@ test("read_record with no issue answers the claim's own record; handoff_complete
   ]);
   expect(posted).toEqual([]);
   // A completion naming its own issue posts exactly what one leaving it out posts.
-  await expect(
-    executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
-  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  await expect(executePhaseOp(ops, { op: "handoff_complete", summary: "Done." })).resolves.toEqual(
+    daemonFixture("handoff-complete.json")
+  );
   const unnamed = posted.at(-1);
-  expect(unnamed).toMatchObject({ summary: "Done.", verdict: "pass" });
+  expect(unnamed).toMatchObject({ summary: "Done.", verdict: "" });
   for (const issue of ["LEGION-208", " LEGION-208 "]) {
     await expect(
-      executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass", issue })
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", issue })
     ).resolves.toEqual(daemonFixture("handoff-complete.json"));
     expect(posted.at(-1)).toEqual(unnamed);
   }
@@ -837,9 +814,9 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   expect(await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })).toEqual({
     record: golden.issues["LEGION-208"],
   });
-  expect(
-    await executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
-  ).toEqual(daemonFixture("handoff-complete.json"));
+  expect(await executePhaseOp(ops, { op: "handoff_complete", summary: "Done." })).toEqual(
+    daemonFixture("handoff-complete.json")
+  );
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
@@ -1215,15 +1192,11 @@ test("the check's last look asks for no wake: a pending there is posted without 
   });
 });
 
-test("pending without check_opened_at is refused before a record is read", async () => {
+test("a phase completion cannot submit a verdict or mint a grant", async () => {
   const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
   await expect(
-    executePhaseOp(ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
-  ).rejects.toThrow(
-    new Error(
-      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail."
-    )
-  );
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" })
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
 });
@@ -1234,7 +1207,6 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
     executePhaseOp(ops, {
       op: "handoff_complete",
       summary: "Green.",
-      verdict: "pass",
       wake_at: NEXT_LOOK,
     })
   ).rejects.toThrow(
@@ -1428,7 +1400,7 @@ test("read_record and handoff_complete ask for their own issue's record and neve
   const project = Buffer.byteLength(JSON.stringify(daemonFixture("state.json")));
 
   await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" });
-  await executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" });
+  await executePhaseOp(ops, { op: "handoff_complete", summary: "Done." });
 
   expect(routes).not.toContain("/legion/v1/state");
   const records = bytes.filter(({ route }) => route.endsWith("/record"));

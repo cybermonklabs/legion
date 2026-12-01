@@ -88,6 +88,9 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The controller registration's watched workflows", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
 	}},
+	{row: "A tester's completion without a verdict", compares: []comparisonSite{
+		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract < entryNumber(testingCompletionContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),

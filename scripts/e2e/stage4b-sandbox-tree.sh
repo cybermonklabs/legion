@@ -4812,7 +4812,7 @@ note "$tree1 is still in testing at the head the merge left; the tester is in it
 pass
 
 begin tree-reviewed
-send_agent "$tree1" tester "Stage 4b proof test operation: inspect the implementer's actual one-file change and pull request #$pr_number, run a focused observable check, record the required test handoff with verdict pass, then call the legion tool's handoff_complete with verdict pass."
+send_agent "$tree1" tester "Stage 4b proof test operation: inspect the one-file change and pull request #$pr_number. Run a focused check and record its result at the tested commit. Write the test handoff and call handoff_complete without a verdict."
 on_tree "$tree1" wait_for_phase "$tree1" reviewing 1200
 # No move back has counted the implementer a round yet: the conflict of conflict-no-takeover moved
 # nothing (dispatch://INFRA-4374), and a move back is what counts one, as every move back does
@@ -4887,7 +4887,7 @@ review_thread "$thread_id" >"$evidence/review-thread-after-correction.json" ||
   fail "read the reviewer's thread $thread_id after the correction round"
 note "after the correction round the reviewer's thread reads isResolved $(jq -r .isResolved "$evidence/review-thread-after-correction.json"), newest comment by $(jq -r '[.comments[] | select(.state == "SUBMITTED")] | last | .author' "$evidence/review-thread-after-correction.json")"
 on_tree "$tree1" wait_for_worker "$tree1" tester
-on_tree "$tree1" send_agent "$tree1" tester "Stage 4b proof retest round 1: verify the correction on pull request #$pr_number, write the tester handoff with verdict pass, and complete the phase."
+on_tree "$tree1" send_agent "$tree1" tester "Stage 4b proof retest round 1: verify the correction on pull request #$pr_number. Record the check result and write the test handoff. Complete the phase without a verdict."
 on_tree "$tree1" wait_for_phase "$tree1" reviewing 1200
 assert_handoff_record "$tree1" tester testing 1
 on_tree "$tree1" wait_for_worker "$tree1" reviewer
@@ -5093,7 +5093,7 @@ for want in "starts testing in place of the start of accepting it held" "Test th
   on_tree "$tree1" until_true 300 "the tester's task after the wait to say \"$want\"" session_contains "$tree1" tester "$want"
 done
 note "once $child4 left, $tree1 went back to testing in place of the acceptance it held, and the tester's task names that start and asks for the round on the head merged with the base's tip"
-on_tree "$tree1" send_agent "$tree1" tester "Stage 4b proof test after the wait: do the task the daemon gave you. Test the head of pull request #$pr_number merged with the tip of $pr_base, in a checkout of your own outside the issue's workspace that you never push, record each result at the head with an --observed line naming that base commit, record the test handoff with verdict pass, and complete the phase. Push nothing to legion/$tree1."
+on_tree "$tree1" send_agent "$tree1" tester "Stage 4b proof test after the wait: do the task the daemon gave you. Test the head of pull request #$pr_number merged with the tip of $pr_base, in a checkout of your own outside the issue's workspace that you never push. Record each result at the head with an --observed line naming that base commit. Write the test handoff and complete the phase without a verdict. Push nothing to legion/$tree1."
 on_tree "$tree1" wait_for_phase "$tree1" reviewing 1500
 # The return counts nothing: the round stays where the review left it.
 assert_handoff_record "$tree1" tester testing 2

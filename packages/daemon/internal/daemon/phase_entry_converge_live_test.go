@@ -555,7 +555,7 @@ func (r *phaseEntryConvergeLive) theHeldTaskIsRefusedAndTheEntryIsWorked() {
 	r.note("read back: the tester was sent %s on its own connection (%s) — the work of entry %d, with the phase on entry %d; the implementer's implementing task was dropped unsent",
 		first.DeliveryID, firstLine(first.Message), givenEntry, phaseEntry)
 
-	status, failure := r.test.complete("tested the first head", convergeFirstHead, "pass", r.test.handoff("test"))
+	status, failure := r.test.complete("tested the first head", convergeFirstHead, "", r.test.handoff("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the completion of entry 1's work = %d %s %s, want 409 HANDOFF_STALE_ENTRY", status, failure.Code, failure.Error)
 	}
@@ -581,7 +581,7 @@ func (r *phaseEntryConvergeLive) theHeldTaskIsRefusedAndTheEntryIsWorked() {
 		second.DeliveryID, firstLine(second.Message), phaseEntry, givenEntry)
 
 	testedAs(t, r.st.Pool(), r.key, convergeSecondHead, true)
-	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.handoff("test")); status != http.StatusOK {
+	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "", r.test.handoff("test")); status != http.StatusOK {
 		t.Fatalf("the completion of entry 2's work = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()

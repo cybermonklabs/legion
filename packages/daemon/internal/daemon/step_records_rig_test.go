@@ -441,10 +441,8 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion of a round it passes: the check state of the head the
-// rig holds passes (finish), and the completion names that head as the one it tested, and the
-// verdict pass the route holds a tester's completion to, which moves nothing.
-var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: stepRecordsHead}
+// testCompletion identifies the head the tester drove. The check states decide the move.
+var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: stepRecordsHead}
 
 // test is one round of the tester, which passes.
 func (r *stepRecordsRig) test() {

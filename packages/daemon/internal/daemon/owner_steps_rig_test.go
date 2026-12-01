@@ -298,7 +298,7 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		if answer != answerPass || next != phase.Reviewing {
 			testedAs(t, r.st.Pool(), r.key, stepRecordsHead, answer == answerPass)
 		}
-		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
+		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {

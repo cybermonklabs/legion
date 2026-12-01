@@ -272,9 +272,8 @@ func (r *newsPathRig) complete(key string) {
 
 // completeThroughTheRoute is machine's worker completing its phase through the daemon's handoff
 // route, as its `legion` tool does, naming the handoff record it wrote under its own session, the
-// head of its issue's pull request and verdict, which the route holds a tester's completion to; it
-// answers the route's status and body.
-func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdict string) (int, string) {
+// head of its issue's pull request. It returns the route's status and body.
+func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine) (int, string) {
 	r.t.Helper()
 	held := machine.Claim()
 	issue := readIssue(r.t, r.pool, held.Issue)
@@ -290,7 +289,7 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 	if err != nil {
 		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
 	}
-	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict, Commit: pathHead(held.Issue),
+	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Commit: pathHead(held.Issue),
 		HandoffID: handoffs.write(held.Issue, word, held.Session), HandoffVersion: 1})
 	if err != nil {
 		r.t.Fatal(err)
@@ -581,7 +580,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	// The tester completes in that same turn, its check passing at the head it tested, and the
 	// issue moves to reviewing.
 	testedAs(t, r.pool, pathRoot, pathHead(pathRoot), true, r.engine, r.admission)
-	if status, body := r.completeThroughTheRoute(tester, "pass"); status != http.StatusOK {
+	if status, body := r.completeThroughTheRoute(tester); status != http.StatusOK {
 		t.Fatalf("the tester's completion = %d %s, want 200", status, body)
 	}
 	if issue := readIssue(t, r.pool, pathRoot); issue.Phase != phase.Reviewing {

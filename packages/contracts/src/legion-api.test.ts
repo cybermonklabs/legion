@@ -1817,22 +1817,17 @@ test("the request schema takes exactly the ratings the daemon takes", () => {
   expect(parted).toEqual([]);
 });
 
-// Contract 219: a step that failed names the step its task returns to, `returnTo`, by its place in
-// the task, 1 for its first. Only a completion with the verdict fail names one
-// (RETURN_TO_NEEDS_FAIL), and a place below 1 is none (INVALID_RETURN_TO). A completion that
-// names none stays what it was.
-test("a failed step's completion names the step its task returns to", () => {
-  const failed = { grantId: "g", summary: "s", verdict: "fail", returnTo: 2 };
+test("a test completion can name a return step but a production check report cannot", () => {
+  const failed = { grantId: "g", summary: "s", verdict: "", returnTo: 2 };
   expect(LegionHandoffCompleteRequest.parse(failed)).toEqual(failed);
   expect(LegionHandoffCompleteRequest.safeParse({ ...failed, returnTo: 1 }).success).toBeTrue();
   for (const returnTo of [0, -1, 1.5]) {
     expect(LegionHandoffCompleteRequest.safeParse({ ...failed, returnTo }).success).toBeFalse();
   }
-  for (const verdict of ["pass", "pending", ""]) {
-    expect(LegionHandoffCompleteRequest.safeParse({ ...failed, verdict }).success).toBeFalse();
-    const { returnTo: _, ...without } = { ...failed, verdict };
-    expect(LegionHandoffCompleteRequest.safeParse(without).success).toBeTrue();
-  }
+  const report = { ...failed, verdict: "fail", checkOpenedAt: "2026-11-01T12:00:00Z" };
+  expect(LegionHandoffCompleteRequest.safeParse(report).success).toBeFalse();
+  const { returnTo: _, ...without } = report;
+  expect(LegionHandoffCompleteRequest.safeParse(without).success).toBeTrue();
 });
 
 // Contract 219: register_plan answers the plan it took, its version and each task with the steps

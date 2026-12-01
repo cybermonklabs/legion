@@ -1665,7 +1665,7 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 		}},
 		{phase.Testing, phase.Reviewing, func() {
 			testedAs(r.t, r.st.Pool(), key, stepRecordsHead, true)
-			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: stepRecordsHead})
+			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: stepRecordsHead})
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)

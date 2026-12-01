@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    A tester can name a return step without setting a verdict. A production check report cannot name a return step.
+time: 2026-12-01T01:09:03Z
+custom:
+    Issue: testing-completion

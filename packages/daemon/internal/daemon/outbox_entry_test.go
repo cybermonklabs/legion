@@ -670,7 +670,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		if err != nil {
 			t.Fatalf("mint the grant the tester completes with: %v", err)
 		}
-		body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass", Commit: commit,
+		body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Commit: commit,
 			HandoffID: handoff, HandoffVersion: version})
 		if err != nil {
 			t.Fatal(err)

@@ -22,8 +22,8 @@
 # implementing, which moves the issue to testing. The driver then commits the tester's notes in the
 # workspace, pushed nowhere, and the operator's own task (`legion claims deliver`) gives the
 # finished implementer a second turn, which calls `handoff_complete` again. The tester that
-# completion started takes its task, the driver writes its test record as its session, and its turn
-# completes testing with verdict pass, which moves the issue to reviewing; the operator's task then
+# completion started takes its task. The driver writes its test record and supplies the check state.
+# The tester completes without a verdict and the issue moves to reviewing. The operator then
 # gives the finished tester a second turn, which calls `handoff_complete` again. The reviewer the
 # pass started takes its reviewing task, and its turn is held while the driver writes its review
 # record as its own session and publishes the review App's approval of the head, its Legion footer

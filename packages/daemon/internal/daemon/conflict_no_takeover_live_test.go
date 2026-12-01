@@ -286,8 +286,8 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
 	testedAs(t, r.st.Pool(), r.key, conflictTestedHead, true)
-	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.handoff("test")); status != http.StatusOK {
-		t.Fatalf("the tester's completion at %s = %d %s %s, want 200: a conflict refuses no tester's verdict", conflictTestedHead, status, failure.Code, failure.Error)
+	if status, failure := r.test.complete("tested it", conflictTestedHead, "", r.test.handoff("test")); status != http.StatusOK {
+		t.Fatalf("the tester's completion at %s = %d %s %s, want 200", conflictTestedHead, status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()
 	r.note("drove POST /legion/v1/handoff/complete for the tester at %s from its step 1 turn, naming its test record, then its agent_end: 200", conflictTestedHead)

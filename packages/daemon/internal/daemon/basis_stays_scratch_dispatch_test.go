@@ -846,7 +846,7 @@ func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
 func versionNewsTesterPass(t *testing.T, pool *store.Pool, key, head, id string, version int) api.HandoffCompleteRequest {
 	t.Helper()
 	testedAs(t, pool, key, head, true)
-	return api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Commit: head, HandoffID: id, HandoffVersion: version}
+	return api.HandoffCompleteRequest{Summary: "every check passes", Commit: head, HandoffID: id, HandoffVersion: version}
 }
 
 // requestApprovalWithVerification asks the person, as an architect's session does with

@@ -417,7 +417,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	// The head the tester tested, the one the issue's pull request was seeded at: a full commit id,
 	// since the check state its completion is decided by names its head as one.
 	head := headCommit(r.a7, "test")
-	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Commit: head, HandoffID: daemonRecord.ID, HandoffVersion: daemonRecord.Version})
+	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Commit: head, HandoffID: daemonRecord.ID, HandoffVersion: daemonRecord.Version})
 	if status != http.StatusForbidden || failure.Code != "HANDOFF_SESSION_MISMATCH" ||
 		!strings.Contains(failure.Error, daemonSession) || !strings.Contains(failure.Error, tester.session) {
 		t.Fatalf("the tester's completion naming the daemon session's record = %d %+v, want 403 HANDOFF_SESSION_MISMATCH naming %s and %s",
@@ -434,7 +434,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 		t.Fatalf("the rewritten test record = %+v, want the same body under %s", again, tester.session)
 	}
 	testedAs(t, r.st.Pool(), r.a7, head, true)
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Commit: head, HandoffID: rewritten.id, HandoffVersion: rewritten.version})
+	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "tested", Commit: head, HandoffID: rewritten.id, HandoffVersion: rewritten.version})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's completion naming its own record = %d %+v, want 200", status, failure)
 	}
@@ -494,7 +494,7 @@ func (r *handoffRecordsLive) notNew() {
 	r.note("handoff-write as %s: %s", tester.session, test.line)
 	head := headCommit(r.renew, "test")
 	testedAs(t, r.st.Pool(), r.renew, head, false)
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Commit: head, HandoffID: test.id, HandoffVersion: test.version})
+	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Commit: head, HandoffID: test.id, HandoffVersion: test.version})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's failing completion = %d %+v, want 200", status, failure)
 	}

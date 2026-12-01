@@ -387,13 +387,11 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
-    "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
-    "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
-    "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
-    "(RETURN_REFUSED). " +
+    "architect). Use `verdict` only on a production check report: pass, pending, or fail. A step completion carries no verdict. " +
+    "Dispatch's check states at the tested commit decide the testing move. " +
+    "A tester may name `return_to`, the position of an earlier implementation step, starting at 1. " +
+    "The daemon uses it only if the checks fail. Without it, the task returns to the first implementation step before testing. " +
+    "The daemon refuses a position below 1 (INVALID_RETURN_TO) or a step the task cannot return to (RETURN_REFUSED). " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
@@ -650,24 +648,18 @@ export async function executePhaseOp(
           `handoff_complete reports this session's own issue ${claim.issue}; leave issue out, or name ${claim.issue}, not ${named}`
         );
       }
-      // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED)
-      // before it refuses a return_to without the verdict fail, a pending verdict or a wake
-      // (answerCompletion in the daemon's internal/api/handoff.go). So this refuses it before each
-      // of those here too, the return_to just below and completeHandoff's pending verdict and wake,
-      // and a call that gives a look id beside any of them is told of its look id, as the daemon
-      // would tell it, without the round trip. Three checks of the tool's still come before it: the
-      // form of each field (PhaseOpArguments, a return_to below 1 among them), a root architect's
-      // completion, and the issue above, which is never sent.
+      // A phase completion gives no look id. Refuse it before other phase fields, as the daemon does.
       if (!namesCheck(args) && args.look_id !== undefined) {
         throw new Error(
           `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
         );
       }
-      // Only a step that failed names the step its task returns to, and the daemon refuses one on
-      // any other completion (RETURN_TO_NEEDS_FAIL), so it is refused here in the same words.
-      if (args.return_to !== undefined && args.verdict !== "fail") {
+      if (!namesCheck(args) && args.verdict !== undefined) {
+        throw new Error("VERDICT_NOT_TAKEN: Send the phase completion without verdict.");
+      }
+      if (!namesCheck(args) && args.return_to !== undefined && claim.role !== "tester") {
         throw new Error(
-          "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to"
+          "RETURN_TO_NEEDS_FAIL: Only a tester's phase completion can name return_to."
         );
       }
       // The rating of the plan is built here, where the call was parsed: `PhaseOpArguments`' pair
@@ -950,11 +942,6 @@ async function completeHandoff(
       ...rating,
     });
   }
-  if (args.verdict === "pending") {
-    throw new Error(
-      `handoff_complete's pending verdict reports a production check. ${LOOK_REPORT_RULE} To complete a step, send pass or fail.`
-    );
-  }
   // The daemon refuses a phase completion that carries a wake (CHECK_WAKE_UNEXPECTED); this says
   // so without the round trip.
   if (args.wake_at !== undefined) {
@@ -967,7 +954,12 @@ async function completeHandoff(
   // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
   // so no record or commit is looked up, and the daemon decides from the claim's own assignment
   // whether it serves that retro.
-  if (record.phase === "done" && rating !== undefined && args.verdict === undefined) {
+  if (record.phase === "done" && rating !== undefined) {
+    if (args.return_to !== undefined) {
+      throw new Error(
+        "RETURN_TO_NEEDS_FAIL: A report after the issue closes names no return step."
+      );
+    }
     return daemon.handoffComplete({
       grantId: await mintClaimGrant(daemon, claim),
       summary: args.summary,
@@ -981,7 +973,7 @@ async function completeHandoff(
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),
     summary: args.summary,
-    verdict: args.verdict ?? "",
+    verdict: "",
     ...report,
     ...rating,
     ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),

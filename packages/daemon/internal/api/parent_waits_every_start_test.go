@@ -102,7 +102,7 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	// Before the return's task reaches the tester, the stopped round's turn reports its completion
 	// at the head the record holds. Refused, with nothing moved and nothing recorded.
 	before := recordedCompletions(t, h, claim.RoleTester)
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
 		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, staleEntryCode)
 	for _, want := range []string{
 		"the move that handed the phase out again moved the issue back",

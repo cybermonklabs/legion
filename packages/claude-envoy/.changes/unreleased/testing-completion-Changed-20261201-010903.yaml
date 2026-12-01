@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Call `handoff_complete` without a verdict to finish a phase. Use `verdict` only when you report a production check.
+time: 2026-12-01T01:09:03Z
+custom:
+    Issue: testing-completion

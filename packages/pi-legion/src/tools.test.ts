@@ -842,18 +842,13 @@ test("read_release_records reads the window with this session's claim, and repor
   });
 });
 
-// Every phase worker reads one description of the tool, whatever its role, and the daemon alone
-// decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
-// no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
-// held: the description names the tester in other sentences too, so a check of it could not fail.
-// The case holds no word of it.
+// Every phase worker receives the same tool description. Role-specific request rules are enforced
+// when the tool runs.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -1582,7 +1577,7 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   ]);
   await tool.execute(
     "",
-    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    { op: "handoff_complete", summary: "tested" },
     undefined,
     undefined,
     context()
@@ -1640,17 +1635,17 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(reads).toEqual(["LEGION-208 implement"]);
 
   // A role that does not work the issue's phase reports its own newest record of the phase it
-  // left: the tester at implementing its test record and the head it names, with the verdict as
-  // given. A role whose left phase writes no record reports the commit the workspace stands on and
+  // left: the tester at implementing reports its test record and the head it names.
+  // A role whose left phase writes no record reports the commit the workspace stands on and
   // no record: the merger, and a sub-architect, which leaves no phase, each posting @- (the daemon
   // then refuses the sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon records it).
-  await run(claimSession("tester"), { op: "handoff_complete", summary: "Red.", verdict: "fail" });
+  await run(claimSession("tester"), { op: "handoff_complete", summary: "Tests finished." });
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
     {
       grantId: "grant-208",
-      summary: "Red.",
-      verdict: "fail",
+      summary: "Tests finished.",
+      verdict: "",
       commit: TIP,
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
@@ -1706,7 +1701,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail.",
+      text: expect.stringContaining("VERDICT_NOT_TAKEN"),
     },
   ]);
   expect(calls).toHaveLength(before);
@@ -1791,7 +1786,6 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       {
         op: "handoff_complete",
         summary: "Done.",
-        ...(role === "tester" ? { verdict: "pass" } : {}),
       },
       undefined,
       undefined,
@@ -1804,7 +1798,7 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict: "",
         commit: TIP,
         handoffId: RECORD.id,
         handoffVersion: RECORD.version,
@@ -1897,7 +1891,6 @@ test("a completion once the issue moved on posts the role's own newest record of
       {
         op: "handoff_complete",
         summary: "Done.",
-        ...(role === "tester" ? { verdict: "pass" } : {}),
       },
       undefined,
       undefined,
@@ -1910,7 +1903,7 @@ test("a completion once the issue moved on posts the role's own newest record of
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict: "",
         ...report,
       },
     ]);
@@ -1999,7 +1992,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     session: () => claimSession("tester"),
   }).execute(
     "",
-    { op: "handoff_complete", summary: "Tests pass.", verdict: "pass" },
+    { op: "handoff_complete", summary: "Tests finished." },
     undefined,
     undefined,
     context()
@@ -2007,7 +2000,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
   expect(reads).toEqual(["LEGION-208 test"]);
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
-    { grantId: "grant-208", summary: "Tests pass.", verdict: "pass", commit: STANDING },
+    { grantId: "grant-208", summary: "Tests finished.", verdict: "", commit: STANDING },
   ]);
   expect(result).toMatchObject({
     isError: true,
