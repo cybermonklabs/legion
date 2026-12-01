@@ -1,0 +1,208 @@
+name: CI results
+
+# Runs the program checks of .dispatch/spec whose test part names a job of this file, and writes one
+# result for each check whose test ran to Dispatch, through the secrets broker
+# (.github/actions/dispatch-results). A check names its job in its test part, and Dispatch takes a
+# result of a check only from a check run of that job, so each job here reports the checks that
+# name it. go-checks runs the Go tests those checks name.
+#
+# This file is a reusable workflow, and main's copy of it is the one that writes. The broker takes
+# a result only from a run whose job_workflow_ref names this file at the default branch, so a run of
+# a branch's own copy writes nothing. A push of a branch therefore reaches main's copy through its
+# own caller, .github/workflows/ci-results-push.yaml, whose one job calls
+# cybermonklabs/legion/.github/workflows/ci-results.yaml@main; the call runs main's jobs on the
+# pushed commit, which their checkout reads. This file has no push trigger, since a push run of it
+# would run the branch's own copy.
+#
+# The depth of a run is `inputs.depth || 'deep'`: a call that passes no depth, as the push's caller
+# does, runs at the input's default, ci, and a scheduled run has no inputs, so it runs at deep. The
+# schedule runs once a day on main's newest commit, at the depth deep, where go-checks does not
+# run: go-checks runs at the depth ci alone. The job for the checks of model properties, which the
+# schedule is for, comes in a later change. The file has no concurrency group: a called run runs
+# under its caller's, and a scheduled run writes one result for each check at its commit, which
+# nothing else writes, so no run cancels it.
+#
+# The private values the report needs (the tailnet identities, the broker's and Dispatch's
+# addresses, the project) come from one repository secret, CI_RESULTS_CONFIG, a JSON object of nine
+# members that .github/scripts/ci-results-private-forms.sh checks and masks; the caller passes it
+# by name. The log of a run of a public repository is public, and GitHub hides only the whole text
+# of a secret, so step mask hides each member and each part of one that a log line can hold alone
+# before any step reads one, and each later step reads a member only as an output of that step.
+# Rule 27 of .github/scripts/check-ci-filters.sh holds this file and its caller to that, letter by
+# letter: their triggers, the order and the `if:` of each step, the one place each member goes, and
+# no expression that reads the secret anywhere else.
+on:
+  workflow_call:
+    inputs:
+      depth:
+        description: The depth the jobs run at, ci or deep; a call that passes none runs at ci.
+        type: string
+        default: ci
+    secrets:
+      CI_RESULTS_CONFIG:
+        required: true
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
+  # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
+  # run, and Dispatch reads that name as the job of each result it writes. It holds id-token: write
+  # for the results action, which trades the job's own GitHub OIDC token at the broker for a result
+  # grant, and the Postgres of envoy-go's legs, which the envoy module's database tests read.
+  go-checks:
+    if: (inputs.depth || 'deep') == 'ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go the envoy module names, which builds spec-check, the tests and the results action's
+      # two commands.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
+      # only: a cache entry is not masked, so no step of this file saves one (rule 27 (c)).
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The results action runs the dispatch command under Bun.
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # The program checks that name this job, as one JSON array. With none, every later step is
+      # skipped: no test, no secret, no join and no report.
+      - id: checks
+        run: |
+          go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job go-checks > "$RUNNER_TEMP/checks.json"
+          count=$(jq length "$RUNNER_TEMP/checks.json")
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" = 0 ]; then
+            echo "0 checks of .dispatch/spec at $(git rev-parse HEAD) name job go-checks"
+          fi
+      # Each package a go check's selector names (`<import path> <TopLevelTestName>`), with the tests
+      # of it the checks name. go list gives its directory in the workspace, whichever module holds
+      # it, and its go test runs there on `.`, so the package and the test names reach go test as
+      # words rule 26 of check-ci-filters.sh can read: a -json report with no -v. The report holds
+      # every package's stream, and the log its test output; each package runs after another's
+      # failure too, so the report holds every result.
+      - id: tests
+        if: ${{ steps.checks.outputs.count != '0' }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/spec-report"
+          : > "$RUNNER_TEMP/spec-report/report.jsonl"
+          mapfile -t rows < <(jq -r 'map(select(.runner == "go") | .selector | split(" ")) | group_by(.[0]) | .[] | "\(.[0][0])\t\(map(.[1]) | unique | join("|"))"' "$RUNNER_TEMP/checks.json")
+          status=0
+          for row in "${rows[@]}"; do
+            package=${row%%$'\t'*}
+            names=${row#*$'\t'}
+            if ! dir=$(go list -f '{{.Dir}}' -- "$package"); then
+              status=1
+              continue
+            fi
+            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+          done
+          exit "$status"
+      # The report, the one file report.jsonl of artifact spec-report--go-checks. An artifact is
+      # not masked, and this one holds only what the tests wrote, before any step held a value of
+      # the secret.
+      - id: upload
+        if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: spec-report--go-checks
+          path: ${{ runner.temp }}/spec-report/report.jsonl
+          retention-days: 1
+      # A secret that is unset (on a fork, or before an administrator sets it), that is no JSON
+      # object, or that lacks a member fails here, in one line that names each member at fault and
+      # no value. It also runs after a failed test step: a failed test is a result to write.
+      - id: secrets
+        if: ${{ !cancelled() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
+        shell: bash
+        env:
+          CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}
+        run: |
+          if ! why=$(.github/scripts/ci-results-private-forms.sh --check); then printf '::error::the repository secret %s: an administrator sets it (AGENTS.md, ci-results.yaml)\n' "$why"; exit 1; fi
+      # Hides each form of each member in every later line of the job's log, then hands each member
+      # on as an output of this step. The runner reads $GITHUB_OUTPUT only after the step ends, so
+      # every form is masked before any output holds it. GitHub runs a bash step with -eo pipefail,
+      # so a failed forms script fails the step.
+      - id: mask
+        if: ${{ !cancelled() && steps.secrets.outcome == 'success' }}
+        shell: bash
+        env:
+          CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}
+        run: |
+          .github/scripts/ci-results-private-forms.sh --masks
+          .github/scripts/ci-results-private-forms.sh --outputs >> "$GITHUB_OUTPUT"
+      # The runner reaches the broker only through the tailnet, whose subnet routers the action's
+      # `tailscale up --accept-routes` takes. A scheduled run joins with the schedule's identity and
+      # a push run with the push's. log-mode quiet keeps each command the action runs, and its
+      # output, out of the log at every log level.
+      - id: tailnet
+        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
+        with:
+          oauth-client-id: ${{ github.event_name == 'schedule' && steps.mask.outputs.tailnet_schedule_client_id || steps.mask.outputs.tailnet_client_id }}
+          audience: ${{ github.event_name == 'schedule' && steps.mask.outputs.tailnet_schedule_audience || steps.mask.outputs.tailnet_audience }}
+          tags: ${{ steps.mask.outputs.tailnet_tag }}
+          use-cache: 'false'
+          log-mode: 'quiet'
+      # One result for each check whose test ran. Its failure fails the job, as a failed test does.
+      - id: report
+        if: ${{ !cancelled() && steps.tailnet.outcome == 'success' }}
+        uses: ./.github/actions/dispatch-results
+        env:
+          DISPATCH_URL: ${{ steps.mask.outputs.dispatch_url }}
+          AGENT_SECRETS_URL: ${{ steps.mask.outputs.broker_url }}
+          AGENT_SECRETS_MACHINE_AUDIENCE: ${{ steps.mask.outputs.broker_audience }}
+        with:
+          report: ${{ runner.temp }}/spec-report/report.jsonl
+          project: ${{ steps.mask.outputs.project }}
+          job: go-checks
+      # The node leaves the tailnet whatever the report did.
+      - id: leave
+        if: ${{ always() && steps.tailnet.outcome == 'success' }}
+        run: sudo tailscale logout

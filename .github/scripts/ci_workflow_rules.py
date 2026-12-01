@@ -1570,11 +1570,11 @@ def check_ci_results_workflow(problems: list) -> None:
         for formal-models) run in that order with no other step between them, steps tailnet,
         report and leave after them in that order, and each step from tests on carries its one
         `if:` of RESULTS_IFS;
-    (k) the `on:` of ci-results.yaml is exactly the call, whose inputs are the one input depth
-        with DEPTH_KEYS and a description or none and whose secrets are RESULTS_SECRETS, and the
-        one schedule RESULTS_CRON; that of ci-results-push.yaml is exactly the push with
-        branches-ignore RESULTS_BRANCHES_IGNORE; each of these shapes is compared with its types
-        (same), so a 1 is no true;
+    (k) the triggers of ci-results.yaml are exactly the call, whose inputs are the one input
+        depth with DEPTH_KEYS and a description or none and whose secrets are RESULTS_SECRETS,
+        and the one schedule RESULTS_CRON; those of ci-results-push.yaml are exactly the push
+        with branches-ignore RESULTS_BRANCHES_IGNORE; each of these shapes is compared with its
+        types (same), so a 1 is no true;
     (l) no job that reports carries a `name:`;
     (m) each program check of the spec files names, as its job, a job of ci-results.yaml that
         reports;
