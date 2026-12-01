@@ -421,7 +421,15 @@ kind_reads=(bun.lock package.json .bun-version .github/ci-images.yaml .github/ci
   deploy/kubernetes/operator-route/pod.yml .github/scripts/ci-tools.sh .github/scripts/test-fence.sh
   .github/scripts/go-test.sh packages/daemon/internal/kindtest/kindtest.go packages/envoy/cmd/listener/main.go
   packages/pi-envoy/package.json packages/pi-legion/package.json scripts/e2e/lib/kind-sandbox.sh
-  scripts/e2e/leak-guard-image-probe.sh packages/daemon/docker/worker.Dockerfile .dockerignore)
+  scripts/e2e/leak-guard-image-probe.sh packages/daemon/docker/worker.Dockerfile .dockerignore
+  packages/claude-envoy/skills/dispatch)
+# packages/claude-envoy/skills/dispatch is the tester's red case (INFRA-5795): worker.Dockerfile
+# copies packages/claude-envoy whole, and its claude-envoy build (scripts/build.ts, PLUGIN_SOURCES
+# "skills") copies each link of packages/claude-envoy/skills/ dereferenced into the image, so a
+# change that adds, removes or retargets one changes the image the kind legs run. Each such link is
+# a symlink to a directory, which workflow_paths.walk passes over, and the computed kind filter
+# lists packages/claude-envoy's subdirectories but skills/, while worker_image's filter selects it
+# (packages/claude-envoy/**).
 # kind_misses <filters file> <path>...: each path, a list of one changed file, the file's kind
 # filter does not select, one per line.
 kind_misses() {
