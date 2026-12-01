@@ -1770,8 +1770,10 @@ type acceptAct struct {
 //     (foreignChildOpenRefusal), and nothing is written or recorded. Where someone moved the
 //     issue since that read, nothing is written over the move, and the act is answered 409
 //     ISSUE_CHANGED naming the status Dispatch shows now; an event that kept the status has the act
-//     send a new request, under a new key, at a fresh read's sequence. A write Dispatch did not
-//     settle within the act is answered 502, its set-back left to the outbox.
+//     send a new request, under a new key, at a fresh read's sequence, and a fresh read that fails
+//     is answered 502 DISPATCH_FAILED as that read's failure, not as a refusal of the write. A write
+//     Dispatch did not settle within the act is answered 502, its set-back left to the outbox; any
+//     other refusal of Dispatch's is answered 502 under its code, naming the next step.
 //  5. It tells the test seam, if any, and applies the act's fact. From the write on, the act runs
 //     on a context its caller's going away does not cancel: a write that may have landed in
 //     Dispatch is the daemon's to record, or to write back, whoever is still listening.
@@ -1864,9 +1866,15 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", fmt.Sprintf("%s changed in Dispatch under each of the %d %s writes of its %s, so none was made and nothing was recorded; retry %s",
 			a.issue, statusWriteAttempts, a.status, a.act, a.act))
 		return
+	case errors.Is(err, errRereadFailed):
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
+			fmt.Sprintf("the Dispatch read of %s after Dispatch refused the %s write of its %s (ISSUE_CHANGED) failed, so nothing was written or recorded: %v; retry %s", a.issue, a.status, a.act, err, a.act))
+		return
 	case errors.As(err, &dispatchError):
+		// Dispatch's message is one clause of the sentence, so a period closing it is dropped.
 		s.writeFailure(w, r, http.StatusBadGateway, cmp.Or(dispatchError.Code, "DISPATCH_FAILED"),
-			fmt.Sprintf("Dispatch refused the %s write of %s's %s, so nothing was recorded: %s", a.status, a.issue, a.act, dispatchError.Message))
+			fmt.Sprintf("Dispatch refused the %s write of %s's %s, so nothing was recorded: %s; read the issue, and make the %s again only once that cause is gone",
+				a.status, a.issue, a.act, strings.TrimSuffix(dispatchError.Message, "."), a.act))
 		return
 	case err != nil:
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("the %s write of %s's %s did not land, so nothing was recorded: %v; retry %s", a.status, a.issue, a.act, err, a.act))
@@ -1916,12 +1924,15 @@ const keyedSendAttempts = 3
 //   - refused because the issue changed (ISSUE_CHANGED): the request's set-back is retired, the issue
 //     read again, and a request at that read's sequence made under a new key while the read still
 //     shows shown's status (an event that kept the status, a message); errStatusMoved where the
-//     read shows another status, errChangedUnderEachRead after statusWriteAttempts refusals;
+//     read shows another status, errChangedUnderEachRead after statusWriteAttempts refusals, and
+//     errRereadFailed where that read fails;
 //   - refused otherwise: Dispatch's refusal, the request's set-back retired, since no attempt under
 //     its key ever lands;
 //   - committed (KEY_COMMITTED): the issue's event log after the request's sequence decides, since
 //     a close commits its documents' settlement before its status; a status change of the daemon's
-//     there is the write landing, and none leaves the request unsettled, its set-back standing;
+//     there is the write landing, and none, or a read of the log or of the issue after it that
+//     fails, leaves the request unsettled (errUnsettled, naming which of the three), its set-back
+//     standing;
 //   - unsettled after keyedSendAttempts sends of the same request under its key: errUnsettled, its
 //     set-back left standing for the outbox to settle.
 func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch.Issue) (dispatch.Issue, int64, dispatch.Issue, error) {
@@ -1949,9 +1960,9 @@ func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch
 			// none, the key's request committed something else first (a close's settlement of its
 			// documents), and its status may still commit: the set-back stands, for the outbox's fence
 			// to settle.
-			landed, ok, err := s.committedStatus(ctx, write)
-			if err != nil || !ok {
-				return dispatch.Issue{}, fmt.Errorf("%w: KEY_COMMITTED, and the log after the request's sequence shows no status change of the daemon's yet (%v)", errUnsettled, err)
+			landed, err := s.committedStatus(ctx, write)
+			if err != nil {
+				return dispatch.Issue{}, fmt.Errorf("%w: %v", errUnsettled, err)
 			}
 			return landed, nil
 		}
@@ -1983,18 +1994,26 @@ func (s *server) sendKeyed(ctx context.Context, write dispatch.AcceptanceWrite) 
 
 // committedStatus says whether write, answered KEY_COMMITTED, landed its status: whether the
 // issue's event log after write's sequence holds a status change the daemon made
-// (intake.FirstStatusChange), and the issue as Dispatch shows it where it does.
-func (s *server) committedStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, bool, error) {
+// (intake.FirstStatusChange), and the issue as Dispatch shows it where it does. It answers an error
+// that names why the write is not known to have landed: the log could not be read, it holds no
+// status change of the daemon's, or it holds one and the issue could not be read after it.
+func (s *server) committedStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	events, err := s.dispatch.EventsAfter(ctx, write.Issue, write.Sequence)
-	if err != nil {
-		return dispatch.Issue{}, false, err
+	var change *intake.StatusChange
+	if err == nil {
+		change, err = intake.FirstStatusChange(events, true)
 	}
-	change, err := intake.FirstStatusChange(events, true)
-	if err != nil || change == nil {
-		return dispatch.Issue{}, false, err
+	if err != nil {
+		return dispatch.Issue{}, fmt.Errorf("KEY_COMMITTED, and the issue's event log after the request's sequence could not be read (%v)", err)
+	}
+	if change == nil {
+		return dispatch.Issue{}, errors.New("KEY_COMMITTED, and the log after the request's sequence shows no status change of the daemon's yet")
 	}
 	issue, err := s.dispatch.GetIssue(ctx, write.Issue)
-	return issue, err == nil, err
+	if err != nil {
+		return dispatch.Issue{}, fmt.Errorf("KEY_COMMITTED, and the log after the request's sequence shows the daemon's status change, but the issue could not be read (%v)", err)
+	}
+	return issue, nil
 }
 
 // acceptanceKey is a fresh Idempotency-Key for one request of a's act: the act, the issue and a
@@ -2099,11 +2118,13 @@ func (s *server) statusMoverSince(ctx context.Context, issue string, seq int64) 
 // (statusWriteReads).
 const statusWriteAttempts = 3
 
-// errStatusMoved is writeAtRead's answer where the issue's status moved off the one its first read
-// showed, and errChangedUnderEachRead where the issue changed under each of its writes.
+// Errors of writeAtRead: errStatusMoved, the issue's status moved off the one its first read
+// showed; errChangedUnderEachRead, the issue changed under each of its writes; and errRereadFailed,
+// the read after a refusal because the issue changed failed.
 var (
 	errStatusMoved          = errors.New("the issue's status moved since it was read")
 	errChangedUnderEachRead = errors.New("the issue changed under each write")
+	errRereadFailed         = errors.New("the issue could not be read again after it changed under the write")
 )
 
 // writeAtRead makes write at the sequence of read, and again at the sequence of a fresh read each
@@ -2111,9 +2132,11 @@ var (
 // shows read's status: an event that kept the status, a message, leaves the write to make. It
 // answers the issue as Dispatch answered the write and the last read. It answers errStatusMoved,
 // with the read that shows another status, where someone moved the issue since, which no write
-// here lands over; errChangedUnderEachRead after statusWriteAttempts refusals; and any other error
-// as write or the read answered it. sendAcceptance calls it with a write that makes each request
-// under a key of its own.
+// here lands over; errChangedUnderEachRead after statusWriteAttempts refusals; errRereadFailed
+// where a fresh read fails, the read's error kept as text alone, so that no caller takes a code of
+// the read (a 404, a 503) for Dispatch's refusal of the write; and any other error as write
+// answered it. sendAcceptance calls it with a write that makes each request under a key of its
+// own.
 func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write func(context.Context, dispatch.Issue) (dispatch.Issue, error)) (dispatch.Issue, dispatch.Issue, error) {
 	from := read.Status
 	for range statusWriteAttempts {
@@ -2124,7 +2147,7 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 		}
 		reread, err := s.dispatch.GetIssue(ctx, read.Key)
 		if err != nil {
-			return dispatch.Issue{}, read, fmt.Errorf("read %s again after it changed under the write: %w", read.Key, err)
+			return dispatch.Issue{}, read, fmt.Errorf("%w: %v", errRereadFailed, err)
 		}
 		if read = reread; read.Status != from {
 			return dispatch.Issue{}, read, errStatusMoved
@@ -2240,18 +2263,21 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 // made, and nothing is recorded or written back. ForeignChildOpen names each open child of another
 // project, which holds until it is done or in icebox. ParentStatusConflict, the parent status
 // rule (R24) that Dispatch judges first where it is on, names each child that is not done, in any
-// project, an iceboxed child of another project included, which holds until it is done.
+// project, an iceboxed child of another project included, which holds until it is done. A
+// ForeignChildOpen that names no child, each one in a private project Dispatch's credential cannot
+// name, still names the act's next step.
 func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, cause error) string {
+	verb, again := "accepted", "Sign off again"
+	if a.act == "close_root" {
+		verb, again = "closed", "Close the tree again"
+	}
 	if len(children) == 0 {
-		return fmt.Sprintf("Dispatch refused the %s write of %s's %s while a child of another project is open, so nothing was recorded: %v", a.status, a.issue, a.act, cause)
+		return fmt.Sprintf("Dispatch refused the %s write of %s's %s while a child of another project is open, so nothing was recorded: %v. %s once each open child of another project is done or in icebox",
+			a.status, a.issue, a.act, cause, again)
 	}
 	named := make([]string, len(children))
 	for i, child := range children {
 		named[i] = fmt.Sprintf("%s (%s, %s)", child.Key, child.Project, child.Status)
-	}
-	verb, again := "accepted", "Sign off again"
-	if a.act == "close_root" {
-		verb, again = "closed", "Close the tree again"
 	}
 	var refusal *dispatch.Error
 	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {

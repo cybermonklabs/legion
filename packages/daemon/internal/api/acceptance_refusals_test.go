@@ -1,0 +1,209 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+// acceptanceRoute is one of the two routes that write an acceptance's status in Dispatch ahead of
+// its fact (acceptStatus): the act its refusals name, its path, the status it writes, the words its
+// SIGNOFF_CHILD_OPEN refusal asks the act again with (foreignChildOpenRefusal), and what its body
+// carries beside the grant and the issue.
+type acceptanceRoute struct {
+	act, path, writes, again string
+	body                     map[string]any
+}
+
+var acceptanceRoutes = []acceptanceRoute{
+	{act: "sign_off", path: "/legion/v1/signoff", writes: "retro", again: "Sign off again"},
+	{act: "close_root", path: "/legion/v1/roots/close", writes: "done", again: "Close the tree again",
+		body: map[string]any{"reason": "The human decided no change is needed."}},
+}
+
+// Every refusal sign_off and close_root answer once their judgement passed names its cause and what
+// the architect does next, for each act: a move of the issue the daemon has not taken, a move since
+// the act's read, a change under each write, each read or write of Dispatch that failed or that
+// Dispatch left unsettled, Dispatch's refusal under its own code or none, and a child that holds
+// the act. A read after Dispatch refused the write ISSUE_CHANGED that fails is answered as that
+// read's failure, DISPATCH_FAILED, whatever code the read carries: Dispatch refused no write for
+// it. Dispatch shows LEGION-208 in needs_review at sequence 7 to each act, and the record has
+// taken that event (newAcceptanceHarness), until a row's arrange changes it.
+func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
+	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
+	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
+	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+	// movedUntaken is a person's move of LEGION-208 to backlog at sequence 8, which the record has
+	// not taken.
+	movedUntaken := func(statuses *statusRecorder) {
+		statuses.issues["LEGION-208"] = dispatch.Issue{Key: "LEGION-208", Status: "backlog", LastSeq: 8}
+		statuses.events = map[string][]statusEvent{"LEGION-208": {{seq: 8, kind: "user", id: "alice"}}}
+	}
+	// rereadFails lands a message on LEGION-208 under the act's first write, so Dispatch refuses it
+	// ISSUE_CHANGED, and fails every read of the issue after it with err.
+	rereadFails := func(err error) func(*statusRecorder) {
+		return func(statuses *statusRecorder) {
+			statuses.before = map[string]func(){"LEGION-208": func() {
+				statuses.eventWithoutStatus("LEGION-208")
+				statuses.readFails = map[string]error{"LEGION-208": err}
+			}}
+		}
+	}
+	// keyCommitted answers each acceptance write KEY_COMMITTED, naming its key back, once then has
+	// run, nil for nothing.
+	keyCommitted := func(statuses *statusRecorder, then func()) {
+		statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
+			if then != nil {
+				then()
+			}
+			return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Echoed: true}
+		}
+	}
+	const dispatchRefusedStep = "read the issue, and make the {act} again only once that cause is gone"
+	for _, row := range []struct {
+		name string
+		// only, when set, is the one act the row drives; it drives both otherwise.
+		only string
+		// arrange sets what the fake Dispatch shows and answers before the act.
+		arrange     func(statuses *statusRecorder)
+		status      int
+		code        string
+		cause, step string
+	}{
+		{name: "a person's move the daemon has not taken yet", arrange: movedUntaken,
+			status: http.StatusConflict, code: "ISSUE_CHANGED",
+			cause: "a move user:alice made at sequence 8 that the daemon has not taken yet",
+			step:  "once read_record shows the move, make the {act} again only where it still stands for it"},
+		{name: "a person's move since the act's read", arrange: func(statuses *statusRecorder) {
+			statuses.before = map[string]func(){"LEGION-208": func() { statuses.moved("LEGION-208", "backlog") }}
+		}, status: http.StatusConflict, code: "ISSUE_CHANGED",
+			cause: "Dispatch shows LEGION-208 backlog, moved since this {act} read it at needs_review",
+			step:  "read the issue, and make the {act} again only where it still stands for it"},
+		{name: "a message under each write", arrange: func(statuses *statusRecorder) {
+			statuses.beforeAcceptance = func(write dispatch.AcceptanceWrite, _ int) (dispatch.Issue, bool, error) {
+				statuses.eventWithoutStatus(write.Issue)
+				return dispatch.Issue{}, false, nil
+			}
+		}, status: http.StatusConflict, code: "ISSUE_CHANGED",
+			cause: "LEGION-208 changed in Dispatch under each of the 3 {writes} writes of its {act}",
+			step:  "retry {act}"},
+
+		{name: "the read before the write fails", arrange: func(statuses *statusRecorder) {
+			statuses.readFails = map[string]error{"LEGION-208": unavailable}
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "the Dispatch read of LEGION-208 before its {act} failed, so nothing was written or recorded: UNAVAILABLE: Dispatch is starting",
+			step:  "retry {act}"},
+		{name: "the event log read after a move the daemon has not taken fails", arrange: func(statuses *statusRecorder) {
+			movedUntaken(statuses)
+			statuses.eventsErr = refusedConnection
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "its events after sequence 7 could not be read to tell whose move that is, so nothing was written or recorded: " + refusedConnection.Error(),
+			step:  "retry {act}"},
+		{name: "Dispatch settles no answer under the key", arrange: func(statuses *statusRecorder) {
+			statuses.err = refusedConnection
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "Dispatch did not settle the {writes} write of LEGION-208's {act}",
+			step:  "retry {act}"},
+		{name: "KEY_COMMITTED with no status change of the daemon's in the log", arrange: func(statuses *statusRecorder) {
+			keyCommitted(statuses, nil)
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "KEY_COMMITTED, and the log after the request's sequence shows no status change of the daemon's yet), so nothing was recorded",
+			step:  "retry {act}"},
+		{name: "KEY_COMMITTED whose event log read fails", arrange: func(statuses *statusRecorder) {
+			keyCommitted(statuses, nil)
+			statuses.eventsErr = refusedConnection
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "KEY_COMMITTED, and the issue's event log after the request's sequence could not be read (" + refusedConnection.Error() + ")",
+			step:  "retry {act}"},
+		{name: "KEY_COMMITTED whose read after the daemon's status change fails", arrange: func(statuses *statusRecorder) {
+			statuses.events = map[string][]statusEvent{"LEGION-208": {{seq: 8, kind: "session", id: dispatch.DaemonSession("LEGION-208")}}}
+			keyCommitted(statuses, func() { statuses.readFails = map[string]error{"LEGION-208": unavailable} })
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "KEY_COMMITTED, and the log after the request's sequence shows the daemon's status change, but the issue could not be read (UNAVAILABLE: Dispatch is starting)",
+			step:  "retry {act}"},
+		{name: "the read after ISSUE_CHANGED fails 404 NOT_FOUND", arrange: rereadFails(notFound),
+			status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "the Dispatch read of LEGION-208 after Dispatch refused the {writes} write of its {act} (ISSUE_CHANGED) failed, so nothing was written or recorded: " +
+				"the issue could not be read again after it changed under the write: NOT_FOUND: issue not found",
+			step: "retry {act}"},
+		{name: "the read after ISSUE_CHANGED fails 503 UNAVAILABLE", arrange: rereadFails(unavailable),
+			status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "the Dispatch read of LEGION-208 after Dispatch refused the {writes} write of its {act} (ISSUE_CHANGED) failed, so nothing was written or recorded: " +
+				"the issue could not be read again after it changed under the write: UNAVAILABLE: Dispatch is starting",
+			step: "retry {act}"},
+		{name: "the read after ISSUE_CHANGED meets a refused connection", arrange: rereadFails(refusedConnection),
+			status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "the Dispatch read of LEGION-208 after Dispatch refused the {writes} write of its {act} (ISSUE_CHANGED) failed, so nothing was written or recorded: " +
+				"the issue could not be read again after it changed under the write: " + refusedConnection.Error(),
+			step: "retry {act}"},
+		{name: "Dispatch refuses the write with no code", arrange: func(statuses *statusRecorder) {
+			statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
+				return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusBadRequest, Message: "400 Bad Request", Echoed: true}
+			}
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
+			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: 400 Bad Request",
+			step:  dispatchRefusedStep},
+
+		{name: "Dispatch refuses the write ISSUE_CLOSED", arrange: func(statuses *statusRecorder) {
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED", Message: "issue is closed"}
+		}, status: http.StatusBadGateway, code: "ISSUE_CLOSED",
+			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: issue is closed",
+			step:  dispatchRefusedStep},
+		{name: "Dispatch's parent status rule refuses the close naming no child", only: "close_root", arrange: func(statuses *statusRecorder) {
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
+				Message: "this change would leave a parent's status out of line with its children's."}
+		}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict,
+			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: this change would leave a parent's status out of line with its children's",
+			step:  dispatchRefusedStep},
+
+		{name: "Dispatch names an open child of another project", arrange: func(statuses *statusRecorder) {
+			statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
+		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
+			cause: "these Dispatch children of it in other projects are open: OTHR-5 (OTHR, triage)",
+			step:  "{again} once each one is done or in icebox"},
+		{name: "Dispatch names no open child of another project", arrange: func(statuses *statusRecorder) {
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project"}
+		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
+			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
+			step:  "{again} once each open child of another project is done or in icebox"},
+		{name: "Dispatch's parent status rule names a child", only: "close_root", arrange: func(statuses *statusRecorder) {
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
+				Message: "this change would leave a parent's status out of line with its children's.",
+				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}}}
+		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
+			cause: "these Dispatch children of it are not done: LEGION-209 (LEGION, in_progress). Dispatch's parent status rule refused the {writes} write",
+			step:  "{again} once each one is done"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, route := range acceptanceRoutes {
+				if row.only != "" && row.only != route.act {
+					continue
+				}
+				t.Run(route.act, func(t *testing.T) {
+					h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)
+					row.arrange(statuses)
+					architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+					body := map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}
+					for key, value := range route.body {
+						body[key] = value
+					}
+					message := refused(t, h.request(http.MethodPost, route.path, body, nil), row.status, row.code)
+					say := strings.NewReplacer("{act}", route.act, "{writes}", route.writes, "{again}", route.again).Replace
+					if cause := say(row.cause); !strings.Contains(message, cause) {
+						t.Fatalf("the %s refusal says %q, want it naming its cause, %q", row.code, message, cause)
+					}
+					if step := say(row.step); !strings.Contains(message, step) {
+						t.Fatalf("the %s refusal says %q, want it naming the next step, %q", row.code, message, step)
+					}
+					if got := facts.recorded(); len(got) != 0 {
+						t.Fatalf("facts = %#v, want none applied", got)
+					}
+				})
+			}
+		})
+	}
+}

@@ -155,8 +155,10 @@ type statusRecorder struct {
 	// `plan:<id>@<version>`.
 	reads []string
 	// events is each issue's Dispatch event log, by key, as EventsAfter serves it: each event's
-	// seq, type, actor and payload. An issue it leaves out has none.
-	events map[string][]statusEvent
+	// seq, type, actor and payload. An issue it leaves out has none. eventsErr, when set, is every
+	// log read's answer instead, Dispatch's trouble.
+	events    map[string][]statusEvent
+	eventsErr error
 }
 
 // planVersion keys statusRecorder.plans: one version of one document.
@@ -410,8 +412,12 @@ func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) 
 	return nil, nil
 }
 
-// EventsAfter answers each event of key's log after seq, in order, as Dispatch encodes one.
+// EventsAfter answers each event of key's log after seq, in order, as Dispatch encodes one, or
+// eventsErr where it is set.
 func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if r.eventsErr != nil {
+		return nil, r.eventsErr
+	}
 	var events []json.RawMessage
 	for _, event := range r.events[key] {
 		if event.seq <= after {
@@ -1123,9 +1129,9 @@ func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
 	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
 	seedTree(t, h, root)
 	statuses.issues = map[string]dispatch.Issue{
-		root:        {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		foreign:     {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root},
-		top:         {Key: top, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign},
+		root:         {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress"},
+		foreign:      {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root},
+		top:          {Key: top, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign},
 		"LEGION-211": {Key: "LEGION-211", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &top},
 	}
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
