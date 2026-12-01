@@ -104,7 +104,7 @@ func TestTheResultsOnlyRefusalNamesBothVersions(t *testing.T) {
 			admitted++
 			continue
 		}
-		if strings.Contains(refusal, name+",") || strings.HasSuffix(refusal, name) || strings.Contains(refusal, name+")") {
+		if strings.Contains(refusal, name+",") || strings.Contains(refusal, name+";") || strings.Contains(refusal, name+")") {
 			t.Errorf("the refusal names %s, which states no ResultsScope: %q", name, refusal)
 		}
 	}

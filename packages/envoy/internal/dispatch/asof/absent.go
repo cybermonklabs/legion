@@ -177,11 +177,7 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
 	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*")),
-	"GET /api/v1/agents/{session_id}/answers": {
-		{"/items", reasonSessionPublication},
-		{"/items/*/ask/question", reasonAskWording},
-		{"/total", reasonSessionPublication},
-	},
+	"GET /api/v1/agents/{session_id}/answers": sessionAnswerFields(),
 
 	// A document gives the id of an approval request's ask and no wording. A version's markdown,
 	// an ask's block in it too, is a record: the restore's settlement writes a new version.
@@ -200,28 +196,14 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/artifacts/{id}/versions/{number}":       {},
 
 	// A check names no ask.
-	"GET /api/v1/issues/{key}/results": {
-		{"/checks/*/compared_with", reasonGitHub},
-		{"/checks/*/compared_nothing", reasonGitHub},
-		{"/checks/*/pass_stands", reasonGitHub},
-		{"/checks/*/ci", reasonGitHub},
-		{"/checks/*/results/*/commit_stands", reasonGitHub},
-		{"/checks/*/results/*/currency", reasonGitHub},
-		{"/checks/*/results/*/not_counted", reasonCurrentDeploy},
-		{"/checks/*/version", reasonUndatedBlockIndex},
-		{"/checks/*/sha256", reasonUndatedBlockIndex},
-		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},
-	},
+	"GET /api/v1/issues/{key}/results": checkFields("/checks/*"),
 
 	"GET /api/v1/search":         searchFields("/results/*"),
 	"GET /api/v1/search/results": searchFields("/results/*"),
 
 	// GET /api/v1/issues/{key}, with the reach of the issue's route and its claim's liveness under
 	// reach (include=reach).
-	"GET /api/v2/issues/{key}": slices.Concat([]AbsentField{
-		{"/reach/route_status", reasonLiveness},
-		{"/reach/route_holder", reasonLiveness},
-		{"/reach/route_status_reason", reasonLiveness},
+	"GET /api/v2/issues/{key}": slices.Concat(routeReachFields("/reach"), []AbsentField{
 		{"/reach/holder_state", reasonLiveness},
 		{"/reach/last_seen", reasonLiveness},
 		{"/reach/takeable_at", reasonLiveness},
@@ -268,12 +250,8 @@ var AbsentFields = map[string][]AbsentField{
 	}),
 	// GET /api/v1/asks/open and GET /api/v1/inbox, each ask's thread with include=thread. The
 	// inbox's snooze is the caller's mark, include=mark, which a cut refuses.
-	"GET /api/v2/asks": slices.Concat(askFields("/items/*"), routeReachFields("/items/*/thread"), commentFields("/items/*/thread/replies/*")),
-	"GET /api/v2/agents/{session_id}/answers": {
-		{"/items", reasonSessionPublication},
-		{"/items/*/ask/question", reasonAskWording},
-		{"/total", reasonSessionPublication},
-	},
+	"GET /api/v2/asks":                        slices.Concat(askFields("/items/*"), routeReachFields("/items/*/thread"), commentFields("/items/*/thread/replies/*")),
+	"GET /api/v2/agents/{session_id}/answers": sessionAnswerFields(),
 
 	// GET /api/v1/issues/{key}/artifacts, GET /api/v1/issues/{key}/artifacts/{slug} (slug=) and GET
 	// /api/v1/issues/{key}/artifacts/{slug}/blocks (slug= with include=blocks), and the same three
@@ -290,18 +268,7 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v2/artifacts/{id}/versions/{number}": {},
 
 	// GET /api/v1/issues/{key}/results, its checks the items.
-	"GET /api/v2/issues/{key}/checks": {
-		{"/items/*/compared_with", reasonGitHub},
-		{"/items/*/compared_nothing", reasonGitHub},
-		{"/items/*/pass_stands", reasonGitHub},
-		{"/items/*/ci", reasonGitHub},
-		{"/items/*/results/*/commit_stands", reasonGitHub},
-		{"/items/*/results/*/currency", reasonGitHub},
-		{"/items/*/results/*/not_counted", reasonCurrentDeploy},
-		{"/items/*/version", reasonUndatedBlockIndex},
-		{"/items/*/sha256", reasonUndatedBlockIndex},
-		{"/items/*/results/*/check_words_moved", reasonUndatedBlockIndex},
-	},
+	"GET /api/v2/issues/{key}/checks": checkFields("/items/*"),
 
 	// GET /api/v1/search and GET /api/v1/search/results, the results the items.
 	"GET /api/v2/search-results": searchFields("/items/*"),
@@ -411,14 +378,43 @@ func askWordingFields(prefix string) []AbsentField {
 	}
 }
 
-// routeReachFields are the reach of an ask's route at prefix, which the route roster gives now.
-// The route's status reason is not in the plan's list for an ask: it gives the reason for a
-// status, and a past-time answer gives no status.
+// routeReachFields are the reach of a route at prefix, an ask's or an issue's, which the route
+// roster gives now. The route's status reason is not in the plan's list for an ask: it gives the
+// reason for a status, and a past-time answer gives no status.
 func routeReachFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/route_status", reasonLiveness},
 		{prefix + "/route_holder", reasonLiveness},
 		{prefix + "/route_status_reason", reasonLiveness},
+	}
+}
+
+// checkFields are the fields of a check at prefix and of each of its results: what the present
+// read takes from GitHub, the not_counted of a result that the present read compares with the
+// program's current deploy, and the check's version and digest and whether its words moved after
+// a result, which no record gives at the cut.
+func checkFields(prefix string) []AbsentField {
+	return []AbsentField{
+		{prefix + "/compared_with", reasonGitHub},
+		{prefix + "/compared_nothing", reasonGitHub},
+		{prefix + "/pass_stands", reasonGitHub},
+		{prefix + "/ci", reasonGitHub},
+		{prefix + "/results/*/commit_stands", reasonGitHub},
+		{prefix + "/results/*/currency", reasonGitHub},
+		{prefix + "/results/*/not_counted", reasonCurrentDeploy},
+		{prefix + "/version", reasonUndatedBlockIndex},
+		{prefix + "/sha256", reasonUndatedBlockIndex},
+		{prefix + "/results/*/check_words_moved", reasonUndatedBlockIndex},
+	}
+}
+
+// sessionAnswerFields are the fields of a session's answers, the page and each answer's ask's
+// question.
+func sessionAnswerFields() []AbsentField {
+	return []AbsentField{
+		{"/items", reasonSessionPublication},
+		{"/items/*/ask/question", reasonAskWording},
+		{"/total", reasonSessionPublication},
 	}
 }
 

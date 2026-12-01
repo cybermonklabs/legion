@@ -50,19 +50,25 @@ with exit 2, and names the flag. An empty variable of the step gives such a valu
 
 The airlock proxy can refuse the write itself, and then nothing reached Dispatch. Before any byte
 of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again within
-the write's bound, and every other status ends the write at once. A tunnel it refuses at the
-CONNECT reaches the command as Bun's `ERR_PROXY_TUNNEL`, whose message carries the status line: a
-407 for a grant that ended, or a proxy password that names none, ends the write at once and prints
-`AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication
-Required); nothing was sent to Dispatch`, and an outage, such as a 503, is a connection that never
-opened, asked again within the write's bound as a refused connection is, and then printed the same
-way. An answer the proxy gives itself inside an open connection, before any byte of the write
-left it, carries `Cipher-Proxy-Forwarded: false` and its `Cipher-Proxy-Code`: it prints `<code>:
-<the proxy's words>; nothing was stored`, the words quoted through the client's bounded excerpt,
-one line with each piece of the placeholder redacted; an outage of it (`503 GRANT_UNREADABLE`,
-`502 UPSTREAM_UNREACHABLE` for a dial to Dispatch that failed) is asked again within the bound
-first, since nothing reached Dispatch and the write is keyed, and any other status ends the write
-at once. Each exits 1, and none is a `write_outcome_unknown`, but where an earlier attempt of the
+the write's bound, and every other status ends the write at once. The command prints such a
+refusal as one JSON line, `{"airlock_refused":{"status":<status>,"code":<code>,"said":"<words>"}}`,
+so a program reads its status and the airlock's own code and never its words;
+`said` is the line a person reads. A tunnel it refuses at the CONNECT reaches the command as Bun's
+`ERR_PROXY_TUNNEL`, whose message carries the status line and which keeps the answer's headers,
+the `Cipher-Proxy-Code` among them (`code`, null at the CONNECT where the answer names none): a
+407 for a grant that ended (`GRANT_NOT_LIVE`), or a proxy password that names none, ends the
+write at once, and `said` is `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection
+(407 Proxy Authentication Required); nothing was sent to Dispatch`; an outage, such as a 503, is
+a connection that never opened, asked again within the write's bound as a refused connection is,
+and then printed the same way. An answer the proxy gives itself inside an open connection, before
+any byte of the write left it, carries `Cipher-Proxy-Forwarded: false`: its line's `code` is its
+`Cipher-Proxy-Code`, or `HTTP_<status>` where it names none, and its `said` is `<code>: <the
+proxy's words>; nothing was stored`, the words quoted through the client's bounded excerpt, one
+line with each piece of the
+placeholder redacted; an outage of it (`503 GRANT_UNREADABLE`, `502 UPSTREAM_UNREACHABLE` for a
+dial to Dispatch that failed) is asked again within the bound first, since nothing reached
+Dispatch and the write is keyed, and any other status ends the write at once. Each exits 1, and
+none is a `write_outcome_unknown`, but where an earlier attempt of the
 same write may have reached Dispatch, which leaves its outcome unknown. An answer the proxy gives
 itself after the
 write may have reached Dispatch, a connection to Dispatch that broke after the write was sent
@@ -74,8 +80,9 @@ the run's token
 (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
 anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
 reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start: one timeout,
-made where the call starts, is the signal every await of it runs under (`ResultBound`). The write
+check's bucket of the address. The whole call has one bound, 60 s from its start
+(`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
+the signal every await of it runs under (`ResultBound`). The write
 client's deadline is that signal, its asks again under the key and the command's rounds start no
 later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
 the broker, and a call turned away until then prints which turned it away with the last answer,
@@ -138,7 +145,7 @@ The broker needs its result-workflow entry, the existing airlock proxy and certi
 }
 ```
 
-The profile is a name and a proxy block and nothing else: the broker refuses a profiles file whose profile of kind `dpop` sets a `source`, `tier`, `requesters`, `maxGrant`, `github` or `google`. The allow list names a `POST` under `/api/v1/projects/` and one under `/api/v1/issues/`, as the local stack's profile (`test/ci-results-stack.ts`) and the broker's tests do. Dispatch's results list names one route, `POST /api/v1/projects/{key}/results`, and a prefix covers other routes too (`POST /api/v1/projects/{key}/artifacts` matches); Dispatch answers a results token `403 RESULTS_ONLY_TOKEN` on every route whose declaration does not state `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`), so the allow list bounds where the placeholder goes and Dispatch's list bounds what it may do there.
+The profile is a name and a proxy block and nothing else: the broker refuses a profiles file whose profile of kind `dpop` sets a `source`, `tier`, `requesters`, `maxGrant`, `github` or `google`. The allow list names a `POST` under `/api/v1/projects/` and one under `/api/v1/issues/`, as the local stack's profile (`test/ci-results-stack.ts`) and the broker's tests do. Dispatch's results list names one route, `POST /api/v1/projects/{key}/results`, and admits its `/api/v2` successor `POST /api/v2/projects/{key}/spec-check-results` from that one entry (`applyResultsPolicy`, `results_policy.go`); the allow list above names no `/api/v2` path, so the proxy carries a job's write to the `/api/v1` route alone, and a deployment's profile lets it reach the `/api/v2` route only by allowing that path (dispatch://INFRA-4076 moves the deployment's callers to `/api/v2`). A prefix covers other routes too (`POST /api/v1/projects/{key}/artifacts` matches); Dispatch answers a results token `403 RESULTS_ONLY_TOKEN` on every route of both versions whose declaration does not state `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`) and that is not the `/api/v2` successor of such a route, so the allow list bounds where the placeholder goes and Dispatch's list bounds what it may do there.
 
 The proxy block carries the placeholder only in `Authorization`, and the proxy sends only the requests its allow list names. Every broker with a profiles file checks the profile at start, whether or not it has result-workflow entries, since every broker with an airlock port serves every minted grant of its database: its proxy block is of kind `dpop`, and, as every `dpop` block, it binds one exact host (Dispatch's, with no `*.` name, since the run's token and a proof of the pod's key go to every host the block binds) that an entry of `BROKER_PROXY_PRIVATE_UPSTREAM` names, has a non-empty allow list none of whose entries names every path (the path prefix `""` or `/`), has `Authorization` as its one header, and no proxy block of another kind binds that host; each entry of `BROKER_PROXY_PRIVATE_UPSTREAM` names the host of a `dpop` block. A broker with a result-workflow entry and no such profile refuses to start too. `envoy-broker profiles check <file> --private-upstream '<host>=<url> ...' --cluster-ranges <CIDR prefixes>` runs the same check on the file, and the start's check of each destination's address, given the broker's values of `BROKER_PROXY_PRIVATE_UPSTREAM` and `BROKER_AIRLOCK_CLUSTER_RANGES`; a destination whose address the start refuses exits 2, as a value the setting does not take. A deployment's pull-request check of its profiles file passes both values as the deployment renders them for its broker: without `--cluster-ranges`, an address outside the private ranges, which only those ranges can admit, is reported as not judged rather than refused. Each result grant records the profile and the destination it was made under, and a broker of another profile or destination refuses the grant's writes, so the brokers that share one database need the same profile and the same destination. The profile does not grant a project or choose a run: the broker derives those from the verified GitHub identity and its result-workflow entry. A workflow authorized only for ordinary credentials cannot obtain a placeholder through this endpoint. Use HTTPS outside the isolated loopback test environment.
 
@@ -150,7 +157,7 @@ A failure to prove the job, trade its token or obtain the required scope runs no
 
 Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
 
-A results-only credential reaches no other Dispatch route. A normal session can read the stored results, but cannot write one.
+A results-only credential reaches no other Dispatch route than the results write of each version. A normal session can read the stored results on both versions (`GET /api/v1/projects/{key}/results`, `GET /api/v2/projects/{key}/spec-check-results`), but cannot write one: the `/api/v2` write answers a credential that is no results token `403 RESULTS_SCOPE_REQUIRED` before it reads the body.
 
 ## Real local verification
 

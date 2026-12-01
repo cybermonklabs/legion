@@ -52,15 +52,7 @@ func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 	)
 	every := []string{canonical, served, former}
 	contract := newTourContract(t)
-	var me apiRoute
-	for _, route := range (&server{}).routes() {
-		if route.Method == http.MethodGet && route.Pattern == "/api/v2/me" {
-			me = route
-		}
-	}
-	if me.Pattern == "" {
-		t.Fatal("the table mounts no GET /api/v2/me")
-	}
+	me := mountedV2Route(t, http.MethodGet, "/api/v2/me")
 
 	mount := func(origins []string) http.Handler {
 		deps, err := NewDeps(withDocumentService(t, DepsInput{

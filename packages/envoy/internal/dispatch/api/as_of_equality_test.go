@@ -549,42 +549,38 @@ var asOfAskMembers = []string{
 	"approval", "approval_artifact", "asked_of", "asked_of_by", "asked_of_at", "waiting_on", "waiting_on_person",
 }
 
+// asOfCarry puts into carried each of members, at v2 in the /api/v2 answer, carried from the same
+// member at v1 in the /api/v1 answer, and answers carried.
+func asOfCarry(carried map[string]string, v2, v1 string, members ...string) map[string]string {
+	for _, member := range members {
+		carried[v2+"/"+member] = v1 + "/" + member
+	}
+	return carried
+}
+
 // asOfCarriedAsks is the members a /api/v2 read of asks carries from its /api/v1 read: of each ask
 // at v2 in the /api/v2 answer, its own members (asOfAskMembers) and more, the members both rows
 // hold beside them, each from the ask at v1 in the /api/v1 answer.
 func asOfCarriedAsks(v2, v1 string, more ...string) map[string]string {
-	carried := map[string]string{}
-	for _, member := range slices.Concat(asOfAskMembers, more) {
-		carried[v2+"/"+member] = v1 + "/" + member
-	}
-	return carried
+	return asOfCarry(map[string]string{}, v2, v1, slices.Concat(asOfAskMembers, more)...)
 }
 
 // asOfCarriedAskThread is what GET /api/v2/asks/{id}?include=thread carries from GET
 // /api/v1/asks/{id}: the ask's own members, at the top of the /api/v2 answer and under ask in the
 // /api/v1 one, and its thread's, under thread in the /api/v2 answer and at the top of the /api/v1
 // one.
-var asOfCarriedAskThread = func() map[string]string {
-	carried := asOfCarriedAsks("", "/ask")
-	for _, member := range []string{"replies", "edits", "answers", "followers", "claimant", "route", "route_status", "route_holder", "route_status_reason"} {
-		carried["/thread/"+member] = "/" + member
-	}
-	return carried
-}()
+var asOfCarriedAskThread = asOfCarry(asOfCarriedAsks("", "/ask"), "/thread", "",
+	"replies", "edits", "answers", "followers", "claimant", "route", "route_status", "route_holder", "route_status_reason")
 
 // asOfCarriedOpenAsks is what GET /api/v2/asks carries from GET /api/v1/asks/open: its as_of and
 // its counts, and of each ask the members an open ask holds as a /api/v2 row holds them. Its ref
 // is the dashboard's path of the ask, and its age_seconds and human_replied members of its own. Its
 // last_reply writes the time of the reply as PostgreSQL wrote it (+00:00), where a /api/v2 row
 // writes the same time in UTC (Z), so the Inbox's read carries the last reply instead.
-var asOfCarriedOpenAsks = func() map[string]string {
-	carried := map[string]string{"/as_of": "/as_of", "/count": "/count", "/waiting_on_human": "/waiting_on_human", "/waiting_on_agent": "/waiting_on_agent"}
-	for _, member := range []string{"id", "question", "kind", "urgency", "created_at", "priority", "resolved_priority", "priority_from",
-		"waiting_on", "waiting_on_person"} {
-		carried["/items/*/"+member] = "/asks/*/" + member
-	}
-	return carried
-}()
+var asOfCarriedOpenAsks = asOfCarry(
+	map[string]string{"/as_of": "/as_of", "/count": "/count", "/waiting_on_human": "/waiting_on_human", "/waiting_on_agent": "/waiting_on_agent"},
+	"/items/*", "/asks/*",
+	"id", "question", "kind", "urgency", "created_at", "priority", "resolved_priority", "priority_from", "waiting_on", "waiting_on_person")
 
 // asOfArtifactMembers are the members of an artifact that a /api/v2 row of artifacts carries from
 // the artifact the /api/v1 read answers: its own members as both versions shape them, which a
@@ -598,11 +594,7 @@ var asOfArtifactMembers = []string{
 // of each artifact at v2 in the /api/v2 answer, its own members (asOfArtifactMembers), each from
 // the artifact at v1 in the /api/v1 answer.
 func asOfCarriedArtifacts(v2, v1 string) map[string]string {
-	carried := map[string]string{}
-	for _, member := range asOfArtifactMembers {
-		carried[v2+"/"+member] = v1 + "/" + member
-	}
-	return carried
+	return asOfCarry(map[string]string{}, v2, v1, asOfArtifactMembers...)
 }
 
 // asOfCarriedText is what GET /api/v2/artifacts/{id} carries from GET /api/v1/artifacts/{id}/text
@@ -634,16 +626,11 @@ var (
 // reach, whose members /api/v1 answers at its top, and open_asks, of each ask the members an ask
 // row holds (asOfCarriedAsks) and its newest reply.
 func asOfCarriedIssue(include ...string) map[string]string {
-	carried := asOfCarriedArtifacts("/artifacts/*", "/artifacts/*")
-	for _, member := range asOfIssueMembers {
-		carried["/"+member] = "/" + member
-	}
+	carried := asOfCarry(asOfCarriedArtifacts("/artifacts/*", "/artifacts/*"), "", "", asOfIssueMembers...)
 	for _, member := range include {
 		switch member {
 		case "reach":
-			for _, reach := range []string{"route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at"} {
-				carried["/reach/"+reach] = "/" + reach
-			}
+			asOfCarry(carried, "/reach", "", "route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at")
 		case "open_asks":
 			maps.Copy(carried, asOfCarriedAsks("/open_asks/*", "/open_asks/*", "last_reply"))
 		default:
@@ -2168,8 +2155,9 @@ func abbreviateAnswer(body []byte) string {
 // TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
 // their declarations state (declaredReads), both ways and each once: a route that answers as_of
 // with no row, and a row whose route does not answer as_of, each fail by name. A /api/v2 row is
-// held to the mounted /api/v2 routes (mountedReads): its route must be one of kind answers, and
-// each read of a /api/v2 route carries members from the /api/v1 read it answers for
+// held to the mounted /api/v2 routes (mountedReads), both ways too: each mounted /api/v2 route of
+// kind answers with no row fails by name, a row's route must be one of kind answers, and each
+// read of a /api/v2 route carries members from the /api/v1 read it answers for
 // (asOfRow.carriedBy, asOfRead.v1), which no read of a /api/v1 row does.
 func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 	t.Parallel()
@@ -2196,6 +2184,19 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		}
 	}
 	v2 := http.MethodGet + " " + versionPrefix(apiV2) + "/"
+	answersV2 := 0
+	for name, mounted := range mountedReads() {
+		if !strings.HasPrefix(name, v2) || mounted.Read.AsOf != asOfAnswers {
+			continue
+		}
+		answersV2++
+		if !rows[name] {
+			problems = append(problems, name+": the server mounts it with kind asOfAnswers, and the harness holds no equality row for it")
+		}
+	}
+	if answersV2 == 0 {
+		t.Fatal("the server mounts no /api/v2 route of kind asOfAnswers, so the /api/v2 rows are held to nothing")
+	}
 	for _, row := range asOfEqualityRows {
 		if !strings.HasPrefix(row.route, v2) {
 			if !answers[row.route] {
@@ -2223,7 +2224,8 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		}
 	}
 	slices.Sort(problems)
-	t.Logf("%d equality rows; the declarations state %d routes of kind asOfAnswers", len(rows), len(answers))
+	t.Logf("%d equality rows; the declarations state %d routes of kind asOfAnswers, and the server mounts %d /api/v2 routes of that kind",
+		len(rows), len(answers), answersV2)
 	if len(problems) > 0 {
 		t.Errorf("the equality rows differ from the routes of kind answers in %d ways:\n%s", len(problems), strings.Join(problems, "\n"))
 	}

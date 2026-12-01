@@ -1139,10 +1139,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
 // its page itself from what is left, since that filter runs here, after the read. At a cut it
 // reads no roster, and each row leaves out what the records at the cut do not give of it, at its
-// place in the answer's array rows names (issueSummariesAtTheCut). It writes a refusal itself and
-// answers false.
+// place in the answer's array prefix names (issueSummariesAtTheCut). It writes a refusal itself
+// and answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus, rows string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus, prefix string,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1160,7 +1160,7 @@ func (s *server) readIssueListing(
 		// At a cut the listing reads no route roster, and the request carries no route_status
 		// (refuseListingFilterAtCut, refuseCutElements), so the page is cut in SQL whenever it is
 		// paged.
-		if err := s.issueSummariesAtTheCut(r.Context(), issues, rows); err != nil {
+		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, 0, false
 		}

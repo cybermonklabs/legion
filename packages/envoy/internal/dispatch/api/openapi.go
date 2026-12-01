@@ -569,18 +569,8 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
 		return nil
 	}
-	if e.version == apiV2 {
-		if parent := openAPIStructOf(p.ParentSchema.ReflectType); parent != nil {
-			if written, shadowed := openAPIShadowed(parent, p.Name, p.Field); shadowed {
-				// A name both fields require keeps the place in required the first of them gives it.
-				if written != nil && !e.requestBodies[parent] && !openAPIOmitsEmpty(p.Field.Tag.Get("json")) &&
-					!openAPIOmitsEmpty(written.Tag.Get("json")) && !openAPIThroughPointer(parent, *written) &&
-					!slices.Contains(p.ParentSchema.Required, p.Name) {
-					p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
-				}
-				return jsonschema.ErrSkipProperty
-			}
-		}
+	if e.skipShadowed(p) {
+		return jsonschema.ErrSkipProperty
 	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
@@ -622,6 +612,30 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		p.PropertySchema.RemoveType(jsonschema.Null)
 	}
 	return nil
+}
+
+// skipShadowed reports whether interceptProp skips p in the /api/v2 document: a field whose
+// parent's object writes another field under its json name (openAPIShadowed). Before it is
+// skipped, it adds the name to required where both it and the field written are required, once
+// (interceptProp). The /api/v1 document skips none.
+func (e *openAPIEmitter) skipShadowed(p jsonschema.InterceptPropParams) bool {
+	if e.version != apiV2 {
+		return false
+	}
+	parent := openAPIStructOf(p.ParentSchema.ReflectType)
+	if parent == nil {
+		return false
+	}
+	written, shadowed := openAPIShadowed(parent, p.Name, p.Field)
+	if !shadowed {
+		return false
+	}
+	if written != nil && !e.requestBodies[parent] && !openAPIOmitsEmpty(p.Field.Tag.Get("json")) &&
+		!openAPIOmitsEmpty(written.Tag.Get("json")) && !openAPIThroughPointer(parent, *written) &&
+		!slices.Contains(p.ParentSchema.Required, p.Name) {
+		p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
+	}
+	return true
 }
 
 // openAPIThroughPointer reports whether parent holds field only through an embedded pointer to a
@@ -1066,8 +1080,8 @@ var callerCodes = []apicode.Code{
 //   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
 //     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a read
 //     that answers at a cut (asOfAnswers): the as_of gate's INVALID_AS_OF and the cut's
-//     AS_OF_NOT_SERVED (refuseCutElements, refuseACutNotReadYet), the search's
-//     AS_OF_SEARCH_NOT_FILLED being a refusal its row declares; a route
+//     AS_OF_NOT_SERVED (refuseCutElements, and a handler's refusal of what the records at the
+//     cut do not give), the search's AS_OF_SEARCH_NOT_FILLED being a refusal its row declares; a route
 //     that does not state ResultsScope, which is every /api/v2 route but the one the results list
 //     names: RESULTS_ONLY_TOKEN; a route the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:

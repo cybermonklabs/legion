@@ -36,6 +36,30 @@ type handoffBody struct {
 	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
 }
 
+// handoffBodiesReadText is the description of version's read of an issue's handoff bodies. Each
+// version's own are the handoff read it names (GET <prefix>/handoffs/{id}) and its refusals, in
+// the order it answers them: /api/v2 refuses a key no issue has first, /api/v1 once the ids are
+// held to their rules.
+func handoffBodiesReadText(version apiVersion) string {
+	ids := fmt.Sprintf("ids absent, empty or given twice, an empty id, or an id asked twice, 400 INVALID_QUERY; more than %d ids, "+
+		"400 INVALID_QUERY; an id that is not a uuid, 400 HANDOFF_ID_INPUT", contracts.HandoffBodiesMaxIDs)
+	refusals := ids + "; a key no issue has, 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it"
+	if version == apiV2 {
+		refusals = "a key no issue has, 404 ISSUE_NOT_FOUND; " + ids
+	}
+	return fmt.Sprintf("The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to %[1]d whole uuids, in one answer: "+
+		"{bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order asked, body the exact "+
+		"text written, or null for an id that is no handoff of this issue, another issue's handoff included. The answer adds "+
+		"each entry's size as sent to a count - its body as a JSON string, each <, > and & written as six bytes, and its "+
+		"field_trees where it carries them - and stops before the first entry that would take the count past %[2]d bytes: "+
+		"that id and each id after it are left, in the order asked, for a later request. The first id asked is always "+
+		"answered, whatever its size. With Dispatch-Trees: 1 each entry also carries field_trees, the tree of each text its "+
+		"card draws, as GET %[3]s/handoffs/{id} carries them, counted beside its body; a first entry whose body and trees "+
+		"together pass the limit is sent with its body and no trees. Refusals, in this order: %[4]s. A closed issue's read "+
+		"too. The route writes nothing, and reads the issue and the bodies in one read-only transaction.",
+		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, versionPrefix(version), refusals)
+}
+
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to
 // contracts.HandoffBodiesMaxIDs handoffs of one issue in one answer, so the issue page reads the
 // bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each

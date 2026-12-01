@@ -277,15 +277,9 @@ func TestAV2ThreadFollowThatChangesNothingWritesNoEvent(t *testing.T) {
 	t.Run("a session following by the comments it wrote", func(t *testing.T) {
 		var written []string
 		for _, body := range []string{"Friday.", "Friday, at noon."} {
-			response := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			written = append(written, createThreadComment(t, tour.handler, issue.Key, map[string]any{
 				"body": body, "reply_to": root, "actor": map[string]any{"kind": "session", "id": tourSession},
-			})
-			if response.Code != http.StatusCreated {
-				t.Fatalf("%s replies in the thread: %d %s", tourSession, response.Code, response.Body.String())
-			}
-			written = append(written, decodeBody[struct {
-				ID string `json:"id"`
-			}](t, response).ID)
+			}, "").ID)
 		}
 		first := since(t, `select created_at from comments where id = $1`, "the session's first reply", written[0])
 		followed := decodeBody[wireThreadFollower](t, twice(t, put, tourSession, http.StatusOK, false))

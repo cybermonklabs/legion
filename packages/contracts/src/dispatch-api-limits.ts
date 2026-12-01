@@ -397,9 +397,9 @@ export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to a read that holds no past answer: `GET /ws/live`,
  * and each read route that does not answer `as_of` except `GET /api/v1/whoami` and `GET
- * /api/v2/me`. A route that answers `as_of` answers such a token as of its cut, whatever `as_of`
- * the request sends, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. No `/api/v2`
- * route answers `as_of`. Dispatch refuses the request before the route's handler runs, and names
+ * /api/v2/me`. A route that answers `as_of`, of `/api/v1` and of `/api/v2` alike, answers such a
+ * token as of its cut, whatever `as_of` the request sends, and `GET /api/v1/whoami` and `GET
+ * /api/v2/me` name the cut. Dispatch refuses the request before the route's handler runs, and names
  * the cut, rather than answer it with the present. On a route outside the read class the same
  * token is refused `DISPATCH_READ_ONLY_TOKEN`.
  */
@@ -431,6 +431,13 @@ export const SPEC_CHECK_OBSERVED_START = 500;
  *  `contracts.SpecCheckObservedEnd`. */
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
+
+/**
+ * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
+ * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
+ * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
+ */
+export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as

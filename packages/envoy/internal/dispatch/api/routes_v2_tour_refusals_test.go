@@ -284,9 +284,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					request := step.Setup(t, tour)
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
-					if (missing.As != tourCaller{}) {
-						request.As = missing.As
-					}
+					request.As = cmp.Or(missing.As, request.As)
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}

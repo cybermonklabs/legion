@@ -770,8 +770,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	// At a cut an ask with no person may rest on a project default that the records at the cut do
 	// not give (askFieldsAtTheCut): its person is unknown, neither the filter's person nor nobody,
 	// so it is in no waiting_on answer, waiting_on=none included, as it is in no ?assignee= answer of
-	// the Inbox at a cut.
-	if atCut && (query.WaitingOn.None || query.WaitingOn.Value != "") {
+	// the Inbox at a cut. A waiting_on that names a person keeps it out already, since no login
+	// equals a null person; waiting_on=none is held to it here.
+	if atCut && query.WaitingOn.None {
 		read.where(askedOfPersonExpression + " is not null")
 	}
 	if query.AuthorSession != "" {
@@ -806,6 +807,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			`+askReadFrom+`
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
+		}
+		// A page that holds no ask, none kept or an offset at or past the last, is answered without
+		// the page's read.
+		if answer.Count == 0 || query.Offset >= answer.Count {
+			rows = []askV2{}
+			return nil
 		}
 		var err error
 		rows, err = s.askV2Rows(r.Context(), tx, read, &query.pageQuery)
@@ -1025,41 +1032,56 @@ func actorIdentity(actor model.Actor) string {
 }
 
 // changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
-// (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
-// put on or taken off the ask's followers, recorded as who the credential acts for, with readBack,
-// where it is given, reading what the route answers of the ask and the session on the write's own
-// transaction before it commits (writeAskFollower). It writes a refusal itself and answers false.
+// (changeAskFollower) make it, once the path's ask is held to exist (followerFrontV2): the session
+// named in the path put on or taken off the ask's followers, recorded as who the credential acts
+// for, with readBack, where it is given, reading what the route answers of the ask and the session
+// on the write's own transaction before it commits (writeAskFollower). It writes a refusal itself
+// and answers false.
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, askID, sessionID, ok := s.followerFrontV2(w, r, s.requireAskV2)
+	if !ok {
 		return false
-	}
-	askID := r.PathValue("id")
-	if !s.requireAskV2(w, r, askID) {
-		return false
-	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
-		return false
-	}
-	// A person at a browser writes as themselves (followerActor); every other credential acts
-	// as the addressed session, or as a person on another, as its body and scopes say.
-	actor = actor.Recorded()
-	if !human {
-		var ok bool
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
-			return false
-		}
 	}
 	var back func(ctx context.Context, q queryer) error
 	if readBack != nil {
 		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
 	}
 	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
+}
+
+// followerFrontV2 is the front of every /api/v2 follower write, an ask's and a comment thread's,
+// in this order: the credential, a path {id} that held does not find (requireAskV2,
+// requireCommentV2, each 404 under its object's code), a blank session (400 FOLLOWER_INPUT), and
+// who the credential acts for, from the body the decoder read. It answers that actor, the path's
+// id and the session, or writes a refusal itself and answers false.
+func (s *server) followerFrontV2(
+	w http.ResponseWriter, r *http.Request, held func(w http.ResponseWriter, r *http.Request, id string) bool,
+) (actor model.Actor, id, sessionID string, ok bool) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Actor{}, "", "", false
+	}
+	id = r.PathValue("id")
+	if !held(w, r, id) {
+		return model.Actor{}, "", "", false
+	}
+	sessionID = strings.TrimSpace(r.PathValue("session_id"))
+	if sessionID == "" {
+		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return model.Actor{}, "", "", false
+	}
+	// A person at a browser writes as themselves (followerActor); every other credential acts
+	// as the addressed session, or as a person on another, as its body and scopes say.
+	actor = actor.Recorded()
+	if !human {
+		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
+			return model.Actor{}, "", "", false
+		}
+	}
+	return actor, id, sessionID, true
 }
 
 // followAskV2 answers PUT /api/v2/asks/{id}/followers/{session_id}: 200 with the follower, which

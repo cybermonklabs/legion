@@ -54,7 +54,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 }
 
 // checksAtTheCut completes checks, the checks of a read of the results at the cut ctx carries,
-// each with the results that the read loaded, which the answer lists at the array at names:
+// each with the results that the read loaded, which the answer lists at the array prefix names:
 // /checks on GET /api/v1/issues/{key}/results, and /items on GET /api/v2/issues/{key}/checks,
 // whose page they are. A read at a cut makes no GitHub read, so the answer leaves out what the
 // present read takes from GitHub (reason H): of each check, what it compared its results with,
@@ -67,11 +67,11 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 // version and digest, which no record gives at the cut (checkBlocksAtTheCut), and whether the
 // words of the check moved after each result, which compares them. A request at no cut leaves out
 // nothing.
-func checksAtTheCut(ctx context.Context, checks []model.CheckBlock, at string) {
+func checksAtTheCut(ctx context.Context, checks []model.CheckBlock, prefix string) {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return
 	}
-	checkAt := elementsOf(at)
+	checkAt := elementsOf(prefix)
 	for index := range checks {
 		check := &checks[index]
 		place := checkAt(index)

@@ -125,8 +125,9 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 // theV2RoutesThatKeepTheirKind are the /api/v2 GET routes whose read class takes a /api/v1 route's,
 // or whose kind the plan names, and that do not answer at a cut, each with the kind it keeps: GET
 // /api/v2/projects/{key}/issues holds no history though its read class is GET /api/v1/issues's, GET
-// /api/v2/me names the cut a token carries as GET /api/v1/whoami does, and the routes of steps 1, 4
-// and 6 hold no history, as their /api/v1 rows do.
+// /api/v2/me names the cut a token carries as GET /api/v1/whoami does, and GET
+// /api/v2/issues/{key}/handoffs/bodies, GET /api/v2/artifacts/{id}/spec-form and GET
+// /api/v2/projects/{key}/spec-check-results hold no history, as their /api/v1 rows do.
 var theV2RoutesThatKeepTheirKind = map[string]asOfKind{
 	"GET /api/v2/projects/{key}/issues":             asOfNoHistory,
 	asOfCallerV2Row:                                 asOfCaller,
@@ -187,7 +188,7 @@ func queryElementsOf(t *testing.T, name string, query any, formKeys []string) []
 	for _, field := range schema.fields {
 		switch {
 		case field.kind == queryFilterValue:
-			elements = append(elements, field.key+"="+queryNone, field.key+"=<value>")
+			elements = append(elements, field.key+"="+queryNone, field.key+"="+cutAnyValue)
 		case len(field.enum) > 0 && field.kind != querySortValue:
 			for _, value := range field.enum {
 				elements = append(elements, field.key+"="+value)
@@ -769,30 +770,9 @@ func TestEachMemberACutCanLeaveOutIsOptionalInTheV2Document(t *testing.T) {
 // array, by its pointer with each index written out. A member on the way that the answer leaves
 // out, or holds as null, holds nothing.
 func absentHolders(answer any, pointer string) map[string]map[string]any {
-	segments := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
+	tokens := pointerTokens(pointer)
 	holders := map[string]map[string]any{}
-	var walk func(value any, at string, rest []string)
-	walk = func(value any, at string, rest []string) {
-		if len(rest) == 0 {
-			if object, isObject := value.(map[string]any); isObject {
-				holders[at] = object
-			}
-			return
-		}
-		switch held := value.(type) {
-		case []any:
-			if rest[0] == "*" {
-				for index, element := range held {
-					walk(element, fmt.Sprintf("%s/%d", at, index), rest[1:])
-				}
-			}
-		case map[string]any:
-			if member, holds := held[rest[0]]; holds && rest[0] != "*" {
-				walk(member, at+"/"+rest[0], rest[1:])
-			}
-		}
-	}
-	walk(answer, "", segments[:len(segments)-1])
+	eachParent(answer, tokens[:len(tokens)-1], "", func(path string, parent map[string]any) { holders[path] = parent })
 	return holders
 }
 
@@ -1289,12 +1269,160 @@ func TestAV2SearchAtACutAnswersOneProjectAndRefusesSeveralAndAWindowEnd(t *testi
 		{"q": {"lighthouse"}, "keywords_only": {"true"}, "to": {time.Now().UTC().Format(time.RFC3339)}},
 	} {
 		response := search(refused)
-		var refusal refusalAnswer
-		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+		refusal := gateRefusalOf(response)
 		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, asOfParameter+": ") ||
 			response.Header().Get(contracts.DispatchAsOfHeader) != "" {
 			t.Errorf("GET /api/v2/search-results?%s as of the cut answered %d %s naming the cut %q, want 400 %s naming as_of and no cut",
 				refused.Encode(), response.Code, response.Body.String(), response.Header().Get(contracts.DispatchAsOfHeader), contracts.DispatchAsOfNotServed)
+		}
+	}
+}
+
+// TestAV2AskMadeAfterTheCutIsNotFoundAtTheCut reads GET /api/v2/asks/{id} of two asks of one
+// issue, one made before the cut and one after it, as of the cut, bare and with include=thread.
+// The ask made before the cut answers 200 naming the cut in Dispatch-As-Of. The ask made after it
+// answers 200 at the present, and 404 ASK_NOT_FOUND with no Dispatch-As-Of as of the cut, as its
+// row's AtACut says: requireAskV2 reads the asks at the cut, which do not hold it, as GET
+// /api/v1/asks/{id} answers it 404 at the same cut.
+func TestAV2AskMadeAfterTheCutIsNotFoundAtTheCut(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	const project = "AVAF"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "An ask after the cut"}, "alice")
+	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "Asks on both sides of the cut"}).Key
+	ask := func(question string) string {
+		t.Helper()
+		return decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+			map[string]any{"question": question})).ID
+	}
+	before := ask("Was this asked before the cut?")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	time.Sleep(5 * time.Millisecond)
+	after := ask("Was this asked after the cut?")
+
+	read := func(target string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	}
+	if v1 := read(withAsOf(t, "/api/v1/asks/"+after, cut)); v1.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/asks/%s as of the cut answered %d %s, want 404: the cut does not hold the world this test reads",
+			after, v1.Code, abbreviateAnswer(v1.Body.Bytes()))
+	}
+	for _, query := range []string{"", "?include=thread"} {
+		kept := read(withAsOf(t, "/api/v2/asks/"+before+query, cut))
+		if named := kept.Header().Get(contracts.DispatchAsOfHeader); kept.Code != http.StatusOK || named != cut.String() {
+			t.Errorf("GET /api/v2/asks/%s%s, an ask made before the cut, as of the cut answered %d %s naming the cut %q, want 200 naming %s",
+				before, query, kept.Code, abbreviateAnswer(kept.Body.Bytes()), named, cut)
+		}
+		target := "/api/v2/asks/" + after + query
+		if present := read(target); present.Code != http.StatusOK {
+			t.Fatalf("GET %s at the present answered %d %s, want 200", target, present.Code, abbreviateAnswer(present.Body.Bytes()))
+		}
+		past := read(withAsOf(t, target, cut))
+		refusal := gateRefusalOf(past)
+		if past.Code != http.StatusNotFound || refusal.Code != "ASK_NOT_FOUND" || past.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			t.Errorf("GET %s, an ask made after the cut, as of the cut answered %d %s naming the cut %q, want 404 ASK_NOT_FOUND naming no cut",
+				target, past.Code, abbreviateAnswer(past.Body.Bytes()), past.Header().Get(contracts.DispatchAsOfHeader))
+		}
+	}
+}
+
+// TestAV2AsksWaitingOnAtACutKeepWhatTheInboxKeeps reads GET /api/v2/asks at a cut beside GET
+// /api/v1/inbox at the same cut, each filter beside the one it answers for: waiting_on=none beside
+// ?assignee=unassigned, waiting_on=alice beside ?assignee=alice, and no filter beside none. The
+// world is two projects that default to alice, their creator, each with an issue whose assignee
+// was cleared before the cut and an open ask on it that is handed to nobody, so each ask's person
+// is its project's default. After the cut one project's default moves to bob: no event at or
+// before the cut names that project's default, and one after it does, so the records at the cut
+// give no default of it (asof's projects shadow), and no step names anybody for its ask at the
+// cut. The other ask's person rests on its project's default, which the records at the cut give.
+// Each version keeps the same asks: no ask for nobody, since an ask whose person the records at
+// the cut do not give is neither nobody nor the filter's person, the ask of alice's default for
+// alice, and both asks with no filter.
+func TestAV2AsksWaitingOnAtACutKeepWhatTheInboxKeeps(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	const known, unknown = "AVWK", "AVWU"
+	askOn := func(project string) string {
+		t.Helper()
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Waiting at a cut " + project}, "alice")
+		issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "An issue nobody holds"}).Key
+		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"assignee": nil}, "alice")
+		return decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+			map[string]any{"question": "Who does " + project + "'s question reach?"})).ID
+	}
+	rests, nobody := askOn(known), askOn(unknown)
+	// Bob signs in, so a project's default can move to him.
+	asOfWrite(t, handler, http.MethodGet, "/api/v1/whoami", nil, "bob")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	time.Sleep(5 * time.Millisecond)
+	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+unknown+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+
+	type row struct {
+		ID              string  `json:"id"`
+		WaitingOnPerson *string `json:"waiting_on_person"`
+	}
+	// read is the rows target answers as of the cut: the array the Inbox answers, or the items
+	// of a page.
+	read := func(t *testing.T, target string, page bool) []row {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, target, cut), nil, "alice")
+		var rows []row
+		var err error
+		if page {
+			var answer struct {
+				Items []row `json:"items"`
+			}
+			err = json.Unmarshal(response.Body.Bytes(), &answer)
+			rows = answer.Items
+		} else {
+			err = json.Unmarshal(response.Body.Bytes(), &rows)
+		}
+		if named := response.Header().Get(contracts.DispatchAsOfHeader); err != nil || response.Code != http.StatusOK || named != cut.String() {
+			t.Fatalf("GET %s as of the cut answered %d %s (%v) naming the cut %q, want 200 naming %s",
+				target, response.Code, abbreviateAnswer(response.Body.Bytes()), err, named, cut)
+		}
+		return rows
+	}
+	ids := func(rows []row) []string {
+		listed := []string{}
+		for _, row := range rows {
+			listed = append(listed, row.ID)
+		}
+		slices.Sort(listed)
+		return listed
+	}
+
+	persons := map[string]*string{}
+	for _, row := range read(t, "/api/v1/inbox", false) {
+		persons[row.ID] = row.WaitingOnPerson
+	}
+	if person, listed := persons[rests]; !listed || person == nil || *person != "alice" {
+		t.Fatalf("GET /api/v1/inbox as of the cut answers %s's waiting_on_person %v (listed %t), want alice, %s's default at the cut: the cut does not hold the world this test reads",
+			rests, person, listed, known)
+	}
+	if person, listed := persons[nobody]; !listed || person != nil {
+		t.Fatalf("GET /api/v1/inbox as of the cut answers %s's waiting_on_person %v (listed %t), want it left out: the cut does not hold the world this test reads",
+			nobody, person, listed)
+	}
+	both := []string{rests, nobody}
+	slices.Sort(both)
+	for _, filter := range []struct {
+		v1, v2 string
+		want   []string
+	}{
+		{"?assignee=unassigned", "?waiting_on=none", []string{}},
+		{"?assignee=alice", "?waiting_on=alice", []string{rests}},
+		{"", "", both},
+	} {
+		inbox := ids(read(t, "/api/v1/inbox"+filter.v1, false))
+		asks := ids(read(t, "/api/v2/asks"+filter.v2, true))
+		if !slices.Equal(asks, inbox) || !slices.Equal(inbox, filter.want) {
+			t.Errorf("as of the cut GET /api/v2/asks%s keeps %v and GET /api/v1/inbox%s keeps %v, want both to keep %v",
+				filter.v2, asks, filter.v1, inbox, filter.want)
 		}
 	}
 }
