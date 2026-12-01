@@ -19,8 +19,10 @@ import {
   isDocumentUnloadable,
 } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -353,12 +355,6 @@ export function ProofDocument({
     queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
-  // The repair replaces this document, so it uploads under the document's own name whatever the
-  // picked file is called; a closed issue takes none.
-  const repairUpload = useArtifactUpload(
-    owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },
-    { name: artifact.name, refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null }
-  );
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   // Set while an admission is blocked: admits again, once the next read of the text succeeds.
   const readmitRef = useRef<(() => void) | undefined>(undefined);
@@ -396,6 +392,39 @@ export function ProofDocument({
   }, [admission, page]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
+  const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
+  const [, holdThroughRecovery] = useReadBound(recoveryKey);
+  const recoveryCommit = useRef<(() => void) | null>(null);
+  // The text observer readmits in a passive effect. The read settling alone does not mean the
+  // recovery offer has left the page, so keep the press live through that next commit.
+  useEffect(() => {
+    if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
+  }, [repairError, rebuildError]);
+  useEffect(() => () => recoveryCommit.current?.(), []);
+  const recoverAfterWrite = async (press: WritePress) => {
+    const drawn = Promise.withResolvers<void>();
+    recoveryCommit.current = drawn.resolve;
+    try {
+      await holdThroughRecovery(
+        invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
+          queryClient.getQueryState(recoveryKey)?.status === "success" ? drawn.promise : undefined
+        ),
+        press
+      );
+    } finally {
+      drawn.resolve();
+      if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
+    }
+  };
+  // A repair replaces this document whatever the picked file is called.
+  const repairUpload = useArtifactUpload(
+    owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },
+    {
+      name: artifact.name,
+      refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
+      onReplaced: recoverAfterWrite,
+    }
+  );
   // Content this build cannot read yet. The page says so and reads again; a reading column says
   // nothing of it, since it has already reported the block upward and its host shows the
   // question's own card instead.
@@ -464,15 +493,11 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
-    onSuccess: () => {
-      const reread = queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-      // Outside `NoTooltips` the rebuild stops pending as it lands and the document's reads go on
-      // after it, as on `main`. Inside, `onSuccess` returns them, which TanStack Query awaits
-      // before the rebuild stops pending: Rebuild stays refused, and keeps the focus, until the
-      // rebuilt document is read, and a text read that succeeds then takes the offer off the page.
-      if (tooltips) return;
-      return reread;
-    },
+    onMutate: tooltips ? pressOfWrite : undefined,
+    onSuccess: (_result, _variables, press) =>
+      tooltips
+        ? recoverAfterWrite(press)
+        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });

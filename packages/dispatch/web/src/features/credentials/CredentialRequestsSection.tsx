@@ -4,7 +4,10 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
+import { pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -119,15 +122,21 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const request =
     `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
   const label = `Dismiss ${request}`;
+  const readKey = credentialPendingQuery().queryKey;
+  const [, holdThrough] = useReadBound(readKey);
   // The row shows a refused dismissal itself, under its own line. The press carries the request
   // it dismisses and the name it shows by, so a Retry and the words it ends with are of that
   // request whatever this row is drawn for by then.
   const dismiss = useKeyedWrite({
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
-    onSettled: () => {
-      submitGuard.release();
-      void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });
+    onMutate: pressOfWrite,
+    onSettled: async (_data, _error, _variables, press) => {
+      try {
+        await holdThrough(invalidateWaitingForPaused(queryClient, readKey), press ?? null);
+      } finally {
+        submitGuard.release();
+      }
     },
     method: "POST",
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),

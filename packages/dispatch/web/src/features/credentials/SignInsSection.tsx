@@ -56,7 +56,7 @@ export function SignInsSection(): ReactNode {
       heading="Sign-ins"
       headingId="signins-heading"
       noun="sign-ins"
-      onRevoked={() => void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
+      onRevoked={() => queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
       query={signIns}
       revoke={(signIn, bounds) => api.revokeSignIn(signIn.signin_id, bounds)}
       rowKey={(signIn) => signIn.signin_id}

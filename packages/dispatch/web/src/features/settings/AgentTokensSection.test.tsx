@@ -6,7 +6,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -20,6 +22,7 @@ import type {
   DispatchScope,
   DispatchTokenScope,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -954,7 +957,10 @@ async function mintLostWith(
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <QueryClientProvider client={queryClient}>
-      <AgentTokensSection />
+      {/* The shell draws Settings inside main. */}
+      <main>
+        <AgentTokensSection />
+      </main>
     </QueryClientProvider>
   );
   // The tokens made before the press share the fixture's prefix.
@@ -1100,6 +1106,56 @@ test("a lost mint with several tokens made since the press lists them and revoke
     page.restore();
   }
 });
+
+const revokedChoiceTime = new Date("2099-01-01T00:01:00Z").toLocaleString();
+for (const count of [2, 3]) {
+  for (const notifyListFirst of [true, false]) {
+    test(`Revoke the one created ${revokedChoiceTime} hands the focus on once its write lands`, async () => {
+      const candidates = Array.from({ length: count }, (_, index) => ({
+        ...token,
+        created_at: `2099-01-01T00:0${count - index}:00Z`,
+        id: `candidate-${index}`,
+        name: "reviewer",
+      }));
+      const page = await mintLostWith(userEvent.setup(), [...candidates, token], [true]);
+      const revoke = Promise.withResolvers<void>();
+      const mint = Promise.withResolvers<CreatedAgentToken>();
+      page.revokeAgentToken.mockReturnValue(revoke.promise);
+      page.createAgentToken.mockReturnValue(mint.promise);
+      const stopFixup = emulateChromiumFocusFixup();
+      const fallback = screen.getByRole("checkbox", { name: "Read only (new token)" });
+      const choice = await screen.findByRole("button", {
+        name: `Revoke the one created ${revokedChoiceTime}`,
+      });
+      act(() => choice.focus());
+      await page.user.keyboard("{Enter}");
+      const notifications = holdNotifications();
+      try {
+        await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledTimes(1));
+        await act(async () => revoke.resolve());
+        if (notifyListFirst) {
+          notifications.tell();
+          await afterFrameAndTasks();
+        }
+        await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
+        expect(choice).toBeInTheDocument();
+        expect(document.activeElement).toBe(choice);
+        await act(async () =>
+          mint.resolve({ ...token, id: "replacement", name: "reviewer", token: "dsp_replacement" })
+        );
+        notifications.tell();
+        await screen.findByText("dsp_replacement");
+        expect(choice).not.toBeInTheDocument();
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(fallback);
+      } finally {
+        notifications.tell();
+        stopFixup();
+        page.restore();
+      }
+    });
+  }
+}
 
 // A token's scope box, its Revoke and New token are each held while their write is out, by
 // `aria-disabled`, never `disabled` (`pressHeld`): the control the reader pressed keeps the focus,

@@ -6,12 +6,14 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { GrantsSection } from "./GrantsSection";
@@ -36,6 +38,7 @@ interface Section {
   rowId: string;
   section: () => ReactNode;
   stub: (revoke: (id: string) => Promise<void>) => {
+    holdList: () => () => void;
     clearList: () => void;
     revokeCalls: () => unknown[][];
     restore: () => void;
@@ -74,6 +77,11 @@ const sections: Section[] = [
       const spy = spyOn(api, "revokeCredentialGrant").mockImplementation(revoke);
       return {
         clearList: () => list.mockResolvedValue({ grants: [] }),
+        holdList: () => {
+          const read = Promise.withResolvers<{ grants: [] }>();
+          list.mockReturnValue(read.promise);
+          return () => read.resolve({ grants: [] });
+        },
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -110,6 +118,11 @@ const sections: Section[] = [
       const spy = spyOn(api, "revokeMachineLogin").mockImplementation(revoke);
       return {
         clearList: () => list.mockResolvedValue({ credentials: [] }),
+        holdList: () => {
+          const read = Promise.withResolvers<{ credentials: [] }>();
+          list.mockReturnValue(read.promise);
+          return () => read.resolve({ credentials: [] });
+        },
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -140,6 +153,11 @@ const sections: Section[] = [
       const spy = spyOn(api, "revokeSignIn").mockImplementation(revoke);
       return {
         clearList: () => list.mockResolvedValue({ signins: [] }),
+        holdList: () => {
+          const read = Promise.withResolvers<{ signins: [] }>();
+          list.mockReturnValue(read.promise);
+          return () => read.resolve({ signins: [] });
+        },
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -178,6 +196,45 @@ for (const section of sections) {
       );
     } finally {
       cleanup();
+      confirm.mockRestore();
+      stubs.restore();
+    }
+  });
+
+  test("Revoke hands the focus on once its write lands", async () => {
+    const user = userEvent.setup();
+    const write = Promise.withResolvers<void>();
+    const stubs = section.stub(() => write.promise);
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const stopFixup = emulateChromiumFocusFixup();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          {/* The shell draws Settings inside main. */}
+          <main>
+            <button type="button">Settings sections</button>
+            {section.section()}
+          </main>
+        </QueryClientProvider>
+      );
+      const pressed = await screen.findByRole("button", { name: "Revoke" });
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(stubs.revokeCalls()).toHaveLength(1));
+      const answerList = stubs.holdList();
+      await act(async () => write.resolve());
+      await afterFrameAndTasks();
+      await act(async () => answerList());
+      await screen.findByText(section.empty);
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Settings sections" })
+      );
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stopFixup();
       confirm.mockRestore();
       stubs.restore();
     }

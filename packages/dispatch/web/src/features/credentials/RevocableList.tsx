@@ -1,7 +1,10 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { WriteBounds } from "../../api/client";
+import { waitingForPausedReads } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
+import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -76,7 +79,7 @@ export function RevocableList<Row>({
   heading: string;
   headingId: string;
   noun: string;
-  onRevoked: () => void;
+  onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
   /** One attempt of `row`'s revoke - a `POST` of its revoke route - under the write's key. */
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
@@ -88,13 +91,22 @@ export function RevocableList<Row>({
    *  of some rows it lists, so the page never offers a button that can only fail. */
   unrevocable?: (row: Row) => string | null;
 }): ReactNode {
+  const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   // The list shows a refused revoke itself, under the table.
   const mutation = useKeyedWrite({
     inline: true,
     label: (row: Row) => `${heading}: revoke ${rowKey(row)}`,
     onSettled: () => submitGuard.release(),
-    onSuccess: onRevoked,
+    onMutate: pressOfWrite,
+    onSuccess: async (_result, _row, press) => {
+      const answered = holdHandOff(press);
+      try {
+        await readWithinBound(waitingForPausedReads(queryClient, onRevoked));
+      } finally {
+        answered();
+      }
+    },
     method: "POST",
     write: revoke,
   });

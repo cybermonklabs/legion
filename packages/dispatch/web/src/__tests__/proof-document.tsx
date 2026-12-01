@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
+import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -158,6 +159,7 @@ export function renderProofDocument({
   showDiff = false,
   surface,
   version,
+  wrapPage = (page) => page,
 }: {
   document?: Artifact;
   fake?: FakeDocumentRuntime;
@@ -169,6 +171,7 @@ export function renderProofDocument({
   showDiff?: boolean;
   surface?: "page" | "pane";
   version?: number;
+  wrapPage?: (page: ReactNode) => ReactNode;
 } = {}) {
   const margin = {
     current: undefined as
@@ -217,21 +220,23 @@ export function renderProofDocument({
           <MarginProvider>
             <CurrentRoute />
             <MarginProbe />
-            <ProofDocument
-              artifact={document}
-              highlight={undefined}
-              highlightTerm={next.highlightTerm ?? highlightTerm}
-              isClosed={next.isClosed ?? isClosed}
-              onAskAnswered={onAskAnswered}
-              onToolbarChange={onToolbarChange}
-              onUnavailable={onUnavailable}
-              owner={{ key: "CORE-1", kind: "issue" }}
-              onVersionChange={onVersionChange}
-              showDiff={next.showDiff ?? showDiff}
-              surface={surface}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
-              version={next.version ?? version}
-            />
+            {wrapPage(
+              <ProofDocument
+                artifact={document}
+                highlight={undefined}
+                highlightTerm={next.highlightTerm ?? highlightTerm}
+                isClosed={next.isClosed ?? isClosed}
+                onAskAnswered={onAskAnswered}
+                onToolbarChange={onToolbarChange}
+                onUnavailable={onUnavailable}
+                owner={{ key: "CORE-1", kind: "issue" }}
+                onVersionChange={onVersionChange}
+                showDiff={next.showDiff ?? showDiff}
+                surface={surface}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
+                version={next.version ?? version}
+              />
+            )}
             <RefPreviewHost />
           </MarginProvider>
         </DocumentRuntime.Provider>

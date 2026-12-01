@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
@@ -12,6 +13,7 @@ import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArchitectureSource, Project } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
@@ -475,7 +477,10 @@ async function sourcesOf(
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <ArchitectureSourcesSection />
+      {/* The shell draws Settings inside main. */}
+      <main>
+        <ArchitectureSourcesSection />
+      </main>
     </QueryClientProvider>
   );
   const section = within(await screen.findByRole("region", { name: "Architecture sources" }));
@@ -489,6 +494,41 @@ async function sourcesOf(
     section,
   };
 }
+
+test("Delete legion/arch hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const staying = { ...architectureSource, repo: "legion/other" };
+  const write = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<ArchitectureSource[]>();
+  let listed = Promise.resolve([staying, architectureSource]);
+  const page = await sourcesOf(
+    () => listed,
+    sourceServer([]).put,
+    () => write.promise
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const pressed = await page.section.findByRole("button", {
+      name: "Delete architecture source legion/arch for CORE",
+    });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.queryClient.isMutating()).toBe(1));
+    listed = read.promise;
+    await act(async () => write.resolve());
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(1));
+    await afterFrameAndTasks();
+    await act(async () => read.resolve([staying]));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      page.section.getByRole("button", { name: "Delete architecture source legion/other for CORE" })
+    );
+  } finally {
+    stopFixup();
+    page.restore();
+  }
+});
 
 /** A fetch that failed, which the write is tried again after: it goes late, for the reader to
  *  stop. */

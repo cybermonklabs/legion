@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { drawnSize } from "../../__tests__/control-size";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
   optionNames as listOptionNames,
@@ -32,6 +33,7 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DeliveryPage } from "./DeliveryPage";
 
@@ -195,14 +197,24 @@ function measureList(): () => void {
 
 /** Renders the page at `url`, in a box of its own at the end of the document, else in
  *  `container`. */
-function renderPage(url = DELIVERY_URL, { container }: { container?: HTMLElement } = {}) {
+function renderPage(
+  url = DELIVERY_URL,
+  { container, inMain = false }: { container?: HTMLElement; inMain?: boolean } = {}
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   restoreLayout = measureList();
   render(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <DeliveryPage />
+          {/* The shell draws Delivery inside main. */}
+          {inMain ? (
+            <main>
+              <DeliveryPage />
+            </main>
+          ) : (
+            <DeliveryPage />
+          )}
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
@@ -298,25 +310,39 @@ async function answered(body: DeliveryTimelineWithMeasures): Promise<FakeLiveSoc
   return socket;
 }
 
+async function fillSetup(user: UserEvent) {
+  for (const [name, value] of [
+    ["Deploy repository", "acme/widgets"],
+    ["Deploy workflow", ".github/workflows/deploy.yml"],
+    ["Production jobs", "widgets-release"],
+    ["PR checks workflow", ".github/workflows/pr-checks.yml"],
+    ["Population authors", "octocat"],
+  ] as const) {
+    await user.click(screen.getByLabelText(name));
+    await user.paste(value);
+  }
+}
+
+const saved: DeliverySettings = {
+  deploy_repo: "acme/widgets",
+  deploy_workflow_path: ".github/workflows/deploy.yml",
+  excluded_repos: [],
+  last_error: null,
+  last_event_at: null,
+  last_reconcile_at: null,
+  population_authors: ["octocat"],
+  pr_checks_rollup_job_name: null,
+  pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
+  production_job_names: ["widgets-release"],
+  production_apply_step_name: null,
+  staging_apply_job_name: null,
+  staging_e2e_job_name: null,
+  updated_at: "2026-10-07T12:00:00Z",
+  updated_by: { id: "alice@example.com", kind: "user" },
+};
+
 test("an unconfigured timeline shows the setup form in its place, reading no settings, and once a save configures it the page's own subscription brings the timeline", async () => {
   const user = userEvent.setup();
-  const saved: DeliverySettings = {
-    deploy_repo: "acme/widgets",
-    deploy_workflow_path: ".github/workflows/deploy.yml",
-    excluded_repos: [],
-    last_error: null,
-    last_event_at: null,
-    last_reconcile_at: null,
-    population_authors: ["octocat"],
-    pr_checks_rollup_job_name: null,
-    pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
-    production_job_names: ["widgets-release"],
-    production_apply_step_name: null,
-    staging_apply_job_name: null,
-    staging_e2e_job_name: null,
-    updated_at: "2026-10-07T12:00:00Z",
-    updated_by: { id: "alice@example.com", kind: "user" },
-  };
   const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(null);
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
 
@@ -336,16 +362,7 @@ test("an unconfigured timeline shows the setup form in its place, reading no set
     expect(screen.queryByText("Loading delivery settings…")).not.toBeInTheDocument();
     expect((screen.getByLabelText("Deploy repository") as HTMLInputElement).value).toBe("");
 
-    await user.click(screen.getByLabelText("Deploy repository"));
-    await user.paste("acme/widgets");
-    await user.click(screen.getByLabelText("Deploy workflow"));
-    await user.paste(".github/workflows/deploy.yml");
-    await user.click(screen.getByLabelText("Production jobs"));
-    await user.paste("widgets-release");
-    await user.click(screen.getByLabelText("PR checks workflow"));
-    await user.paste(".github/workflows/pr-checks.yml");
-    await user.click(screen.getByLabelText("Population authors"));
-    await user.paste("octocat");
+    await fillSetup(user);
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
@@ -362,6 +379,36 @@ test("an unconfigured timeline shows the setup form in its place, reading no set
   } finally {
     getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
+  }
+});
+
+test("Save delivery settings hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<DeliverySettings>();
+  const put = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const client = renderPage(DELIVERY_URL, { inMain: true });
+    const socket = await openSocket();
+    const { sub } = await subscription(socket, "timeline");
+    serve(socket, errorFrame(sub, NOT_CONFIGURED, notConfiguredMessage));
+    const pressed = await screen.findByRole("button", { name: "Save delivery settings" });
+    await fillSetup(user);
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    await act(async () => answer.resolve(saved));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await afterFrameAndTasks();
+    serve(socket, snapshotFrame(sub, emptyTimeline));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Definitions & alternatives" })
+    );
+  } finally {
+    stopFixup();
+    put.mockRestore();
   }
 });
 

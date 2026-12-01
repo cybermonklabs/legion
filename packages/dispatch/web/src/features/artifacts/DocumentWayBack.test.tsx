@@ -6,12 +6,15 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -422,6 +425,70 @@ test("the removal sends the delete and leaves the person on the gone document's 
     view.unmount();
     listArtifacts.mockRestore();
     deleteArtifact.mockRestore();
+  }
+});
+
+test("Remove hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<IssueDetails>();
+  const current: IssueDetails = {
+    ...details,
+    artifacts: [document()],
+  };
+  const getIssue = spyOn(api, "getIssue")
+    .mockResolvedValueOnce(current)
+    .mockReturnValue(read.promise);
+  const remove = spyOn(api, "deleteArtifact").mockReturnValue(write.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  function IssueDocument(): ReactNode {
+    const issue = useQuery({
+      queryKey: ["issue", "CORE-1"],
+      queryFn: () => api.getIssue("CORE-1"),
+    });
+    const artifact = issue.data?.artifacts?.[0];
+    return artifact === undefined ? null : (
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={toolbar()}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[documentPath]}>
+      <QueryClientProvider client={client}>
+        {/* Today's issue page draws the header within the shell's main. */}
+        <main>
+          <Link to={buildIssuePath({ key: "CORE-1", kind: "issue" })}>Overview</Link>
+          <IssueDocument />
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const pressed = await screen.findByRole("button", { name: "Remove" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    await act(async () => write.resolve());
+    await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await act(async () => read.resolve({ ...current, artifacts: [] }));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(globalThis.document.activeElement).toBe(screen.getByRole("link", { name: "Overview" }));
+  } finally {
+    stopFixup();
+    view.unmount();
+    client.clear();
+    getIssue.mockRestore();
+    remove.mockRestore();
   }
 });
 

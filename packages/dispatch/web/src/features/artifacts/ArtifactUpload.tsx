@@ -21,6 +21,7 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -224,17 +225,17 @@ export function ReplacingUploadNote(): ReactNode {
   );
 }
 
-/** Refreshes the lists a write to `owner` adds a row to: an upload's, and a new document's.
- *  Answers when the owner's document list has been read again, or has failed to be: a removal
- *  waits on it, so its button stays held until that read takes the row away. */
+/** Refreshes the lists a write to `owner` changes. A removal waits for both issue reads: the
+ *  artifact list supplies the row and the issue read supplies the document page's header. */
 export function refreshOwnerArtifacts(
   queryClient: QueryClient,
   owner: ArtifactOwner
 ): Promise<void> {
   if ("issue" in owner) {
-    const list = queryClient.invalidateQueries({ queryKey: ["artifacts", owner.issue] });
-    void queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] });
-    return list;
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["artifacts", owner.issue] }),
+      queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
+    ]).then(() => undefined);
   }
   if ("project" in owner) {
     return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
@@ -532,8 +533,15 @@ export function useArtifactUpload(
   {
     immediate = false,
     name,
+    onReplaced,
     refusal = null,
-  }: { immediate?: boolean; name?: string; refusal?: string | null } = {}
+  }: {
+    immediate?: boolean;
+    name?: string;
+    /** A repair keeps the staged file drawn until the host reads the replacement. */
+    onReplaced?: (press: WritePress) => Promise<void>;
+    refusal?: string | null;
+  } = {}
 ): ArtifactUpload {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -545,7 +553,7 @@ export function useArtifactUpload(
   // One press per answer: `confirm` reads the base before it mutates, so a second click within
   // that read would be a second upload, which `isPending` is too late to hold.
   const pressGuard = useSubmitGuard();
-  const upload = useKeyedWrite<UploadResult, UploadPress>({
+  const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
     method: "POST",
     write: ({ base, file, name, summary }, bounds) =>
       uploadFile(owner, file, { base, name, summary }, bounds),
@@ -553,15 +561,18 @@ export function useArtifactUpload(
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSettled: () => pressGuard.release(),
-    onSuccess: (result) => {
+    onMutate: pressOfWrite,
+    onSuccess: async (result, _input, press) => {
+      void refreshOwnerArtifacts(queryClient, owner);
+      if (onReplaced !== undefined) {
+        await onReplaced(press);
+      } else if (result !== null) {
+        void queryClient.invalidateQueries({ queryKey: ["artifact", result.artifact.id] });
+      }
       // Stored either way: the staged file and its summary go, so a second press sends nothing;
       // with no answer to give, the row says so (`upload.unanswered`).
       setPendingFile(null);
       setSummary("");
-      void refreshOwnerArtifacts(queryClient, owner);
-      if (result !== null) {
-        void queryClient.invalidateQueries({ queryKey: ["artifact", result.artifact.id] });
-      }
     },
   });
   // While a stopped press of the staged file is held, the summary field shows the summary that

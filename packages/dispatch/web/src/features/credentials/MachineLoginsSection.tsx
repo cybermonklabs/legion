@@ -131,8 +131,8 @@ export function MachineLoginsSection(): ReactNode {
       headingId="machine-logins-heading"
       noun="machine logins"
       onRevoked={() => {
-        void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
         void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey });
+        return queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
       }}
       query={logins}
       revoke={(login, bounds) => api.revokeMachineLogin(login.credential_id, bounds)}

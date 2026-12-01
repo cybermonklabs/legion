@@ -3,6 +3,9 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -92,6 +95,8 @@ export function ArchitectureSourcesSection(): ReactNode {
       setBranch("main");
     },
   });
+  const readKey = architectureSourcesQuery().queryKey;
+  const [, holdThrough] = useReadBound(readKey);
   const deleteSource = useKeyedWrite({
     label: (source: SourceKey) => `${source.project}'s architecture source ${source.repo} removed`,
     // A removal made again after one that landed finds no source (`404 SOURCE_NOT_FOUND`), which
@@ -102,8 +107,9 @@ export function ArchitectureSourcesSection(): ReactNode {
         api.deleteArchitectureSource(source.project, source.repo, bounds),
         isSourceNotFound
       ),
-    onSuccess: () =>
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, _source, press) =>
+      holdThrough(invalidateWaitingForPaused(queryClient, readKey), press),
   });
   // A refresh settles into the row either way: a rejected model comes back 200
   // with the reason in last_error, and even a 409 (access revoked, branch gone)
