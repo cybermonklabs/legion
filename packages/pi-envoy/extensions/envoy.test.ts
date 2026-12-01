@@ -21222,9 +21222,12 @@ console.log(JSON.stringify(args));
   // The refusals are checked on every machine. That nothing was dialed is checked against a
   // listener of this file's own on that one port — the kernel cannot pick it, 4222 being the
   // default under proof — bound once here and held for the rows that count its connections. Where
-  // something else already listens there (a local NATS, a CI service), those rows skip, named.
+  // something else already listens there (a local NATS, a dev stack), those rows skip off GitHub
+  // Actions, named; on GitHub Actions they fail, naming the port, since CI's pi-envoy job publishes
+  // its NATS service on another port and leaves 4222 to this listener.
   const dialProbe = listenCountingDials(NATS_DEFAULT_PORT);
-  if (dialProbe === null) {
+  const dialProbeOnActions = process.env.GITHUB_ACTIONS === "true";
+  if (dialProbe === null && !dialProbeOnActions) {
     console.warn(
       `127.0.0.1:${NATS_DEFAULT_PORT} is already in use: the rows that count what dials nats.js's ` +
         "default port are skipped. Every other row of this file still runs."
@@ -21292,11 +21295,14 @@ console.log(JSON.stringify(args));
       await bothSubscribesRefuse("refusals");
     });
 
-    test.skipIf(dialProbe === null)(
+    test.skipIf(dialProbe === null && !dialProbeOnActions)(
       `with ${name}, nothing dials nats.js's default 127.0.0.1:${NATS_DEFAULT_PORT}`,
       async () => {
         if (dialProbe === null) {
-          throw new Error(`nothing of this file's own listens on 127.0.0.1:${NATS_DEFAULT_PORT}`);
+          throw new Error(
+            `127.0.0.1:${NATS_DEFAULT_PORT} is already in use, so nothing of this file's own listens there ` +
+              "to count what dials it: free the port (CI's pi-envoy job publishes its NATS service on another one)"
+          );
         }
         // nats.js's own connect, so a dial that got through reaches the probe, not the mock.
         natsState.realConnect = true;
