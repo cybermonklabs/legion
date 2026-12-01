@@ -10,8 +10,8 @@ import "time"
 
 // maxMessageBytes is the most one websocket message a browser sends may carry
 // (Server.MaxMessageBytes). gorilla/websocket closes a socket whose message passes it, with 1009,
-// on which the pinned @hocuspocus/provider stops reconnecting
-// (packages/contracts/src/dispatch-api-limits.ts). It is ygo's own default, 64 MiB
+// on which the pinned @hocuspocus/provider stops reconnecting (DOCUMENT_NEWER_CONTENT_CLOSE_CODE's
+// doc, packages/contracts/src/dispatch-api-constants.ts). It is ygo's own default, 64 MiB
 // (maxWSMessageBytes, server.go), set here because the budget and the deadline below are reckoned
 // from it and must not move if a later pin moves that default.
 const maxMessageBytes = 64 << 20
