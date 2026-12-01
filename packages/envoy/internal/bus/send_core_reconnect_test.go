@@ -34,6 +34,7 @@ import (
 // The two tests after this one place a change of session inside a send that began on a connected
 // connection, with the hooks around sendCore's flush.
 func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-reconnect"
@@ -146,6 +147,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 // must end with errSendSuperseded and leave both messages to the handler: an unsubscribe would drop
 // the second.
 func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-reconnected"
@@ -239,6 +241,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 // restarts again. Once the client has reconnected, the server must hold no subscription in the
 // attempt's queue group.
 func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-drain-reconnect"
@@ -322,6 +325,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 // returned, so the reconnect's callback runs after the drain began. Once it has run, the handler
 // is let go and must be handed both messages.
 func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-late-callback"
@@ -429,6 +433,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 // subscription, and once the client has reconnected the server must have received no subscription
 // in the send's queue group.
 func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-dropped"
