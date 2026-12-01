@@ -62,7 +62,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			} `json:"base"`
 		} `json:"pull_requests"`
 	}
-	if err := ghJSON(ctx, gh, "repos/"+repo+"/actions/runs/"+strconv.FormatInt(id, 10), &meta); err != nil {
+	if err := ghRetry(ctx, gh, "repos/"+repo+"/actions/runs/"+strconv.FormatInt(id, 10), &meta); err != nil {
 		t.Fatal(err)
 	}
 	if meta.Event == "merge_group" {
@@ -181,7 +181,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			var wmeta struct {
 				CreatedAt string `json:"created_at"`
 			}
-			if err := ghJSON(ctx, gh, "repos/"+repo+"/actions/runs/"+raw, &wmeta); err != nil {
+			if err := ghRetry(ctx, gh, "repos/"+repo+"/actions/runs/"+raw, &wmeta); err != nil {
 				t.Fatal(err)
 			}
 			wjobs, err := ReadRunJobs(ctx, gh, repo, wid)
@@ -368,7 +368,7 @@ func pickCallInput(plan run.CIPlan, res run.CIResult) (file, call, input string,
 func pickFlip(res run.CIResult, jobs []CIJob, before []string) (string, bool) {
 	byJob := latest(jobs)
 	for _, r := range res.Steps {
-		if r.Index < 0 || r.Class != string(run.ClassCheck) || r.Status != run.StepSelected || liveJobs[r.Job] {
+		if r.Index < 0 || r.Class != string(run.ClassCheck) || r.Status != run.StepSelected || isLive(r) {
 			continue
 		}
 		job := byJob[r.Job]

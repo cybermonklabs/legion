@@ -58,6 +58,19 @@ func latest(jobs []CIJob) map[string]CIJob {
 // to CI on today's pull requests, and never compared with a record.
 var liveJobs = map[string]bool{"pr-title": true, "priority-conflicts": true}
 
+// liveSteps are the steps of other jobs that read GitHub's state as it is now, by their names: the
+// daemon API contract check reads main's tip through the API. A replayed record cannot hold that
+// state, so they are held to CI with the live jobs.
+var liveSteps = map[string]bool{
+	"Check the daemon API contract: the files that hold its number agree, and a change to it declares a number above the base's": true,
+}
+
+// isLive reports whether a local step reads GitHub's state as it is now.
+func isLive(r run.StepResult) bool {
+	_, name, _ := strings.Cut(r.Name, "/")
+	return liveJobs[r.Job] || liveSteps[name]
+}
+
 // CompareParity holds a local run's checks and completions, each a step of a job (a local
 // action's own children are one step on CI's record), to the CI records of the same head: every
 // one CI's conditions selected ran here exactly where it ran in the pull request's run, with the
@@ -82,7 +95,7 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 		return CIStep{}, false
 	}
 	for _, r := range local.Steps {
-		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) || liveJobs[r.Job] {
+		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) || isLive(r) {
 			continue
 		}
 		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(prJobs[r.Job], r.Index))
@@ -154,7 +167,7 @@ func StoppedBefore(local run.CIResult, pr []CIJob) []string {
 	jobs := latest(pr)
 	var out []string
 	for _, r := range local.Steps {
-		if liveJobs[r.Job] && r.Index >= 0 && (r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion)) {
+		if isLive(r) && r.Index >= 0 && (r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion)) {
 			out = append(out, fmt.Sprintf("%s: %s: it reads GitHub's state now, so it is compared on today's pull requests, not with a record", r.Job, r.Name))
 			continue
 		}
@@ -230,17 +243,41 @@ func sameStep(r run.StepResult, ci CIStep) bool {
 	return local == ci.Name
 }
 
+// ghRetryDelay is the first wait before a gh read that GitHub answered with HTTP 502 is tried
+// again; each later wait doubles it.
+var ghRetryDelay = 5 * time.Second
+
+// ghRetry is ghJSON, tried again after GitHub answers HTTP 502 (a transient server error), five
+// times with a doubling wait; any other error, a 404 among them, is returned at once.
+func ghRetry(ctx context.Context, gh, path string, v any) error {
+	delay := ghRetryDelay
+	for try := 0; ; try++ {
+		err := ghJSON(ctx, gh, path, v)
+		if err == nil || try == 5 || !strings.Contains(err.Error(), "HTTP 502") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(delay):
+		}
+		delay *= 2
+	}
+}
+
 // ReadRunJobs is every job of every attempt of the CI run id of repo, through gh, each page of
-// each attempt: actions/runs/<id>/attempts/<n>/jobs, 100 a page.
+// each attempt: actions/runs/<id>/attempts/<n>/jobs, 50 a page (GitHub answers some runs' pages
+// of 100 with HTTP 502 every time, and their pages of 50 at once).
 func ReadRunJobs(ctx context.Context, gh, repo string, id int64) ([]CIJob, error) {
 	var meta struct {
 		Attempts int    `json:"run_attempt"`
 		HeadSHA  string `json:"head_sha"`
 		Event    string `json:"event"`
 	}
-	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d", repo, id), &meta); err != nil {
+	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d", repo, id), &meta); err != nil {
 		return nil, err
 	}
+	const perPage = 50
 	var all []CIJob
 	for attempt := 1; attempt <= meta.Attempts; attempt++ {
 		for page := 1; ; page++ {
@@ -248,11 +285,11 @@ func ReadRunJobs(ctx context.Context, gh, repo string, id int64) ([]CIJob, error
 				Total int     `json:"total_count"`
 				Jobs  []CIJob `json:"jobs"`
 			}
-			if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100&page=%d", repo, id, attempt, page), &body); err != nil {
+			if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=%d&page=%d", repo, id, attempt, perPage, page), &body); err != nil {
 				return nil, err
 			}
 			all = append(all, body.Jobs...)
-			if len(body.Jobs) < 100 || page*100 >= body.Total {
+			if len(body.Jobs) < perPage || page*perPage >= body.Total {
 				break
 			}
 		}
@@ -487,7 +524,7 @@ func CompareWithMergeGroup(local run.CIResult, group []CIJob) (findings, lane []
 			continue
 		}
 		job, onCI := jobs[r.Job]
-		if liveJobs[r.Job] || !onCI {
+		if isLive(r) || !onCI {
 			// A live check is compared on today's pull requests; a job the group does not start
 			// (a pull-request-only one) is compared in a pull request's run.
 			continue
@@ -537,7 +574,7 @@ func CompareLive(local run.CIResult, pr []CIJob) []string {
 	var findings []string
 	compared := 0
 	for _, r := range local.Steps {
-		if !liveJobs[r.Job] || r.Index < 0 || r.Class != string(run.ClassCheck) {
+		if !isLive(r) || r.Index < 0 || r.Class != string(run.ClassCheck) {
 			continue
 		}
 		job := jobs[r.Job]
@@ -581,7 +618,7 @@ func labelsAt(ctx context.Context, gh, repo string, number int, at string) ([]st
 	held := map[string]bool{}
 	for page := 1; ; page++ {
 		var events []issueEvent
-		if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100&page=%d", repo, number, page), &events); err != nil {
+		if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100&page=%d", repo, number, page), &events); err != nil {
 			return nil, err
 		}
 		for _, e := range events {
@@ -609,7 +646,7 @@ func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullR
 			Ref string `json:"ref"`
 		} `json:"base"`
 	}
-	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/pulls/%d", repo, number), &pull); err != nil {
+	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/pulls/%d", repo, number), &pull); err != nil {
 		return nil, err
 	}
 	labels, err := labelsAt(ctx, gh, repo, number, at)

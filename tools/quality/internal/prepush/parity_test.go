@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
@@ -294,5 +295,65 @@ func TestAStepTheRecordsCannotReplayIsUnknown(t *testing.T) {
 		if len(got) != 1 || !strings.HasPrefix(got[0], want) {
 			t.Errorf("%s: %v, want %q", log, got, want)
 		}
+	}
+}
+
+// flakyGH is a gh whose call of a path fails with HTTP 502 the first fails times, then answers
+// body; any other path is a 404.
+func flakyGH(t *testing.T, fails int, answers map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n[ \"$1\" = api ] || exit 2\ncount=\"" + dir + "/$(printf %s \"$2\" | cksum | cut -d' ' -f1)\"\nn=$(cat \"$count\" 2>/dev/null || echo 0)\necho $((n+1)) > \"$count\"\ncase \"$2\" in\n")
+	for path, body := range answers {
+		fmt.Fprintf(&script, "'%s') if [ \"$n\" -lt %d ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi; cat <<'EOF'\n%s\nEOF\n;;\n", path, fails, body)
+	}
+	script.WriteString("*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\nesac\n")
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte(script.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return gh
+}
+
+// GitHub answers a large page of a run's jobs with HTTP 502 at times, and a smaller one at once:
+// ReadRunJobs reads 50 a page and retries a 502 with backoff; a 404 is no retry.
+func TestReadRunJobsRetriesA502AndReadsFiftyAPage(t *testing.T) {
+	old := ghRetryDelay
+	ghRetryDelay = time.Millisecond
+	t.Cleanup(func() { ghRetryDelay = old })
+	gh := flakyGH(t, 2, map[string]string{
+		"repos/acme/repo/actions/runs/7":                                    `{"run_attempt":1}`,
+		"repos/acme/repo/actions/runs/7/attempts/1/jobs?per_page=50&page=1": `{"total_count":1,"jobs":[{"id":1,"name":"lint","run_attempt":1}]}`,
+	})
+	jobs, err := ReadRunJobs(context.Background(), gh, "acme/repo", 7)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("ReadRunJobs = %v, %v", jobs, err)
+	}
+	if _, err := ReadRunJobs(context.Background(), gh, "acme/repo", 8); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("a 404 gives %v", err)
+	}
+	always := flakyGH(t, 100, map[string]string{"repos/acme/repo/actions/runs/9": `{"run_attempt":1}`})
+	if _, err := ReadRunJobs(context.Background(), always, "acme/repo", 9); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("a 502 that stays gives %v", err)
+	}
+}
+
+// A step of another job that reads GitHub's state as it is now (main's tip through the API) is
+// held to today's pull requests with the live jobs, and left out of a record's comparison.
+func TestALiveStepIsComparedLive(t *testing.T) {
+	name := "Check the daemon API contract: the files that hold its number agree, and a change to it declares a number above the base's"
+	l := local(localCheck("lint / lint", name, 1, run.StepFailed, "ci"), localCheck("lint / lint", "Rule", 0, run.StepPassed, "ci"))
+	pr := []CIJob{ciJob("lint / lint", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "Rule", Conclusion: "success"}, CIStep{Number: 3, Name: name, Conclusion: "success"})}
+	if got := CompareParity(l, pr, nil); len(got) != 0 {
+		t.Fatalf("a record's comparison holds the live step: %v", got)
+	}
+	if got := CompareLive(l, pr); len(got) != 1 || !strings.Contains(got[0], "daemon API contract") {
+		t.Fatalf("the live comparison: %v", got)
+	}
+	if not := StoppedBefore(l, pr); !slices.ContainsFunc(not, func(f string) bool {
+		return strings.Contains(f, "daemon API contract") && strings.Contains(f, "GitHub's state now")
+	}) {
+		t.Fatalf("the not-compared list %v does not name the live step", not)
 	}
 }
