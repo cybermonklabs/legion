@@ -14,7 +14,7 @@ import {
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
-import { stopOfflineWrite } from "./offline-writes";
+import { goOffline, stopOfflineWrite } from "./offline-writes";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -484,15 +484,14 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
   }
 });
 
-// INFRA-5613 R1, the same fault as the Decline dialog's: a choice confirmed while the browser
-// cannot send keeps trying under its key, and at the send deadline (`SEND_DEADLINE_MS`) the
-// shell's Pending changes offers Stop trying for it, behind the question. The question never
-// keeps the reader from it: Escape closes the question while the change is out, and once the
-// reader stops the change at the shell the page says, outside any dialog and in the question's
-// words, that the stopped change may have been made. At 36ff372f the Escape assertion fails:
-// `close` returns while a choice is writing (`useParentStatusMove.ts`), and Keep as it is and
-// Cancel are disabled then (`ParentStatusDialog.tsx`), so the question stays over the Stop
-// trying it hides.
+// A choice confirmed while the browser cannot send keeps trying under its key, and at the send
+// deadline (`SEND_DEADLINE_MS`) the shell's Pending changes offers Stop trying for it, behind
+// the question, as it does for a decline behind the Decline dialog. The question never keeps
+// the reader from it: Escape closes the question while the change is out, and once the reader
+// stops the change at the shell the page says, outside any dialog and in the question's words,
+// that the stopped change may have been made. A question that cannot be closed while its
+// change is out fails the Escape assertion, "the question stays open while the change is out":
+// it stands over the Stop trying it hides.
 test("parent-status-choice: a choice that keeps trying offline lets the question close, and the stopped change is still shown", async ({
   browser,
 }) => {
@@ -533,16 +532,16 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
   }
 });
 
-// INFRA-5613 R1, the tester's red row at 80885a87: the question closes while a chosen change is
-// out, and the change goes on. A board move through the question is that change and then the
-// card's place, a PATCH of its `rank` and, for a drop into another lane, its `priority`, sent once
-// the change lands (`placeAfterChange`, board-moves.ts). Here the reader drags a parent's card
-// from the No priority lane into the P0 lane's Backlog, chooses Move them with it, and presses
-// Escape while that change is held at the route; then the change lands. Left open, the same
-// question places the card in the P0 lane once the change lands. At 80885a87 the priority
-// assertion fails: the closed question ends the move as `writing`, and the board places the card
-// only on `changed` (`asked`, `checked`), so no PATCH follows the landing and the drop's lane is
-// lost.
+// SLOW(>=2s): seeds a tree and a P0 anchor, loads the board with its lanes, drags a card between
+// them, and waits for the held change to land.
+// The question closes while a chosen change is out, and the change goes on. A board move through
+// the question is that change and then the card's place, a PATCH of its `rank` and, for a drop
+// into another lane, its `priority`, sent once the change lands (`placeAfterChange`,
+// board-moves.ts). Here the reader drags a parent's card from the No priority lane into the P0
+// lane's Backlog, chooses Move them with it, and presses Escape while that change is held at the
+// route; then the change lands. Left open, the same question places the card in the P0 lane once
+// the change lands. The priority assertion fails where the board places a card only for a change
+// that lands with its question open: no PATCH follows the landing and the drop's lane is lost.
 test("parent-status-choice: a lane drop whose question closed while its chosen change was out still takes the lane's priority once the change lands", async ({
   browser,
 }) => {
@@ -593,14 +592,17 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
   }
 });
 
-// INFRA-5613 R1, the tester's red row at c9b00bf5: once a lane drop's question has closed with its
-// chosen change out, the card is drawn where it stood, and the reader can write it again before
-// that change lands. Here the reader sets the card's priority to P2 with the card's own control;
-// that write waits on the issue's line behind the change. Then the change lands, and the card's
-// late place (`placeOnceChanged`, board-moves.ts) must not put back the dropped lane's priority
-// over the P2 the reader set after the drop. At c9b00bf5 the priority assertion fails: the late
-// place yields only to a newer board move of the card (`newestPlansOf`), so its PATCH of
-// `priority: 0` goes after the reader's `priority: 2`, and the issue ends at P0 with nothing said.
+// SLOW(>=2s): seeds a tree and a P0 anchor, loads the board with its lanes, drags a card between
+// them, and waits out a two-second window with no PATCH of the card for the late place.
+// Once a lane drop's question has closed with its chosen change out, the card is drawn where it
+// stood, and the reader can write it again before that change lands. Here the reader sets the
+// card's priority to P2 with the card's own control; that write waits on the issue's line behind
+// the change. Then the change lands, and the card's late place (`placeOnceChanged`,
+// board-moves.ts) must not put back the dropped lane's priority over the P2 the reader set after
+// the drop. The priority assertion fails where the late place yields only to a newer board move
+// of the card (`boardMovesOf(client).isNewest`, features/project/board-drop.ts): its PATCH of
+// `priority: 0` goes after the reader's `priority: 2`, and the issue ends at P0 with nothing
+// said.
 test("parent-status-choice: a priority set on the card while its closed question's change is out is kept once the change lands", async ({
   browser,
 }) => {
@@ -655,16 +657,16 @@ test("parent-status-choice: a priority set on the card while its closed question
   }
 });
 
-// INFRA-5613 R1: a card the board knows no parent or open child of moves with no dry run of the
-// rule's (`cardHasParentOrOpenChild`), and Dispatch's rule can refuse its PATCH all the same
+// A card the board knows no parent or open child of moves with no dry run of the rule's
+// (`cardHasParentOrOpenChild`), and Dispatch's rule can refuse its PATCH all the same
 // (`409 PARENT_STATUS_CONFLICT`): here a child in work is linked under the card once the board has
 // read its list, with the live socket cut so the board does not learn of it. The e2e server keeps
 // the rule off, so the row answers the PATCH as the rule judges it: with Dispatch's own answer to
 // the dry run of that very move, which Dispatch answers as the rule is on whatever the setting,
 // and the browser goes offline before that answer reaches the page. The read of the board's list
-// the refusal starts is then one the browser cannot send, and the question opens all the same. At
-// b84891cf the question assertion fails: `commit` waits for that read before it asks
-// (`board-moves.ts`), and a read the browser starts offline does not answer while it is.
+// the refusal starts is then one the browser cannot send, and the question opens all the same.
+// The question assertion fails where `commit` waits for that read before it asks
+// (`board-moves.ts`): a read the browser starts offline does not answer while it is.
 test("parent-status-choice: a board card whose PATCH the rule refuses while the list read cannot be sent asks at once", async ({
   browser,
 }) => {
@@ -702,8 +704,7 @@ test("parent-status-choice: a board card whose PATCH the rule refuses while the 
         postData: JSON.stringify({ dry_run: true, status }),
         url: new URL(`/api/v1/issues/${lone.key}/status-change`, request.url()).toString(),
       });
-      await context.setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
+      await goOffline(page);
       await route.fulfill({ response: verdict });
     });
     const closing = question(page, lone.key, "done");

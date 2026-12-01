@@ -1911,9 +1911,9 @@ const failedAside = {
 // disabled button drops the focus to the page's body in a browser, and does here under
 // `emulateChromiumFocusFixup`. So the pressed button keeps the focus, and a second press sends
 // nothing. At the deadline the row is let go, and the conversation says it is not read yet and
-// why, beside a Retry of its own that reads it again (INFRA-5613 R1), outside the conversation's
-// list. Once the network returns, the conversation is read and the note goes. A message's retry
-// row and a reply's are two writes of their own, each held through the same read.
+// why, beside a Retry of its own that reads it again, outside the conversation's list. Once the
+// network returns, the conversation is read and the note goes. A message's retry row and a
+// reply's are two writes of their own, each held through the same read.
 test.each([
   {
     drawn: ["Retry", "Use BTW instead", "Use Send instead"],

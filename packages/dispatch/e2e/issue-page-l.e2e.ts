@@ -2378,21 +2378,21 @@ test("a key of the reader's that drops the focused row from the view hands the f
 
 // SLOW(>=2s): a comment seeded, a sign-in, one load of the issue with Details open on its row,
 // and the page's clock run past the send's deadline and the 30 s read bound twice.
-// INFRA-5613: an edit's save from the line at the foot holds Save through the read of the
-// comments its landing starts, the read the outline draws the comment from, and no longer than
-// that read's bound. The browser goes offline as the save is sent, Dispatch takes it, and the
-// page has its answer offline 10 s after the press, so that read is one TanStack pauses and never
-// answers (`landOffline`). The row proves R1 there: past the send's deadline from the press,
-// with the read still out, Save is still held and nothing says the landed save is late or offers
-// Stop trying; at the read bound (`REQUEST_DEADLINE_MS` from the landing) Save is let go, and the
-// line at the foot, where the reader saved, says in its place why the read has not settled, as the
-// row's facts in Details, where Edit was pressed, do, each in the line whose Retry reads the
-// comments again under the same bound without saving again; back online, the read lands, both
-// lines go, the edit ends with the reader on the comment's row, and the row draws the saved
-// words. On main the save waits on the read inside its send, so the soft checks fail first - the
-// tab still keeps the landed save, and past the send's deadline the line says the send is still
-// being tried and offers Stop trying - and then, after the jump past the bound, the
-// released-control assertion fails: Save stays "Saving…".
+// An edit's save from the line at the foot holds Save through the read of the comments its
+// landing starts, the read the outline draws the comment from, and no longer than that read's
+// bound. The browser goes offline as the save is sent, Dispatch takes it, and the page has its
+// answer offline 10 s after the press, so that read is one TanStack pauses and never answers
+// (`landOffline`). Past the send's deadline from the press, with the read still out, Save is
+// still held and nothing says the landed save is late or offers Stop trying; at the read bound
+// (`REQUEST_DEADLINE_MS` from the landing) Save is let go, and the line at the foot, where the
+// reader saved, says in its place why the read has not settled, as the row's facts in Details,
+// where Edit was pressed, do, each in the line whose Retry reads the comments again under the
+// same bound without saving again; back online, the read lands, both lines go, the edit ends
+// with the reader on the comment's row, and the row draws the saved words. A save that waits on
+// the read inside its send fails the soft checks first - the tab still keeps the landed save,
+// and past the send's deadline the line says the send is still being tried and offers Stop
+// trying - and then, after the jump past the bound, the released-control assertion: that Save
+// no longer reads "Saving…".
 test("Save of an edit in the line at the foot is released within the read bound when the page is offline after the write lands, and says the read did not answer", async ({
   browser,
 }) => {

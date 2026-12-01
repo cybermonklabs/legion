@@ -114,14 +114,14 @@ const REPLIES_NOT_LOADED = "Could not load your replies.";
 
 // SLOW(>=2s): seeds an Agent thread, opens the Inbox drawer and runs the page's clock past the
 // 30 s read bound twice.
-// INFRA-5613: a thread card's Mark read is held through the read of the reader's replies that
-// draws the row as read. The write lands, and the browser is offline before the page has its
-// answer, so that read is one TanStack pauses and never answers. The card is the Inbox drawer's,
-// which draws every thread row as a card (`ThreadRowCard`). The row proves R1 there: Mark read
-// is let go at the read bound (`REQUEST_DEADLINE_MS`), the card says why, in the line its Retry
-// is in, and that Retry reads the replies again under the same bound without marking again;
-// back online, the read lands, the line goes and the card is drawn read. On main the first
-// assertion after the jump past the bound fails: Mark read stays "Marking read…", disabled.
+// A thread card's Mark read is held through the read of the reader's replies that draws the row
+// as read. The write lands, and the browser is offline before the page has its answer, so that
+// read is one TanStack pauses and never answers. The card is the Inbox drawer's, which draws
+// every thread row as a card (`ThreadRowCard`). Mark read is let go at the read bound
+// (`REQUEST_DEADLINE_MS`), the card says why, in the line its Retry is in, and that Retry reads
+// the replies again under the same bound without marking again; back online, the read lands, the
+// line goes and the card is drawn read. A hold that outlives that bound fails the first
+// assertion after the jump past it: that Mark read no longer reads "Marking read…", disabled.
 test("Mark read on a thread card is released within the read bound while the page is offline, says why, and tries again", async ({
   browser,
 }) => {

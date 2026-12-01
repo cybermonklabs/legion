@@ -718,12 +718,12 @@ test("writing: answered another refusal, the question shows it, writes nothing m
   }
 });
 
-// INFRA-5613 R1: a chosen write the browser cannot send keeps trying under its key, and the shell's
-// Pending changes offers Stop trying for it, behind this question. The question must not keep the
-// reader from it, as the Decline dialog does not (`DeclineControl.tsx`): Escape and Close close
-// the question while the write is out, the write goes on, and a refusal it gets once
-// the question has closed is still shown, outside any dialog. At 36ff372f each of them does
-// nothing while the write is out, so the question stays over the Stop trying it hides.
+// A chosen write the browser cannot send keeps trying under its key, and the shell's Pending
+// changes offers Stop trying for it, behind this question. The question must not keep the reader
+// from it, as the Decline dialog does not (`DeclineControl.tsx`): Escape and Close close the
+// question while the write is out, the write goes on, and a refusal it gets once the question
+// has closed is still shown, outside any dialog. A question whose Escape and Close do nothing
+// while the write is out stands over the Stop trying it hides.
 test("writing: while the chosen write is out, Escape closes the question, the write goes on, and its later refusal is still shown", async () => {
   const refusal = fixtureRefusal("browser-only");
   const write = Promise.withResolvers<StatusChangeAnswer>();
@@ -763,10 +763,10 @@ test("writing: while the chosen write is out, Escape closes the question, the wr
   }
 });
 
-// INFRA-5613 R1: the reader closed the question while a chosen write was out and then left the
-// page, so no surface is left to show the write's refusal: the shell's Pending changes shows it,
-// in Dispatch's words, with Retry and Discard. While the write was inline whether or not the
-// surface was drawn (`inline: true`), the store let go of that refusal, and nothing said what
+// The reader closed the question while a chosen write was out and then left the page, so no
+// surface is left to show the write's refusal: the shell's Pending changes shows it, in
+// Dispatch's words, with Retry and Discard. A write inline whether or not its surface is drawn
+// (`inline: true`) leaves that refusal for the store to let go of, with nothing left to say what
 // became of the write.
 test("writing: a chosen write refused once the question closed and the surface has gone stays in the shell's Pending changes", async () => {
   const refusal = fixtureRefusal("browser-only");

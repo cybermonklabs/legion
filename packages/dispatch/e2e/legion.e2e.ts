@@ -121,14 +121,15 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
 });
 
 // SLOW(>=2s): runs the page's clock past the 30 s read bound twice.
-// INFRA-5613: a save of a project's daemon holds Save Legion daemon, with the address box, the
-// project list and every row's Remove, through the read of the project its answer starts. The
-// save reaches Dispatch and lands, and the browser is offline before the page has its answer, so
-// that read is one TanStack pauses and never answers. The row proves R1 there: Save is let go at
-// the read bound (`REQUEST_DEADLINE_MS`), the section says why under the form, in the line its
-// Retry is in, and that Retry reads the project again under the same bound without saving again;
-// back online, the read lands, the line goes and the section lists the daemon saved. On main the
-// first assertion after the jump past the bound fails: Save Legion daemon stays `aria-disabled`.
+// A save of a project's daemon holds Save Legion daemon, with the address box, the project list
+// and every row's Remove, through the read of the project its answer starts. The save reaches
+// Dispatch and lands, and the browser is offline before the page has its answer, so that read is
+// one TanStack pauses and never answers. Save is let go at the read bound
+// (`REQUEST_DEADLINE_MS`), the section says why under the form, in the line its Retry is in, and
+// that Retry reads the project again under the same bound without saving again; back online, the
+// read lands, the line goes and the section lists the daemon saved. A hold that outlives that
+// bound fails the first assertion after the jump past it: that Save Legion daemon is no longer
+// `aria-disabled`.
 test("Save Legion daemon is released within the read bound while the page is offline, says why, and tries again @legion", async ({
   browser,
 }) => {
@@ -184,15 +185,15 @@ test("Save Legion daemon is released within the read bound while the page is off
 });
 
 // SLOW(>=2s): runs the page's clock past the 30 s read bound twice.
-// INFRA-5613: a removal of a project's daemon holds the section's controls through the read of
-// the project its answer starts, as a save does. Its row goes at the press, so the hold is read
-// on Save Legion daemon. The removal reaches Dispatch and lands, and the browser is offline before
-// the page has its answer, so that read is one TanStack pauses and never answers. The row proves
-// R1 there: the section's controls are let go at the read bound (`REQUEST_DEADLINE_MS`), the
-// section says why under the form, and its Retry reads the project again under the same bound
-// without removing again; back online, the read lands, the line goes and the section lists no
-// daemon. On main the first assertion after the jump past the bound fails: Save Legion daemon
-// stays `aria-disabled`.
+// A removal of a project's daemon holds the section's controls through the read of the project
+// its answer starts, as a save does. Its row goes at the press, so the hold is read on Save
+// Legion daemon. The removal reaches Dispatch and lands, and the browser is offline before the
+// page has its answer, so that read is one TanStack pauses and never answers. The section's
+// controls are let go at the read bound (`REQUEST_DEADLINE_MS`), the section says why under the
+// form, and its Retry reads the project again under the same bound without removing again; back
+// online, the read lands, the line goes and the section lists no daemon. A hold that outlives
+// that bound fails the first assertion after the jump past it: that Save Legion daemon is no
+// longer `aria-disabled`.
 test("Remove of a Legion daemon is released within the read bound while the page is offline, says why, and tries again @legion", async ({
   browser,
 }) => {

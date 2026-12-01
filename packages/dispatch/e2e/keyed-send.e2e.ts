@@ -19,6 +19,7 @@ import {
   watchAnswers,
   watchWrites,
 } from "./keyed-writes";
+import { goOffline } from "./offline-writes";
 import { runPast } from "./page-clock";
 import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
@@ -515,14 +516,14 @@ test("a comment whose @-mention's send is slow is answered before the send, with
   }
 });
 
-// INFRA-5613: a send Dispatch answers `401` waits for the page's sign-in check, read again,
-// before it is made again (`writeUnderKey`), and that check waits through a network that is down
-// on purpose (`askSignInAgain`). The browser is offline before the page has the `401`, so the
-// check is one TanStack pauses and never answers. Past the send's deadline (`SEND_DEADLINE_MS`)
-// the composer says the send is still being tried and offers Stop trying. The row proves R1
-// there: Stop trying ends the send at once, stopped, with nothing sent again, and the composer
-// says so beside its Retry. On main the assertion after the press fails: Stop trying reads
-// Stopping…, refused, and the send stays held for as long as the browser is offline.
+// A send Dispatch answers `401` waits for the page's sign-in check, read again, before it is
+// made again (`writeUnderKey`), and that check waits through a network that is down on purpose
+// (`askSignInAgain`). The browser is offline before the page has the `401`, so the check is one
+// TanStack pauses and never answers. Past the send's deadline (`SEND_DEADLINE_MS`) the composer
+// says the send is still being tried and offers Stop trying. Stop trying ends the send at once,
+// stopped, with nothing sent again, and the composer says so beside its Retry. A Stop trying
+// that waits on the check fails the assertion after the press: it reads Stopping…, refused, and
+// the send stays held for as long as the browser is offline.
 test("Stop trying ends a write whose sign-in check after a 401 the browser cannot send", async ({
   browser,
 }) => {
@@ -534,8 +535,7 @@ test("Stop trying ends a write whose sign-in check after a 401 the browser canno
     // Dispatch is not asked: the browser goes offline, then the page is answered `401`.
     await page.route(`**${messages}`, async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
-      await alice.setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
+      await goOffline(page);
       await route.fulfill({
         body: JSON.stringify({ code: "UNAUTHENTICATED", error: "sign in again" }),
         contentType: "application/json",

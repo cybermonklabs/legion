@@ -59,9 +59,9 @@ test("SpecToolbar reports whether copying a document link succeeded", async () =
   }
 });
 
-// INFRA-5613 R1: while the version it names is saving, Name is held rather than disabled, so the
-// name dialog, which closes while the save is out, gives the focus back to it, and a press of it
-// opens nothing. A closed issue's document takes no name: there it is disabled.
+// While the version it names is saving, Name is held rather than disabled, so the name dialog,
+// which closes while the save is out, gives the focus back to it, and a press of it opens
+// nothing. A closed issue's document takes no name: there it is disabled.
 test("SpecToolbar holds Name while its version saves, and disables it on a closed issue", async () => {
   const user = userEvent.setup();
   let requested = 0;

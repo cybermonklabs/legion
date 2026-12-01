@@ -333,14 +333,13 @@ test("named versions, the version picker, and the diff stay current across users
   }
 });
 
-// INFRA-5613 R1, the same fault as the Decline dialog's: a version named while the browser cannot
-// send keeps trying under its key, and at the send deadline (`SEND_DEADLINE_MS`) the shell's
-// Pending changes offers Stop trying for it, behind the name dialog. Escape closes the dialog
-// while the save is out, and once the reader stops the save at the shell, Pending changes still
-// says, outside any dialog, that Dispatch has not confirmed the version, with Retry and Discard.
-// At b84891cf the `Not saved` assertion fails: the dialog's close let go of the save
-// (`nameVersion.reset()`, ProofDocument.tsx) and the store let go of the stopped save as one the
-// dialog shows itself (`inline: true`), so nothing says what became of it.
+// A version named while the browser cannot send keeps trying under its key, and at the send
+// deadline (`SEND_DEADLINE_MS`) the shell's Pending changes offers Stop trying for it, behind the
+// name dialog. Escape closes the dialog while the save is out, and once the reader stops the save
+// at the shell, Pending changes still says, outside any dialog, that Dispatch has not confirmed
+// the version, with Retry and Discard. The `Not saved` assertion fails where the dialog's close
+// lets go of the save (`reset`, ProofDocument.tsx) and the store lets go of the stopped save as
+// one the dialog shows itself (`inline`): nothing then says what became of it.
 test("a version named offline lets its dialog close, and the stopped save is still shown in the shell's pending writes", async ({
   browser,
 }) => {
@@ -388,11 +387,11 @@ test("a version named offline lets its dialog close, and the stopped save is sti
   }
 });
 
-// INFRA-5613 R1: the Spec tab's Name is held, not disabled, while the version it names is saving.
-// The name dialog closes while the save is out, here held at the route, and gives the focus back to
-// Name, which keeps it; once the save lands, Name opens the dialog again. On main before
-// INFRA-5613 the focus assertion fails: Name is `disabled` while the save is out
-// (`SpecToolbar.tsx`), so the focus the dialog hands back drops onto the page's body.
+// The Spec tab's Name is held, not disabled, while the version it names is saving. The name
+// dialog closes while the save is out, here held at the route, and gives the focus back to Name,
+// which keeps it; once the save lands, Name opens the dialog again. The focus assertion fails
+// where Name is `disabled` while the save is out (`SpecToolbar.tsx`): the focus the dialog hands
+// back then drops onto the page's body.
 test("a version save the name dialog closed over leaves the focus on Name, which names again once the save lands", async ({
   browser,
 }) => {

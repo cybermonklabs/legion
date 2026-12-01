@@ -357,12 +357,12 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
   }
 });
 
-// INFRA-5613: a decline that is out never holds the reader in its dialog. Escape, the backdrop
-// and Cancel, which reads Close while the decline is out, each close it, and the decline goes on:
-// Decline to answer reads Declining…, held, with the focus given back to it, and its press opens
-// nothing. A refusal that comes once the dialog is closed is shown on the card beside Decline to
-// answer, in the dialog's words, since the write is inline and no other surface shows it. Opening
-// the dialog shows it there in its place, and closing the dialog with nothing out clears it.
+// A decline that is out never holds the reader in its dialog. Escape, the backdrop and Cancel,
+// which reads Close while the decline is out, each close it, and the decline goes on: Decline to
+// answer reads Declining…, held, with the focus given back to it, and its press opens nothing. A
+// refusal that comes once the dialog is closed is shown on the card beside Decline to answer, in
+// the dialog's words, since the write is inline and no other surface shows it. Opening the
+// dialog shows it there in its place, and closing the dialog with nothing out clears it.
 for (const way of ["Escape", "the backdrop", "Close"] as const) {
   test(`a decline out closes its dialog by ${way}, goes on, and shows its refusal beside Decline to answer`, async () => {
     const user = userEvent.setup();
@@ -428,10 +428,10 @@ for (const way of ["Escape", "the backdrop", "Close"] as const) {
   });
 }
 
-// INFRA-5613: a decline that keeps trying goes late, and the shell's Stop trying for it is in
-// reach once the reader has closed the dialog. The note of the stopped decline is shown on the
-// card beside Decline to answer, in the dialog's words, until the reader declines again: the
-// dialog that Decline to answer opens shows it in its place.
+// A decline that keeps trying goes late, and the shell's Stop trying for it is in reach once the
+// reader has closed the dialog. The note of the stopped decline is shown on the card beside
+// Decline to answer, in the dialog's words, until the reader declines again: the dialog that
+// Decline to answer opens shows it in its place.
 test("a decline stopped after its dialog closed shows that it may have been made beside Decline to answer", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -475,11 +475,11 @@ test("a decline stopped after its dialog closed shows that it may have been made
   }
 });
 
-// INFRA-5613 R1: the reader closed the dialog while a decline was out and then left the page, so
-// no card is left to show the decline's refusal: the shell's Pending changes shows it, in
-// Dispatch's words, with Retry and Discard. While the decline was inline whether or not the card
-// was drawn (`inline: true`), the store let go of that refusal, and nothing said what became of
-// the decline.
+// The reader closed the dialog while a decline was out and then left the page, so no card is
+// left to show the decline's refusal: the shell's Pending changes shows it, in Dispatch's words,
+// with Retry and Discard. A decline inline whether or not its card is drawn (`inline: true`)
+// leaves that refusal for the store to let go of, with nothing left to say what became of the
+// decline.
 test("a decline refused once its dialog closed and its card has gone stays in the shell's Pending changes", async () => {
   const user = userEvent.setup();
   const open = openAsk();

@@ -6,22 +6,31 @@ import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { runPast } from "./page-clock";
 
 /**
- * What the rows of a write that lands while the browser is offline share: the page's network,
- * taken away and given back (`pageNetwork`); the two ways such a write is routed, the network
- * going as the write is sent (`landOffline`) or once Dispatch has answered it
- * (`offlineBeforeAnswer`); when an edit's save lands, and the wait for its answer
- * (`SAVE_LANDS_AFTER_MS`, `landSave`); the press of Retry, still offline, in the line that says
- * why the read the landing started has not settled (`retryOffline`); and a write pressed in a
- * dialog while the browser is offline, which the dialog lets go of and the shell stops
- * (`stopOfflineWrite`).
+ * What the rows of a write that lands while the browser is offline share: the browser taken
+ * offline once the page knows it (`goOffline`); the page's network, taken away and given back
+ * (`pageNetwork`); the two ways such a write is routed, the network going as the write is sent
+ * (`landOffline`) or once Dispatch has answered it (`offlineBeforeAnswer`); when an edit's save
+ * lands, and the wait for its answer (`SAVE_LANDS_AFTER_MS`, `landSave`); the press of Retry,
+ * still offline, in the line that says why the read the landing started has not settled
+ * (`retryOffline`); and a write pressed in a dialog while the browser is offline, which the
+ * dialog lets go of and the shell stops (`stopOfflineWrite`).
  */
+
+/** Takes `page`'s browser offline and waits until the page knows it (`navigator.onLine`), so the
+ *  page's own online state, which TanStack's `onlineManager` follows, says offline before the row
+ *  goes on: every request the page makes from there fails on the way out, and a read it starts is
+ *  one TanStack pauses. */
+export async function goOffline(page: Page): Promise<void> {
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+}
 
 /** The page's network, taken away and given back. While it is away every opening of the live
  *  socket is refused, as a real outage refuses it: Playwright's WebKit keeps a WebSocket's
  *  handshake on the network through `setOffline`, so without the refusal the page's next opening,
  *  which the backoff makes within the first attempt's spread, succeeds there while the page is
  *  offline and the shell's connection pill leaves. Routed before the page loads, so every opening
- *  goes through it. */
+ *  goes through it. `offline` answers once the page knows it is offline (`goOffline`). */
 export async function pageNetwork(
   page: Page
 ): Promise<{ offline: () => Promise<void>; online: () => Promise<void> }> {
@@ -36,7 +45,7 @@ export async function pageNetwork(
   return {
     offline: async () => {
       away = true;
-      await page.context().setOffline(true);
+      await goOffline(page);
     },
     online: async () => {
       away = false;
@@ -71,7 +80,6 @@ export async function landOffline(
     if (route.request().method() !== method) return route.fallback();
     sent += 1;
     await network.offline();
-    await page.waitForFunction(() => !navigator.onLine);
     const response = await route.fetch();
     await landed.promise;
     await route.fulfill({ response });
@@ -89,15 +97,13 @@ export async function offlineBeforeAnswer(
   url: string,
   method: string
 ): Promise<OfflineWrite> {
-  const context = page.context();
   const landed = Promise.withResolvers<void>();
   let sent = 0;
   await page.route(url, async (route) => {
     if (route.request().method() !== method) return route.fallback();
     sent += 1;
     const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
+    await goOffline(page);
     await landed.promise;
     await route.fulfill({ response });
   });
@@ -171,8 +177,8 @@ export interface OfflineDialogWrite {
   readonly busy: string;
   /** The shell's Stop trying for the write (`stopTrying`). */
   readonly stop: Locator;
-  /** The message of the assertion that Escape closed the dialog, where that is the assertion that
-   *  fails on the row's merge base. */
+  /** The message of the assertion that Escape closed the dialog, where the row is about a dialog
+   *  that lets the reader close it while its write is out. */
   readonly closes?: string;
   /** What the row checks once Escape has closed the dialog, the write still out. */
   readonly whileOut?: () => Promise<void>;
@@ -180,18 +186,16 @@ export interface OfflineDialogWrite {
   readonly stopped: () => Promise<void>;
 }
 
-/** Takes the browser offline, and waits until the page knows it, before the press of `press`, so
- *  every try of the write fails on the way out and the write keeps trying: the button reads
- *  `busy`. Past the send deadline (`SEND_DEADLINE_MS`) on the page's own clock, which the row has
- *  installed, the write is late and the shell offers `stop` for it, behind the dialog. Escape
- *  closes the dialog while the write is out, and `stop` is still offered; the reader presses it,
- *  and it goes, with no dialog drawn. The row's own checks run at `whileOut` and at `stopped`,
- *  and the browser is online again however the row ends. */
+/** Takes the browser offline, and waits until the page knows it (`goOffline`), before the press
+ *  of `press`, so every try of the write fails on the way out and the write keeps trying: the
+ *  button reads `busy`. Past the send deadline (`SEND_DEADLINE_MS`) on the page's own clock, which
+ *  the row has installed, the write is late and the shell offers `stop` for it, behind the dialog.
+ *  Escape closes the dialog while the write is out, and `stop` is still offered; the reader
+ *  presses it, and it goes, with no dialog drawn. The row's own checks run at `whileOut` and at
+ *  `stopped`, and the browser is online again however the row ends. */
 export async function stopOfflineWrite(page: Page, write: OfflineDialogWrite): Promise<void> {
-  const context = page.context();
   try {
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
+    await goOffline(page);
     await write.dialog.getByRole("button", { exact: true, name: write.press }).click();
     await expect(write.dialog.getByRole("button", { exact: true, name: write.busy })).toBeVisible();
 
@@ -209,6 +213,6 @@ export async function stopOfflineWrite(page: Page, write: OfflineDialogWrite): P
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await write.stopped();
   } finally {
-    await context.setOffline(false);
+    await page.context().setOffline(false);
   }
 }

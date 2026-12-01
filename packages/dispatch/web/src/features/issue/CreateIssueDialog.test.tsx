@@ -337,8 +337,8 @@ async function createOut(user: UserEvent, title: string, attempts: () => number)
   await waitFor(() => expect(attempts()).toBeGreaterThan(0));
 }
 
-// INFRA-5613 R1: a create that keeps trying never holds the reader in its dialog, and the shell's
-// Stop trying for it is in reach once they have closed it. The shell unmounts the dialog on close
+// A create that keeps trying never holds the reader in its dialog, and the shell's Stop trying
+// for it is in reach once they have closed it. The shell unmounts the dialog on close
 // (`app.tsx`), and the create goes on: stopped once the dialog has gone, it stays in the shell's
 // Pending changes, which says it may have been made, with Retry and Discard, since no dialog is
 // left to say so.
@@ -366,8 +366,8 @@ test("a create stopped after its dialog closed stays in the shell's pending writ
   }
 });
 
-// INFRA-5613 R1: Dispatch's refusal of a create whose dialog the reader closed while it was out
-// is the shell's to show, in its Pending changes with Retry and Discard, in Dispatch's words.
+// Dispatch's refusal of a create whose dialog the reader closed while it was out is the shell's
+// to show, in its Pending changes with Retry and Discard, in Dispatch's words.
 test("a create refused after its dialog closed stays in the shell's pending writes, in Dispatch's words", async () => {
   const out = Promise.withResolvers<Issue>();
   let attempts = 0;
@@ -395,9 +395,9 @@ test("a create refused after its dialog closed stays in the shell's pending writ
   }
 });
 
-// INFRA-5613 R1: Dispatch made the issue the reader closed the dialog over, and lost its answer
-// (`409 KEY_COMMITTED`). No dialog is left to say so, so the dialog tells its host what was made,
-// for the shell to say outside it (`app.tsx`'s status corner).
+// Dispatch made the issue the reader closed the dialog over, and lost its answer
+// (`409 KEY_COMMITTED`). No dialog is left to say so, so the dialog tells its host what was
+// made, for the shell to say outside it (`app.tsx`'s status corner).
 test("a create that lands with no answer after its dialog closed tells the host its press", async () => {
   const out = Promise.withResolvers<Issue>();
   let attempts = 0;
@@ -426,10 +426,10 @@ test("a create that lands with no answer after its dialog closed tells the host 
   }
 });
 
-// INFRA-5613 R1: a landing closes only the dialog that sent it. The reader closed the dialog while
-// its create was out and opened it again, a fresh mount, to write another draft; the first create
-// then lands with its answer. The new issue opens, and the dialog the reader opened again stays
-// open with its draft, since it sent nothing.
+// A landing closes only the dialog that sent it. The reader closed the dialog while its create
+// was out and opened it again, a fresh mount, to write another draft; the first create then
+// lands with its answer. The new issue opens, and the dialog the reader opened again stays open
+// with its draft, since it sent nothing.
 test("a create that lands after its dialog closed opens its issue and leaves a dialog opened again since open with its draft", async () => {
   const out = Promise.withResolvers<Issue>();
   const sent: CreateIssueInput[] = [];

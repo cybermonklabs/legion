@@ -610,15 +610,14 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
 
 // SLOW(>=2s): a save the fake GitHub App's read proves, one page load, and the page's clock run
 // past the 30 s send deadline and the 30 s read bound.
-// INFRA-5613 R1: on an unconfigured Delivery page, a save of the setup form holds Save and the
-// fields until the page draws the timeline the save brings in the form's place
-// (`useHoldUntilDrawn`), which comes over the live socket. The browser goes offline as the save is
-// sent, Dispatch takes it, and the page has its answer offline with its socket gone, so the
-// timeline never comes (`landOffline`). The row proves R1 there: Save is let go at the send
-// deadline (`SEND_DEADLINE_MS`), and the form says why the timeline is not drawn, in the line
-// whose Retry reads the timeline again under the read bound and never saves again; back online,
-// the timeline replaces the form. On the merge base the line offers no Retry, so `retryOffline`
-// fails at its Retry.
+// On an unconfigured Delivery page, a save of the setup form holds Save and the fields until the
+// page draws the timeline the save brings in the form's place (`useHoldUntilDrawn`), which comes
+// over the live socket. The browser goes offline as the save is sent, Dispatch takes it, and the
+// page has its answer offline with its socket gone, so the timeline never comes (`landOffline`).
+// Save is let go at the send deadline (`SEND_DEADLINE_MS`), and the form says why the timeline is
+// not drawn, in the line whose Retry reads the timeline again under the read bound and never
+// saves again; back online, the timeline replaces the form. A line that offers no Retry fails
+// `retryOffline` at its Retry.
 test("an unconfigured Delivery page's save whose timeline cannot come is released at the send deadline, and the form says why with a Retry that reads the timeline again", async ({
   browser,
 }) => {

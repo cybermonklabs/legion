@@ -182,14 +182,14 @@ test("the ask card lists the issue's subscribers and removing one cuts the issue
 });
 
 // SLOW(>=2s): runs the page's clock past the 30 s read bound twice.
-// INFRA-5613: an unfollow holds every Unfollow of the card through the read of the ask's thread
-// that takes the follower off. The unfollow reaches Dispatch and lands, and the browser is
-// offline before the page has its answer, so that read is one TanStack pauses and never answers.
-// The row proves R1 there: Unfollow is let go at the read bound (`REQUEST_DEADLINE_MS`), the card
-// says why where it says its refusals, in the line its Retry is in, and that Retry reads the
-// thread again under the same bound without unfollowing again; back online, the read lands, the
-// line goes and the card lists the follower no more. On main the first assertion after the jump
-// past the bound fails: Unfollow stays disabled.
+// An unfollow holds every Unfollow of the card through the read of the ask's thread that takes
+// the follower off. The unfollow reaches Dispatch and lands, and the browser is offline before
+// the page has its answer, so that read is one TanStack pauses and never answers. Unfollow is
+// let go at the read bound (`REQUEST_DEADLINE_MS`), the card says why where it says its
+// refusals, in the line its Retry is in, and that Retry reads the thread again under the same
+// bound without unfollowing again; back online, the read lands, the line goes and the card lists
+// the follower no more. A hold that outlives that bound fails the first assertion after the jump
+// past it: that Unfollow is no longer disabled.
 test("Unfollow is released within the read bound while the page is offline, says why, and tries again", async ({
   browser,
 }) => {
@@ -269,14 +269,14 @@ test("Unfollow is released within the read bound while the page is offline, says
 });
 
 // SLOW(>=2s): runs the page's clock past the 30 s read bound twice.
-// INFRA-5613: an unsubscribe holds every Unsubscribe of the card through the read of the issue's
-// subscribers that takes the session off. The unsubscribe reaches Dispatch and lands, and the
-// browser is offline before the page has its answer, so that read is one TanStack pauses and never
-// answers. The row proves R1 there: Unsubscribe is let go at the read bound
-// (`REQUEST_DEADLINE_MS`), the card says why where it says its refusals, in the line its Retry is
-// in, and that Retry reads the subscribers again under the same bound without unsubscribing
-// again; back online, the read lands, the line goes and the card lists the subscriber no more. On
-// main the first assertion after the jump past the bound fails: Unsubscribe stays disabled.
+// An unsubscribe holds every Unsubscribe of the card through the read of the issue's subscribers
+// that takes the session off. The unsubscribe reaches Dispatch and lands, and the browser is
+// offline before the page has its answer, so that read is one TanStack pauses and never answers.
+// Unsubscribe is let go at the read bound (`REQUEST_DEADLINE_MS`), the card says why where it
+// says its refusals, in the line its Retry is in, and that Retry reads the subscribers again
+// under the same bound without unsubscribing again; back online, the read lands, the line goes
+// and the card lists the subscriber no more. A hold that outlives that bound fails the first
+// assertion after the jump past it: that Unsubscribe is no longer disabled.
 test("Unsubscribe is released within the read bound while the page is offline, says why, and tries again", async ({
   browser,
 }) => {

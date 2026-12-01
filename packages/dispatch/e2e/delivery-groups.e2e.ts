@@ -73,14 +73,13 @@ test("grouping two sessions makes them one Parent agent @pr", async ({ browser }
 
 // SLOW(>=2s): a group made online over the live socket, and the page's clock run past the 30 s
 // send deadline and the 30 s read bound.
-// INFRA-5613 R1: a write of a session group's card holds the card's buttons until the live update
-// carrying it draws the group again (`useHoldUntilDrawn`). The browser goes offline as a member's
-// removal is sent, Dispatch takes it, and the page has its answer offline with its socket gone,
-// so that update never comes (`landOffline`). The row proves R1 there: the card's buttons are let
-// go at the send deadline (`SEND_DEADLINE_MS`), and the card says why, in the line whose Retry
-// reads the groups again under the read bound and never makes the write again; back online, the
-// group is drawn without the member and the line goes. On the merge base the line offers no
-// Retry, so `retryOffline` fails at its Retry.
+// A write of a session group's card holds the card's buttons until the live update carrying it
+// draws the group again (`useHoldUntilDrawn`). The browser goes offline as a member's removal is
+// sent, Dispatch takes it, and the page has its answer offline with its socket gone, so that
+// update never comes (`landOffline`). The card's buttons are let go at the send deadline
+// (`SEND_DEADLINE_MS`), and the card says why, in the line whose Retry reads the groups again
+// under the read bound and never makes the write again; back online, the group is drawn without
+// the member and the line goes. A line that offers no Retry fails `retryOffline` at its Retry.
 test("a session group's write whose live update cannot come is released at the send deadline, and its card says why with a Retry that reads the groups again", async ({
   browser,
 }) => {

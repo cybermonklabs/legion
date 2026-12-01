@@ -9,7 +9,7 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
+import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -384,6 +384,8 @@ export function AskRecipients({
     }
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
   };
+  const followersUnsettled = unsettledLine(FOLLOWERS_NOT_LOADED, followersRead);
+  const subscribersUnsettled = unsettledLine(SUBSCRIBERS_NOT_LOADED, subscribersRead);
 
   return (
     <section aria-label="Recipients" className="mt-2">
@@ -500,16 +502,12 @@ export function AskRecipients({
             retrying={unfollow.isPending}
           />
         </div>
-      ) : followersRead.unsettled === undefined ? null : (
+      ) : followersUnsettled === undefined ? null : (
         <div className="mt-2">
           {/* The unfollow landed, and the read of the ask's thread that draws it has not
               settled: Retry reads it again (`readAgain`), held while that read is out, and never
               unfollows again. */}
-          <QueryError
-            message={`${FOLLOWERS_NOT_LOADED} ${followersRead.unsettled}.`}
-            onRetry={followersRead.readAgain}
-            retrying={followersRead.retrying}
-          />
+          <QueryError {...followersUnsettled} />
         </div>
       )}
       {unsubscribe.isError ? (
@@ -522,16 +520,12 @@ export function AskRecipients({
             retrying={unsubscribe.isPending}
           />
         </div>
-      ) : subscribersRead.unsettled === undefined ? null : (
+      ) : subscribersUnsettled === undefined ? null : (
         <div className="mt-2">
           {/* The unsubscribe landed, and the read of the owner's subscribers that draws it has
               not settled: Retry reads them again (`readAgain`), held while that read is out, and
               never unsubscribes again. */}
-          <QueryError
-            message={`${SUBSCRIBERS_NOT_LOADED} ${subscribersRead.unsettled}.`}
-            onRetry={subscribersRead.readAgain}
-            retrying={subscribersRead.retrying}
-          />
+          <QueryError {...subscribersUnsettled} />
         </div>
       )}
       {confirming === undefined ? null : confirming.kind === "follower" ? (

@@ -14,15 +14,16 @@ interface Undrawn {
   readonly version: string | null;
 }
 
-/** What `useHoldUntilDrawn` answers its component. */
+/** What `useHoldUntilDrawn` answers its component: the line that says why its update is not
+ *  drawn is said as a read's that has not settled (`unsettledLine`). */
 interface HoldUntilDrawn {
   /** Whether the hold is on. */
   readonly held: boolean;
   /** Puts the hold on, as the write lands, for the press the write began under. */
   readonly hold: (press: WritePress) => void;
   /** Why the update the latest hold waits for is not drawn, once a bound ended the wait for it. */
-  readonly undrawn: string | undefined;
-  /** The Retry of the line that says `undrawn`. */
+  readonly unsettled: string | undefined;
+  /** The Retry of the line that says `unsettled`. */
   readonly readAgain: () => void;
   /** Whether that Retry is held, while the read it made is out. */
   readonly retrying: boolean;
@@ -125,7 +126,7 @@ export function useHoldUntilDrawn(version: string | null, readKey: QueryKey): Ho
       setLate(undefined);
       setHeldOn({ version });
     },
-    undrawn: late?.version === version ? late.reason : undefined,
+    unsettled: late?.version === version ? late.reason : undefined,
     // The Retry of the line this render says: its read's end lets the Retry go, and where the
     // bound ended it, says why in that line's place, unless a later hold or Retry took it.
     readAgain: () => {

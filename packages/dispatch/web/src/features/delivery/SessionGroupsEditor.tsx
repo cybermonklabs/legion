@@ -3,6 +3,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 
 import { api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { isLiveQuery } from "../../api/query-refresh";
+import { unsettledLine } from "../../api/read-bound";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { pressOfWrite } from "../../components/focus-place";
@@ -189,9 +190,7 @@ function GroupCard({
   const {
     held: drawing,
     hold: holdUntilDrawn,
-    undrawn,
-    readAgain: readGroupsAgain,
-    retrying: readingGroups,
+    ...groupsRead
   } = useHoldUntilDrawn(group.updated_at, GROUP_READS.queryKey);
   const held = pending || drawing;
   // The press's render hands its own `holdUntilDrawn`, so the hold is on the version pressed on,
@@ -209,6 +208,7 @@ function GroupCard({
   };
   const addable = selected.filter((session) => !(group.sessions ?? []).includes(session));
   const nothingToRename = name.trim() === "" || name.trim() === current.name;
+  const undrawn = unsettledLine(SESSION_GROUPS_NOT_LOADED, groupsRead);
   return (
     <fieldset aria-label={group.name} className={`grid gap-2 rounded border p-3 ${borderDefault}`}>
       <div className="flex items-center gap-2">
@@ -331,12 +331,8 @@ function GroupCard({
       </div>
       {undrawn === undefined ? null : (
         // The update that carries the write is not drawn: Retry reads the groups again
-        // (`readGroupsAgain`), held while that read is out, and never makes the write again.
-        <QueryError
-          message={`${SESSION_GROUPS_NOT_LOADED} ${undrawn}.`}
-          onRetry={readGroupsAgain}
-          retrying={readingGroups}
-        />
+        // (`readAgain`), held while that read is out, and never makes the write again.
+        <QueryError {...undrawn} />
       )}
     </fieldset>
   );

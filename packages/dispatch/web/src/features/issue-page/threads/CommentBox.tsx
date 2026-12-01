@@ -3,6 +3,7 @@ import { type ReactNode, useMemo } from "react";
 
 import { myRepliesKey } from "../../../api/queries";
 import { invalidateWaitingForPaused, joinReadOut } from "../../../api/query-client";
+import { unsettledLine } from "../../../api/read-bound";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
@@ -130,7 +131,7 @@ export function CommentEditBox({
   // The save's landing reads the comments again itself, and the box joins that read rather than
   // ask it again (`joinReadOut`); the asks it reads itself, each waiting on a fetch the network
   // has paused, under the one bound of the comments' hold.
-  const { holdAfterSave, onSent, readAgain, retrying, saved, unsettled } = useEditReadHold({
+  const { holdAfterSave, onSent, saved, ...commentsRead } = useEditReadHold({
     commentId: id,
     issueKey,
     leave: onLeave,
@@ -141,13 +142,8 @@ export function CommentEditBox({
       ]),
   });
   if (saved) {
-    return unsettled === undefined ? null : (
-      <DetailsErrorLine
-        message={`${STATE_LINES.comments_unreadable} ${unsettled}.`}
-        onRetry={readAgain}
-        retrying={retrying}
-      />
-    );
+    const unsettled = unsettledLine(STATE_LINES.comments_unreadable, commentsRead);
+    return unsettled === undefined ? null : <DetailsErrorLine {...unsettled} />;
   }
   return (
     <MentionComposer

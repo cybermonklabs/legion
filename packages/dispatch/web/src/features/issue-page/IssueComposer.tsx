@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { joinReadOut } from "../../api/query-client";
+import { unsettledLine } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import {
@@ -606,7 +607,7 @@ function EditLine({
   // there Details is a sheet over the page that holds the focus (`Margin.tsx`'s `DetailsDrawer`).
   // The read is the one the save's landing set off, joined rather than asked again
   // (`joinReadOut`).
-  const { holdAfterSave, onSent, readAgain, retrying, saved, unsettled } = useEditReadHold({
+  const { holdAfterSave, onSent, saved, ...commentsRead } = useEditReadHold({
     commentId: editing.id,
     issueKey,
     leave: back,
@@ -630,16 +631,13 @@ function EditLine({
     uploading: ANSWER_LINES.uploading,
   };
   if (saved) {
+    const unsettled = unsettledLine(STATE_LINES.comments_unreadable, commentsRead);
     return unsettled === undefined ? null : (
       <div className={pageComposer.box}>
         <OutlineTargetLine clearLabel={look.cancelReply} mark={look.endMark} onClear={back}>
           {look.target}
         </OutlineTargetLine>
-        <DetailsErrorLine
-          message={`${STATE_LINES.comments_unreadable} ${unsettled}.`}
-          onRetry={readAgain}
-          retrying={retrying}
-        />
+        <DetailsErrorLine {...unsettled} />
       </div>
     );
   }

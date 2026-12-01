@@ -2053,16 +2053,15 @@ test("reload mid Start next finishes the recorded order without repeating its co
   }
 });
 
-// INFRA-5613 R1: a row's Start next on the project List holds the List's actions through the
-// read of the issues its write starts. The browser goes offline as the write is sent, Dispatch
-// takes it, and the page has its answer offline, so that read is one TanStack pauses and never
-// answers (`landOffline`). The row proves R1 there: Start next is let go at the read bound
-// (`REQUEST_DEADLINE_MS`), and the List's notice says, after what the action did, why the list is
-// not read yet, with a Retry that reads the list again under the same bound and never moves the
-// issue again; back online, the read lands, the notice says what the action did alone, and the
-// issue, now at the head of the queue, offers no Start next. On the merge base the notice says
-// why in a plain line with no Retry, so `retryOffline`'s first assertion fails: the alert holds
-// no line of its own.
+// A row's Start next on the project List holds the List's actions through the read of the issues
+// its write starts. The browser goes offline as the write is sent, Dispatch takes it, and the
+// page has its answer offline, so that read is one TanStack pauses and never answers
+// (`landOffline`). Start next is let go at the read bound (`REQUEST_DEADLINE_MS`), and the
+// List's notice says, after what the action did, why the list is not read yet, with a Retry that
+// reads the list again under the same bound and never moves the issue again; back online, the
+// read lands, the notice says what the action did alone, and the issue, now at the head of the
+// queue, offers no Start next. A notice that says why in a plain line with no Retry fails
+// `retryOffline`'s first assertion: the alert holds no line of its own.
 test("a row's Start next whose write lands offline is released within the read bound, and the List's notice says why with a Retry that reads the list again", async ({
   browser,
 }) => {

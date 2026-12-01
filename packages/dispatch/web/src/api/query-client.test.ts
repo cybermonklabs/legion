@@ -348,8 +348,7 @@ const COMMENTS = ["comments", "CORE-1"];
 // An edit's save lands, and the write store reads the comments again at once (`held-sends.ts`'s
 // `refreshAfter`); the host holds Save through that read (`joinReadOut`). Joining the fetch out, it
 // answers once that fetch answers, and asks for no request after it, where reading again
-// (`invalidateWaitingForPaused`) would follow that fetch with a second and hold Save through both
-// (INFRA-5613).
+// (`invalidateWaitingForPaused`) would follow that fetch with a second and hold Save through both.
 test("a read joined while its fetch is out answers once that fetch answers, and asks for no request after it", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const server = heldServer("before");

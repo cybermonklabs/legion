@@ -1120,10 +1120,11 @@ test("a live socket refused once the person is signed out takes the page to sign
   }
 });
 
-// INFRA-5613 R1: the shell unmounts the create dialog on close, and a create still out goes on.
-// Dispatch makes the issue and loses its answer (`409 KEY_COMMITTED`) once the dialog has gone: the
-// shell says what was made in its status corner, outside any dialog, until the dialog opens again.
-test("a create closed over that lands with no answer is said in the status corner until the dialog opens again", async () => {
+/** The shell, signed in over one project, CORE, where the reader presses Create on an issue titled
+ *  "Closed over" and closes the create dialog while the create is out; Dispatch then makes the
+ *  issue and loses its answer (`409 KEY_COMMITTED`). Answers the user, the create's spy and what
+ *  ends the row's render and spies, once the shell says in its status corner what was made. */
+async function createClosedOverUnanswered() {
   const sockets = installFakeLiveSockets();
   const out = Promise.withResolvers<Issue>();
   const createIssue = spyOn(api, "createIssue").mockImplementation(() => out.promise);
@@ -1145,6 +1146,12 @@ test("a create closed over that lands with no answer is said in the status corne
     async () => ({ event_head: "0", kind: "user", login: "alice" }),
     [core]
   );
+  const end = () => {
+    teardown();
+    sockets.restore();
+    createIssue.mockRestore();
+    relatedItems.mockRestore();
+  };
   const user = userEvent.setup();
   try {
     await user.keyboard("c");
@@ -1166,15 +1173,41 @@ test("a create closed over that lands with no answer is said in the status corne
       "The issue “Closed over” was made, but Dispatch lost its answer, so it may take a moment to appear."
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  } catch (error) {
+    end();
+    throw error;
+  }
+  return { createIssue, end, user };
+}
 
+// The shell unmounts the create dialog on close, and a create still out goes on. Dispatch makes
+// the issue and loses its answer once the dialog has gone: the shell says what was made in its
+// status corner, outside any dialog, until the dialog opens again.
+test("a create closed over that lands with no answer is said in the status corner until the dialog opens again", async () => {
+  const { createIssue, end, user } = await createClosedOverUnanswered();
+  try {
     await user.keyboard("c");
     await screen.findByRole("dialog", { name: "Create issue" });
     expect(screen.queryByTestId("landed-without-answer")).toBeNull();
     expect(createIssue).toHaveBeenCalledTimes(1);
   } finally {
-    teardown();
-    sockets.restore();
-    createIssue.mockRestore();
-    relatedItems.mockRestore();
+    end();
+  }
+});
+
+// The status corner's word on an issue made with no answer goes at the reader's Dismiss. Pressed
+// by keyboard, the Dismiss hands the focus to the main content's own stop as it goes with the
+// note, rather than leave it on the page's body.
+test("a create closed over that lands with no answer is said in the status corner until the reader dismisses it", async () => {
+  const { createIssue, end, user } = await createClosedOverUnanswered();
+  try {
+    const note = screen.getByTestId("issue-made-unanswered");
+    within(note).getByRole("button", { name: "Dismiss" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("issue-made-unanswered")).toBeNull();
+    expect(screen.getByTestId("main-content")).toHaveFocus();
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
   }
 });

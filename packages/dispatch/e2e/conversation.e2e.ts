@@ -1368,19 +1368,19 @@ const CONVERSATION_NOT_LOADED = "Could not load the conversation.";
 
 // SLOW(>=2s): a comment seeded, a sign-in, one load of the Conversation with the comment's thread
 // expanded, and the page's clock run past the send's deadline and the 30 s read bound twice.
-// INFRA-5613: an edit's save in a Conversation card holds the card's editor, and its Edit, through
-// the read of the comments its landing starts, and no longer than that read's bound. The browser
-// goes offline as the save is sent, Dispatch takes it, and the page has its answer offline 10 s
-// after the press, so that read is one TanStack pauses and never answers (`landOffline`).
-// The row proves R1 there: past the send's deadline from the press, with the read still out, the
-// editor is still held and nothing says the landed save is late or offers Stop trying; at the
-// read bound (`REQUEST_DEADLINE_MS` from the landing) Edit comes back, the turn says why the read
-// has not settled, in the line its Retry is in, and that Retry reads the comments again under
-// the same bound without saving again; back online, the read lands, the line goes and the card
-// draws the saved words. On main the save waits on the read inside its send, so the soft checks
-// fail first - the tab still keeps the landed save, and past the send's deadline the editor says
-// the send is still being tried and offers Stop trying - and then, after the jump past the bound,
-// the released-control assertion fails: Edit stays away, the editor's Save still busy.
+// An edit's save in a Conversation card holds the card's editor, and its Edit, through the read of
+// the comments its landing starts, and no longer than that read's bound. The browser goes offline
+// as the save is sent, Dispatch takes it, and the page has its answer offline 10 s after the
+// press, so that read is one TanStack pauses and never answers (`landOffline`). Past the send's
+// deadline from the press, with the read still out, the editor is still held and nothing says the
+// landed save is late or offers Stop trying; at the read bound (`REQUEST_DEADLINE_MS` from the
+// landing) Edit comes back, the turn says why the read has not settled, in the line its Retry is
+// in, and that Retry reads the comments again under the same bound without saving again; back
+// online, the read lands, the line goes and the card draws the saved words. Where the save waits
+// on the read inside its send, the soft checks fail first - the tab still keeps the landed save,
+// and past the send's deadline the editor says the send is still being tried and offers Stop
+// trying - and then, after the jump past the bound, the released-control assertion fails: Edit
+// stays away, the editor's Save still busy.
 test("Edit on a comment comes back within the read bound when the page is offline after the save, says why, and tries again", async ({
   browser,
 }) => {

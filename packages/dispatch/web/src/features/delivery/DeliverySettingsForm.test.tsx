@@ -953,8 +953,8 @@ test("Save stays held, with the focus, after its save is answered and before its
 // form's place once the snapshot a save brings comes (`useHoldUntilDrawn`). Where that snapshot
 // does not come, Save is let go at the hold's deadline, and the form says why the timeline is not
 // drawn, in the words the page says for a timeline read that failed, beside a Retry that reads
-// the timeline again and never saves again (INFRA-5613 R1). With no timeline read on the page,
-// the Retry's read answers at once and changes nothing, so the line stays.
+// the timeline again and never saves again. With no timeline read on the page, the Retry's read
+// answers at once and changes nothing, so the line stays.
 test("on the Delivery page, Save let go at its hold's deadline with no timeline drawn says why, with a Retry that saves nothing", async () => {
   const user = userEvent.setup();
   // The save's answer, held until the row gives it, so what it sets off runs in `act`.

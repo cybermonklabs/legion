@@ -405,12 +405,12 @@ test("any other failure shows the server's message and still refetches", async (
   }
 });
 
-// INFRA-5613 R1: while the board is drawn it says why a move was refused, so its writes are inline
-// then, and the shell's Pending changes does not say it again. Once the reader has left the board
-// nobody is left to say it: a move refused then - one still out as the reader left, or the place a
+// While the board is drawn it says why a move was refused, so its writes are inline then, and
+// the shell's Pending changes does not say it again. Once the reader has left the board nobody
+// is left to say it: a move refused then - one still out as the reader left, or the place a
 // chosen change sends once it lands after its question closed - stays in Pending changes, with
-// Retry and Discard. With the board's writes inline whatever happens (`inline: true`), the store
-// let go of that refusal, and nothing said what became of the move.
+// Retry and Discard. Board writes inline whatever happens (`inline: true`) leave that refusal
+// for the store to let go of, with nothing left to say what became of the move.
 test("board: a move refused while the board is drawn is said on the board alone, and one refused once the board has gone stays in the shell's Pending changes", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], issues);
@@ -2668,10 +2668,10 @@ test("board: asking - a list read that fails while the question is open leaves t
   }
 });
 
-// INFRA-5613 R1: a PATCH of a card the board knew no parent or open child of, refused by the rule,
-// is followed by a read of the list, and the question opens without waiting for it: here the read
-// never answers, as a read the browser cannot send does not while it is offline. The question's
-// answer ends the move, and the read still out does not hold it.
+// A PATCH of a card the board knew no parent or open child of, refused by the rule, is followed
+// by a read of the list, and the question opens without waiting for it: here the read never
+// answers, as a read the browser cannot send does not while it is offline. The question's answer
+// ends the move, and the read still out does not hold it.
 test("board: a PATCH refused by the rule asks at once, whatever the list read that follows it does", async () => {
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
@@ -2903,9 +2903,9 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
   }
 });
 
-// INFRA-5613 R1: closing the board's parent-status question while a chosen write is out ends the
-// move without placing the card, so the board's scope and list reads are not held, and a later
-// stop or refusal is shown in the board's alert outside any dialog until the next move.
+// Closing the board's parent-status question while a chosen write is out ends the move without
+// placing the card, so the board's scope and list reads are not held, and a later stop or
+// refusal is shown in the board's alert outside any dialog until the next move.
 test("board: writing - closing the question while a chosen write is out ends the move, and a later stop shows the stopped note until the next move", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -2958,10 +2958,10 @@ const laneDropIssues = parentIssues.map((entry) =>
   entry.key === "CORE-3" ? { ...entry, priority: 0, resolved_priority: 0 } : entry
 );
 
-// INFRA-5613 R1: a chosen write that lands once the question has closed places the card as one that
-// lands with the question open does. The move ended with the question, so nothing is placed while
-// the write is out; once it lands, the PATCH of the card's place follows, with the status taken
-// out: its rank, and for a drop into another lane that lane's priority.
+// A chosen write that lands once the question has closed places the card as one that lands with
+// the question open does. The move ended with the question, so nothing is placed while the write
+// is out; once it lands, the PATCH of the card's place follows, with the status taken out: its
+// rank, and for a drop into another lane that lane's priority.
 test("board: writing - a lane drop whose chosen write lands after the question closed sends the card's place PATCH, its rank and the lane's priority, once that write lands", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -3088,11 +3088,11 @@ function writeOnTheIssueLine(queryClient: QueryClient, key: string, input: Updat
   });
 }
 
-// INFRA-5613 R1: once a lane drop's question has closed with its chosen change out, the card is
-// drawn where it stood, and the reader can write it again before that change lands. A field the
-// reader set after the drop keeps what they set: the card's late place leaves it out, and writes
-// the drop's other fields. At c9b00bf5 the late place yields only to a newer board move of the
-// card (`newestPlansOf`), so it writes the dropped lane's priority over the reader's.
+// Once a lane drop's question has closed with its chosen change out, the card is drawn where it
+// stood, and the reader can write it again before that change lands. A field the reader set
+// after the drop keeps what they set: the card's late place leaves it out, and writes the drop's
+// other fields. A late place that yields only to a newer board move of the card
+// (`boardMovesOf(client).isNewest`) writes the dropped lane's priority over the reader's.
 test("board: writing - a priority picked on the card after a lane drop whose question closed with the change out is kept once the change lands, and the drop's rank is still written", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3117,8 +3117,8 @@ test("board: writing - a priority picked on the card after a lane drop whose que
   }
 });
 
-// INFRA-5613 R1: the same for a priority another surface of the page sets after the drop - the
-// issue page's header, a List action - through the store's line of the issue.
+// The same for a priority another surface of the page sets after the drop - the issue page's
+// header, a List action - through the store's line of the issue.
 test("board: writing - a priority another surface writes to the issue's line after the drop is kept once the change lands", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3140,10 +3140,10 @@ test("board: writing - a priority another surface writes to the issue's line aft
   }
 });
 
-// INFRA-5613 R1: a priority set from elsewhere - another tab, a person, an agent - that the page
-// learned before the change landed, by a read or a live update: the list reads it otherwise than
-// at the drop. Where the late place's own read of the issue fails, the list stands for it, and the
-// late place keeps that priority, in its PATCH and on the card drawn until the read that follows.
+// A priority set from elsewhere - another tab, a person, an agent - that the page learned before
+// the change landed, by a read or a live update: the list reads it otherwise than at the drop.
+// Where the late place's own read of the issue fails, the list stands for it, and the late place
+// keeps that priority, in its PATCH and on the card drawn until the read that follows.
 test("board: writing - a priority that changed from elsewhere, read into the list before the change landed, is kept by the late place where its read of the issue fails", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3178,10 +3178,10 @@ test("board: writing - a priority that changed from elsewhere, read into the lis
   }
 });
 
-// INFRA-5613 R1: a priority set from elsewhere - another tab of the reader's, a person, an agent -
-// that has landed on Dispatch, but that the page has not read by the landing: no read or live
-// update has brought it, so the list still holds the drop's value. The late place reads the issue
-// at the landing, and keeps the priority Dispatch answers there; it still writes the drop's rank.
+// A priority set from elsewhere - another tab of the reader's, a person, an agent - that has
+// landed on Dispatch, but that the page has not read by the landing: no read or live update has
+// brought it, so the list still holds the drop's value. The late place reads the issue at the
+// landing, and keeps the priority Dispatch answers there; it still writes the drop's rank.
 test("board: writing - a priority set elsewhere that the page has not read by the landing is kept, as the late place's read of the issue answers it, and the drop's rank is still written", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3207,9 +3207,9 @@ test("board: writing - a priority set elsewhere that the page has not read by th
   }
 });
 
-// INFRA-5613 R1: where the reader set every field the late place would write after the drop -
-// here the priority through the issue's line, and the rank from elsewhere - it has nothing left
-// to write, and sends no PATCH.
+// Where the reader set every field the late place would write after the drop - here the priority
+// through the issue's line, and the rank from elsewhere - it has nothing left to write, and
+// sends no PATCH.
 test("board: writing - a late place whose every field was set after the drop sends no PATCH", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3237,10 +3237,10 @@ test("board: writing - a late place whose every field was set after the drop sen
   }
 });
 
-// INFRA-5613 R1: a move of a card with an open child waits on the rule's dry run before its PATCH
-// goes, and the card is drawn where it stood meanwhile, so the reader can set its priority before
-// that PATCH. Once the dry run answers that the rule asks nothing, the PATCH keeps the priority
-// the reader set, and still writes the drop's status and rank.
+// A move of a card with an open child waits on the rule's dry run before its PATCH goes, and the
+// card is drawn where it stood meanwhile, so the reader can set its priority before that PATCH.
+// Once the dry run answers that the rule asks nothing, the PATCH keeps the priority the reader
+// set, and still writes the drop's status and rank.
 test("board: checking - a priority picked on the card while a lane drop's dry run is out is kept by that move's PATCH, which still writes the status and the rank", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
@@ -3275,9 +3275,9 @@ test("board: checking - a priority picked on the card while a lane drop's dry ru
   }
 });
 
-// INFRA-5613 R1: while the rule's question is open, another surface of the page can write the
-// card's priority to the issue's line. A choice that lands with the question open places the card
-// after it, and keeps that priority: its PATCH writes the drop's rank alone.
+// While the rule's question is open, another surface of the page can write the card's priority
+// to the issue's line. A choice that lands with the question open places the card after it, and
+// keeps that priority: its PATCH writes the drop's rank alone.
 test("board: writing - a priority written to the issue's line while the question is open is kept by the place after a choice that lands with the question open, which still writes the rank", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
@@ -3310,11 +3310,11 @@ test("board: writing - a priority written to the issue's line while the question
   }
 });
 
-// INFRA-5613 R1: a write of the card's priority that Dispatch refused set nothing. One that is
-// neither inline nor quiet - a List action, a write of the issue page's header - stays in the store
-// for Pending changes, with Retry and Discard. The move's place still writes the drop's priority,
-// whatever the store does meanwhile. At 64c1e11c the watch let go of the refused write, then took
-// it up again at the store's next change, and the place left the drop's priority out.
+// A write of the card's priority that Dispatch refused set nothing. One that is neither inline
+// nor quiet - a List action, a write of the issue page's header - stays in the store for Pending
+// changes, with Retry and Discard. The move's place still writes the drop's priority, whatever
+// the store does meanwhile. A watch that lets go of a refused write and takes it up again at the
+// store's next change leaves the drop's priority out of the place.
 test("board: checking - a priority write that Dispatch refused, kept in Pending changes, leaves the drop's priority to the move's PATCH after another change of the store", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
@@ -3362,12 +3362,12 @@ test("board: checking - a priority write that Dispatch refused, kept in Pending 
   }
 });
 
-// INFRA-5613 R1: a board move joins the issue's line at its turn, not at its press: a checked
-// move's PATCH goes once its dry run answers. A second move of the card pressed while the first's
-// dry run is out sees the first's PATCH join after its press, but that PATCH is a move of the
-// card's own, which the board's scope orders, and no later write of the reader's: the second move
-// still writes its own rank. At 64c1e11c the second move took the first's rank for one the reader
-// set after its press, and its PATCH went with its status alone.
+// A board move joins the issue's line at its turn, not at its press: a checked move's PATCH goes
+// once its dry run answers. A second move of the card pressed while the first's dry run is out
+// sees the first's PATCH join after its press, but that PATCH is a move of the card's own, which
+// the board's scope orders, and no later write of the reader's: the second move still writes its
+// own rank. Taking the first's rank for one the reader set after the press leaves the second
+// move's PATCH with its status alone.
 test("board: checking - a second move of a card pressed while its first move's dry run is out still writes its own rank", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], parentIssues);
@@ -3404,11 +3404,11 @@ test("board: checking - a second move of a card pressed while its first move's d
   }
 });
 
-// INFRA-5613 R1: the reader moves a card again after its question closed with the chosen change
-// out. That second move's PATCH waits on the issue's line behind the change, so a place of the
-// first drop made once the change lands would go after it and overwrite it: Dispatch would hold
-// the first drop's rank under the change's status. At 853ee01d the late place of the first drop
-// goes all the same, after the second move's.
+// The reader moves a card again after its question closed with the chosen change out. That
+// second move's PATCH waits on the issue's line behind the change, so a place of the first drop
+// made once the change lands would go after it and overwrite it: Dispatch would hold the first
+// drop's rank under the change's status. A late place that does not yield to the newer move goes
+// all the same, after the second move's.
 test("board: writing - a card moved again after its question closed with the change out takes no place of the first drop once that change lands", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -3461,11 +3461,11 @@ test("board: writing - a card moved again after its question closed with the cha
   }
 });
 
-// INFRA-5613 R1: the same, across two boards. The reader closes the question with the change out,
-// leaves the board, opens it again and moves the card there before the change lands. The second
-// board's move goes first, so a place of the first drop from the board the reader left would
-// overwrite it. With each board's own record of its newest moves, the board left behind never sees
-// the newer move and sends that place all the same.
+// The same, across two boards. The reader closes the question with the change out, leaves the
+// board, opens it again and moves the card there before the change lands. The second board's
+// move goes first, so a place of the first drop from the board the reader left would overwrite
+// it. A record of the card's newest move kept per board rather than per client leaves the board
+// behind blind to the newer move, and it sends that place all the same.
 test("board: writing - a card moved again on a board opened after the reader left the first takes no place of the first drop once that change lands", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -3524,10 +3524,10 @@ test("board: writing - a card moved again on a board opened after the reader lef
   }
 });
 
-// INFRA-5613 R1: the board says why a move was refused until the reader's next move. A card's place
-// sent once its chosen change lands after its question closed is no move of the reader's, so its
-// landing leaves the refusal of another card's move on the board's line. At 853ee01d that landing
-// clears the line.
+// The board says why a move was refused until the reader's next move. A card's place sent once
+// its chosen change lands after its question closed is no move of the reader's, so its landing
+// leaves the refusal of another card's move on the board's line. A landing counted as a move of
+// the reader's clears that line.
 test("board: writing - a place that lands once its question closed leaves the refusal of another card's move on the board's line", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -3827,9 +3827,9 @@ test("board: writing - a drop that leaves the card where it is, after its questi
   }
 });
 
-// INFRA-5613 R1: once the reader has left the board, nothing draws its list, and TanStack drops it
-// from the cache after its `gcTime`. A chosen change that lands after that still places the card,
-// from a read of the list. At 853ee01d the place finds no list and sends nothing.
+// Once the reader has left the board, nothing draws its list, and TanStack drops it from the
+// cache after its `gcTime`. A chosen change that lands after that still places the card, from a
+// read of the list. A place that reads only the cache finds no list and sends nothing.
 test("board: writing - a chosen write that lands once the board has gone and its list has left the cache reads the list, then sends the card's place PATCH", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;

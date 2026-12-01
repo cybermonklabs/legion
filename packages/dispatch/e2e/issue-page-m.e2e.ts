@@ -885,14 +885,14 @@ test("a mention that could not be delivered reads as not delivered in the focuse
 
 // SLOW(>=2s): a comment written, a sign-in, one load of the issue with Details open on its row,
 // and the page's clock run past the 30 s read bound twice.
-// INFRA-5613: a thread's Resolve in the focused row's facts is held, busy, through the read of
-// the comments its write starts. The browser goes offline as the resolve is sent, Dispatch takes
-// it, and the page has its answer offline, so that read is one TanStack pauses and never answers
-// (`landOffline`). The row proves R1 there: Resolve is let go at the read bound
-// (`REQUEST_DEADLINE_MS`), the facts say why under their controls, in the line its Retry is in,
-// and that Retry reads the comments again under the same bound without resolving again; back
-// online, the read lands, the line goes and the thread's control reads Reopen. On main the first
-// assertion after the jump past the bound fails: Resolve stays `aria-busy`.
+// A thread's Resolve in the focused row's facts is held, busy, through the read of the comments
+// its write starts. The browser goes offline as the resolve is sent, Dispatch takes it, and the
+// page has its answer offline, so that read is one TanStack pauses and never answers
+// (`landOffline`). Resolve is let go at the read bound (`REQUEST_DEADLINE_MS`), the facts say
+// why under their controls, in the line its Retry is in, and that Retry reads the comments again
+// under the same bound without resolving again; back online, the read lands, the line goes and
+// the thread's control reads Reopen. A hold that outlives that bound fails the first assertion
+// after the jump past it: that Resolve is no longer `aria-busy`.
 test("Resolve in the focused row facts is released within the read bound when the page is offline after the write lands, says why, and tries again", async ({
   browser,
 }) => {
@@ -958,16 +958,16 @@ test("Resolve in the focused row facts is released within the read bound when th
 // SLOW(>=2s): a comment written and its mention's delivery waited out, a sign-in, one load of
 // the issue with Details open on its row, and the page's clock run past the 30 s read bound
 // twice.
-// INFRA-5613: a delivery's Retry in the focused row's facts is held, busy, through the read of
-// the comments its write starts, the list a mention's delivery is drawn from. The fake listener
-// holds no record of `ghost`, so the mention's first delivery failed and offers Retry. The
-// browser goes offline as the Retry's write is sent, Dispatch takes it, and the page has its
-// answer offline, so that read is one TanStack pauses and never answers (`landOffline`). The row
-// proves R1 there: Retry is let go at the read bound (`REQUEST_DEADLINE_MS`), the facts say why
-// under the deliveries, in the line whose own Retry reads the comments again under the same bound
-// and never delivers again; back online, the read lands, the line goes and the facts list the
-// second attempt. On main the first assertion after the jump past the bound fails: the delivery's
-// Retry stays `aria-busy`.
+// A delivery's Retry in the focused row's facts is held, busy, through the read of the comments
+// its write starts, the list a mention's delivery is drawn from. The fake listener holds no
+// record of `ghost`, so the mention's first delivery failed and offers Retry. The browser goes
+// offline as the Retry's write is sent, Dispatch takes it, and the page has its answer offline,
+// so that read is one TanStack pauses and never answers (`landOffline`). Retry is let go at the
+// read bound (`REQUEST_DEADLINE_MS`), the facts say why under the deliveries, in the line whose
+// own Retry reads the comments again under the same bound and never delivers again; back online,
+// the read lands, the line goes and the facts list the second attempt. A hold that outlives that
+// bound fails the first assertion after the jump past it: that the delivery's Retry is no longer
+// `aria-busy`.
 test("Retry of a delivery in the focused row facts is released within the read bound when the page is offline after the write lands, says why, and tries again", async ({
   browser,
 }) => {

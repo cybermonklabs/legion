@@ -129,14 +129,14 @@ test("a document's title is corrected and a document made by mistake is removed,
   await expect(lines.filter({ hasText: "removed Spare notes" })).toHaveCount(1);
 });
 
-// INFRA-5613 R1: a row's Remove on an issue's Documents tab is held, `Removing…`, through the read
-// of the issue's document list its removal starts. The browser goes offline as the removal is
-// sent, Dispatch takes it, and the page has its answer offline, so that read is one TanStack
-// pauses and never answers (`landOffline`). The row proves R1 there: Remove is let go at the read
-// bound (`REQUEST_DEADLINE_MS`), and the row says why the list is not read yet, in the line whose
-// Retry reads the list again under the same bound and never removes again; back online, the read
-// lands and the row goes. On the merge base the row says why in a bare alert with no Retry, so
-// `retryOffline`'s first assertion fails: the alert holds no line of its own.
+// A row's Remove on an issue's Documents tab is held, `Removing…`, through the read of the
+// issue's document list its removal starts. The browser goes offline as the removal is sent,
+// Dispatch takes it, and the page has its answer offline, so that read is one TanStack pauses and
+// never answers (`landOffline`). Remove is let go at the read bound (`REQUEST_DEADLINE_MS`), and
+// the row says why the list is not read yet, in the line whose Retry reads the list again under
+// the same bound and never removes again; back online, the read lands and the row goes. A row
+// that says why in a bare alert with no Retry fails `retryOffline`'s first assertion: the alert
+// holds no line of its own.
 test("a document's Remove whose removal lands offline is released within the read bound, and its row says why with a Retry that reads the list again", async ({
   page,
 }) => {

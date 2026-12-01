@@ -22,7 +22,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { unsettledLine, useReadBound } from "../../api/read-bound";
 import type {
   Agent,
   MessageDeliveryMode,
@@ -427,9 +427,9 @@ function AgentMessageList({
   // A retry's hold through this conversation's read, why that read has not settled once the hold
   // ran out, and the Retry of that read, which every caller of the read shares (`useReadBound`).
   const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
-  const { unsettled, holdThrough, readAgain, retrying } = useReadBound(messagesKey);
+  const messagesRead = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
-    holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
+    messagesRead.holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
   const clearedBefore = agentState.data?.[agent.session_id]?.cleared_before;
   const all = messages.data ?? [];
   const unread = exchangesAfter(all, clearedBefore);
@@ -480,6 +480,7 @@ function AgentMessageList({
       replyDisabled={replyDisabled}
     />
   );
+  const unsettled = unsettledLine(CONVERSATION_NOT_LOADED, messagesRead);
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`}>
       {/* A read of the conversation that has not settled is said in the words this list says
@@ -487,11 +488,7 @@ function AgentMessageList({
           read is out, and never delivers again. */}
       {unsettled === undefined ? null : (
         <div className="mt-3">
-          <QueryError
-            message={`${CONVERSATION_NOT_LOADED} ${unsettled}.`}
-            onRetry={readAgain}
-            retrying={retrying}
-          />
+          <QueryError {...unsettled} />
         </div>
       )}
       {newest === undefined ? null : (

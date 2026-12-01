@@ -427,7 +427,7 @@ test("a group's buttons held for a live update that never comes are free again a
 // The hold that the write deadline ends says why on the group's card, as every hold through a
 // read does at its bound: the live update that would carry the write has not come, in the words
 // the card says for the groups that update would bring, beside a Retry that reads the groups
-// again (INFRA-5613 R1). The line goes once that update is drawn.
+// again. The line goes once that update is drawn.
 test("a group's write whose live update never comes says why on its card at the write deadline, with a Retry, until the update is drawn", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -479,7 +479,7 @@ function undrawnLine(group: HTMLElement): { retry: "free" | "held"; why: string 
 // read the update comes by - under the read bound, and never makes the write again: the line
 // stays while that read is out, its Retry held by `aria-disabled`, and the read bound ends the
 // wait for a read that never answers, the line saying why again with its Retry free. The line
-// goes once a version of the group other than the one it was said over is drawn (INFRA-5613 R1).
+// goes once a version of the group other than the one it was said over is drawn.
 test("a group card's Retry reads the groups again under the read bound, held while that read is out, and the line goes once the update is drawn", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();

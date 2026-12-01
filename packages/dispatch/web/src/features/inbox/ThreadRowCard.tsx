@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
+import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
@@ -49,10 +49,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   // Every card's Mark read reads the reader's replies again, so every card takes that read's one
   // hold, and says why it has not settled on the card whose press made it alone
   // (`useListReadBound`), each card by its row's key in the list (`rowId`).
-  const { unsettled, holdThrough, readAgain, retrying } = useListReadBound(
-    myRepliesKey,
-    rowId(row)
-  );
+  const repliesRead = useListReadBound(myRepliesKey, rowId(row));
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
   // that press marked.
@@ -85,13 +82,14 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         storeAgentState(queryClient, read.session.id, state);
       }
       // The read waits on a fetch the network had already paused, which that deadline ends too.
-      return holdThrough(
+      return repliesRead.holdThrough(
         rowId({ kind: "thread", thread: pressed }),
         invalidateWaitingForPaused(queryClient, myRepliesKey),
         press
       );
     },
   });
+  const unsettled = unsettledLine(REPLIES_NOT_LOADED, repliesRead);
   return (
     <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
       <div className="flex min-w-0 items-baseline gap-2">
@@ -141,11 +139,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         <div className="mt-2">
           {/* The mark landed, and the read that draws it has not settled: Retry reads the
               replies again (`readAgain`), held while that read is out, and never marks again. */}
-          <QueryError
-            message={`${REPLIES_NOT_LOADED} ${unsettled}.`}
-            onRetry={readAgain}
-            retrying={retrying}
-          />
+          <QueryError {...unsettled} />
         </div>
       )}
     </div>

@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
+import { unsettledLine } from "../../api/read-bound";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
@@ -305,15 +306,13 @@ function DeliverySettingsFields({
   const version = record?.updated_at ?? null;
   // The write time of the record the newest press was made over.
   const [pressedOver, setPressedOver] = useState(version);
-  // `undrawn` is why the timeline a save brings is not drawn once the hold for it ran out, which
-  // only a caller that holds the record puts on, and `readTimelineAgain` its Retry, which reads
-  // the caller's timeline again (`TIMELINE_READS`), held while `readingTimeline`.
+  // `timelineRead` says why the timeline a save brings is not drawn once the hold for it ran out,
+  // which only a caller that holds the record puts on, with its Retry, which reads the caller's
+  // timeline again (`TIMELINE_READS`), held while that read is out.
   const {
     held: drawing,
     hold: holdUntilDrawn,
-    undrawn,
-    readAgain: readTimelineAgain,
-    retrying: readingTimeline,
+    ...timelineRead
   } = useHoldUntilDrawn(version, TIMELINE_READS);
   // The form shows its own refusal, under the fields it was refused over.
   const save = useKeyedWrite({
@@ -382,6 +381,7 @@ function DeliverySettingsFields({
       });
     });
   };
+  const undrawn = unsettledLine(DELIVERY_TIMELINE_NOT_LOADED, timelineRead);
 
   return (
     <>
@@ -573,13 +573,9 @@ function DeliverySettingsFields({
       ) : undrawn === undefined ? null : (
         <div className="mt-4">
           {/* The timeline the save brings and is not drawn is said in the words the page says
-              for a read of it that failed. Retry reads the timeline again
-              (`readTimelineAgain`), held while that read is out, and never saves again. */}
-          <QueryError
-            message={`${DELIVERY_TIMELINE_NOT_LOADED} ${undrawn}.`}
-            onRetry={readTimelineAgain}
-            retrying={readingTimeline}
-          />
+              for a read of it that failed. Retry reads the timeline again (`readAgain`), held
+              while that read is out, and never saves again. */}
+          <QueryError {...undrawn} />
         </div>
       )}
     </>

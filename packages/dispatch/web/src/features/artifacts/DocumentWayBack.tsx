@@ -9,7 +9,7 @@ import {
   removedEvenIfGone,
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
+import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
@@ -235,10 +235,7 @@ export function RemoveDocument({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const { unsettled, holdThrough, readAgain, retrying } = useListReadBound(
-    ["artifacts", artifact.issue_key],
-    artifact.id
-  );
+  const listRead = useListReadBound(["artifacts", artifact.issue_key], artifact.id);
   const remove = useKeyedWrite({
     inline: true,
     // The press carries the document it removes: the indicator names it, and the route takes its
@@ -263,7 +260,7 @@ export function RemoveDocument({
       // The read waits on a fetch the network had already paused, which that deadline ends too.
       const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
       onRemoved?.(removed);
-      return holdThrough(removed.id, list, press);
+      return listRead.holdThrough(removed.id, list, press);
     },
   });
   // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`).
@@ -276,6 +273,7 @@ export function RemoveDocument({
         })
       : apiErrorMessage(remove.error, "Could not remove the document.")
     : undefined;
+  const unsettled = unsettledLine(ARTIFACTS_NOT_LOADED, listRead);
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -300,11 +298,7 @@ export function RemoveDocument({
         // A list read that has not settled is said in the words the Artifacts tab says for one
         // that failed: Retry reads the list again (`readAgain`), held while that read is out, and
         // never removes again.
-        <QueryError
-          message={`${ARTIFACTS_NOT_LOADED} ${unsettled}.`}
-          onRetry={readAgain}
-          retrying={retrying}
-        />
+        <QueryError {...unsettled} />
       )}
     </div>
   );

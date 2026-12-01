@@ -413,14 +413,14 @@ test("the decline dialog counts what is left of the note's bound and takes a not
 
 // SLOW(>=2s): the Inbox loaded on the page's own clock, a decline kept trying offline past the
 // send deadline, and stopped at the shell.
-// INFRA-5613: a decline the browser cannot send keeps trying under its key, and at the send
-// deadline (`SEND_DEADLINE_MS`, web/src/features/writes/keyed-write.ts) it goes late and the
-// shell's Pending changes offers Stop trying for it, the way out of its hold. The dialog never
-// keeps the reader from it: Escape closes the dialog while the decline is out, the decline goes
-// on, and Decline to answer reads Declining…, held, with the focus given back to it. Stop trying
-// ends the decline and lets Decline to answer go, and the card says, outside any dialog and in
-// the dialog's words, that the stopped decline may have been made. On main the Escape assertion
-// fails: the dialog stays open while the decline is out, over the Stop trying it hides.
+// A decline the browser cannot send keeps trying under its key, and at the send deadline
+// (`SEND_DEADLINE_MS`, web/src/features/writes/keyed-write.ts) it goes late and the shell's
+// Pending changes offers Stop trying for it, the way out of its hold. The dialog never keeps the
+// reader from it: Escape closes the dialog while the decline is out, the decline goes on, and
+// Decline to answer reads Declining…, held, with the focus given back to it. Stop trying ends
+// the decline and lets Decline to answer go, and the card says, outside any dialog and in the
+// dialog's words, that the stopped decline may have been made. A dialog that stays open while
+// its decline is out, over the Stop trying it hides, fails the Escape assertion.
 test("a decline that keeps trying offline ends its hold within the bound, then Escape closes the dialog, and the refused decline is still shown", async ({
   page,
 }) => {

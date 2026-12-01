@@ -172,13 +172,13 @@ export function changeAnchor(
  *  none it is `quote` alone, the words the Change quotes. There is no reading where the read
  *  failed, and where it has not settled within the read bound (`readWithinBound`): TanStack
  *  pauses a fetch while the browser is offline, so the read alone would hold the send, and its
- *  Send change, for as long as the browser is offline (INFRA-5613). Past the bound the Change goes
- *  as the keyed write it is, which keeps trying and offers Stop trying as every write does. A
- *  fetch of the text already out, the network's paused one included, is the one `fetchQuery`
- *  waits on (TanStack's `Query.fetch` answers with its promise), and the bound runs over it. The
- *  anchor is counted in the read's own chain, and the bound answers in its place only once it has
- *  ended, so a read that settles within the bound answers in the same turn as it would with no
- *  bound, and the send starts no later than it did. */
+ *  Send change, for as long as the browser is offline. Past the bound the Change goes as the
+ *  keyed write it is, which keeps trying and offers Stop trying as every write does. A fetch of
+ *  the text already out, the network's paused one included, is the one `fetchQuery` waits on
+ *  (TanStack's `Query.fetch` answers with its promise), and the bound runs over it. The anchor
+ *  is counted in the read's own chain, and the bound answers in its place only once it has ended,
+ *  so a read that settles within the bound answers in the same turn, and the send starts as
+ *  soon, as they would with no bound. */
 export function readChangeAnchor(
   queryClient: QueryClient,
   decision: Pick<Decision, "block_id" | "heading" | "text" | "text_tree">,

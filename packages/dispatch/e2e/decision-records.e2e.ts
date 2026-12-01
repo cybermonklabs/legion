@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { blockId } from "./editor";
 import { pendingWrites } from "./keyed-writes";
+import { goOffline } from "./offline-writes";
 import { runPast } from "./page-clock";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, test } from "./test";
@@ -232,16 +233,15 @@ test("a decision whose answer carries no reading is drawn block by block @pr", a
 
 // SLOW(>=2s): runs the page's clock past the 30 s read bound and the 30 s send deadline, and
 // waits out the second a write waits before it is made again once the browser is back online.
-// INFRA-5613: Send change reads the decisions document's text once, at the press, to count which
-// of the quote's places is the decision's own, and Send change is off while that read is out. The
-// browser is offline at the press, so that read is one TanStack pauses and never answers. The row
-// proves R1 there: at the read bound (`REQUEST_DEADLINE_MS`, web/src/api/client.ts) the read is
-// given up as a failed one is, and the change goes as the keyed write it is, its anchor naming no
-// place; that write keeps trying while the browser is offline, and past its own deadline
-// (`SEND_DEADLINE_MS`) the shell offers Stop trying for it, as for every write; back online, it
-// lands, anchored where its quote stands, once, in the document, and the form goes. On main the
-// first assertion after the jump past the bound fails: no write is out, the read still holding
-// Send change.
+// Send change reads the decisions document's text once, at the press, to count which of the
+// quote's places is the decision's own, and Send change is off while that read is out. The browser
+// is offline at the press, so that read is one TanStack pauses and never answers. At the read
+// bound (`REQUEST_DEADLINE_MS`, web/src/api/client.ts) the read is given up as a failed one is,
+// and the change goes as the keyed write it is, its anchor naming no place; that write keeps
+// trying while the browser is offline, and past its own deadline (`SEND_DEADLINE_MS`) the shell
+// offers Stop trying for it, as for every write; back online, it lands, anchored where its quote
+// stands, once, in the document, and the form goes. The first assertion after the jump past the
+// bound fails where the read holds Send change unbounded: no write is out.
 test("Send change is let go within the read bound when the decisions document cannot be read offline, and the change goes as a write that keeps trying", async ({
   context,
   page,
@@ -268,8 +268,7 @@ test("Send change is let go within the read bound when the decisions document ca
   const sendChange = composer.getByRole("button", { name: "Send change" });
   const pending = pendingWrites(page);
   try {
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
+    await goOffline(page);
     await sendChange.click();
     // The press reads the decisions document's text, which the browser cannot send: Send change
     // is off while it waits, and no write is out yet.

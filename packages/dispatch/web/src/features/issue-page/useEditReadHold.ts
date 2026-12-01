@@ -15,12 +15,12 @@ import { issueCommentsQuery } from "./useIssueTree";
  * held until that read settles or its bound (`REQUEST_DEADLINE_MS`) ends, whichever is first.
  *
  * A read that settled within the bound ends the edit in the task the hold answers in (`onSent`
- * calls `leave`), as the save's landing did before it was held, so the composer never leaves the
- * page with the focus in it before the reader is put back. Where the bound ended first, the edit
- * is `saved`: the host draws, in the composer's place, why the read has not settled
- * (`unsettled`), with a Retry that reads it again (`readAgain`, held while `retrying`) and never
- * saves again, and the edit ends once that read settles - by that Retry, or the network back.
- * Either way the edit ends through the `leave` the host passed last.
+ * calls `leave`), so the composer never leaves the page with the focus in it before the reader is
+ * put back. Where the bound ended first, the edit is `saved`: the host draws, in the composer's
+ * place, why the read has not settled (`unsettled`, `unsettledLine`), with a Retry that reads it
+ * again (`readAgain`, held while `retrying`) and never saves again, and the edit ends once that
+ * read settles - by that Retry, or the network back. Either way the edit ends through the `leave`
+ * the host passed last.
  */
 export function useEditReadHold({
   commentId,

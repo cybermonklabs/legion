@@ -193,8 +193,8 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
 });
 
-// INFRA-5613: after a `401` the write waits for the page's sign-in check, read again, before it
-// tries again, and the write store's check waits through a network that is down on purpose
+// After a `401` the write waits for the page's sign-in check, read again, before it tries again,
+// and the write store's check waits through a network that is down on purpose
 // (`askSignInAgain`): offline it never answers. The reader's Stop trying aborts the write's
 // signal, and that ends the wait at once, as it ends the wait before the next attempt: the write
 // ends stopped, with no attempt after the one Dispatch answered. Without the abort ending it the

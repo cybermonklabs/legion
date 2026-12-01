@@ -2000,10 +2000,10 @@ test("editing a comment patches only its body and never creates a delivery", asy
   }
 });
 
-// INFRA-5613: an edit's save answers as its write lands, so the held-send store lets the send go
-// then, and the host's hold through the read after it (`holdAfterSave`) keeps the editor as it was
-// while the save was out - the saved words in the field, Save busy, every control held - until
-// that hold answers; only then does the draft clear and `onSent` run. Past the send's deadline
+// An edit's save answers as its write lands, so the held-send store lets the send go then, and
+// the host's hold through the read after it (`holdAfterSave`) keeps the editor as it was while
+// the save was out - the saved words in the field, Save busy, every control held - until that
+// hold answers; only then does the draft clear and `onSent` run. Past the send's deadline
 // (`SEND_DEADLINE_MS`), counted from the press, nothing says the landed save is late or offers
 // Stop trying.
 test("an edit its host holds after the save landed stays held, never late, until the hold answers", async () => {

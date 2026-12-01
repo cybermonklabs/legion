@@ -157,11 +157,11 @@ test("a version named with its answer lost closes the dialog and says it was mad
   }
 });
 
-// INFRA-5613 R1: a save that is out never holds the reader in the name dialog. Cancel closes it
-// while the save is out, and the save goes on, Name version held until it settles. Dispatch's
-// refusal of it once the dialog is closed stays in the shell's Pending changes, with Retry and
-// Discard, as the dialog is not there to show it; one that comes while the dialog is open is the
-// dialog's alone, and closing it with nothing out clears it.
+// A save that is out never holds the reader in the name dialog. Cancel closes it while the save
+// is out, and the save goes on, Name version held until it settles. Dispatch's refusal of it
+// once the dialog is closed stays in the shell's Pending changes, with Retry and Discard, as the
+// dialog is not there to show it; one that comes while the dialog is open is the dialog's alone,
+// and closing it with nothing out clears it.
 test("a version save the dialog closed over goes on, and its refusal after the close stays in the shell's pending writes", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();

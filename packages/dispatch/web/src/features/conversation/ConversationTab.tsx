@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { joinReadOut, replaceQueryData } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
+import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type {
   Agent,
   Artifact,
@@ -770,12 +770,10 @@ function CommentTurn({
   // Every turn's edit reads the issue's comments again, so every turn takes that read's one hold,
   // and says why it has not settled on the turn whose save made it alone (`useListReadBound`),
   // each turn by its own id.
-  const {
-    unsettled: commentsUnsettled,
-    holdThrough: holdThroughComments,
-    readAgain: readCommentsAgain,
-    retrying: readingComments,
-  } = useListReadBound(["comments", issueKey], item.id);
+  const { holdThrough: holdThroughComments, ...commentsRead } = useListReadBound(
+    ["comments", issueKey],
+    item.id
+  );
   /** One attempt of a comment edit's save, under the composer's key (`sendRequest`): the write
    *  alone, which answers as it lands, so the send's deadline counts nothing past it. Edit is
    *  hidden on the card while it is out. */
@@ -854,6 +852,7 @@ function CommentTurn({
     }
     setExpanded(!expanded);
   };
+  const commentsUnsettled = unsettledLine(CONVERSATION_NOT_LOADED, commentsRead);
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -906,13 +905,9 @@ function CommentTurn({
       {commentsUnsettled === undefined ? null : (
         <div className="mt-2">
           {/* An edit's save landed, and the read of the comments that draws it has not settled:
-              Retry reads the comments again (`readCommentsAgain`), held while that read is out,
-              and never saves again. */}
-          <QueryError
-            message={`${CONVERSATION_NOT_LOADED} ${commentsUnsettled}.`}
-            onRetry={readCommentsAgain}
-            retrying={readingComments}
-          />
+              Retry reads the comments again (`readAgain`), held while that read is out, and
+              never saves again. */}
+          <QueryError {...commentsUnsettled} />
         </div>
       )}
       {item.root.anchor === null || anchorArtifact === undefined ? null : (

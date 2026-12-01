@@ -12,7 +12,7 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { unsettledLine, useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
@@ -207,7 +207,7 @@ export function useIssueTableActions({
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
   // which the next action takes away as its hold begins, and the Retry of that read: one hold for
   // every table of the listing (`useReadBound`).
-  const { unsettled, holdThrough, readAgain, retrying } = useReadBound(
+  const { holdThrough, ...listRead } = useReadBound(
     ("project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing))
       .queryKey
   );
@@ -1220,14 +1220,15 @@ export function useIssueTableActions({
   const interrupted = busy ? undefined : recovery.action;
   // A list read that has not settled is said after what the action did, in the words the List
   // says for a list read that failed, with the Retry of that read, held while it is out.
+  const unsettled = unsettledLine(ISSUES_NOT_LOADED, listRead);
   const drawnNotice: DrawnNotice | undefined =
     unsettled === undefined
       ? notice
       : {
           kind: "error",
-          onRetry: readAgain,
-          retrying,
-          text: `${notice === undefined ? "" : `${notice.text} `}${ISSUES_NOT_LOADED} ${unsettled}.`,
+          onRetry: unsettled.onRetry,
+          retrying: unsettled.retrying,
+          text: `${notice === undefined ? "" : `${notice.text} `}${unsettled.message}`,
         };
   return {
     busy,

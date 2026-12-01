@@ -200,6 +200,31 @@ interface BoundRead<Hold> {
   readonly retrying: boolean;
 }
 
+/** What a hold through one read answers its caller of why that read has not settled, and that
+ *  reason's Retry (`unsettledLine`): `useReadBound`'s and `useListReadBound`'s, and the holds
+ *  built on them or kept the same way (`useEditReadHold`, `useHoldUntilDrawn`). */
+export type UnsettledRead = Pick<BoundRead<unknown>, "readAgain" | "retrying" | "unsettled">;
+
+/** The line that says why a read has not settled, as `QueryError` and `DetailsErrorLine` take
+ *  it (`unsettledLine`). */
+export interface UnsettledLine {
+  readonly message: string;
+  readonly onRetry: () => void;
+  readonly retrying: boolean;
+}
+
+/**
+ * The line that says why `read` has not settled, once its hold ran out: `words`, the page's words
+ * for that read failing, then the reason (`unsettledReason`), with the Retry that reads it again
+ * (`readAgain`), held while that read is out (`retrying`); `undefined` while `read` says no
+ * reason: its read settled, or its hold is still on.
+ */
+export function unsettledLine(words: string, read: UnsettledRead): UnsettledLine | undefined {
+  return read.unsettled === undefined
+    ? undefined
+    : { message: `${words} ${read.unsettled}.`, onRetry: read.readAgain, retrying: read.retrying };
+}
+
 /**
  * The latest hold through the read `readKey` names, the query key of the read its caller holds
  * through (`BoundHold`), as the caller drawn for `row` reads it, and the hold that caller takes
@@ -271,11 +296,11 @@ function useUnsettledRead(
  * from `onSuccess` stays pending, and its control held, for that long and no longer, with the
  * press's hand-off kept live while it waits (`useUnsettledRead`). `unsettled` is why the read of
  * the latest hold has not settled, once that hold ran out, and nothing of an earlier hold's. The
- * page shows it beside the sentence it shows for a read that failed; a caller that offers a Retry
- * for it passes `readAgain`, held while `retrying`. It goes once that read settles, and at once
- * as a later hold of the same read begins, but for the hold `readAgain` begins, which keeps it
- * until its own read settles, or until its bound ends and gives the reason anew. An earlier hold
- * whose bound ends, or whose read settles, once a later hold has begun changes nothing.
+ * page shows it after the sentence it shows for a read that failed, with a Retry, `readAgain`,
+ * held while `retrying` (`unsettledLine`). It goes once that read settles, and at once as a later
+ * hold of the same read begins, but for the hold `readAgain` begins, which keeps it until its own
+ * read settles, or until its bound ends and gives the reason anew. An earlier hold whose bound
+ * ends, or whose read settles, once a later hold has begun changes nothing.
  * `retrying` is whether the latest hold is on: while the line shows, that is `readAgain`'s.
  * Every caller of one read takes and reads that read's one hold, so a control's hold and reason
  * are those of every control drawn over the same read. This hook's are the holds no row made: a

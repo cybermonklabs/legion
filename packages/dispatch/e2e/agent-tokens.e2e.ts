@@ -6,7 +6,7 @@ import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/clien
 import { TOKENS_NOT_LOADED } from "../web/src/features/settings/AgentTokensSection";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { retryOffline } from "./offline-writes";
+import { goOffline, retryOffline } from "./offline-writes";
 import { runPast } from "./page-clock";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -342,15 +342,13 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
  *  token list the landing starts is one the browser cannot send. `sent` counts the mints the page
  *  made. */
 async function mintLostOffline(page: Page): Promise<{ readonly sent: () => number }> {
-  const context = page.context();
   let sent = 0;
   await page.route("**/api/v1/me/agent-tokens", async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     sent += 1;
     const response = await route.fetch();
     if (sent === 1) return route.abort("failed");
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
+    await goOffline(page);
     await route.fulfill({ response });
   });
   return { sent: () => sent };
@@ -358,19 +356,19 @@ async function mintLostOffline(page: Page): Promise<{ readonly sent: () => numbe
 
 // SLOW(>=2s): runs the page's clock past the 30 s read bound twice, and waits out the second the
 // page waits before it makes the lost mint again.
-// INFRA-5613: a mint Dispatch made and lost the answer to reads the token list again to find the
-// token it made, and until that read settles the section says it is looking for it and offers no
-// Revoke it and mint another. The browser is offline before the page has the answer that says
-// the mint landed (`mintLostOffline`), so that read is one TanStack pauses and never answers: the
-// write store reads every query again as such a landing comes, so the list's fetch is out, and
-// paused, before the section reads it again. The row proves R1 there: the section looks for the
-// token while that read is out, at the read bound (`REQUEST_DEADLINE_MS`) it stops looking and
-// says why the list is not read, in the line its Retry is in, and that Retry reads the list again
-// under the same bound without minting again; back online, the read lands, the line goes and the
-// section offers to revoke the token the lost mint made and mint another. On main the assertion
-// that the section is looking fails, before the jump: there the section's read again answers at
-// once over the paused fetch, so the section takes the list it holds, from before the mint, as
-// read, and draws no "Looking for it…" while the browser is offline.
+// A mint Dispatch made and lost the answer to reads the token list again to find the token it
+// made, and until that read settles the section says it is looking for it and offers no Revoke it
+// and mint another. The browser is offline before the page has the answer that says the mint
+// landed (`mintLostOffline`), so that read is one TanStack pauses and never answers: the write
+// store reads every query again as such a landing comes, so the list's fetch is out, and paused,
+// before the section reads it again. The section looks for the token while that read is out, at
+// the read bound (`REQUEST_DEADLINE_MS`) it stops looking and says why the list is not read, in
+// the line its Retry is in, and that Retry reads the list again under the same bound without
+// minting again; back online, the read lands, the line goes and the section offers to revoke the
+// token the lost mint made and mint another. The assertion that the section is looking fails,
+// before the jump, where the section's read again answers at once over the paused fetch: the
+// section then takes the list it holds, from before the mint, as read, and draws no "Looking for
+// it…" while the browser is offline.
 test("a mint whose answer was lost and whose list read the browser cannot send is let go within the read bound, says why, and tries again", async ({
   context,
   page,

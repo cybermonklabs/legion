@@ -19,7 +19,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { unsettledLine, useReadBound } from "../../api/read-bound";
 import type { LegionSetting } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
@@ -136,7 +136,7 @@ export function LegionDaemonsSection(): ReactNode {
   // through that read once it lands or is refused, and the section says why the read has not
   // settled once the read bound has ended the hold (`useReadBound`).
   const [written, setWritten] = useState("");
-  const { unsettled, holdThrough, readAgain, retrying } = useReadBound(daemonKey(written));
+  const { holdThrough, ...daemonRead } = useReadBound(daemonKey(written));
   // Both writes show their refusal under the form, with the row they changed put back. Neither
   // holds back the project's reads while it is out (`holds`): another browser names a project's
   // daemon as this one does, and no live event names it, so a hold would keep that change back
@@ -276,6 +276,7 @@ export function LegionDaemonsSection(): ReactNode {
     setWritten(project);
     saveDaemon.mutate({ project, state_url: url });
   };
+  const unsettled = unsettledLine(daemonNotLoaded(written), daemonRead);
 
   return (
     <section aria-labelledby="legion-daemons-heading" data-legion-daemons>
@@ -412,11 +413,7 @@ export function LegionDaemonsSection(): ReactNode {
               {/* The write was answered, and the read of its project has not settled: Retry
                   reads the project again (`readAgain`), held while that read is out, and never
                   writes again. */}
-              <QueryError
-                message={`${daemonNotLoaded(written)} ${unsettled}.`}
-                onRetry={readAgain}
-                retrying={retrying}
-              />
+              <QueryError {...unsettled} />
             </div>
           )}
         </>

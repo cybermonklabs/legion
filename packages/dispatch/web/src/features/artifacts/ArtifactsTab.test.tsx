@@ -1259,8 +1259,8 @@ test("a refused removal shows the server's sentence on the row", async () => {
 // deadline runs while a fetch is paused. So Remove's hold through that read has a timer of its
 // own, the request deadline (`REQUEST_DEADLINE_MS`): a row's Remove whose removal landed offline
 // is free again then, and the row says the list is not read yet and why, beside a Retry that
-// reads the list again and never removes again (INFRA-5613 R1). Once the network returns, the
-// list is read and the row goes.
+// reads the list again and never removes again. Once the network returns, the list is read and
+// the row goes.
 test("offline, a row's Remove whose removal landed is free again at the request deadline, and the row says why with a Retry", async () => {
   const online = onlineManager.isOnline();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };

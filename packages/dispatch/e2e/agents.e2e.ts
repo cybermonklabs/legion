@@ -622,15 +622,15 @@ const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
 
 // SLOW(>=2s): a send the fake listener refuses through Dispatch's take-over window, one page
 // load, and the page's clock run past the 30 s read bound twice.
-// INFRA-5613 R1: a delivery's Retry in an agent's conversation on the Agents page is held through
-// the read of the conversation its write starts. The listener refuses every send to the planner,
-// so the message's first delivery failed and offers Retry. The browser goes offline as the
-// Retry's write is sent, Dispatch takes it, and the page has its answer offline, so that read is
-// one TanStack pauses and never answers (`landOffline`). The row proves R1 there: Retry is let go
-// at the read bound (`REQUEST_DEADLINE_MS`), and the conversation says why in the line whose own
-// Retry reads the conversation again under the same bound and never delivers again; back online,
-// the read lands and the line goes. On the merge base the conversation says why in a plain line
-// with no Retry, so `retryOffline`'s first assertion fails: no alert holds the reason.
+// A delivery's Retry in an agent's conversation on the Agents page is held through the read of
+// the conversation its write starts. The listener refuses every send to the planner, so the
+// message's first delivery failed and offers Retry. The browser goes offline as the Retry's write
+// is sent, Dispatch takes it, and the page has its answer offline, so that read is one TanStack
+// pauses and never answers (`landOffline`). Retry is let go at the read bound
+// (`REQUEST_DEADLINE_MS`), and the conversation says why in the line whose own Retry reads the
+// conversation again under the same bound and never delivers again; back online, the read lands
+// and the line goes. A conversation that says why in a plain line with no Retry fails
+// `retryOffline`'s first assertion: no alert holds the reason.
 test("a delivery's Retry on the Agents page is released within the read bound while the page is offline, and the conversation says why with a Retry that reads it again", async ({
   browser,
 }) => {

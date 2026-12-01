@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   lazy,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -18,6 +19,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser, CreateIssueInput } from "./api/types";
+import { focusOwnStop } from "./components/focus-place";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -779,12 +781,26 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [createOpen, setCreateOpen] = useState(false);
   // The press of an issue Dispatch made with no answer to give once the reader had closed the
   // create dialog over it (`CreateIssueDialog`'s `onMadeUnanswered`), which the status corner
-  // says until the dialog opens again.
+  // says until the reader dismisses it or opens the dialog again. It is not let go once a read
+  // lists the issue: the lost answer named no key, a title names no one issue, and the shell
+  // holds no read of the project's issues, only whichever page is open reads them, filtered.
   const [madeUnanswered, setMadeUnanswered] = useState<CreateIssueInput | undefined>(undefined);
   const openCreate = useCallback(() => {
     setMadeUnanswered(undefined);
     setCreateOpen(true);
   }, []);
+  // The note's Dismiss goes with the note. Where it holds the focus, pressed by keyboard or by a
+  // pointer in a browser that focuses what it presses, it hands the focus first to the main
+  // content's own stop (`focusOwnStop`), with no scroll: the place the shell focuses on a page
+  // change and the pending-writes indicator's hand-off ends at, where the browser would leave it
+  // on the page's body. It lands on no other control of the corner, where the next Space or Enter
+  // would press what the reader never chose.
+  const dismissMadeUnanswered = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.currentTarget === document.activeElement && mainRef.current !== null) {
+      focusOwnStop(mainRef.current);
+    }
+    setMadeUnanswered(undefined);
+  };
   // An address of the new issue page alone is none the shell knows where the reader draws
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
@@ -1008,15 +1024,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           Skip to content
         </a>
         {/* The shell's status corner: the pending-writes indicator, the word on an issue made with
-            no answer once its create dialog was closed, and the word on drafts the tab cannot
-            keep for a reload above the connection pill. It is a float of the foot's status
-            layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
-            stands 1rem above the banner layer's property, which the hook chooses so the corner
-            lies over nothing else fixed or stuck at the foot of the screen, and never lower than
-            its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            no answer once its create dialog was closed, with its Dismiss, and the word on drafts
+            the tab cannot keep for a reload above the connection pill. It is a float of the foot's
+            status layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in
+            each): it stands 1rem above the banner layer's property, which the hook chooses so the
+            corner lies over nothing else fixed or stuck at the foot of the screen, and never lower
+            than its floor (`--foot-floor`, which its classes set per breakpoint). Only what it
+            shows takes the pointer. A socket Dispatch refuses carries no status the page can
+            read, so nothing in the pill is terminal: once reconnecting has gone on for two minutes
+            it offers a reload, and the page keeps trying underneath. */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
@@ -1024,9 +1040,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <PendingWritesIndicator />
           {madeUnanswered === undefined ? null : (
             <div
-              className={`w-full max-w-md rounded-xl border px-3 py-2 shadow-lg ${card} ${borderDefault}`}
+              className={`flex w-full max-w-md items-start gap-3 rounded-xl border px-3 py-2 shadow-lg ${card} ${borderDefault}`}
+              data-testid="issue-made-unanswered"
             >
               <IssueMadeWithoutAnswer press={madeUnanswered} />
+              <button
+                className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText}`}
+                onClick={dismissMadeUnanswered}
+                type="button"
+              >
+                Dismiss
+              </button>
             </div>
           )}
           <DraftsNotKept />

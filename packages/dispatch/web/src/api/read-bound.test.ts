@@ -500,9 +500,9 @@ const NOT_REACHED = "Dispatch could not be reached";
 
 // The Retry of a read whose hold ran out (`readAgain`) reads it again under a hold of its own,
 // and the line that says why stays from the press on, its Retry held (`retrying`), rather than
-// going at the press with the focused Retry in it (INFRA-5613). Offline, that read is a fetch the
-// network pauses: the bound lets the Retry go again and says why anew, here the network rather
-// than the timeout the line said before. Back online, the read lands and the line goes.
+// going at the press with the focused Retry in it. Offline, that read is a fetch the network
+// pauses: the bound lets the Retry go again and says why anew, here the network rather than the
+// timeout the line said before. Back online, the read lands and the line goes.
 test("readAgain keeps why the read has not settled while its read is out, says it anew at its bound, and lets it go once the read lands", async () => {
   const online = onlineManager.isOnline();
   jest.useFakeTimers();

@@ -335,8 +335,8 @@ function pause(
  * check - or `undefined` once `signal` aborts, at once, as `pause` ends its wait. The check waits
  * through a network that is down on purpose (`askSignInAgain`): one TanStack paused offline has
  * not answered, so the reader's Stop trying is what ends a wait no answer ends while the browser
- * is offline (INFRA-5613). The check is asked either way, since its read of who is signed in is
- * the page's news of a lapse, and one that fails before the abort fails the write.
+ * is offline. The check is asked either way, since its read of who is signed in is the page's
+ * news of a lapse, and one that fails before the abort fails the write.
  */
 function signInCheck(
   check: (() => Promise<boolean>) | undefined,
