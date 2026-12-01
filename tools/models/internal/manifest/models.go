@@ -25,18 +25,17 @@ type Model struct {
 	root          string // The repository root with its symlinks resolved, for the link targets.
 }
 
-// LinkTargets returns the repository path each of paths resolves to through symlinks, where that
-// differs from the path. Validation and the scratch copy follow such a link, so its target is as much
-// the model's as the link. A model not read from a manifest has none.
+// LinkTargets returns every repository path the resolution of each of paths passes through, where
+// that differs from the path itself. Validation and the scratch copy follow such a link, so each
+// link in the chain and its end are as much the model's as the path that names them. A model not
+// read from a manifest has none.
 func (m Model) LinkTargets(paths []string) []string {
 	if m.root == "" {
 		return nil
 	}
 	var targets []string
 	for _, p := range paths {
-		if target := m.linkTarget(p); target != "" {
-			targets = append(targets, target)
-		}
+		targets = append(targets, m.linkTargets(p)...)
 	}
 	return targets
 }
@@ -81,9 +80,7 @@ func (m Model) NestedLinkTargets() []string {
 			}
 			p := path.Join(dir, entry.Name())
 			if entry.Type()&fs.ModeSymlink != 0 {
-				if target := m.linkTarget(p); target != "" {
-					targets = append(targets, target)
-				}
+				targets = append(targets, m.linkTargets(p)...)
 			}
 			if child, err := root.Stat(p); err == nil && child.IsDir() {
 				walk(p, child, parents)
@@ -98,17 +95,24 @@ func (m Model) NestedLinkTargets() []string {
 	return targets
 }
 
-// linkTarget returns the repository path that p resolves to through symlinks, or "" where that is p
-// itself or leaves the repository.
-func (m Model) linkTarget(p string) string {
-	resolved, err := resolve(filepath.Join(m.root, p), 0)
+// linkTargets returns each repository path the resolution of p passes through: every symlink it
+// follows, including those in p's parent directories, and the path it ends at. Retargeting a link
+// in the middle of a chain changes what the copy reads, so it counts as much as the end does.
+// Paths outside the repository, and p itself, are left out.
+func (m Model) linkTargets(p string) []string {
+	var targets []string
+	keep := func(full string) {
+		rel, err := filepath.Rel(m.root, full)
+		if err == nil && filepath.IsLocal(rel) && rel != filepath.Clean(p) && !slices.Contains(targets, rel) {
+			targets = append(targets, rel)
+		}
+	}
+	resolved, err := resolve(filepath.Join(m.root, p), 0, keep)
 	if err != nil {
-		return ""
+		return nil
 	}
-	if rel, err := filepath.Rel(m.root, resolved); err == nil && filepath.IsLocal(rel) && rel != filepath.Clean(p) {
-		return rel
-	}
-	return ""
+	keep(resolved)
+	return targets
 }
 
 // SkippedInCopy reports a directory entry that the scratch copy leaves out: version control and build

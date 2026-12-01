@@ -301,7 +301,7 @@ Changes to the runner or shared tool pins select every model that matches the st
 Changes under `.github/actions/install-elan` select Lean models. Changes under `.github/actions/install-model-tools` select Quint models.
 Changes to `.bun-version` or under `.github/actions/setup-bun` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
-A path that is a symlink, or passes through one, also matches at the repository path it resolves to, since validation and the scratch copy follow the link.
+A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
 So does each symlink inside the model's directory and inside each directory its code, inputs, fault patches or generator files name: the selection walks those directories as the scratch copy reads them, through linked directories inside the repository, leaving out `.git`, `.jj`, `__pycache__` and `.lake`, and stopping at a directory link that forms a cycle.
 It walks them only for `--changed-since`.
 For a family's `path` or generator argument with `{shard}`, take the text before `{shard}` and remove any trailing slash.
