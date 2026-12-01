@@ -79,7 +79,7 @@ func aPushFixture(t *testing.T, message string) (dir, url, line string) {
 // only a push from a repository whose every remote is a local path (leakguard's Guard.StaysLocal).
 const hostURL = "https://example.invalid/o/n.git"
 
-// aGuardedPushFixture is aPushFixture's repository with a second remote, upstream, at hostURL, so
+// aGuardedPushFixture is aPushFixture's repository with one remote, upstream, at hostURL, so
 // that the hook does not clear a push of it to url, the empty bare destination, and the guard runs
 // on the push: it reads what url holds through the real git (Guard.advertised), and url names no
 // github.com repository, so it reads no visibility.
