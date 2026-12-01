@@ -30,6 +30,7 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - `not_derived_at`: `--at` names a commit that is no head Dispatch reads the run at; the line's sentence names those heads.
   Read the results again with `--at` at one of them, or with no `--at`.
+  A read with `--at` reads that one commit's history and applies no check's `branches` and no state not yet due, so decide your round from the read with no `--at`.
 
 - `neutral`, `skipped` or `cancelled`: the run concluded and proved nothing.
 

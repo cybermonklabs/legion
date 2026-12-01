@@ -7135,6 +7135,7 @@ Each item below names a path with its method and identity, then its purpose.
     A derived result counts at the named commit only where its head matches that commit.
     A named read has no required heads.
     A `before_merge` check there still needs a standing pass at the named commit, with no fail there.
+    A named read is a read of that one commit's history: it applies no check's `branches` and no state not yet due, so a role decides from the read with no `?at=`.
 
   Each check carries `compared_with`, every commit and branch its results are compared with in the order they are asked about, `compared_nothing` where it has none, and `pass_stands`.
   Each basis is `{kind, repo?, commit?, branch?, merge_commit?, pull_request?, learned_at?}`.
