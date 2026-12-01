@@ -369,7 +369,7 @@ func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler,
 		t.Fatalf("decode the answer's payload of the ask %s: %v", w.resolved, err)
 	}
 	resolution := model.AskResolution{Kind: "resolved", Reason: "Settled by the release before.",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC().Truncate(time.Microsecond)}
+		Actor: model.Actor{Kind: "user", ID: "alice"}, At: databaseClock(t, database)}
 	payload["state"], payload["answer"], payload["resolution"] = asks.StateResolved, nil, resolution
 	appendAskEventAsAnEarlierRelease(t, database, w.parent, "ask.resolved", payload)
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
