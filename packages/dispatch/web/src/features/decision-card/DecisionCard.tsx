@@ -6,6 +6,7 @@ import type { Actor, DisplayTree } from "../../api/types";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   dangerText,
   decisionUnsureText,
@@ -625,6 +626,7 @@ function ChangeForm({
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
         onChange={(next) => setBody(next.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />

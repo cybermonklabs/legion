@@ -1125,6 +1125,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
+  "settings.spec_source.updated": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1352,6 +1353,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // history. A project's default repository is on the project now, so it changes nothing that a
   // page reads.
   if (event.type === "settings.repo_project.updated") {
+    return [];
+  }
+  // A project's spec sources: no page reads them yet, so the write moves nothing a page reads.
+  if (event.type === "settings.spec_source.updated") {
     return [];
   }
   // The Settings table always, and the Inbox, issue, document and Reply-thread reads of a question
