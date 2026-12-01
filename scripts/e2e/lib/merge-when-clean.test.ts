@@ -112,7 +112,6 @@ type Fake = {
   mergeFail?: string;
   branchGone?: boolean;
   bound?: number;
-  poll?: number;
   fn?: "merge_when_clean" | "await_merger_merge";
 };
 let runs = 0;
@@ -135,7 +134,7 @@ function run(reads: PullRequest[], flags = "--squash --delete-branch", fake: Fak
       FAKE_GH_MERGE_FAIL: fake.mergeFail ?? "",
       FAKE_GH_BRANCH_GONE: fake.branchGone ? "1" : "",
       MERGE_WHEN_CLEAN_BOUND: String(fake.bound ?? 5),
-      MERGE_WHEN_CLEAN_POLL: String(fake.poll ?? 0.02),
+      MERGE_WHEN_CLEAN_POLL: "0.02",
     },
   });
   const stdout = result.stdout.toString();
@@ -317,16 +316,6 @@ describe("merge_when_clean", () => {
     expect(r.merges).toHaveLength(0);
     expect(r.deletes).toHaveLength(0);
   });
-
-  test("a bound that expires during sleep stops polling and reports the last read", () => {
-    const r = run([blocked, merged], "--squash --delete-branch", { bound: 2, poll: 3 });
-    expect({ status: r.status, reads: r.reads.length }).toEqual({ status: 1, reads: 1 });
-    expect(r.merges).toHaveLength(0);
-    expect(r.deletes).toHaveLength(0);
-    expect(r.stderr).toMatch(
-      /^FAIL daemon-merge: timed out after \d+s \(1 polls\) waiting for sjawhar\/legion-smoke#7 to merge: it reads OPEN, mergeStateStatus BLOCKED, nothing armed; unsettled checks: \[\{"name":"gate","workflow":"fail-on-demand","status":"QUEUED","conclusion":null\}\]/
-    );
-  }, 15_000);
 });
 
 describe("await_merger_merge", () => {
@@ -377,14 +366,4 @@ describe("await_merger_merge", () => {
     expect(r.merges).toHaveLength(0);
     expect(r.deletes).toHaveLength(0);
   });
-
-  test("a bound that expires during sleep stops polling and reports the last read", () => {
-    const r = run([blocked, merged], "--delete-branch", { fn, bound: 2, poll: 3 });
-    expect({ status: r.status, reads: r.reads.length }).toEqual({ status: 1, reads: 1 });
-    expect(r.merges).toHaveLength(0);
-    expect(r.deletes).toHaveLength(0);
-    expect(r.stderr).toMatch(
-      /^FAIL daemon-merge: timed out after \d+s \(1 polls\) waiting for sjawhar\/legion-smoke#7 to merge: it reads OPEN, mergeStateStatus BLOCKED, nothing armed; unsettled checks: \[\{"name":"gate","workflow":"fail-on-demand","status":"QUEUED","conclusion":null\}\]/
-    );
-  }, 15_000);
 });

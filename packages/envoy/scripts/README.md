@@ -959,7 +959,7 @@ that matches is the install. `--dir DIR` installs elsewhere, `--force` fetches a
 `--help` prints the usage, and a usage error exits 2.
 
 Every fetch is a download with a checksum, this repository's one toolchain pattern
-(`.github/actions/install-elan/action.yml`,
+(`.github/actions/install-elan/install.sh`,
 `packages/daemon/docker/worker.Dockerfile`): the bytes are written to a temporary
 name, their SHA-256 is compared with the pinned digest, and only then are they
 unpacked or installed. A digest that does not match leaves nothing behind and ends the
@@ -2071,7 +2071,7 @@ written or recorded as cut, so the same loop, run again, goes on from the file t
 
 ## coverage-scale.sh
 
-Times the coverage counts' fill and recount (`FillCoverage` and `recountCoverage`, the statements of the counts that read every row they count) at production's size and a larger scale,
+Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.recount`, the statements of the counts that read every row they count) at production's size and a larger scale,
 the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
 and judges them against the bounds the counts loop holds them to:
 four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.

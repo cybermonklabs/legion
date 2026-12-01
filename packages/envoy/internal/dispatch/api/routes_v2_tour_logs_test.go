@@ -144,6 +144,7 @@ type logAnswer struct {
 // and the dismissed threads answer a null total, which the global log's index entry says, and the
 // other logs an exact one; and an offset of a long log answers the page it names.
 func TestV2LogPositions(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice := tourPerson("alice")
 	get := func(t *testing.T, pattern string, path map[string]string, query url.Values) *http.Response {
