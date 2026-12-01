@@ -76,6 +76,28 @@ text=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$text" "$work"' EXIT
 
+# conventional_title <file>: whether the title in <file> is a conventional commit subject, saying
+# why it must be when it is not (and never printing it).
+conventional_title() {
+  grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$1" && return 0
+  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
+  return 1
+}
+
+# A local run before the push (go -C tools run ./quality/cmd/quality prepush) checks the title
+# alone: the open pull request's, or the head commit's subject, which the squash makes main's
+# commit subject when no pull request is open yet. Its payload, which GitHub never writes, says so
+# and carries the title; nothing is read from GitHub, and the title is held to the rules above
+# (check-private-names.sh's, with PRIVATE_NAME_BARE_HOSTS=yes, and the conventional subject).
+if jq -e '.quality_prepush.title_only == true' "$event" > /dev/null 2>&1; then
+  jq -r '.pull_request.title // ""' "$event" | tr -d '\000' > "$text/title"
+  title_status=0
+  PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -e "s|$text/||g" ||
+    title_status=1
+  conventional_title "$text/title" || title_status=1
+  exit "$title_status"
+fi
+
 pull="$work/pull.json"
 if ! jq -e '.pull_request' "$event" > "$pull"; then
   echo "::error::the event payload carries no pull request" >&2
@@ -320,10 +342,7 @@ jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
-if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
-  title_status=1
-fi
+conventional_title "$text/title" || title_status=1
 
 # The commits, as one list of {sha, message, author, committer (with the date in UTC), parents
 # (their count)}: THE READ's comparison, or the compare route's when that comparison is short.

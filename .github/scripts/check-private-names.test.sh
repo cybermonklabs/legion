@@ -451,6 +451,29 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
 
+echo "case: a local run before the push checks the title alone, from its payload"
+# title_only <title>: check-pr-text.sh over a local run's payload, which carries the title.
+title_only() {
+  jq -n --arg title "$1" '{pull_request: {number: 0, title: $title}, quality_prepush: {title_only: true}}' \
+    > "$work/event.json"
+  : > "$work/calls"
+  set +e
+  out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo PATH="$work/bin:$PATH" \
+    "$pr_text_script" 2>&1)
+  status=$?
+  set -e
+}
+title_only "fix(dispatch): keep the inbox order"
+check "a conventional title passes" "$(is "$status" 0)"
+check "it reads nothing from GitHub" "$(is "$(wc -l < "$work/calls")" 0)"
+title_only "Keep the inbox order"
+check "a title that is no conventional commit subject fails" "$(is "$status" 1)"
+check "says the title must be one" \
+  "$(contains "$out" '^::error::PR title must be a conventional commit subject (type(scope): summary)')"
+title_only "fix: as $company_proper Labs found"
+check "a title naming the company fails" "$(is "$status" 1)"
+check "names the title" "$(contains "$out" 'title:1: names the company')"
+
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 jq --arg key "$key" '.title = "fix(dispatch): keep the inbox order (\($key)-7)"' "$work/pull" > "$work/pull.next"
