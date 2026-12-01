@@ -35,11 +35,13 @@ import (
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
-// MINT_FAILED; this line is the operator's. A mint whose release's context had ended when it
-// failed - its caller went away, or its request passed its bound - writes no line: that is the
-// request's end and no failure of the upstream or of the broker, the call the caller ended is
-// counted cancelled in broker_mint_attempts_total (secrets.ErrMintCancelled, which MintErrorClass
-// names "cancelled"), and the route answers 503 REQUEST_ENDED.
+// MINT_FAILED; this line is the operator's. A mint whose release's caller went away before it
+// failed (context.Canceled) writes no line: that is the caller's leaving and no failure of the
+// upstream or of the broker, the call it cut short is counted cancelled in
+// broker_mint_attempts_total (secrets.ErrMintCancelled, which MintErrorClass names "cancelled"),
+// and the route answers 503 REQUEST_ENDED. A mint whose release passed its request bound
+// (context.DeadlineExceeded) waited on an upstream too slow to answer: it writes this line, of
+// class upstream.
 const MintFailedMessage = "broker: mint failed"
 
 // TrailingLineEndingRemovedMessage is logged, at INFO, in release, each time the line-ending rule
@@ -853,8 +855,8 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			// The release's context ended first, so this failure is the request's end, not the
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The release's caller went away first, so this failure is its leaving, not the
 			// upstream's: it writes no line and refuses no stored value, since the minter never
 			// got its answer.
 			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)

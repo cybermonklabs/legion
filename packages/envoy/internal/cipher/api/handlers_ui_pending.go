@@ -8,6 +8,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -21,10 +23,11 @@ import (
 // declares, as introspectionResponse names oauthwire.Introspection (handlers_introspect.go).
 type pendingResponse = wire.PendingResponse
 
-// listPending answers GET /v1/pending. A read of the records that failed because the request
-// ended first - its caller went away, or it passed the request bound - is 503 REQUEST_ENDED,
-// writes no line and is counted cancelled, as a reread and a held read are: it says nothing of
-// the store. Any other failed read is 500 INTERNAL and "broker: list pending requests failed".
+// listPending answers GET /v1/pending. A read of the records that failed because its caller went
+// away first (context.Canceled) is 503 REQUEST_ENDED, writes no line and is counted cancelled, as
+// a reread and a held read are: it says nothing of the store. Any other failed read, one that
+// passed the request bound (context.DeadlineExceeded) on a store too slow to answer among them,
+// is 500 INTERNAL and "broker: list pending requests failed".
 func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	approver := r.URL.Query().Get("approver")
 	if !requireApprover(w, approver) {
@@ -35,7 +38,7 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	rows, err := s.deps.Machine.PendingForApprover(r.Context(), approver, states)
-	if err != nil && r.Context().Err() != nil {
+	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the list was read; send it again")
 		return

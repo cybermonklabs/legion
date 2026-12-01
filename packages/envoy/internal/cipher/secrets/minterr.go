@@ -134,11 +134,13 @@ var (
 	// operator's to fix in that setting, which is why it is a class of its own; the mint is
 	// refused before any credential is resolved and before any call reaches Google.
 	ErrMintNotBound = errors.New("the deployment binds no such account to this secret")
-	// ErrMintCancelled: the caller's context ended - its request was cancelled, or passed its
-	// deadline - while a call to the upstream was in flight, so the upstream never answered. It
-	// is the attempt broker_mint_attempts_total counts cancelled (classify), and it is no failure
-	// of the upstream or of the broker. A mint that fails so wraps ErrMintUpstream too, as every
-	// transport failure does (mintTransportError), and MintErrorClass reads this class first.
+	// ErrMintCancelled: the caller went away - its context was cancelled (context.Canceled) -
+	// while a call to the upstream was in flight, so the upstream never answered. It is the
+	// attempt broker_mint_attempts_total counts cancelled (classify), and it is no failure of the
+	// upstream or of the broker. A mint that fails so wraps ErrMintUpstream too, as every
+	// transport failure does (mintTransportError), and MintErrorClass reads this class first. A
+	// call the caller's deadline ended, such as the broker's request bound, is no such end: it is
+	// an upstream that did not answer in time, ErrMintUpstream alone.
 	ErrMintCancelled = errors.New("the mint's caller ended it before the upstream answered")
 )
 

@@ -189,13 +189,15 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // before, once the reread is done: whether the broker serves the name, why not, and as which
 // type. That is more than a request for the secret tells a session, which is refused
 // UNKNOWN_SECRET alike for a name no secret carries and for a secret the broker refuses. A
-// session's reread whose request ended first - its caller went away, or its deadline passed - is
-// the request's failure, not the broker's, so it logs nothing, as the miss path logs nothing for
-// one, and its 503 REQUEST_ENDED is counted cancelled (answer.Recorder.NoteCallerEnded), not
-// failed: anyone can end a request, and the "broker: reread secret failed" line must report only
-// the broker's own failures to whoever reads its ERROR lines. The peers are told on the 200, and
-// on the 503 of a reread whose request ended during its value read alone
-// (policy.ErrValueUnchecked), which has already put the tags it read in force here.
+// session's reread whose caller went away first (context.Canceled) is the caller's leaving, not
+// the broker's failure, so it logs nothing, as the miss path logs nothing for one, and its 503
+// REQUEST_ENDED is counted cancelled (answer.Recorder.NoteCallerEnded), not failed: anyone can
+// end a request, and the "broker: reread secret failed" line must report only the broker's own
+// failures to whoever reads its ERROR lines. A reread that passed the request bound
+// (context.DeadlineExceeded) waited on a store too slow to answer, which is such a failure: 500
+// INTERNAL and that line. The peers are told on the 200, and after a reread whose request ended
+// during its value read alone (policy.ErrValueUnchecked), which has already put the tags it read
+// in force here, whichever way its request ended.
 func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	recorder := answer.FromContext(r.Context())
@@ -225,7 +227,7 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	lk, err := s.refreshAndTell(r.Context(), name, nil)
 	switch {
-	case err != nil && r.Context().Err() != nil:
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the reread finished; send it again")
 		return
@@ -311,10 +313,11 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 const rereadAfterAnswerTimeout = 45 * time.Second
 
 // notifyPeers tells the other pods to reread name (Deps.NotifyReread) once this pod's own reread
-// of it has merged what it read into the live policy: on a session's 200, and on the 503
-// REQUEST_ENDED of a reread whose request ended during its value read alone
-// (policy.ErrValueUnchecked), which serves the tags it read here as a 200 would; and once a
-// reread run after its answer (rereadAfterAnswer) has done the same. A reread that merged nothing
+// of it has merged what it read into the live policy: on a session's 200, and on the answer of a
+// reread whose request ended during its value read alone (policy.ErrValueUnchecked), the 503
+// REQUEST_ENDED of a caller that went away or the 500 of a reread that passed the request bound,
+// which serves the tags it read here as a 200 would; and once a reread run after its answer
+// (rereadAfterAnswer) has done the same. A reread that merged nothing
 // - a name no secret can carry, a request that ended before or during the metadata read, a store
 // that failed, or the 429 refuseReread wrote before any work - is nothing for a peer to copy, and
 // neither calls it for any of them. ctx is the context the reread ran on, whose values it keeps,

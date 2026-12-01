@@ -552,11 +552,12 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	}
 }
 
-// TestAMintWhoseReleaseEndedWritesNoFailureLine: a release whose own context ends while its
-// minter waits on Google is the request's end, not a mint failure: Values answers ErrMintFailed
-// of class cancelled (secrets.MintErrorClass), the attempt is counted cancelled, and no
-// MintFailedMessage line is written, where TestAFailedMintsLineNamesItsAttempts holds that a mint
-// Google fails while the release lives still writes it.
+// TestAMintWhoseReleaseEndedWritesNoFailureLine: a release whose caller goes away while its
+// minter waits on Google (context.Canceled) is the caller's leaving, not a mint failure: Values
+// answers ErrMintFailed of class cancelled (secrets.MintErrorClass), the attempt is counted
+// cancelled, and no MintFailedMessage line is written, where TestAFailedMintsLineNamesItsAttempts
+// holds that a mint Google fails while the release lives still writes it, and
+// TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure that one past the release's bound does.
 //
 // The named revert: log the mint failure whatever the release's context, and this release writes
 // "broker: mint failed ... class=cancelled".
@@ -600,6 +601,55 @@ func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if want := `broker_mint_attempts_total{type="google-login",outcome="cancelled",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) {
 		t.Fatalf("the registry serves\n%s\nwant %s", recorder.Body.String(), want)
+	}
+}
+
+// TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure: a release whose deadline passes while
+// its minter waits on Google (context.DeadlineExceeded, as the broker's request bound ends it)
+// waited on an upstream that did not answer in time: Values answers ErrMintFailed, the
+// MintFailedMessage line is written at ERROR with class=upstream and attempts=1, and the attempt
+// is counted upstream, never cancelled.
+//
+// The named revert: treat every ended release as one whose caller went away, and this release
+// writes no line.
+func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	machine, enrollmentID, key, _ := newFixture(t)
+	retag(t, machine, requestTypeSecret("SLOW_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
+	// bound is the test's own context, which ends a handler whose client never hangs up.
+	bound := testwait.Context(t)
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-bound.Done():
+		}
+	}))
+	defer google.Close()
+	registry := metrics.New()
+	retry := secrets.NewRetry(registry)
+	retry.Sleep = func(context.Context, time.Duration) error { return nil }
+	machine.Minters = map[string]Minter{
+		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	}
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "SLOW_LOGIN"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
+	}
+	logged := policytest.CaptureLog(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
+	if !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "upstream" || release.Values != nil {
+		t.Fatalf("Values whose bound passed during the mint = %v, %v (class %q); want ErrMintFailed of class upstream", release.Values, err, secrets.MintErrorClass(err))
+	}
+	if want := "ERROR " + MintFailedMessage + " name=SLOW_LOGIN type=google-login class=upstream attempts=1 error="; !strings.Contains(logged.String(), want) {
+		t.Fatalf("the log holds %q; want a line holding %q", logged, want)
+	}
+	recorder := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), `outcome="cancelled"`) {
+		t.Fatalf("the registry serves\n%s\nwant %s and nothing cancelled", recorder.Body.String(), want)
 	}
 }
 

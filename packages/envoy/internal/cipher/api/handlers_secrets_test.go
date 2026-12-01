@@ -318,6 +318,54 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	}
 }
 
+// stallingDescriber is a store whose Describe answers only once its caller's context ends, as
+// Secrets Manager that does not answer does, and then fails with that end.
+type stallingDescriber struct{ secretstore.Store }
+
+func (stallingDescriber) Describe(ctx context.Context, _ string, _ secretstore.ReadOptions) (secretstore.Listing, error) {
+	<-ctx.Done()
+	return secretstore.Listing{}, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
+}
+
+// TestARereadThatPassesTheRequestBoundIsAFailure: a session's reread whose store did not answer
+// before its request's bound passed (context.DeadlineExceeded, the end cmd/cipherd's
+// withRequestDeadline gives it) waited on a store too slow to answer, which is the broker's to
+// report: 500 INTERNAL, the ERROR line "broker: reread secret failed" and an answer counted
+// failed, never the cancelled no-line answer of a caller that went away
+// (TestARereadWhoseRequestEndedLogsNoError).
+//
+// The named revert: answer every reread whose context ended as one whose caller went away, and
+// this reread writes no line and is counted cancelled.
+func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	verifier, sign := oneSession(t)
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(stallingDescriber{Store: memory.New()}), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: (&recordingNotifier{}).notify})
+	registry := metrics.New()
+	answers := answer.NewAnswers(registry)
+	logged := policytest.CaptureLog(t)
+
+	bound, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	path := "/v1/secrets/NEW_KEY/reread"
+	request := httptest.NewRequestWithContext(bound, http.MethodPost, path, nil)
+	request.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+	got := httptest.NewRecorder()
+	answer.Middleware(mux, answers).ServeHTTP(got, request)
+	if got.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "ERROR broker: reread secret failed") {
+		t.Fatalf("a reread whose store outlasted the request's bound: %d %s, logged %q; want 500 and the ERROR line", got.Code, strings.TrimSpace(got.Body.String()), logged.String())
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_answers_total{outcome="failed",code="HTTP_500",caller_class="session"} 1` + "\n"; !strings.Contains(scrape.Body.String(), want) || strings.Contains(scrape.Body.String(), `outcome="cancelled"`) {
+		t.Fatalf("the reread that outlasted its bound is counted\n%s\nwant %s and nothing cancelled", scrape.Body.String(), want)
+	}
+}
+
 // oneSessionBroker is the BROKER_PUBLIC_URL of a route a row mounts on a bare mux, which a
 // session's proof names (oneSession).
 const oneSessionBroker = "https://broker.example"

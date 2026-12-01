@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -98,6 +99,46 @@ func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
 	}
 	if n := answersSampled(registry, `outcome="failed"`); n != 1 {
 		t.Fatalf("broker_answers_total{%s} = %d, want 1", `outcome="failed"`, n)
+	}
+}
+
+// TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure: a device authorization whose store write
+// outlasts the request's own bound (context.DeadlineExceeded, which cmd/cipherd's
+// withRequestDeadline gives every request) waited on a store too slow to answer, which is the
+// broker's failure: it writes "broker: OAuth request failed" and its answer is counted failed,
+// never cancelled as a caller that went away is (TestAnOAuthRequestThatEndedWritesNoFailureLine).
+//
+// The named revert: answer every server error whose context ended as one whose caller went away,
+// and this request writes no line and is counted cancelled.
+func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := newFixture(t)
+	registry := metrics.New()
+	answers := answer.NewAnswers(registry)
+	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bound, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+		defer cancel()
+		f.provider.DeviceAuthorize(w, r.WithContext(bound), f.provider.VerificationURL(), func(ctx context.Context, _ url.Values, _ string) error {
+			<-ctx.Done()
+			return fmt.Errorf("store device code: timeout: context already done: %w", ctx.Err())
+		})
+	}), answers))
+	t.Cleanup(server.Close)
+	resp, err := http.Post(server.URL, "application/x-www-form-urlencoded", strings.NewReader(url.Values{"client_id": {oauthwire.ClientID}}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("a device authorization whose store write outlasted the bound = %d, want 500 server_error", resp.StatusCode)
+	}
+	if lines := linesAtError(capture, oauthFailedLine); lines != 1 {
+		t.Fatalf("the store write that outlasted the request's bound wrote %d %q lines, want one", lines, oauthFailedLine)
+	}
+	if failed, cancelled := answersSampled(registry, `outcome="failed"`), answersSampled(registry, `outcome="cancelled"`); failed != 1 || cancelled != 0 {
+		t.Fatalf("the request that outlasted its bound is counted %d failed and %d cancelled, want 1 and 0", failed, cancelled)
 	}
 }
 

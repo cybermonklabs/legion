@@ -443,6 +443,52 @@ func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) 
 	}
 }
 
+// TestAMintCallItsDeadlineEndsIsTheUpstreams: a call whose caller's deadline passes while it
+// waits for the answer, as the broker's request bound does, is an upstream that did not answer in
+// time: it is not made again, its failure is named upstream and never cancelled, and its attempt
+// is counted upstream. Only a caller that went away (TestMintCallTriesACancelledContextOnce) is
+// cancelled.
+func TestAMintCallItsDeadlineEndsIsTheUpstreams(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	// bound is the test's own context (testwait.Context), which ends a handler whose client never
+	// hangs up.
+	bound := testwait.Context(t)
+	var tokenCalls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(installed.body))
+			return
+		}
+		tokenCalls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-bound.Done():
+		}
+	}))
+	defer server.Close()
+	retry, clock, registry := testRetry(atTheTop)
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = secrets.GitHubApp{Base: server.URL, HTTP: server.Client(), Retry: retry}.
+		Mint(ctx, secrets.MintRequest{Type: "github-app", Value: githubAppValue(t, "1", key), GitHub: readScope("acme")})
+	if tokenCalls.Load() != 1 || secrets.MintAttempts(err) != 1 || !strings.Contains(err.Error(), "did not answer in time") {
+		t.Fatalf("Mint whose deadline passed mid-call = %v after %d token calls (%d attempts); want one attempt, named as not answered in time", err, tokenCalls.Load(), secrets.MintAttempts(err))
+	}
+	if class := secrets.MintErrorClass(err); class != "upstream" || errors.Is(err, secrets.ErrMintCancelled) {
+		t.Fatalf("Mint whose deadline passed mid-call is of class %q (ErrMintCancelled %v); want upstream, never cancelled", class, errors.Is(err, secrets.ErrMintCancelled))
+	}
+	if waits := clock.slept(); len(waits) != 0 {
+		t.Fatalf("the mint waited %v; want no wait", waits)
+	}
+	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted upstream and none cancelled", samples)
+	}
+}
+
 // TestMintCallWaitsTheWaitTheServerNamesInFull: a wait the answer names is waited whole on the
 // clock the test sets, never the jitter's: Retry-After in seconds, Retry-After as an HTTP date,
 // and X-RateLimit-Reset when X-RateLimit-Remaining is 0.

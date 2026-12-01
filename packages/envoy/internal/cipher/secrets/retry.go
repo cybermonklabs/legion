@@ -45,7 +45,7 @@ var backoffCeilings = [mintAttemptsPerCall - 1]time.Duration{2 * time.Second, 4 
 // The outcome of one attempt, as broker_mint_attempts_total names it: the answer the call wanted;
 // an upstream failure (a 5xx, a 408, no usable answer, an answer past its cap or of a status no
 // call wants); a rate limit (rateLimited); a refusal, a 4xx that is no 408 and no rate limit
-// (mintStatusError.refused); and a call the caller's context ended.
+// (mintStatusError.refused); and a call whose caller went away (context.Canceled).
 const (
 	attemptOK          = "ok"
 	attemptUpstream    = "upstream"
@@ -101,7 +101,7 @@ func MintAttempts(err error) int {
 
 // attemptsError is the error of a call that failed, carrying how many attempts it made. It says
 // what the last attempt's error says and unwraps to it. cancelled is whether that attempt was
-// one the caller's context ended (classify's attemptCancelled), which makes it ErrMintCancelled
+// one whose caller went away (classify's attemptCancelled), which makes it ErrMintCancelled
 // too, so the class the failure is named by is the one its attempt was counted under.
 type attemptsError struct {
 	err       error
