@@ -68,7 +68,7 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	controller := claim.ControllerToken(r.project)
 	r.step("the-listener-is-the-pinned-release-with-productions-session-age", r.smokeListener)
 	r.step("the-session-registers-and-holds-its-role", func() { r.smokeRegistration(token) })
-	r.step("each-part-is-on-nats-as-its-own-user", func() { r.smokeUsers(token) })
+	r.step("each-part-is-on-nats-as-its-own-user", func() { r.smokeUsers(token, controller) })
 	r.step("the-daemon-reads-the-claim-ready-through-the-real-shim", func() { r.smokeReady(token) })
 	r.step("a-role-message-reaches-the-transcript-once", func() { r.smokeRoleMessage(token) })
 	r.step("the-scratch-dispatch-publishes-on-the-rigs-nats", r.smokeDispatch)
@@ -155,21 +155,29 @@ func (r *rig) smokeRegistration(token claim.Token) {
 	r.note("GET /v1/roles/%s names %s, %s", token, holder, state)
 }
 
-// smokeUsers reads which user each process reached NATS as (/connz with its users): each pane's
-// connection, whose name the plugin gives as omp-<session> and its build
-// (packages/pi-envoy/extensions/envoy.ts, clientConnectionName), as members, the no_auth_user; the
-// listener, the daemon and the scratch Dispatch each as its own user. A client that presents no
+// smokeUsers reads which user each process reached NATS as (/connz with its users): each
+// session's own connection, the worker's and the controller's, whose name the plugin gives as
+// omp-<session> and its build (packages/pi-envoy/extensions/envoy.ts, clientConnectionName), as
+// members, the no_auth_user, and every other pane's as members too; the listener, the daemon and
+// the scratch Dispatch each as its own user. Each session is the one the daemon holds for its
+// claim. The daemon launches the controller at its boot, as it launches the worker, so the step
+// waits for both as long as a pane's launch may take (paneReady). A client that presents no
 // credential is members too, and its publish to a role's subject, which no session's grant holds,
 // is refused as a permissions violation.
-func (r *rig) smokeUsers(token claim.Token) {
-	session := r.claim(token).Session
+func (r *rig) smokeUsers(tokens ...claim.Token) {
 	var (
-		users map[string]int
-		panes map[string]string
+		users    map[string]int
+		panes    map[string]string
+		sessions map[claim.Token]string
 	)
-	connected := testwait.Holds(time.Minute, time.Second, func() bool {
-		users, panes = map[string]int{}, map[string]string{}
-		own, allMembers := false, true
+	connected := testwait.Holds(paneReady, time.Second, func() bool {
+		users, panes, sessions = map[string]int{}, map[string]string{}, map[claim.Token]string{}
+		for _, token := range tokens {
+			if held, ok := r.heldClaim(token); ok {
+				sessions[token] = held.Session
+			}
+		}
+		own, allMembers := map[claim.Token]bool{}, true
 		for _, c := range r.nats.connections() {
 			user := r.nats.userOf(c)
 			users[user]++
@@ -178,16 +186,26 @@ func (r *rig) smokeUsers(token claim.Token) {
 			}
 			panes[c.Name] = user
 			allMembers = allMembers && user == "members"
-			if session != "" && (c.Name == "omp-"+session || strings.HasPrefix(c.Name, "omp-"+session+" ")) {
-				own = true
+			for token, session := range sessions {
+				if session != "" && (c.Name == "omp-"+session || strings.HasPrefix(c.Name, "omp-"+session+" ")) {
+					own[token] = true
+				}
 			}
 		}
-		return own && allMembers && users["listener"] > 0 && users["daemon"] > 0 && users["dispatch"] > 0
+		for _, token := range tokens {
+			if !own[token] {
+				return false
+			}
+		}
+		return allMembers && users["listener"] > 0 && users["daemon"] > 0 && users["dispatch"] > 0
 	})
 	r.note("NATS connections by user: %v; the panes' by name: %v", users, panes)
 	if !connected {
-		r.fails("users", "/connz shows %v and the panes %v; want session %s of %s as members, every pane as members, and the listener, the daemon and Dispatch each as its own user",
-			users, panes, session, token)
+		r.fails("users", "/connz shows %v and the panes %v; want each session %v as members by its own connection, every pane as members, and the listener, the daemon and Dispatch each as its own user",
+			users, panes, sessions)
+	}
+	for _, token := range tokens {
+		r.note("%s's session %s is on NATS as members (omp-%s)", token, sessions[token], sessions[token])
 	}
 	refused := make(chan error, 1)
 	probe, err := nats.Connect(r.nats.url, nats.Name("legion-rig grant probe"), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -440,12 +458,13 @@ func (r *rig) smokeFront(token claim.Token) {
 
 // smokeController reads the project's controller, which the daemon launched through the rig's
 // runtime: its launch in the window and the working directory the tmux runtime gives it, its
-// session the live holder of the controller's role, and the first tick the daemon published to
-// that role (record.TickNotice, the admission's tickWake) stored once for that session and shown
-// in the controller's transcript once. A tick carries nothing that tells one tick from the next,
-// so the delivery is matched by the listener's event id of the stored envelope, which the
-// plugin's card names as its `id` (envoy-client's renderInbound). The delivery is given 10
-// minutes, since a message that arrives during a turn is shown when that turn ends.
+// session the live holder of the controller's role and live in the listener's own session list,
+// seen since the daemon's latest boot, as step 2 reads the worker's, and the first tick the
+// daemon published to that role (record.TickNotice, the admission's tickWake) stored once for that
+// session and shown in the controller's transcript once. A tick carries nothing that tells one
+// tick from the next, so the delivery is matched by the listener's event id of the stored
+// envelope, which the plugin's card names as its `id` (envoy-client's renderInbound). The delivery
+// is given 10 minutes, since a message that arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -480,6 +499,22 @@ func (r *rig) smokeController(token claim.Token) {
 	}
 	r.note("%s runs in window %s from %s (generation %d, pid %d), and its session %s holds its role, %s",
 		token, window, workDir, launch.spec.Generation, launch.pid, holder, state)
+	var (
+		row     rigSessionRow
+		found   bool
+		readErr error
+	)
+	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
+		row, found, readErr = r.sessionRow(held.Session)
+		return found && row.State == notify.StateLive && row.LastSeen >= r.booted.UnixMilli()
+	}) {
+		if !found {
+			r.fails("controller-registration", "the listener's session list holds no row for %s's session %s within 3m (its last read: %v)", token, held.Session, readErr)
+		}
+		r.fails("controller-registration", "the listener lists %s's session %s as %s, want it live and seen since the daemon's boot at %s",
+			token, held.Session, row.raw, clockAt(r.booted))
+	}
+	r.note("the listener lists %s's session: %s", token, row.raw)
 	var ticks []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
 		ticks = r.controllerNotices(string(record.TickNotice))

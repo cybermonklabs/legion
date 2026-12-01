@@ -267,7 +267,9 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
   `pinned-listener` writes no `grants.json`, and the run names its path to the driver in `LEGION_E2E_RIG_GRANTS` all the same.
   The run fails in `proof` before any step: `readRigGrants` fails the test with a line that names the grants file, which cannot be read, and `LEGION_E2E_RIG_GRANTS`.
 
-Each control's last line is `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
+The grants control's last line is `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
+The listener control's is the same once the driver ends of itself, after every later step has waited out its bound.
+Where `LIVE_RIG_TEST_TIMEOUT` cuts the driver short, its last line is `live rig smoke e2e: FAIL at teardown after <n>s (evidence: <dir>)`: a driver that `-test.timeout` ends runs none of its cleanups, so the nats-server and the scratch Dispatch it started are left, and the teardown names and ends them.
 
 ## The teardown
 
