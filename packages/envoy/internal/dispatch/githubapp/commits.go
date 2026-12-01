@@ -38,7 +38,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	return body, status, nil
 }
 
-// pollResponseLimit bounds the body of the conditional reads below, in place of the generic
+// PollResponseLimit bounds the body of polled GitHub reads, in place of the generic
 // responseLimit (1 MiB), which a head with many check runs would fail at every pass, for ever.
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
@@ -47,7 +47,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // is past it is no failure of the pass that reads it: the pass skips that head, counts it and
 // logs it (cireconcile's headFailed). The other reads are far smaller (a page of 100 pull
 // requests is well under it) and share it, since one bound is one thing to reason about.
-const pollResponseLimit = 16 << 20
+const PollResponseLimit = 16 << 20
 
 // objectsPerPage is the page size the polled reads ask GitHub for, its own maximum: a head with
 // few checks is then one request, and a page holding exactly this many says another page may
@@ -57,9 +57,9 @@ const objectsPerPage = 100
 // readConditionalRepositoryJSON is readRepositoryJSON made conditional: it sends the ETag the
 // caller remembered from this path's last answer and returns the answer's own ETag beside the
 // body, with 304 Not Modified handled, since the caller reads that status itself. It reads
-// within pollResponseLimit rather than responseLimit.
+// within PollResponseLimit rather than responseLimit.
 func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path, repoFull, etag string) ([]byte, int, string, error) {
-	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, pollResponseLimit)
+	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, PollResponseLimit)
 	if err != nil {
 		return nil, status, "", err
 	}

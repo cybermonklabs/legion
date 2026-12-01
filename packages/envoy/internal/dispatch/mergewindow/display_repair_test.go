@@ -27,7 +27,7 @@ func TestStaleStackNamesWhatWasNotJudged(t *testing.T) {
 	for k, v := range a {
 		if k.Below != "" {
 			v.Verdict = conflicts.VerdictError
-			v.Error = "the stack is not up to date: below is not an ancestor of head, so head's landing is not judged until head holds below"
+			v.Error = conflicts.StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below"
 			a[k] = v
 		}
 	}

@@ -158,7 +158,7 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 }
 
 func staleStack(a conflicts.Answer) bool {
-	return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, "the stack is not up to date:")
+	return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.StackNotUpToDatePrefix)
 }
 
 // publicationLease exposes only the connection already acquired by duty.Exclusive. Its callback
@@ -518,7 +518,7 @@ func (e *Evaluator) readPublicationPage(ctx context.Context, token, path string,
 	}
 	// Match githubapp's existing 100-run polling bound: output.summary and output.text
 	// can each carry 65,535 characters. The generic 1 MiB read rejects oversized pages.
-	body, status, _, err := e.GitHub.ReadWithin(ctx, token, path, 16<<20)
+	body, status, _, err := e.GitHub.ReadWithin(ctx, token, path, githubapp.PollResponseLimit)
 	if err != nil {
 		return nil, err
 	}

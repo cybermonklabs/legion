@@ -170,12 +170,12 @@ type windowPassCost struct {
 	queries, points, checksUnread, queueEntriesUnread int
 	// headsWritten is the head rows read for a pull request that had none, headsRepaired the open
 	// rows read again because the window's read of the pull request disagreed with them or found
-	// it closed or merged, and headsRead the rows read for an issue link (readLinkedHeads).
+	// it closed or merged, and linkedHeadsRead the rows read for an issue link (readLinkedHeads).
 	// They count attribution lookups that returned without error, not all HTTP requests or retries.
-	headsWritten, headsRepaired, headsRead int
-	github, wait                           time.Duration
-	requestMu                              sync.Mutex // a shared installation lookup can report on its own goroutine
-	requests                               map[windowRequestKey]int
+	headsWritten, headsRepaired, linkedHeadsRead int
+	github, wait                                 time.Duration
+	requestMu                                    sync.Mutex // a shared installation lookup can report on its own goroutine
+	requests                                     map[windowRequestKey]int
 }
 
 type windowRequestKey struct {
@@ -431,11 +431,11 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
-	if requests := cost.requestCounts(); len(requests) > 0 || cost.queries > 0 || cost.headsRead > 0 {
+	if requests := cost.requestCounts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
-			"heads_repaired", cost.headsRepaired, "heads_read", cost.headsRead, "requests", requests)
+			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -483,7 +483,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
-		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.headsRead,
+		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead,
 		"wall", r.now().Sub(start), "requests", cost.requestCounts())
 	return errors.Join(errs...)
 }
@@ -1331,7 +1331,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			r.logger.Warn("dispatch: merge window reconcile: GitHub answered a pull request an issue link changed with nothing to attribute",
 				"repo", read.head, "number", read.number)
 		default:
-			cost.headsRead++
+			cost.linkedHeadsRead++
 		}
 		if err := r.answerLinkRead(ctx, read, attributed && err == nil); err != nil {
 			return err

@@ -29,7 +29,7 @@ import (
 // write that owes the window a read of a pull request (Attributor.QueueLinkedReads) and the read's
 // end (WindowReconcile.answerLinkRead) notify it too, since they change whether the window takes a
 // pull request's rank as read (WindowPullRequest.LinkReadOwed).
-const MergeWindowChannel = "dispatch_merge_window"
+const MergeWindowChannel = mergewindow.MergeWindowChannel
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
 // requests queue membership. A submitted approval, or a read an event fenced off (writePull or

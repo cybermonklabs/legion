@@ -11,9 +11,12 @@ import (
 	"strings"
 )
 
+// StackNotUpToDatePrefix identifies an answer whose head does not contain its lower layer.
+const StackNotUpToDatePrefix = "the stack is not up to date:"
+
 // errStackNotUpToDate answers a question whose Below is not an ancestor of its Head: the upper
 // layer does not hold the lower layer's last commits, so how its landing lands is not judged.
-var errStackNotUpToDate = errors.New("the stack is not up to date: below is not an ancestor of head, so head's landing is not judged until head holds below")
+var errStackNotUpToDate = errors.New(StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below")
 
 type mergeResult struct {
 	tree          string

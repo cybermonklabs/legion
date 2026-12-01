@@ -1785,15 +1785,12 @@ const incompleteWindowAttribution = `
 // the next read, which reads every source again, the commit messages included where the new
 // answer wants them. A check that fails leaves the row unread too, since what it would have found
 // is unknown. The check logs nothing: the read's own attribution logged what it passed over.
-func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read headRead) error {
-	facts := read.facts
-	facts.CommitMessages = read.attributed.messages
-	again, err := a.headAttribution(ctx, silentLog, pool, facts, read.headRepo)
-	if err == nil && sameText(again.issueKey, read.attributed.issueKey) && again.source == read.attributed.source {
+func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
+	again, err := a.headAttribution(ctx, silentLog, pool, read.facts, read.headRepo)
+	if err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource {
 		return nil
 	}
-	head := read.pulls.Heads[0]
-	repos, numbers := []string{head.Repo}, []int64{int64(head.Number)}
+	repos, numbers := []string{read.head.Repo}, []int64{int64(read.head.Number)}
 	err = errors.Join(err, leaveHeadsUnread(ctx, pool, repos, numbers))
 	if len(a.mergeWindow) == 0 {
 		return err
@@ -2116,25 +2113,24 @@ func (a *Attributor) refreshPullRequestHead(
 	if err != nil {
 		return false, err
 	}
-	head := &read.pulls.Heads[0]
-	head.windowAttributionPending = !owedRead && head.State == "open" && !read.attributed.complete &&
+	head := &read.head
+	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		slices.ContainsFunc(a.mergeWindow, func(repo string) bool { return strings.EqualFold(repo, head.Repo) })
-	if _, err := StoreCommitPulls(ctx, pool, broker, read.pulls); err != nil {
+	if err := upsertHeadUnderCanonicalName(ctx, pool, broker, *head, repoFull); err != nil {
 		return false, err
 	}
-	if err := a.leaveUnreadIfOvertaken(ctx, pool, read); err != nil {
+	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
 		return false, err
 	}
-	return read.attributed.complete, nil
+	return head.AttributionComplete, nil
 }
 
-// headRead is one refresh's read of a pull request: the row it writes, and what its attribution
-// read and answered, which the check after the write judges again (leaveUnreadIfOvertaken).
+// headRead holds the row from one GitHub read and the inputs for the writer's
+// attribution recheck (leaveUnreadIfOvertaken).
 type headRead struct {
-	pulls      CommitPulls
-	facts      attributionFacts
-	headRepo   string
-	attributed headAttributionResult
+	head     PullRequestHead
+	facts    attributionFacts
+	headRepo string
 }
 
 // readPullRequestHead is the shared GitHub read of a refresh. stamp means that the caller
@@ -2166,11 +2162,12 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, false, err
 	}
+	facts := payloadFacts(canonical, payload)
+	facts.CommitMessages = attributed.messages
 	return headRead{
-		pulls:      CommitPulls{Heads: []PullRequestHead{headRow(canonical, payload, attributed, &now)}, storedUnder: repoFull},
-		facts:      payloadFacts(canonical, payload),
-		headRepo:   headRepositoryOf(payload),
-		attributed: attributed,
+		head:     headRow(canonical, payload, attributed, &now),
+		facts:    facts,
+		headRepo: headRepositoryOf(payload),
 	}, false, nil
 }
 
@@ -2182,7 +2179,10 @@ func (a *Attributor) ReadPullRequestHead(
 ) (CommitPulls, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
 	if !stamp {
-		return read.pulls, err
+		if err != nil {
+			return CommitPulls{}, err
+		}
+		return CommitPulls{Heads: []PullRequestHead{read.head}, storedUnder: repoFull}, nil
 	}
 	// Stamp the row the writer would now see, including this request's earlier answers.
 	// No attribution, merge metadata or branch fact is replaced by a stale physical row.
