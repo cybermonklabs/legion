@@ -16,16 +16,23 @@ import (
 
 // streamReadBehindALostOne bounds a create that joins the stream's state behind a read the server
 // never answers: the overlap bound, a create's few round trips and room for a loaded test
-// machine, and inside the 3.5 s store budget of the registration that makes it.
+// machine, and inside the 3.5 s store budget of the registration that makes it. It has no room
+// for the node's disk: the rows that hold it run on a server whose store is in memory
+// (lostStreamRead), so the consumer's files the server writes as it creates the consumer wait on
+// no disk.
 const streamReadBehindALostOne = time.Second
 
-// lostStreamRead connects SessionConsumers through a relay that drops the first STREAM.INFO of the
-// notification stream it is armed for, starts session A's read of the stream's identity on it,
-// and returns once that read's request is out and dropped: a read whose answer will never come,
-// on a connection that stays up.
+// lostStreamRead starts a NATS server of the test's own whose JetStream store is in memory
+// (testnats.StartOnMemoryFilesystem), connects SessionConsumers to it through a relay that drops
+// the first STREAM.INFO of the notification stream it is armed for, starts session A's read of the
+// stream's identity on it, and returns once that read's request is out and dropped: a read whose
+// answer will never come, on a connection that stays up. The server writes a consumer's files to
+// its store as it creates the consumer, and on a disk a loaded node's write-back can hold that
+// create for hundreds of milliseconds; in memory, a row's wall-clock bound holds the client's wait
+// and the row's own calls, not the node's disk.
 func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
 	t.Helper()
-	uri := testnats.URL(t)
+	_, uri := testnats.StartOnMemoryFilesystem(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
@@ -65,7 +72,9 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 // which joins the next read of the stream's state. That read starts once A's has been out
 // sessionStreamReadOverlap rather than once A's times out, so B's create answers inside
 // streamReadBehindALostOne, as a registration's store budget needs: behind A's whole wait it ran
-// out of that budget and answered 503.
+// out of that budget and answered 503. The server's store is in memory (lostStreamRead), so the
+// bound holds B's wait behind A's read and the create's own calls, not the node's disk under the
+// consumer's files the server writes.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	// Not parallel: the create must answer within streamReadBehindALostOne (1 s), a wall-clock
 	// bound.
@@ -84,7 +93,9 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 // The overlap bound costs no read storm: a burst of creates for different sessions that all join
 // while a read is out shares the one read that starts after it. Ten creates join behind a lost
 // read within the bound, and the relay counts exactly one stream read beside the lost one; a
-// stream state read per create would send ten.
+// stream state read per create would send ten. The server's store is in memory (lostStreamRead),
+// so each create's bound holds its wait behind A's read and its own calls, not the node's disk
+// under the ten consumers' files the server writes.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	// Not parallel: each create of the burst must answer within streamReadBehindALostOne (1 s), a
 	// wall-clock bound.
