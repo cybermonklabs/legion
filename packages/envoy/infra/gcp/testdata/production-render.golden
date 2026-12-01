@@ -6961,12 +6961,9 @@
             ],
             "name": "example-nats",
             "object": {
-              "chart": "nats",
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
-              "repositoryOpts": {
-                "repo": "https://nats-io.github.io/k8s/helm/charts/"
-              },
               "values": {
                 "config": {
                   "cluster": {
@@ -7147,17 +7144,14 @@
                     }
                   }
                 }
-              },
-              "version": "2.15.1"
+              }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "chart": {},
               "name": {},
               "namespace": {},
-              "repositoryOpts": {},
-              "values": {},
-              "version": {}
+              "values": {}
             },
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "providers": {
@@ -8405,12 +8399,9 @@
             ],
             "name": "example-nats",
             "object": {
-              "chart": "nats",
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
-              "repositoryOpts": {
-                "repo": "https://nats-io.github.io/k8s/helm/charts/"
-              },
               "values": {
                 "config": {
                   "cluster": {
@@ -8593,17 +8584,14 @@
                     }
                   }
                 }
-              },
-              "version": "2.15.1"
+              }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "chart": {},
               "name": {},
               "namespace": {},
-              "repositoryOpts": {},
-              "values": {},
-              "version": {}
+              "values": {}
             },
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "providers": {
@@ -10721,12 +10709,9 @@
             ],
             "name": "example-nats",
             "object": {
-              "chart": "nats",
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
-              "repositoryOpts": {
-                "repo": "https://nats-io.github.io/k8s/helm/charts/"
-              },
               "values": {
                 "config": {
                   "cluster": {
@@ -10909,17 +10894,14 @@
                     }
                   }
                 }
-              },
-              "version": "2.15.1"
+              }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "chart": {},
               "name": {},
               "namespace": {},
-              "repositoryOpts": {},
-              "values": {},
-              "version": {}
+              "values": {}
             },
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "providers": {

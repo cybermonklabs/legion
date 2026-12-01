@@ -135,6 +135,7 @@ packages/daemon:
       - internal/supervise/supervisetest
       - internal/testbinary
       - internal/testbuild
+      - internal/testdoc
       - internal/testlog
       - internal/testnkeys
       - internal/testtypes
@@ -145,6 +146,7 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishcapture
       - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
@@ -345,6 +347,7 @@ packages/envoy:
       - internal/dispatch/api/apicode
       - internal/dispatch/docs/crafted
       - internal/dispatch/docs/docstest
+      - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
       - internal/dispatch/files/filestest
       - internal/dispatch/graphcensus/censustest
@@ -468,7 +471,7 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
-      - internal/modelreplay
+      - modelreplay
       # The fresh consumer names' protocol and its Postgres store (whose rows need the job's
       # Postgres service), with no measured time yet. internal/forcedorder, their forced-order
       # rows' helper, builds only under -tags odatrace, so `go list ./...` prints no package for it
