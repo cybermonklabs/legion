@@ -45,7 +45,7 @@ import {
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark } from '@milkdown/preset-commonmark';
+import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
@@ -210,7 +210,9 @@ export interface CreateProofEditorOptions {
   renderBlock?: HostBlockRenderer;
   /** The open document's unversioned Dispatch reference (`dispatch://<ISSUE>/spec`, or
    *  `dispatch://<ISSUE or PROJECT>/artifact/<slug>`), so the typed-block commands refuse a
-   *  `block[]` pointer to one of its own blocks whose type the attribute does not allow. */
+   *  `block[]` pointer to one of its own blocks whose type the attribute does not allow, and the
+   *  commands and a paste refuse a typed block naming something of another issue than its own
+   *  (`otherIssueRefusal`). */
   documentRef?: string;
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
@@ -326,7 +328,6 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusBlock(blockId: string): void;
   /** Highlights the marks a host has selected without changing the document. */
   setActiveMarks(markIds: readonly string[]): void;
-  /** Highlights the blocks a host has selected without changing the document. */
   setActiveBlocks(blockIds: readonly string[]): void;
   /** Draws a host's marks on blocks by their stable `blockId` - a class each, and a title where
    *  it names one - without changing the document. Replaces what the last call drew; an empty
@@ -402,7 +403,6 @@ function installCollabCursorsWhenReady(
       const mapping = ystate?.binding?.mapping;
       if (mapping && typeof mapping.size === 'number' && mapping.size > 0) mappingReady = true;
     } catch {
-      // ignore and retry
     }
 
     if (!mappingReady) {
@@ -611,6 +611,14 @@ async function theConstruction(
       configureDispatchLinks(ctx);
     })
     .config(nord)
+    // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
+    // a text's marks in the order the schema ranks them, so with `link` first a link whose words
+    // hold emphasis, strong, code or strikethrough is drawn as one anchor holding them, rather than
+    // an anchor for each run. Milkdown keeps a plugin used twice at its first place, so the preset's
+    // own `linkSchema` registers nothing new and `link` keeps rank 0. Go's markdown writer ranks
+    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
+    // ProseMirror's own basic schema defines `link` first.
+    .use(linkSchema)
     .use(commonmark)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
@@ -626,7 +634,7 @@ async function theConstruction(
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
-    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock) as unknown as MilkdownPlugin[]) : [])
+    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
     .use(history)
     .use(listener)
@@ -636,7 +644,6 @@ async function theConstruction(
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
-    // Register remark plugins for proof marks and dispatchAsk parsing
     .use(remarkProofMarksPlugin)
     .use(remarkDispatchMarksPlugin)
     // After the mark plugins, whose own block-level span is a pair of HTML blocks until they have
@@ -651,10 +658,8 @@ async function theConstruction(
     .use(libraryRemarkNestedLinksPlugin)
     // After the mark plugins, so a block-level mark span is a mark node when the fit check reads it.
     .use(opts.blockSchema ? liveTypedBlocksRemarkPlugin(opts.blockSchema) : [])
-    // Register contexts
     .use(heatmapCtx)
     .use(agentCursorCtx)
-    // Register plugins
     .use(proofMarks ? authoredTrackerPlugin : [])
     .use(heatmapPlugin)
     .use(agentCursorPlugin)
@@ -734,8 +739,8 @@ async function theConstruction(
   // on undefined) if it evaluates awareness state before the ySync plugin's
   // mapping is populated.
   const collabService = editor.ctx.get(collabServiceCtx);
-  // Before the shared document renders: an ask two collaborators left off its content rule
-  // must not be deleted from it (see ./ask-content.ts).
+  // Before the shared document renders: an ask or a decision two collaborators left off its
+  // content rule must not be deleted from it (see ./ask-content.ts).
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({

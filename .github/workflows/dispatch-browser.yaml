@@ -26,10 +26,9 @@ on:
           dispatch-references of ci.yaml, or dispatch-browser of the nightly. GitHub names each
           job of this file `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is
           itself called (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads
-          only the jobs under it; every artifact name starts with it, so ci.yaml's callers that
-          share a run - a pull request labelled full-ci runs dispatch-browser beside
-          dispatch-browser-pr, and one that changes what the reference rows test runs
-          dispatch-references beside it - upload and download none of each other's; and the merge
+          only the jobs under it; every artifact name starts with it, so callers that share a
+          run, such as dispatch-references beside dispatch-browser-pr on a pull request that
+          changes what the reference rows test, upload and download none of each other's; and the merge
           job's ci-ok report, where its caller asks for one, names it.
         type: string
         required: true
@@ -79,7 +78,7 @@ jobs:
       - name: Build the binaries the browser suite runs
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
       # The shard and alone jobs' containers have no Go, so e2e/harness-postgres.ts reads the
@@ -237,7 +236,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [chromium-alone, firefox-alone, webkit-alone]
+        project:
+          - chromium-alone
+          - firefox-alone
+          - webkit-alone
+          # why: .github/ci-notes/dispatch-browser.md#the-bus-leg-chromium-bus
+          - chromium-bus
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

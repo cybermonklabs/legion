@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -102,20 +103,37 @@ type listenerDeliveryHandlerConfig struct {
 	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
 	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
 	roleKeptExpired *metrics.Counter
+	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
+	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
+	// source session (bus.KeptCopyUnanswered), owed no dead letter or expiry notice. The walk
+	// logs at ERROR when the copy ends at its hour, on a delivery-mode refusal, or at a
+	// terminal key conflict. An hour-end drop also increments roleKeptExpired.
+	roleKeptExpiredUnaccounted *metrics.Counter
 	// roleDeadLetters counts the dead letters a walk sent the sender of a kept copy it dropped
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
-	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, at the end of its hour, and a
-	// copy of Dispatch's delivery of a post, at the end of its hour or when the role's live holder
-	// does not take its delivery mode. It counts under the label result: stored for one the stream
+	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept and a copy of Dispatch's delivery
+	// of a post, each at the end of its hour or when the role's live holder does not take its
+	// delivery mode. It counts under the label result: stored for one the stream
 	// took, refused for one it refused for good, which is not sent again.
 	roleKeptExpiryNotices *metrics.Counter
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
+	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
+	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each: every copy from
+	// where the sweep's last completed pass left off to the stream's end, so a reading that climbs
+	// by many each pass says that pass walked far behind the stream's end.
+	roleKeptSweepWalked *metrics.Counter
+	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
+	// because a lane the sweep cannot say is finished holds it there
+	// (envoy_role_kept_sweep_hold_age_seconds, keptRoleSweep.advance), 0 when no copy holds the walk;
+	// a pass sets it once it has completed. A copy waiting inside its hour holds it for up to that
+	// hour and one interval, so a reading past two hours is a lane no handover ends.
+	roleKeptSweepHoldAge *metrics.Gauge
 	// takeoverFaults holds the takeover copy's test seams (takeoverFaultSet), shared by every copy
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.
@@ -191,6 +209,64 @@ type listenerDeliveryHandlerConfig struct {
 	// must cross a copy's hour moves this clock rather than waiting the hour out, since the store
 	// time is the stream's own and no caller chooses it.
 	now func() time.Time
+	// clock is what the delivery paths' own bounds and pauses are measured on: the role
+	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
+	// the kept lane and the takeover passes make, the agent delivery's session read
+	// (deliverySessionReadTimeout), the pauses a kept-lane handover waits between its walks
+	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow), the pause before a publish is made again
+	// under a message id the stream refused as still in process (inProcessPause,
+	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
+	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
+	// (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads the
+	// time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go
+	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
+	// that asserts one of those bounds or pauses sets a clocktest.Fake here before it wires the
+	// role forwarder (wireRoleForwarder copies the configuration), waits for the deadline armed
+	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
+	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
+	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
+	// this clock. The one attempt (wakeReportAttempt) of the agent delivery's wake report
+	// (storeAgentWake) runs on it too.
+	clock clock.Clock
+	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
+	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the
+	// sweep's read for a copy that wakes a role reads (raiseKeptRoleWake). At or below zero it
+	// is roleKeepScanMax (keptScanBound), which main.go and every configuration that does not
+	// set it hold. A test that must walk past the bound sets a few here rather than storing
+	// hundreds of copies.
+	keptScanMax int
+	// keptDrainMax is how many kept copies one walk forwards (walkKeptRole). At or below zero it
+	// is roleKeepDrainMax (keptDrainBound). A test that must hand over a lane longer than one
+	// walk sets a few here.
+	keptDrainMax int
+}
+
+// clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
+// clock.Real for a configuration built without one, which main.go's and every test's that does
+// not drive time is.
+func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
+	if cfg.clock == nil {
+		return clock.Real()
+	}
+	return cfg.clock
+}
+
+// keptScanBound is how many copies one read of a kept lane or a takeover pass reads under cfg:
+// keptScanMax where a test set one, and roleKeepScanMax otherwise.
+func (cfg listenerDeliveryHandlerConfig) keptScanBound() int {
+	if cfg.keptScanMax > 0 {
+		return cfg.keptScanMax
+	}
+	return roleKeepScanMax
+}
+
+// keptDrainBound is how many kept copies one walk forwards under cfg: keptDrainMax where a test
+// set one, and roleKeepDrainMax otherwise.
+func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
+	if cfg.keptDrainMax > 0 {
+		return cfg.keptDrainMax
+	}
+	return roleKeepDrainMax
 }
 
 // wireRoleForwarder builds the role forwarder every delivery path hands its forwards to and
@@ -565,17 +641,20 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 }
 
 // roleLaneClaims is the claim side of the role lane's resolution (roles.ClaimStore): the claim
-// reads of claims, each bounded by roleHolderReadTimeout on its own. The lane resolves under no
-// deadline of its own (resolveCoreRoleHolder), so a bound on the claim read alone leaves the
-// holder's session read the whole of its own bound (roleHolderSessions.Holder), where one bound
-// around the resolution would leave the session read only what the claim read had not spent: a
-// claim read answering late would fail a session read that would have answered in time, which
-// the lane reports delivery_failed with the message neither forwarded nor kept.
-type roleLaneClaims struct{ claims roles.ClaimStore }
+// reads of claims, each bounded by roleHolderReadTimeout on its own, timed on clock. The lane
+// resolves under no deadline of its own (resolveCoreRoleHolder), so a bound on the claim read
+// alone leaves the holder's session read the whole of its own bound (roleHolderSessions.Holder),
+// where one bound around the resolution would leave the session read only what the claim read had
+// not spent: a claim read answering late would fail a session read that would have answered in
+// time, which the lane reports delivery_failed with the message neither forwarded nor kept.
+type roleLaneClaims struct {
+	claims roles.ClaimStore
+	clock  clock.Timeouts
+}
 
 // RoleClaim reads role's claim within ctx and roleHolderReadTimeout, whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
+	readCtx, cancel := withRoleHolderReadBound(ctx, c.clock)
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
@@ -614,7 +693,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // context.Background(), and each of its two reads is bounded on its own by roleHolderReadTimeout:
 // the claim read by roleLaneClaims and the holder's session read by roleHolderSessions.Holder.
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, bool) {
-	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry}, roleHolderSessions{cfg.sessions}, role)
+	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
 	// One that is not would still be a read that failed, so it is logged as the claim read with
@@ -753,7 +832,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
-		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines))
+		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
@@ -793,14 +872,16 @@ var roleLaneRefusalLines = roleForwardRefusalLines{
 
 // refusedRoleForwardOutcome is what a forward to a role's holder that beforeForward refused is
 // owed, for either path that makes one: the role lane (roleTopicDelivery) and the kept lane's
-// drain (keptRoleForwardAllowed). An echo of the holder's own message is skipped and a copy it
-// already took is a dedupe, each counted and logged and neither reported to its sender; a payload
-// its delivery modes do not take, and one whose mode cannot be read, are failed, counted and
-// answered with the delivery_failed a stale holder is answered with. extra is what the path adds
-// to every line of its own, the drain's role among them.
-func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, extra ...slog.Attr) deliveryOutcome {
+// drain (keptRoleRefusalReport). An echo of the holder's own message is skipped and a copy it
+// already took is a dedupe, each counted and logged at INFO and neither reported to its sender; a
+// payload its delivery modes do not take, and one whose mode cannot be read, are failed, counted,
+// logged at failedLevel and answered with the delivery_failed a stale holder is answered with: the
+// lane logs them at WARN, and the drain at ERROR for a copy whose end tells no one
+// (keptRoleRefusalReport). extra is what the path adds to every line of its own, the drain's role
+// among them.
+func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, failedLevel slog.Level, extra ...slog.Attr) deliveryOutcome {
 	outcome := deliveryOutcome{sessionID: sessionID}
-	line, level, attrs := "", slog.LevelWarn, extra
+	line, level, attrs := "", failedLevel, extra
 	switch verdict.kind {
 	case forwardEcho:
 		line, level, outcome.metricStatus = lines.echo, slog.LevelInfo, "skipped"
@@ -918,7 +999,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 	// nats.ErrKeyNotFound is the bucket's own word that no record exists, and the answer for a
 	// record past the gone horizon (notGone). Any other error is a read that did not answer: it
 	// says nothing about the session, so it is neither a record nor the lack of one.
-	_, _, readErr := liveSessionEntry(context.Background(), cfg.sessions, sessionID, deliverySessionReadTimeout, notGone, cfg.sessions.Refresh)
+	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, deliverySessionReadTimeout, notGone, cfg.sessions.Refresh)
 	// A read that did not answer is logged here at WARN, at each delivery that made it, with the
 	// bound it was given and its error: the message's own line of it (unreadAgentDelivery) is
 	// logged once however many deliveries the failing read spans, and a message another

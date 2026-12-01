@@ -190,6 +190,7 @@ func tourSteps() []tourStep {
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
 //     KEY_COMMITTED (R8).
 func TestV2RouteTour(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	steps := tourSteps()
 

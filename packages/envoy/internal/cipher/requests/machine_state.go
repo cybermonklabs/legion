@@ -328,8 +328,10 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
-	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on; nil is the wall clock
-	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound.
+	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on, and what Create stamps a
+	// pending request's deadline from, PendingTTL past its present; nil is the wall clock
+	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound, or one it sets so
+	// as to read that deadline exactly.
 	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
@@ -1051,7 +1053,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		r.pendingExpiresAt = time.Now().Add(m.PendingTTL)
+		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
 		r.judgeHolds = judgeHolds
 		pending, err := m.createPending(ctx, tx, enr, r, obj)
 		if err != nil {
@@ -2167,9 +2169,14 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 			// no connection to write on, so the row is written in a transaction of its own
 			// either way: the row is the one write a run that asked the model must keep.
 			_ = tx.Rollback(ctx)
-			if tx, err = m.Store.Pool.Begin(ctx); err != nil {
+			// tx takes the new transaction only once it began: the deferred Rollback reads
+			// tx, and a Begin that fails (ctx spent while the read waited) answers none, which
+			// that Rollback would call through and panic on.
+			next, err := m.Store.Pool.Begin(ctx)
+			if err != nil {
 				return JudgedLog{}, err
 			}
+			tx = next
 		case landed:
 			return JudgedLog{Write: JudgedAlreadyApplied}, nil
 		default:
