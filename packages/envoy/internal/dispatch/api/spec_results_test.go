@@ -578,6 +578,83 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 	}
 }
 
+// TestAResultDispatchsReadWroteIsReadWithItsRecorder: a result Dispatch's own read of a run wrote
+// (specresults.RecordRead) is answered by the read with that read as its recorder: its session,
+// the principal of the run's workflow and the run and attempt read. A token's result beside it
+// keeps its recorder exactly, with no read member, and a reader that knows only the session and
+// the principal reads both of every result.
+func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newSpecResultsRig(t)
+	token := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
+	workflow := ".github/workflows/ci-results.yaml"
+	read := specresults.RunRead{
+		RunKey:  specresults.RunKey{Repository: specResultsRepository, RunID: 8, Attempt: 1},
+		Project: specResultsProject, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: specResultsCommit,
+	}
+	row := specresults.Row{
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
+		Run: oauthwire.Run{
+			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
+			Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
+			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 8, Attempt: 1, CheckRun: 98,
+		},
+		Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
+	}
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	written, alreadyRead, err := specresults.RecordRead(ctx, tx, read, []specresults.Row{row})
+	if err != nil || alreadyRead || len(written) != 1 {
+		t.Fatalf("the read = %d results, already read %v, %v: want its one result written", len(written), alreadyRead, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	byRead := model.SpecCheckRecorder{
+		Session: specresults.ReadSession, Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+		Read: model.SpecCheckRead{Repository: specResultsRepository, RunID: "8", Attempt: 1},
+	}
+	byToken := model.SpecCheckRecorder{
+		Session:   "ci-results:" + specResultsRepository + "/" + workflow,
+		Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+	}
+	results := rig.read(t, specResultsCommit, probeCheck)
+	if len(results) != 2 || results[0].ID != written[0].ID || results[0].Attestation.Predicate.Recorder != byRead ||
+		results[1].ID != token.ID || results[1].Attestation.Predicate.Recorder != byToken {
+		t.Fatalf("the read answered %+v, want the read's result with recorder %+v, then the token's with %+v", results, byRead, byToken)
+	}
+	if tokens := storedRow(t, rig, token.ID); strings.Contains(tokens, `"read"`) {
+		t.Fatalf("the token's stored row names a read: %s", tokens)
+	}
+
+	response := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read: status=%d body=%s", response.Code, response.Body.String())
+	}
+	type knownRecorder struct {
+		Session   string `json:"session"`
+		Principal string `json:"principal"`
+	}
+	known := decodeBody[struct {
+		Results []struct {
+			Attestation struct {
+				Predicate struct {
+					Recorder knownRecorder `json:"recorder"`
+				} `json:"predicate"`
+			} `json:"attestation"`
+		} `json:"results"`
+	}](t, response).Results
+	if len(known) != 2 || known[0].Attestation.Predicate.Recorder != (knownRecorder{byRead.Session, byRead.Principal}) ||
+		known[1].Attestation.Predicate.Recorder != (knownRecorder{byToken.Session, byToken.Principal}) {
+		t.Fatalf("a reader of the session and principal alone reads %+v, want each result's own two", known)
+	}
+}
+
 // TestAnotherCommitIsRefusedNamingBoth: a job writes a result only for the commit of its own
 // run, and the refusal names both commits.
 func TestAnotherCommitIsRefusedNamingBoth(t *testing.T) {
@@ -1369,7 +1446,11 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	for range 2 {
 		row := specresults.Row{
 			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
-			Job: "go-checks", Run: run, Verdict: "pass", Session: "ci-results:" + specResultsRepository + "/" + workflow,
+			Job: "go-checks", Run: run, Verdict: "pass",
+			Recorder: model.SpecCheckRecorder{
+				Session:   "ci-results:" + specResultsRepository + "/" + workflow,
+				Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+			},
 		}
 		stored, err := specresults.Insert(ctx, tx, row)
 		if err != nil {

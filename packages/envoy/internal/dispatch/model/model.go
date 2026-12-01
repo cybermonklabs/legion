@@ -2061,10 +2061,10 @@ type AttestationSubject struct {
 }
 
 // SpecCheckPredicate is what a spec check's result says. Dispatch writes every field from the
-// results token, from GitHub and from the spec files at the commit, except Verdict and Observed,
-// which the job wrote: Check and ProcedureDigest are the check as the files hold it, Test its test
-// part, Job and Leg the name of the run's check run cut at its last " (", Run the run the token
-// was minted for, and Recorder the run's session and principal the token proved.
+// results token or its own read of the run, from GitHub and from the spec files at the commit,
+// except Verdict and Observed, which the job wrote: Check and ProcedureDigest are the check as the
+// files hold it, Test its test part, Job and Leg the name of the run's check run cut at its last
+// " (", Run the run the result was written in, and Recorder who wrote it.
 type SpecCheckPredicate struct {
 	Project         string            `json:"project"`
 	Check           string            `json:"check"`
@@ -2087,7 +2087,8 @@ type SpecCheckTest struct {
 	Job      string `json:"job"`
 }
 
-// SpecCheckRun is the GitHub Actions run a result was written in, as its token names it.
+// SpecCheckRun is the GitHub Actions run a result was written in, as its token names it or as
+// Dispatch read it.
 type SpecCheckRun struct {
 	Repository        string `json:"repository"`
 	WorkflowRef       string `json:"workflow_ref"`
@@ -2099,12 +2100,28 @@ type SpecCheckRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 }
 
-// SpecCheckRecorder is who wrote a result, as its token proved it: the session of the run's
-// workflow and the broker's principal of it. It names no person: the airlock authenticated a run,
-// and the person a result entry names is the broker's configuration, who ran no test.
+// SpecCheckRecorder is who wrote a result. A result a CI job wrote with its results token (POST
+// /api/v1/projects/{key}/results) names the session of the run's workflow and the broker's
+// principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own read
+// of a CI-results run names that read: the one session every such result carries
+// (specresults.ReadSession), the principal of the run's workflow in the broker's spelling, and
+// Read, the run and attempt read. It names no person: the airlock authenticated a run, or Dispatch
+// read one, and the person a result entry names is the broker's configuration, who ran no test.
+// Read is the one member a release before it does not know, and a reader that knows only Session
+// and Principal reads both on every result.
 type SpecCheckRecorder struct {
-	Session   string `json:"session"`
-	Principal string `json:"principal"`
+	Session   string        `json:"session"`
+	Principal string        `json:"principal"`
+	Read      SpecCheckRead `json:"read,omitzero"`
+}
+
+// SpecCheckRead names Dispatch's read of a CI-results run, on a result that read wrote: the run's
+// repository (owner/name, lowercased), its id and the attempt read, the key the read is recorded
+// once under. A result a results token wrote carries none.
+type SpecCheckRead struct {
+	Repository string `json:"repository"`
+	RunID      string `json:"run_id"`
+	Attempt    int    `json:"attempt"`
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification
