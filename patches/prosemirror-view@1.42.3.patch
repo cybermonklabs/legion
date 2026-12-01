@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2a78bfd08e8a543752b4a8a4c8413dfb55e267bf 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..f83943ac9a2a661141271af19778edea36e44830 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2958,6 +2958,7 @@ var InputState = _createClass(function InputState() {
@@ -19,7 +19,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2a78bfd08e8a543752b4a8a4c8413dfb
 -  if (event.keyCode != 229) view.domObserver.forceFlush();
 +  if (event.keyCode != 229) {
 +    view.domObserver.forceFlush();
-+    if (!view.domObserver.currentSelection.eq(view.domSelectionRange())) view.domObserver.flush();
++    if (!event.isComposing && !view.domObserver.currentSelection.eq(view.domSelectionRange())) view.domObserver.flush();
 +  }
    if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
      var now = Date.now();
@@ -38,7 +38,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2a78bfd08e8a543752b4a8a4c8413dfb
    }
  };
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..61d0f6de881ee44a3515bafe393bf29917927b14 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..ff17a58bea5016911e63f866fcbddd6ec54eee46 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3124,6 +3124,9 @@ class InputState {
@@ -51,7 +51,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..61d0f6de881ee44a3515bafe393bf299
          this.eventHandlers = Object.create(null);
          this.hideSelectionGuard = null;
      }
-@@ -3193,13 +3196,20 @@ editHandlers.keydown = (view, _event) => {
+@@ -3193,13 +3196,21 @@ editHandlers.keydown = (view, _event) => {
          return;
      view.input.lastKeyCode = event.keyCode;
      view.input.lastKeyCodeTime = Date.now();
@@ -66,14 +66,15 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..61d0f6de881ee44a3515bafe393bf299
          view.domObserver.forceFlush();
 +        // A caret the reader moved just before this key, whose move the browser has not reported
 +        // yet (its selectionchange waits behind the key), is read now, so the key acts where the
-+        // caret is and not on the selection the editor last read.
-+        if (!view.domObserver.currentSelection.eq(view.domSelectionRange()))
++        // caret is and not on the selection the editor last read. A key of a composition is the
++        // input method's, which holds the caret: nothing is read for it.
++        if (!event.isComposing && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
 +            view.domObserver.flush();
 +    }
      // On iOS, if we preventDefault enter key presses, the virtual
      // keyboard gets confused. So the hack here is to set a flag that
      // makes the DOM change code recognize that what just happens should
-@@ -3908,9 +3918,16 @@ handlers.focus = view => {
+@@ -3908,9 +3919,16 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
