@@ -28,7 +28,16 @@
 #     refuses what it always did besides: a local `uses:` into a directory no checkout
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
-#     call, which triggers_for traces.
+#     call, which triggers_for traces. One call by this repository's own name is read as the
+#     local call it stands for (called_workflow): .github/workflows/ci-results-push.yaml's job
+#     calling exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main is read as a
+#     call of ./.github/workflows/ci-results.yaml, whose jobs this check reads as those of any
+#     workflow here, and whose triggers it traces through that caller. The secrets broker
+#     takes a result only from a run whose job_workflow_ref names that file at the default
+#     branch, so the call names main and not the local path, and rule 27 (p) of
+#     check-ci-filters.sh holds it exactly; this tree's copy of the file stands in for main's,
+#     which this check reads on main. The same text in another file, and another file or
+#     another ref in that one, is refused as any call outside this repository is.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -753,6 +762,7 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
+    "tailscale/github-action",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
 # build using only these is fully described by its `context` and `file`. `build-contexts` is
@@ -1323,6 +1333,20 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
+# The one job-level call that names this repository's own workflow by the repository rather
+# than by its local path, as the header says, and the local call it is read as.
+MAIN_CALL_FILE = WORKFLOWS / "ci-results-push.yaml"
+MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
+MAIN_CALLED = f"./{WORKFLOWS / 'ci-results.yaml'}"
+
+
+def called_workflow(caller: Path, job: dict) -> str:
+    """The workflow a job of `caller` calls, as its `uses:` names it: MAIN_CALLED for the one
+    call of MAIN_CALL from MAIN_CALL_FILE, compared exactly, and the `uses:` text otherwise."""
+    called = str(job.get("uses", ""))
+    return MAIN_CALLED if caller == MAIN_CALL_FILE and called == MAIN_CALL else called
+
+
 
 def calling_jobs(workflow: Path):
     """(caller, its document, job id) for each job that calls `workflow` through
@@ -1331,7 +1355,7 @@ def calling_jobs(workflow: Path):
         return
     for caller, caller_document in documents.items():
         for job_name, job in (caller_document.get("jobs") or {}).items():
-            if isinstance(job, dict) and job.get("uses") == f"./{workflow}":
+            if isinstance(job, dict) and called_workflow(caller, job) == f"./{workflow}":
                 yield caller, caller_document, job_name
 
 
@@ -1706,7 +1730,7 @@ for workflow, document in documents.items():
     for job_name, job in (document.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
-        called = str(job.get("uses", ""))
+        called = called_workflow(workflow, job)
         if called and not called.startswith("./.github/workflows/"):
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} calls {called}, a "

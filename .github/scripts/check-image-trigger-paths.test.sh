@@ -2471,6 +2471,85 @@ run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
 
+# results_pair <root> <caller file> <uses>: .github/workflows/ci-results.yaml, a reusable workflow
+# whose one job builds the fixture's image, and a workflow at .github/workflows/<caller file> whose
+# push paths cover every input of that build and whose one job calls <uses>. The call admitted
+# is ci-results-push.yaml's of cybermonklabs/legion/.github/workflows/ci-results.yaml@main, read
+# as the local call of ci-results.yaml, so the build is checked against the caller's push.
+results_pair() {
+  local root=$1 file=$2 uses=$3
+  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
+name: CI results
+on:
+  workflow_call:
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+  cat > "$root/.github/workflows/$file" <<YAML
+name: CI results push
+on:
+  push:
+    paths:
+      - "package.json"
+      - "packages/app/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/ci-results.yaml"
+      - ".github/workflows/$file"
+jobs:
+  ci-results:
+    uses: $uses
+YAML
+}
+
+echo "case: ci-results-push.yaml's call of ci-results.yaml at main is read as the local call"
+root=$(fixture results-call-main)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "checks the called build against the caller's push" \
+  "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results)')"
+
+echo "case: through that call, a caller's push that leaves an input out is refused"
+root=$(fixture results-call-main-uncovered)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+grep -vF -- '- "docker/**"' "$root/.github/workflows/ci-results-push.yaml" > "$root/tmp.yaml"
+mv "$root/tmp.yaml" "$root/.github/workflows/ci-results-push.yaml"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  naming the caller's push paths and the input" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results) does not cover docker/Dockerfile')"
+
+echo "case: another workflow file calling ci-results.yaml at main is refused"
+root=$(fixture results-call-other-file)
+results_pair "$root" other.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/other.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
+
+echo "case: ci-results-push.yaml calling another file of this repository at main is refused"
+root=$(fixture results-call-other-workflow)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/image.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/image.yaml@main, a workflow outside this repository')"
+
+echo "case: ci-results-push.yaml calling ci-results.yaml at another ref is refused"
+root=$(fixture results-call-other-ref)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@develop
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@develop, a workflow outside this repository')"
+
 echo "case: a github.event_name conjunct narrows which events trigger the build"
 # two_events <root> <if:>: image.yaml triggered by pull_request, whose paths cover every input and
 # drop the dist the .dockerignore drops (so they match no file the build does not read), and by
