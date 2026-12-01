@@ -73,13 +73,16 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:
-  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2): the
-  # `services:` Postgres of CI's jobs, the server LEGION_TEST_PG_DSN names for the daemon's tests in
-  # CI and on a development box (docs/testing.md, "The server LEGION_TEST_PG_DSN names"), and
-  # Envoy's testpg.Image.
+  # PostgreSQL 18.6 with pgvector 0.8.7. Only the pgvector-textsearch Dockerfile uses this base.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+
+  # PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.3.1 preloaded. CI's Postgres services,
+  # Envoy's testpg.Image, and the repository's development and load-test scripts use this image.
+  - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+    tag: pgvector-textsearch-8cbdee8c
+    digest: sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -95,7 +98,7 @@ images:
   # starts with docker, directly and behind the PgBouncer row above. 16.4 is the first 16 release
   # with restrict_nonsystem_relation_kind, which every transaction of the session client sets.
   # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
-  # through LEGION_TEST_PG_DSN; the daemon's tests read the pgvector row above through it.
+  # through LEGION_TEST_PG_DSN; the daemon's tests use the pgvector-textsearch row above for that.
   - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
@@ -235,5 +238,5 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-398fb2e8
-    digest: sha256:398fb2e8a6c44a549a3b0a9c9bf562948c83a16917b2d3ce09190b2f663c3df3
+    tag: browser-629bce38
+    digest: sha256:629bce38c207c6dfd138ffc344eac3bf8f32a76ae041c08e28e8c74a3c8c1030

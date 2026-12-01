@@ -379,8 +379,8 @@ NO_CI_JOB = "no CI job runs it"
 FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 
 # Every file outside the reach that may name mirror.gcr.io, and the one ground that admits it.
-# `no CI job runs it`: the devbox live proofs and their libraries, the compose files, the
-# walkthrough recorder, the corpus copy a developer restores on a devbox, and documentation.
+# `no CI job runs it`: the devbox live proofs and their libraries, single-node Compose,
+# the walkthrough recorder, and documentation.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
 # job ever hands to a registry — dev-postgres.test.sh, which the envoy-go-checks job runs,
 # installs a fake `docker` on PATH; the load test's cluster copy (packages/envoy/loadtest/cluster/),
@@ -399,25 +399,16 @@ EXCEPTIONS = {
     "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md": NO_CI_JOB,
     "docs/site/media/walkthroughs/legion-operator/record-casts.sh": NO_CI_JOB,
     "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md": NO_CI_JOB,
-    "packages/envoy/deploy/compose/dispatch.acceptance.compose.yml": NO_CI_JOB,
     "packages/envoy/deploy/compose/single-node.compose.yml": NO_CI_JOB,
-    "packages/envoy/scripts/corpus-copy.sh": NO_CI_JOB,
     "scripts/e2e/README.md": NO_CI_JOB,
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/claude-backend-sandbox.sh": NO_CI_JOB,
-    "scripts/e2e/claude-backend-tmux.sh": NO_CI_JOB,
     "scripts/e2e/controller-start-tmux.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
-    "scripts/e2e/dispatch-user-turns.sh": NO_CI_JOB,
     "scripts/e2e/lib/bridge-tunnel.sh": NO_CI_JOB,
-    "scripts/e2e/parked-decision-devbox.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,
     "scripts/e2e/stage2-tmux-supervision.sh": NO_CI_JOB,
-    "scripts/e2e/stage3-devbox-workflow.sh": NO_CI_JOB,
-    "scripts/e2e/stage4a-sandbox-runtime.sh": NO_CI_JOB,
     "scripts/e2e/stage4b-sandbox-tree.sh": NO_CI_JOB,
-    "scripts/e2e/verifiers-staging-token.sh": NO_CI_JOB,
-    "packages/envoy/scripts/dev-postgres.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/dev-postgres.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.test.sh": FETCHES_NOTHING,

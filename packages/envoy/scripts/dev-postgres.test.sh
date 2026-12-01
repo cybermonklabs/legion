@@ -4,7 +4,7 @@
 # Proves dev-postgres.sh's reuse rule without Docker: a fake `docker` on PATH answers the inspects
 # the script makes from the scenario its environment describes, and records every invocation, so
 # each case asserts both what the script printed and every docker command it ran. A stale
-# `dispatch-pg` (any image but the pinned one, pgvector on PostgreSQL 18) is refused naming the
+# `dispatch-pg` (any image but the pinned one) is refused naming the
 # container, both images and, in order, the commands that list its databases, count the tables in
 # its dispatch database and their rows, dump them, check the dump's last comment, restore them into
 # a new container on the pinned image, list and count them again there, and remove the dump, while
@@ -25,8 +25,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
-readonly pinned_id="sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592"
+readonly pinned_id="sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -132,7 +132,7 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image with both libraries: started, waited for, shared_preload_libraries read, reused\n'
 fi
 
-# The stale container this script's previous pin made: pgvector on PostgreSQL 16. Its dump goes
+# A stale container from an earlier pin: pgvector on PostgreSQL 16. Its dump goes
 # under a TMPDIR with a space in it, so the printed redirects must quote their targets to paste.
 readonly backup="dispatch-pg-${old_pin_id:7:12}"
 readonly spaced_tmp="${temporary_dir}/tmp dir"
@@ -182,7 +182,7 @@ in_order() {
 
 run_case TMPDIR="$spaced_tmp" FAKE_IMAGE_ID="$old_pin_id" FAKE_CONFIG_IMAGE="$old_pin"
 for want in \
-  "dev-postgres: dispatch-pg runs $old_pin (image $old_pin_id), not the pinned $pinned, which is pgvector on PostgreSQL 18, the version Dispatch's tests and dev databases run." \
+  "dev-postgres: dispatch-pg runs $old_pin (image $old_pin_id), not the pinned $pinned, which is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded." \
   "Keep the output of this" \
   "It counts the dispatch database alone; the check after the dump covers every database." \
   "Stop anything that writes to this container (a Dispatch server, a test run) before these counts and the dump" \
@@ -281,11 +281,21 @@ else
   printf 'PASS: a stopped dispatch-pg on the old pin: refused, the sequence starts it, waits for it, then lists and dumps, nothing changed\n'
 fi
 
+# A container from the previous pin also needs replacement, even though it already runs PostgreSQL 18.
+readonly previous_pin="mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+run_case FAKE_IMAGE_ID="${previous_pin##*@}" FAKE_CONFIG_IMAGE="$previous_pin"
+if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
+  || ! grep -qF "dispatch-pg runs $previous_pin (image ${previous_pin##*@}), not the pinned $pinned" "$err"; then
+  fail "a dispatch-pg on the previous PostgreSQL 18 image: refused"
+else
+  printf 'PASS: a dispatch-pg on the previous PostgreSQL 18 image: refused naming both images, nothing changed\n'
+fi
+
 # The container an older version made from postgres:16, when the pinned image has never been
 # pulled here: still refused, with the same sequence.
 run_case FAKE_IMAGE_ID="$stale_id" FAKE_CONFIG_IMAGE=postgres:16 FAKE_PINNED_PRESENT=false
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
-  || ! grep -qF "dispatch-pg runs postgres:16 (image $stale_id), not the pinned $pinned, which is pgvector on PostgreSQL 18" "$err" \
+  || ! grep -qF "dispatch-pg runs postgres:16 (image $stale_id), not the pinned $pinned" "$err" \
   || ! grep -qxF "dev-postgres:   docker rename dispatch-pg dispatch-pg-${stale_id:7:12}" "$err"; then
   fail "a postgres:16 dispatch-pg with no pinned image pulled: refused"
 else

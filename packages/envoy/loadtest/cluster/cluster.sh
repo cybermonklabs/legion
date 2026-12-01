@@ -4,13 +4,13 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
-#   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 16|18
+#   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA]
 #       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
-#       the newest first-parent ancestor that has one), a --pg-major other than the production
-#       repository's dispatch/main.go databaseVersion, an image tag that does not resolve to a
+#       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
+#       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
 #       digest, a stored-order checker it cannot build (below: a --dispatch-commit that this
 #       checkout's git store does not hold; a dispatch tree without the stored-order command and
 #       no --stored-order-source, or with it and a --stored-order-source; a source without
@@ -347,7 +347,8 @@ ROLE_LABEL=dispatch-loadtest/role
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-PG_IMAGE_PREFIX=mirror.gcr.io/pgvector/pgvector:0.8.1-pg
+# PostgreSQL 18 with pgvector and pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml).
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
@@ -3772,9 +3773,9 @@ up_run() {
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
   valid commit "$commit" || die "up: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   case $major in
-    16 | 18) ;;
-    "") die "up: --pg-major is required: 16 or 18, production's Postgres major" ;;
-    *) die "up: --pg-major '$major' is not 16 or 18" ;;
+    18) ;;
+    "") die "up: --pg-major is required: 18, production's Postgres major" ;;
+    *) die "up: --pg-major '$major' is not 18, the only major with a pinned pgvector-textsearch image" ;;
   esac
   [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
   valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
@@ -3804,10 +3805,9 @@ up_run() {
   fi
 
   # Every image by digest, before anything is created.
-  local dispatch_image listener_image pg_image socat_image runner_image nats_images
+  local dispatch_image listener_image socat_image runner_image nats_images
   dispatch_image=$(image_for_commit "$commit")
   listener_image=$(resolve_image "$listener_ref") || die "up: the listener image does not resolve"
-  pg_image=$(resolve_image "$PG_IMAGE_PREFIX$major") || die "up: the Postgres image does not resolve"
   socat_image=$(resolve_image "$SOCAT_IMAGE") || die "up: the pprof sidecar image does not resolve"
   runner_image=$(resolve_image "$RUNNER_IMAGE") || die "up: the runner image does not resolve"
   nats_images=$(nats_manifest_images) || die "up: manifests/nats.yaml names an image that does not resolve"
@@ -3864,7 +3864,7 @@ up_run() {
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
     --arg session "$RUN_SESSION" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
-    --arg pg "$pg_image" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
+    --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,

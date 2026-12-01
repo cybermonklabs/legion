@@ -20,11 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// Image is the pgvector server image CI uses for Dispatch's Postgres service: pgvector 0.8.7 on
-// PostgreSQL 18 (tag 0.8.7-pg18), as ghcr.io/cybermonklabs/legion/ci holds it, the copy of
-// pgvector/pgvector (.github/ci-images.yaml). The envoy-infra-go job pulls it before the natslive
-// tests run, so a test does not fetch it in the middle of a lane.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+// Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.3.1
+// preloaded (.github/ci-images.yaml's pgvector-textsearch row). The envoy-infra-go job pulls it
+// before the natslive tests run, so a test does not fetch it in the middle of a lane.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592"
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same

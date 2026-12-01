@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/dev-postgres.sh
 #
-# The local dev Postgres, `dispatch-pg` on 127.0.0.1:55432: created from the pinned image, pgvector
-# on PostgreSQL 18, when absent, started when stopped, and reused where its server preloads
-# both pg_stat_statements and pg_textsearch. Prints the DATABASE_URL it serves.
+# The local dev Postgres, `dispatch-pg` on 127.0.0.1:55432: created from the pinned image when
+# absent, started when stopped, and reused where it preloads both pg_stat_statements and
+# pg_textsearch. Prints the DATABASE_URL it serves.
 #
-# The pinned image is pgvector on PostgreSQL 18, the version Dispatch's tests and dev databases
-# run; Dispatch's migrations need its `vector` extension. They also need `btree_gin`, a contrib
-# extension that PostgreSQL includes, and a migration creates each of the two extensions. A
+# The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded
+# (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
+# pgvector and `btree_gin` from PostgreSQL's contrib extensions. A
 # `dispatch-pg` running any other image (an older version of this script created it from
 # postgres:16, then from pgvector on PostgreSQL 16) is refused, naming both images and the commands
 # that dump every database in it, check the dump finished, and restore them into a new container
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 container="dispatch-pg"
-image="mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+image="ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
 run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
@@ -84,7 +84,7 @@ if [ "$container_image_id" = "$pinned_image_id" ]; then
   reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
 else
   container_image="$(docker container inspect -f '{{.Config.Image}}' "$container")"
-  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18, the version Dispatch's tests and dev databases run."
+  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded."
 fi
 
 backup="$container-$(printf '%s' "${container_image_id#sha256:}" | cut -c1-12)"

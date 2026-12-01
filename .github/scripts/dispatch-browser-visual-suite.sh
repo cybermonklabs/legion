@@ -42,12 +42,11 @@ connections=$1
 # exported on the command line, not in this step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets gives.
 export TMPDIR="$RUNNER_TEMP"
-# pgvector, the copy in ghcr.io/cybermonklabs/legion/ci (.github/ci-images.yaml),
-# started per stack by e2e/harness-postgres.ts. The shard and alone jobs take their
-# stacks' PostgreSQL out of the image they run in (DISPATCH_E2E_PG_BIN) instead, which
-# is no route here: this job runs on the runner and only its Playwright command is in
-# a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+# e2e/harness-postgres.ts starts one pgvector image with pg_textsearch 1.3.1 preloaded per stack
+# (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
+# from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
+# command is in a container.
+export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
 # Read in the step above, outside this step's budget (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
