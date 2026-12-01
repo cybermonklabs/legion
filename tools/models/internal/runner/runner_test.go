@@ -167,6 +167,34 @@ func TestInterruptDuringGoScratchTreeSetup(t *testing.T) {
 	}
 }
 
+// An interrupt during one Go test records no row for it and starts no later Go
+// test, although the tests run in parallel groups: the model's one row is its
+// interrupted selection row.
+func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
+	s, m, _ := fixture(t)
+	m.GoTests[0].Run = "^TestComparison$"
+	second := m.GoTests[0]
+	second.Name, second.Package = "second", "./library"
+	m.GoTests = append(m.GoTests, second)
+	m.Properties = append(m.Properties, manifest.Property{Name: "second", Kind: "hold", GoTest: "second"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var commands int
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		commands++
+		if ctx.Err() != nil {
+			t.Errorf("started a command after the interrupt: %v", c.Args)
+		}
+		cancel() // The first command, the import-path listing, is interrupted.
+		return checker.Output{Code: -1, Problem: "interrupted"}
+	}
+	s.model(ctx, selected(m, "go-tests"), nil)
+	rows := s.results.Rows
+	if commands != 1 || len(rows) != 1 || rows[0].Stage != "selection" || rows[0].Verdict.Detail != "interrupted" {
+		t.Fatalf("after %d commands, rows %+v, want only the interrupted selection row", commands, rows)
+	}
+}
+
 func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 	s, m, _ := fixture(t)
 	// No Go stage produced a row for this property.
