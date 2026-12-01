@@ -60,7 +60,7 @@ const deletedByAnother = "the pod was being deleted with no act of the daemon's 
 // NodeShutdown), and one the scheduler preempted for a pod of higher priority (Preempted). A reason
 // outside the set is not one of them, however it reads: UnexpectedAdmissionError is a pod a node
 // refused before it ran, an end the pod that replaces it meets again, and so not an end from
-// outside the pod (runtime.PodEndNotOurs), which names an end the pod's own work did not cause.
+// outside the pod (runtime.PodEndNotOurs).
 //
 // Evicted (evictedReason) is not in the set, because the reason alone does not say who caused the
 // eviction. The kubelet writes it for a node under pressure, and then it also sets the
