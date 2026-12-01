@@ -24,7 +24,7 @@ related_issues:
   - "LEGION-25"
   - "LEGION-203"
 symptoms:
-  - "The plan cites a 2026-09-13 order forbidding rigs while the deployment instructions name a scratch daemon as the daemon's proof surface"
+  - "The plan cites an order forbidding rigs while the deployment instructions name a scratch daemon as the daemon's proof surface"
   - "A seeded root's self-report fixture writes 403 to its result file instead of 200"
   - "A real root launch on the scratch daemon would start an architect agent against issues that do not exist, with real provider keys"
   - "The E2E line says a failed root retire cannot be seeded on the rig because kill-pane always succeeds after the stop timeout"

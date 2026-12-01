@@ -54,7 +54,7 @@ the worker did not start. Under the correction a reachable surface is not "withd
 Kubernetes-runtime change the kind check is required before READY, the implementer runs it on
 an instance of their own, and the tester runs it again on a *separate* instance of their own
 (LEGION-25: `legion-25b` and `legion-25t`, reproducing observation for observation). Ask the
-architect which order applies before writing "withdrawn"; do not assume the 09-13 text.
+architect which order applies before writing "withdrawn"; do not assume the first order's text.
 
 ## The recipe (what cost time to learn)
 
