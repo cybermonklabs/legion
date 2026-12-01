@@ -142,11 +142,13 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // results that decide it, as the subject names them, and Commit is the named commit, absent where
 // Results is empty. A read at one commit places each result at that commit or at another
 // (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
-// proves was read at the named commit too, in the repository the issue resolves to, and that read
-// is the check's `ci` (ciNamedHead), which the subject takes as a head takes its own read: the
-// result it derived counts there, and where GitHub could not be read there, the commit is unknown
-// for model.PassSubjectReasonReadFailed. The runs of heads at other commits do not decide it,
-// though a run at the same commit in another repository counts there as at any head.
+// proves answers from its `ci`, the read at the named commit where that commit is the head of an
+// open or a merged pull request of the issue (ciHeadsAt), which the subject takes as a head takes
+// its own read: the result it derived counts there, and where GitHub could not be read there, the
+// commit is unknown for model.PassSubjectReasonReadFailed; where the commit heads no pull request
+// its `ci` is not_derived_at, Dispatch read no run there, and only recorded results decide it. The
+// runs of heads at other commits do not decide it, though a run at the same commit in another
+// repository counts there as at any head.
 func namedCommitStands(check model.CheckBlock, basis model.CheckBasis, conflicted map[string]bool) model.CheckPassStands {
 	subject := subjectState(check, basis, conflicted, check.CI)
 	stands := model.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}
@@ -216,7 +218,8 @@ func eachSubjectStands(check model.CheckBlock, compared comparison, conflicted m
 // walks every result that counts at the commit, newest first, so a yes names each role whose pass
 // counts there and the newest pass of each, and a no for a fail names the newest fail
 // (model.PassStandsSubject). ci is the read of a check CI proves at the subject's head, in the
-// repository of that head (deriveCIResults), or at the commit a reader named (namedCommitStands),
+// repository of that head (deriveCIResults), or, where a named commit is such a head, the read at
+// that commit (namedCommitStands); not_derived_at where the named commit heads no pull request,
 // nil for every other check and for a head it was not read at: the subject carries it, and where
 // GitHub could not be read there, the subject's state is unknown
 // (model.PassSubjectReasonReadFailed), since the run it would have read may decide either way. The

@@ -382,7 +382,7 @@ So every read at the present time asks GitHub what a writer's read at that momen
 For each result commit that no stored head and no writer's claim or settle covers, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`).
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
 A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing: it answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
-A read at the present time that names a commit with `?at=` asks GitHub only for the check runs of a check CI proves, at the heads a read naming no commit reads and at the named commit.
+A read at the present time that names a commit with `?at=` asks GitHub only for the check runs of a check CI proves.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend; GitHub gives an installation at least 5,000 REST requests an hour (its `X-RateLimit-Limit`, which Dispatch does not read).
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with one uncovered result commit whose pull request's title names it (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes two, the pulls read and the default-branch read, so a poll every 10 seconds spends 720 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 When GitHub answers a request as rate-limited, the client records the limit until `Retry-After`, else `X-RateLimit-Reset` where no request is left, else a minute, and at most an hour (`githubapp.Client.request`), and until then it sends no request on that installation's token for any caller in any process (`githubapp.Client.send`; the App's own installation lookups and token mints are not held).
@@ -7185,16 +7185,10 @@ Each item below names a path with its method and identity, then its purpose.
     Two results recorded in transactions that overlapped can come back in either order.
 
   - `?at=<40-hex commit>` compares every check of the issue with that one commit and nothing else.
-    CI checks still read the heads an unnamed read would select, and read the named commit too, in the repository the issue resolves to.
+    CI checks still read the heads an unnamed read would select.
     A derived result counts at the named commit only where its head matches that commit.
     A named read has no required heads.
     A `before_merge` check there still needs a standing pass at the named commit, with no fail there.
-    It answers as a required head at that commit would: `yes`, `no/fail`, `no/no_result` or `unknown/pass_and_fail`.
-    A check that CI proves answers from its run at the named commit, as a required head there would:
-    the runs of heads at other commits do not decide it, though a run at the same commit in another repository counts there as at any head.
-    Its `ci` is the read at the named commit, and a read GitHub did not answer there is `unknown/read_failed`.
-    Where the issue resolves to no repository, that `ci` reads `no_result` for the case `no_head`, and where Dispatch could not resolve it, `unread` for the case `read_failed`.
-    Where results decide it, `pass_stands` names their IDs and the named commit.
 
   Each check carries `compared_with`, every commit and branch its results are compared with in the order they are asked about, `compared_nothing` where it has none, and `pass_stands`.
   Each basis is `{kind, repo?, commit?, branch?, merge_commit?, pull_request?, learned_at?}`.
@@ -7332,17 +7326,17 @@ Each item below names a path with its method and identity, then its purpose.
   No role records its result (POST below refuses one), and nothing is stored for it: Each read checks every open head.
   With none open, it checks the final head of the last pull request to merge.
   A merged set without an order reads unknown.
-  A read that names a commit (`?at=`) checks that commit too, in the repository the issue resolves to (`ciNamedHead`).
   The read asks every distinct head's check runs, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
   Of the runs named exactly as `ci_check` says, the one of the highest id decides.
   An issue holding no such check makes no read of check runs at all.
 
   - Such a check carries `ci`, `{run, state, case, detail, line}`.
-    With several required heads, the top-level `ci` describes the first selected head, not all head verdicts; on a read that names a commit, it describes that commit.
+    With several required heads, the top-level `ci` describes the first selected head, not all head verdicts.
     Each required head keeps its own CI reading among the check's subjects.
+    With `?at=<commit>`, the top-level `ci` is the reading at the head that commit is; where the commit is none of the heads read, it is `no_result` for the case `not_derived_at`, its `commit` that commit and no `repo`, and its `detail` names each head the check is read at: Dispatch reads no check run at that commit, and never answers with another head's run.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
-    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head) and `no_head` (Dispatch holds no open or merged pull request head of the issue, or on a read at a named commit the issue resolves to no repository), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
+    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
     `detail` is one sentence naming the case, at most 2,000 runes; for `github_unreadable` it names GitHub's own answer, a refusal by its status and the `message` of its JSON body, never the body itself and never a token.
     `line` is the pull-request body line for the check: `- Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <the check's words>` for a pass or a fail, and `- Check <id> (before_merge): CI run <name> has no result (<case>)` for every other state; the check's words are kept, and the words cut, as a recorded line's reading is (POST below), so `text` keeps an issue key the line leaves out.
     The run's name is written word for word, its blanks as one, only when the line keeps every word of it; a name holding a word the line drops, such as an issue key or a word holding `_`, reads `the CI run the check names`, and `ci_check` and `run` keep it whole.

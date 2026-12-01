@@ -1,9 +1,8 @@
 // results_named_commit_ci_test.go holds GET /api/v1/issues/{key}/results?at=<commit> for a check
-// CI proves: the read reads the check runs at the named commit, in the repository the issue
-// resolves to, and answers the check there as a head at that commit answers it: the runs of heads
-// at other commits do not decide it, though a run at the same commit in another repository counts
-// there as at any head. The test reads the route's answer into the package's own types, so it
-// builds at a commit before the rule and fails there on its own assertions.
+// CI proves: a named commit that is the head of a merged or an open pull request of the issue is
+// read, and the check answers from that head's run; a named commit that heads no pull request is
+// read at no head and answers not_derived_at. The test reads the route's answer into the package's
+// own types, so it builds at a commit before the rule and fails there on its own assertions.
 package api
 
 import (
@@ -15,7 +14,7 @@ import (
 )
 
 // The commits of this test: A, the final head of #70, which merged; B, the head of #71, which is
-// open; and C, a commit no pull request heads, with no run GitHub lists.
+// open; and C, a commit no pull request of the issue heads.
 const (
 	namedCIMergedHead = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
 	namedCIOpenHead   = "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7"
@@ -23,11 +22,12 @@ const (
 )
 
 // TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere: a merged head A whose CI passed,
-// beside an open pull request at B. A read at A reads the runs at A, in the issue's repository, and
-// answers yes from A's run with A's derived result, whether B's runs could not be read or B's run
-// failed: B's state never reaches A's. A fail at A is no/fail with A's result, a read at a commit
-// whose runs GitHub could not be read is unknown/read_failed while B passes, and a read at B reads
-// B once. The check's `ci` is the read at the named commit.
+// beside an open pull request at B. A read at A, the final head of a merged pull request, reads
+// the runs at A though no read naming no commit selects it (ciHeadsAt), and answers yes from A's
+// run with A's derived result, whether B's runs could not be read or B's run failed: B's state
+// never reaches A's. A fail at A is no/fail with A's result. A read at C, a commit that heads no
+// pull request of the issue, answers not_derived_at and reads no run there, and a read at B, an
+// open head, reads B once. The check's `ci` is the read at the named commit's head.
 func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -79,15 +79,19 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 		}
 	})
 
-	t.Run("a named commit whose runs cannot be read", func(t *testing.T) {
+	t.Run("a named commit that heads no pull request", func(t *testing.T) {
 		github.set("acme/widgets", namedCIOpenHead, completedRun(64, "go-checks", "success"))
 		ciEachHeadWants(t, "B passed, read with no commit", ciEachHeadRead(t, handler, issue.Key), namedCIOpenHead, "yes", "")
+		before := github.requests("acme/widgets", namedCIBareCommit)
 		c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIBareCommit), "c1")
-		if stands := c1.PassStands; stands.Answer != model.PassStandsUnknown || stands.Reason != model.PassStandsReasonReadFailed || len(stands.Results) != 0 {
-			t.Fatalf("c1 at C, whose runs GitHub could not be read, reads %+v beside B's pass, want unknown/read_failed", stands)
+		if stands := c1.PassStands; stands.Answer != model.PassStandsNo || stands.Reason != model.PassStandsReasonNoResult || len(stands.Results) != 0 {
+			t.Fatalf("c1 at C, a commit no pull request heads, reads %+v beside B's pass, want no/no_result", stands)
 		}
-		if c1.CI == nil || c1.CI.State != model.CIStateUnread || c1.CI.Case != ciCaseUnreadable || c1.CI.Commit != namedCIBareCommit {
-			t.Fatalf("c1's ci at C is %+v, want the unread read at %s", c1.CI, namedCIBareCommit)
+		if c1.CI == nil || c1.CI.State != model.CIStateNoResult || c1.CI.Case != ciCaseNotDerivedAt || c1.CI.Commit != namedCIBareCommit {
+			t.Fatalf("c1's ci at C is %+v, want not_derived_at at %s", c1.CI, namedCIBareCommit)
+		}
+		if asked := github.requests("acme/widgets", namedCIBareCommit) - before; asked != 0 {
+			t.Fatalf("the read at C asked GitHub for its runs %d times, want none: Dispatch reads no run at a commit that heads no pull request", asked)
 		}
 	})
 

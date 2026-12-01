@@ -19,8 +19,8 @@ const ciAtCommitNoHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 // go-checks that passed, and H2 heads #71, the open pull request of the highest number, and
 // carries none. A read that names no commit, and a read at H2, answer H2's read, as before. A read
 // at H1 answers H1's read, which the derivation made at that head. A read at a commit that heads
-// no pull request reads that commit's own runs in the issue's repository, answers from the run
-// there, and decides the check at that commit alone.
+// no pull request holds no result there, names that commit and each head the check is derived
+// at, and asks GitHub nothing about that commit.
 func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -61,22 +61,22 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 		t.Fatalf("the read at H1 answers pass_stands %+v, want yes from the pass derived at H1", atH1.PassStands)
 	}
 
-	github.set("acme/widgets", ciAtCommitNoHead, completedRun(83, "go-checks", "success"))
 	asked := github.requests("acme/widgets", ciAtCommitNoHead)
 	atNoHead := checkOf(t, readResultsAt(t, handler, issue.Key, ciAtCommitNoHead), "c1")
 	want = &model.CheckCI{
-		Run: "go-checks", State: model.CIStatePass, Case: ciConclusionSuccess,
-		Detail: fmt.Sprintf("CI run go-checks concluded success at %s in acme/widgets, the commit the read names.", ciAtCommitNoHead),
-		Line:   fmt.Sprintf("- Check c1 (before_merge): pass at %s, from CI run go-checks. The server builds at the head.", ciAtCommitNoHead),
-		Commit: ciAtCommitNoHead, Repo: "acme/widgets", Result: ciResultIDPrefix + "83",
+		Run: "go-checks", State: model.CIStateNoResult, Case: "not_derived_at",
+		Detail: fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only at %s, the head of acme/widgets#71 and at %s, the head of acme/widgets#70.",
+			ciAtCommitNoHead, ciEachHeadH2, ciEachHeadH1),
+		Line:   "- Check c1 (before_merge): CI run go-checks has no result (not_derived_at)",
+		Commit: ciAtCommitNoHead,
 	}
 	if !reflect.DeepEqual(atNoHead.CI, want) {
-		t.Errorf("the read at a commit no pull request heads answers ci %+v, want the read at that commit %+v", atNoHead.CI, want)
+		t.Errorf("the read at a commit no pull request heads answers ci %+v, want %+v", atNoHead.CI, want)
 	}
-	if atNoHead.PassStands.Answer != model.PassStandsYes || atNoHead.PassStands.Commit != ciAtCommitNoHead {
-		t.Fatalf("the read at a commit no pull request heads answers pass_stands %+v, want yes at that commit", atNoHead.PassStands)
+	if atNoHead.PassStands.Answer == model.PassStandsYes {
+		t.Fatalf("the read at a commit no pull request heads answers pass_stands %+v, want no pass standing", atNoHead.PassStands)
 	}
-	if again := github.requests("acme/widgets", ciAtCommitNoHead); again != asked+1 {
-		t.Fatalf("the read at %s asked GitHub for its check runs %d times, want once", ciAtCommitNoHead, again-asked)
+	if again := github.requests("acme/widgets", ciAtCommitNoHead); again != asked {
+		t.Fatalf("the read at %s asked GitHub for its check runs %d times, want none", ciAtCommitNoHead, again-asked)
 	}
 }

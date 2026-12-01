@@ -1943,8 +1943,11 @@ type BasisLearnedAt struct {
 // one commit a reader named (`?at=`), a `before_merge` check has no subjects and answers as a
 // subject at that commit does: PassStandsReasonFail where only a fail stands there,
 // PassStandsReasonNoResult where nothing does and PassStandsReasonPassAndFail where both count
-// there, with Results and Commit as below; a check CI proves answers from its check runs read at
-// that commit, and PassStandsReasonReadFailed where they could not be read there.
+// there, with Results and Commit as below; a check CI proves is read there only where the named
+// commit is the head of an open or a merged pull request of the issue (ciHeadsAt): it answers
+// from that read, PassStandsReasonReadFailed where it could not be read, and where the commit
+// heads no pull request Dispatch reads no run there (not_derived_at) and it answers from the
+// results recorded at that commit alone.
 //
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
@@ -2263,16 +2266,16 @@ const (
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one, and on a read at one commit a reader named
-// (`?at=`) at that commit too, in the repository the issue resolves to. A check's own `ci` is the
-// read of the open pull request of the highest number, or on such a read the read at the named
-// commit; each subject of the check carries the read at its head.
+// open, at the final head of the newest merged one. A check's own `ci` is the read of the open
+// pull request of the highest number, or in a read at a commit (?at=) the read at the head that
+// commit is; each subject of the check carries the read at its head.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
-// request whose head it is, or the issue's for a named commit that heads none of the pull requests
-// read, where the check runs were read. Two repositories may hold one commit, each with runs of
-// its own there, so a reader tells the reads of one head apart by both. Neither is set where
-// Dispatch read no head (the cases no_head and read_failed). Result is the id of the
+// request whose head it is, where the check runs were read. Two repositories may hold one commit,
+// each with runs of its own there, so a reader tells the reads of one head apart by both. Neither
+// is set where Dispatch read no head (the cases no_head and read_failed). In a read at a commit
+// that is none of the heads the check is derived at (the case not_derived_at), Commit is that
+// commit and Repo is not set: Dispatch read no check run there. Result is the id of the
 // result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
