@@ -513,6 +513,23 @@ type referenceQuestion struct {
 // refs.ScopeOf reads: a document version, an ask, a comment and an issue message.
 var questionSourceKinds = []string{"artifact", "ask", "comment", "message"}
 
+// sourceQuestionsCacheControl lets a browser answer a repeat of an ask's, a comment's or a
+// message's question map from its own cache for a minute. A page reads a source's map once, when
+// its text mounts, and the document's map (kind=artifact) after that, which an event refreshes
+// and which carries no cache header. A page loaded from an older build reads every source map it
+// holds again on each document version and each ask event anywhere, and this is the one answer of
+// the server that reaches such a page already open: its repeats within the minute stay in the
+// browser. The map depends on who asks -
+// refs.ScopeOf names a document only to a caller who may see it, and refs.QuestionMap leaves out
+// the asks the caller may not see - and a browser keeps an answer by its URL, so the answer also
+// says `Vary: Cookie` (sourceQuestionsVary): a person who signs in after another on the same
+// browser profile reads the map again rather than the other person's.
+const sourceQuestionsCacheControl = "private, max-age=60"
+
+// sourceQuestionsVary is the request header a cached source map is kept under besides its URL:
+// the session cookie that says who asks.
+const sourceQuestionsVary = "Cookie"
+
 // getReferenceQuestions answers the question map a `#id` in one source's text resolves against:
 // refs.ScopeOf for the document that text belongs to, then refs.QuestionMap for that document's
 // question blocks. The page that renders a text reads it once for the whole text, as the
@@ -548,6 +565,10 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
 	if !ok {
 		return
+	}
+	if kind != "artifact" {
+		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
