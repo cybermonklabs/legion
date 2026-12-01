@@ -231,7 +231,11 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 //
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
-// since a restarted member has heard no one yet.
+// since a restarted member has heard no one yet. No member is restarted while a route of the
+// cluster is frozen (FreezeRoutes): no member hears another then, so the silence is the test's
+// own, and a restart would drop every connection the test holds to that member, which Connect
+// never reconnects. The listening starts over once the routes move bytes again, so a member is
+// judged mute only on a window in which the routes carried bytes.
 //
 // nats-server 2.10.29, the server these tests linked before v2.15.1, could start a member whose
 // every Raft message is dropped: its setSystemAccount started the Raft send queue's goroutine
@@ -356,13 +360,22 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 // begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	// listening is when the wait began listening for the members: its call, or its last restart.
+	// listening is when the wait began listening for the members: its call, its last restart, or
+	// the first look that found the routes moving bytes after one found a route frozen (frozen).
 	listening := time.Now()
-	restarts := 0
+	restarts, frozen := 0, false
 	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
 		err := c.metaReady()
 		if err == nil {
 			return nil, true
+		}
+		if c.routesFrozen() {
+			frozen = true
+			return err, false
+		}
+		if frozen {
+			frozen = false
+			listening = time.Now()
 		}
 		if restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
@@ -375,6 +388,18 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+// routesFrozen reports whether a route relay of the cluster is frozen (FreezeRoutes), as the relay
+// itself holds it: a FreezeRoutes made while another holds the routes shares its gates, and
+// whichever of the two thaws first opens them for both (relay.shut).
+func (c *Cluster) routesFrozen() bool {
+	for _, route := range c.routes {
+		if route.frozen() {
+			return true
+		}
+	}
+	return false
 }
 
 const (

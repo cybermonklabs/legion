@@ -296,3 +296,49 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 		t.Fatalf("after AwaitReady, replyRoutesReady = %v, want nil", err)
 	}
 }
+
+// AwaitReady restarts no member while the test holds the routes frozen (FreezeRoutes), when no
+// member hears another and the silence is the test's own, and judges a member mute only once the
+// routes move bytes again: every connection the test made to a running member, which Connect
+// never reconnects, is still connected after the wait. The meta leader is stopped and the routes
+// frozen at once, so the meta group has no leader and AwaitReady waits with every route frozen
+// until the thaw, which a timer makes 5 s past muteAfter, as infra/streams'
+// TestStreamsCheckChangesNothing thaws its routes. The connections are made before the stop: a
+// connect after it waits for a new meta leader, and the freeze would then come too late to keep
+// one from being elected. It fails when AwaitReady restarts a member the freeze kept silent, which
+// drops that member's connections.
+func TestAwaitReadyRestartsNoMemberWhileTheRoutesAreFrozen(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	leader := -1
+	for i, server := range cluster.Servers {
+		if server.natsServer().JetStreamIsLeader() {
+			leader = i
+			break
+		}
+	}
+	if leader < 0 {
+		t.Fatal("no member leads the JetStream meta group once the cluster is ready")
+	}
+	conns := make([]*natsgo.Conn, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		if i != leader {
+			conns[i] = Connect(t, server.URL())
+			t.Cleanup(conns[i].Close)
+		}
+	}
+
+	cluster.Servers[leader].Stop(t)
+	thaw := cluster.FreezeRoutes(t)
+	t.Cleanup(thaw)
+	time.AfterFunc(muteAfter+5*time.Second, thaw)
+	cluster.AwaitReady(t)
+	for i, conn := range conns {
+		if conn == nil {
+			continue
+		}
+		if status := conn.Status(); status != natsgo.CONNECTED {
+			t.Errorf("with meta leader %s stopped and the routes frozen past muteAfter, the connection to member %s is %v after AwaitReady, want CONNECTED", cluster.Name(leader), cluster.Name(i), status)
+		}
+	}
+}
