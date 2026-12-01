@@ -18,9 +18,6 @@
 # Its control is its own other half, the contract's widened binding without the cluster's; the check
 # as at b14c08df3df is its other control, which fails.
 
-# --- (fs) Each binding spec the contract holds decides alone. ---
-# fence_variant NAME PROGRAM [ARGS...]: a copy of the script (script_copy) whose broker-fence.json is
-# PROGRAM's rewrite of fence_check's (jq, with ARGS); prints the copy's script, for fence_run.
 fence_variant() {
   local copy program="$2"
   copy="$(script_copy "fence-$1")"
@@ -35,13 +32,11 @@ readonly fence_widen='if .kind == "ValidatingAdmissionPolicyBinding" and (.name 
 binding_spec_row() {
   local variant
   variant="$(fence_variant "binding-$1" ".objects |= map($fence_widen)" --arg b "$1")"
-  # The contract, the renders and the cluster agree on the widened binding: credited.
   fence_world
   fence_edit both "$fence_widen" --arg b "$1"
   run_script="$variant" fence_run
   want_status 0 "the binding $1 widened in the contract and on the cluster alike"
   want_fence_credits "the binding $1 widened in the contract and on the cluster alike"
-  # The contract's widened binding against the fence as fence_objects writes it: no credit.
   fence_world
   run_script="$variant" fence_run
   want_status 1 "the binding $1 widened in the contract alone"

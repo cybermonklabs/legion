@@ -18,12 +18,8 @@ import (
 // does not answer is a failed read. summarizeMetrics reduces the in-window samples to the
 // Pools and admission table.
 
-// metricsPrefix is the prefix of the series a sample keeps.
 const metricsPrefix = "dispatch_"
 
-// metricKey is a series' key in sample.Metrics: its name, then its labels sorted by name,
-// name{a="1",b="2"}, each value escaped as the text format escapes it; the name alone when it has
-// no label.
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
 		return name
@@ -43,9 +39,6 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-// parseMetrics reads Prometheus's text exposition format and keeps the samples of the series
-// whose name starts with prefix, by metricKey. Comment and blank lines are skipped; a sample's
-// timestamp is ignored. A line that is not a sample is an error.
 func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
@@ -69,7 +62,6 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 	return out, nil
 }
 
-// parseMetricLine reads one sample line: name{labels} value [timestamp].
 func parseMetricLine(line string) (name string, labels map[string]string, value float64, err error) {
 	end := strings.IndexAny(line, "{ \t")
 	if end <= 0 {
@@ -91,7 +83,6 @@ func parseMetricLine(line string) (name string, labels map[string]string, value 
 	return name, labels, value, nil
 }
 
-// parseLabels reads the labels after a series' "{" up to its "}", and returns what follows it.
 func parseLabels(s string) (map[string]string, string, error) {
 	labels := map[string]string{}
 	for {
@@ -143,7 +134,6 @@ func parseLabels(s string) (map[string]string, string, error) {
 	}
 }
 
-// splitMetricKey is the name and labels of a metricKey.
 func splitMetricKey(key string) (string, map[string]string) {
 	name, rest, ok := strings.Cut(key, "{")
 	if !ok {
@@ -176,15 +166,11 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 	return m, nil
 }
 
-// histBucket is one cumulative bucket of a histogram: the observations at or below le.
 type histBucket struct {
 	le    float64
 	count float64
 }
 
-// histogramPct is the upper bound of the bucket that holds the p-th percentile (the lower nearest
-// rank, as pct) of the observations that cumulative buckets count: +Inf when it lies past the last
-// finite bound. false when the buckets count no observation.
 func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	bs := slices.Clone(buckets)
 	sort.Slice(bs, func(i, j int) bool { return bs[i].le < bs[j].le })
@@ -232,7 +218,6 @@ type metricsSummary struct {
 	LogDropped *float64 `json:"log_dropped"`
 }
 
-// poolMetrics is one database pool over the window.
 type poolMetrics struct {
 	WaitingMax *float64 `json:"waiting_max"` // dispatch_db_pool_waiting
 	InUseMax   *float64 `json:"in_use_max"`  // dispatch_db_pool_in_use_conns
@@ -245,8 +230,6 @@ type poolMetrics struct {
 	Checkouts *float64 `json:"checkouts"`
 }
 
-// summarizeMetrics reduces the in-window samples' metrics; answered is the in-window requests and
-// writes that got an HTTP status.
 func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	var out metricsSummary
 	var ok []sample

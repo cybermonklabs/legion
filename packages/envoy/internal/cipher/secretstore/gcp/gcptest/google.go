@@ -59,8 +59,6 @@ func StartGoogleTokenServer(t *testing.T) string {
 	return server.URL
 }
 
-// WriteServiceAccountFile writes a service_account key file for email at path, with an RSA key
-// made here and tokenURI as the endpoint its tokens come from.
 func WriteServiceAccountFile(t *testing.T, path, email, tokenURI string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

@@ -194,7 +194,6 @@ if row bu; then
   passed "(bu) each right a live role limits by name (a webhook configuration on two clusters, a CSR approval, a Deployment, a CronJob, a pod's exec, a create with its patch) exits 1 naming the name, read from the cluster's roles and reviewed by no request that names a resource; create limited by name alone exits 0; and a bind of clusterroles in a namespace outside the guarded ones, outright or limited by name, exits 1 naming that namespace"
 fi
 
-# --- (bv) The roles' list, which the named rights are read from. ---
 roles_refused_row() {
   base_world
   case "$1" in
@@ -220,8 +219,6 @@ if row bv; then
   passed "(bv) a refused list of roles, on the operator's cluster or another, reads UNKNOWN naming the permission"
 fi
 
-# --- (cc) A token Secret of a guarded namespace no ServiceAccount lists, from the namespace's list of
-# that type, by name; a refused list reads UNKNOWN. ---
 listed_secret_row() {
   base_world
   case "$1" in

@@ -71,8 +71,6 @@ fi
 trap 'exit 0' TERM
 while :; do sleep 0.1; done
 EOF
-# The stand-in dev-airlock-stands: enroll-pod answers an enrollment for the registrar's and pod's
-# token files the stack wrote, and STUB_NO_ENROLL=1 refuses it.
 cat >"$WORK/bin/dev-airlock-stands" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = enroll-pod ] || exit 2

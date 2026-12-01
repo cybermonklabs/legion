@@ -1,9 +1,5 @@
 package main
 
-// The kept-role sweep's walk of the kept copies: what a pass reads off the wire once an earlier
-// pass of its loop has finished the copies before it, and the copies whose lanes a pass cannot say
-// are finished, which every later pass of that loop walks again until a handover ends them.
-
 import (
 	"context"
 	"encoding/json"
@@ -27,10 +23,6 @@ const (
 	sweepHeldBackLine  = "listener kept role sweep's walk is held back at a copy two hours old or older"
 )
 
-// keepEnded stores a copy of a message to role on role's kept lane, as a keep stores one, and
-// writes role's drain cursor past it, as a walk writes it once it has ended the copy, with no
-// stored-message read. expected is the sequence of role's cursor before the write, 0 for a lane
-// that has none; the cursor's new sequence is returned.
 func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -43,8 +35,6 @@ func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) u
 	return writeCursor(t, client, role, bus.KeptRoleCursor{Kept: ack.Sequence}, expected)
 }
 
-// writeCursor writes cursor as role's drain cursor, as a walk writes it, over the cursor stored at
-// expected (0 for none), and returns the new cursor's sequence.
 func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptRoleCursor, expected uint64) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -60,9 +50,6 @@ func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptR
 	return seq
 }
 
-// readableLaneHead writes role's drain cursor whole again, at its start, over the cursor no read
-// can decode that unreadableLaneHead stored, so the lane's head reads again and every copy on it is
-// past its cursor.
 func readableLaneHead(t *testing.T, client *bus.Client, role string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -106,7 +93,6 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 		sweepAgain(t, cfg, sweep)
 		return wire.count(cfg.client)
 	}
-	// headsOf is how many reads of the heads and cursors of the lanes of named the pass sent.
 	headsOf := func(reads takeoverReads, named []string) int {
 		total := 0
 		for _, role := range named {
@@ -140,11 +126,6 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	}
 }
 
-// A lane whose head read fails in one pass holds the walk of the next at its copy: the next pass
-// reads that lane again, after the copy's hour has ended, and the handover it starts ends the copy
-// with a dead letter to its sender. The lane's cursor is one no read can decode
-// (unreadableLaneHead), so the first pass's head read of the lane fails; the cursor is then written
-// whole, at the lane's start, and the clock moved past the copy's hour.
 func TestALaneWhoseHeadReadFailedIsReadByTheNextPass(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -168,10 +149,6 @@ func TestALaneWhoseHeadReadFailedIsReadByTheNextPass(t *testing.T) {
 	rig.waitPassed(role, held.sequence)
 }
 
-// A lane passed over because a handover of its role was already running holds the walk of the
-// next pass at its copy, which that pass reads and hands over once the handover is gone: after the
-// copy's hour, that handover ends the copy with a dead letter to its sender. The row holds the
-// role's guard through the first pass, as a running handover holds it (roleKeepGuards.tryHold).
 func TestALanePassedOverForARunningHandoverIsReadByTheNextPass(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -198,9 +175,6 @@ func TestALanePassedOverForARunningHandoverIsReadByTheNextPass(t *testing.T) {
 	rig.waitPassed(role, held.sequence)
 }
 
-// A new listener's first sweep pass walks every kept copy the stream holds, so a copy whose hour
-// ended hours before the listener started is ended by that pass: the loop main.go starts
-// (startKeptRoleSweep) has no place to start its walk from until a pass of its own has walked.
 func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -334,7 +308,6 @@ func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) l
 	return rig.copyOf(role, item.EventID)
 }
 
-// streamLastSeq is the last sequence the notification stream stored.
 func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream)

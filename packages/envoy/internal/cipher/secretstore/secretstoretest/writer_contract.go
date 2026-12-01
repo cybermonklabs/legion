@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// WriterRig is one store's writer with the hooks a writer contract case needs.
 type WriterRig struct {
 	Writer secretstore.Writer
 	Prefix string
@@ -29,14 +28,11 @@ type WriterRig struct {
 	Retag func(t *testing.T, id string, tags map[string]string)
 }
 
-// writerCase is one case of WriterContract.
 type writerCase struct {
 	name string
 	run  func(t *testing.T, r WriterRig)
 }
 
-// WriterContract runs every case of the writer contract on store, a subtest per case named
-// <store>/<case>, each on a rig of its own from open.
 func WriterContract(t *testing.T, store string, open func(t *testing.T) WriterRig) {
 	t.Helper()
 	t.Run(store, func(t *testing.T) {
@@ -46,12 +42,10 @@ func WriterContract(t *testing.T, store string, open func(t *testing.T) WriterRi
 	})
 }
 
-// agentTags are the tags a contract case creates a secret with.
 func agentTags() map[string]string {
 	return map[string]string{"owner": "ada@example.com", "tier": "agent"}
 }
 
-// create runs a whole create of id with value through w, failing t on any error.
 func create(t *testing.T, w secretstore.Writer, id, value string) {
 	t.Helper()
 	ctx := context.Background()

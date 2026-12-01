@@ -56,7 +56,6 @@ func TestTheCloseAndReopenOfAnIssueNameEachBlockAsksDocument(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the ask's events: %v", err)
 	}
-	// The control: the close withdrew the ask and the reopen restored it, so both events are read.
 	resolved, opened := false, false
 	for _, eventType := range types {
 		resolved = resolved || eventType == "ask.resolved"
