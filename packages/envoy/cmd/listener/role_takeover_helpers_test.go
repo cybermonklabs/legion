@@ -740,9 +740,15 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // on the real clock: a wait delays a row and decides nothing. A JetStream request nobody answers
 // still ends at the give-up its request wait sets; a call bounded only by the client's own bound,
 // such as Publish, ends only when the server answers or the binary's -timeout ends the run.
+//
+// For a session-consumer connection it also holds each pull's stall (bus.WithPullClock on a
+// clocktest.New fake nothing moves, whose Now stands still and whose timers never fire): a pull
+// whose server stays live never calls itself stalled because a loaded machine delayed the
+// server's heartbeats, since a restart at the ack floor sends a session its unanswered frames again
+// and a row that counts each frame once would fail.
 func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
-	return answeredClient(t, append([]bus.ConnectOption{bus.WithClock(newHeldBounds())}, options...)...)
+	return answeredClient(t, append([]bus.ConnectOption{bus.WithClock(newHeldBounds()), bus.WithPullClock(clocktest.New(time.Now()))}, options...)...)
 }
 
 // holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
