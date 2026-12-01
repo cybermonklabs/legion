@@ -48,6 +48,7 @@ const otherSessionsTraffic = 24
 // Its control is TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage, the same
 // first case on nats-server v2.10.29 with the refusal stepped past.
 func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic(t *testing.T) {
+	t.Parallel()
 	t.Run("stored while the session was released", func(t *testing.T) {
 		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
@@ -78,6 +79,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 // the error, which names the server's version and the fixed releases (natsversion.Refusal). The
 // control is the hub's v2.15.1, which it connects to.
 func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
+	t.Parallel()
 	_, refused := testnats.StartImageConfig(t, testnats.Image, "jetstream {}\n", liveServerArgs, true)
 	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
 	if err == nil {
@@ -103,6 +105,7 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 // consumer past it (server/consumer.go:3700-3708, getNextMsg). If this stops failing that way on
 // the pinned image, the refusal's reason has to be measured again.
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.StartImageConfig(t, testnats.Image, "jetstream {}\n", liveServerArgs, true)
 	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {

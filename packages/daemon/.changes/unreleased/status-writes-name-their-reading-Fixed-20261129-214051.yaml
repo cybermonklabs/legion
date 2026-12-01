@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+    The routes that write an issue's status in Dispatch for a caller, set_status, release_children
+    and rerun_child, now write it at the Dispatch sequence of the reading the status was decided
+    on. Before, a person's move made after that reading was written over. A write that Dispatch
+    refuses because the issue changed after the reading is answered 409 ISSUE_CHANGED, and nothing
+    is written: the caller reads the issue again and decides again. set_status takes
+    expectedSequence, the last_seq of the caller's reading, and refuses a request without it, or
+    with one below 1, with 400 MISSING_FIELD, first among its refusals. All three routes refuse an
+    issue of another Dispatch project with 403 ISSUE_OF_ANOTHER_PROJECT, which names both projects,
+    before any Dispatch read or write and any write of the daemon's record. Each status write
+    leaves one log line that names its caller, and a failed write's answer and log line name its
+    cause. The operator's `legion issue status <issue> <status>` now requires
+    `--sequence <last_seq>`, and exits 2 without it. The refusal line an operator command prints
+    now names a coded refusal's code beside its status, as in `the daemon answered 409 Conflict
+    (ISSUE_CHANGED): …`, so a script retries on the code and not on the sentence's words. The
+    daemon API contract entry 20261129202346
+    (status-writes-name-their-reading) pairs the daemon, the plugin and the worker image: an
+    operator-launched controller needs this release's pi-legion, since the daemon refuses its
+    grant on an older contract.
+    docs/kubernetes/rollback/rolling-out-and-rolling-back-the-release-whose-status-writes-name-their-reading.md
+    gives the rollout and the way back.
+time: 2026-11-29T21:40:51Z
+custom:
+    Issue: status-writes-name-their-reading
