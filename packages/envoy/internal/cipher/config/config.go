@@ -1996,9 +1996,12 @@ func mappedAccountRefusal(cfg *Config) error {
 	for _, entry := range cfg.ExchangeAccounts {
 		exchangePeople[entry.Account] = entry.Person
 	}
-	natsEntries := make(map[string]string)
+	// Each account's BROKER_NATS_SERVICES entries, quoted, in the setting's order: one account may
+	// hold an entry for each CONNECT user (NATSService.User), and the refusal names every one, so
+	// one change of the setting clears it.
+	natsEntries := make(map[string][]string)
 	for _, entry := range cfg.NATS.Services {
-		natsEntries[entry.Account] = entry.Text
+		natsEntries[entry.Account] = append(natsEntries[entry.Account], strconv.Quote(entry.Text))
 	}
 	pairs := make(map[string]string)
 	for _, pair := range cfg.SessionAccountPairs {
@@ -2057,8 +2060,12 @@ func mappedAccountRefusal(cfg *Config) error {
 		if caller, calls := cfg.APIAccounts[account]; calls {
 			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_API_ACCOUNTS names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of %s", setting, account, person, caller.Name, setting)
 		}
-		if entry, names := natsEntries[account]; names {
-			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_NATS_SERVICES entry %q names it; the person's pod would be answered as that service, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, entry, setting)
+		if entries, names := natsEntries[account]; names {
+			named := "the BROKER_NATS_SERVICES entry " + entries[0] + " names it; the person's pod would be answered as that service"
+			if last := len(entries) - 1; last > 0 {
+				named = "the BROKER_NATS_SERVICES entries " + strings.Join(entries[:last], ", ") + " and " + entries[last] + " name it; the person's pod would be answered as each of those services"
+			}
+			return fmt.Errorf("%s maps the service account %s to %s, and %s, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, named, setting)
 		}
 		if pair, paired := pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)

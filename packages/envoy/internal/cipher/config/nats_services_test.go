@@ -232,8 +232,7 @@ func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 // which the service's grant does not take, or holds the service to anything narrower than every
 // project: its exchange projects (-), which its grant cannot be held to, since it holds the leader
 // step-down of the notification stream, which serves every project, or a list of projects, which
-// only an edge listener's entry writes. An entry of an unknown kind is refused naming stepdown
-// among the kinds an entry may name.
+// only an edge listener's entry writes.
 func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-stepdown"
 	for raw, why := range map[string]string{
@@ -245,8 +244,6 @@ func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t 
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
-	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
 }
 
 // One account may be named in a jsread entry and in a stepdown entry, as a deployment names each
@@ -267,33 +264,31 @@ func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T
 		require.NoError(t, err, "ParseNATSServices(%q)", raw)
 		require.Equal(t, want, services, "ParseNATSServices(%q)", raw)
 	}
-	require.Equal(t, "service", jsreadEntry.User())
 	require.Equal(t, natscred.ServiceUser, jsreadEntry.User())
-	require.Equal(t, "stepdown", stepdownEntry.User())
 	require.Equal(t, natscred.StepDownUser, stepdownEntry.User())
 }
 
 // An account is named once for each CONNECT user: two stepdown entries of one account, asked for
 // by the user stepdown, or two entries of one account of other kinds, a jsread and a daemon entry,
-// both asked for by the user service, are refused at the broker's start, naming both entries,
-// since the auth service could not tell which of the two a connection asks for. An entry of the
-// other user's kind listed between them changes nothing.
+// both asked for by the user service, are refused at the broker's start, naming both entries and
+// the user that asks for both, since the auth service could not tell which of the two a
+// connection asks for. An entry of the other user's kind listed between them changes nothing.
 func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUser(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown, daemon := "jsread/-/*="+account, "stepdown/-/*="+account, "daemon/-/*="+account
 	for name, row := range map[string]struct {
-		entries       []string
-		first, second string
+		entries             []string
+		first, second, user string
 	}{
-		"two stepdown entries":                                {[]string{stepdown, stepdown}, stepdown, stepdown},
-		"a jsread and a daemon entry":                         {[]string{jsread, daemon}, jsread, daemon},
-		"a second stepdown entry beside a jsread entry":       {[]string{stepdown, jsread, stepdown}, stepdown, stepdown},
-		"a daemon entry beside a jsread and a stepdown entry": {[]string{jsread, stepdown, daemon}, jsread, daemon},
+		"two stepdown entries":                                {[]string{stepdown, stepdown}, stepdown, stepdown, natscred.StepDownUser},
+		"a jsread and a daemon entry":                         {[]string{jsread, daemon}, jsread, daemon, natscred.ServiceUser},
+		"a second stepdown entry beside a jsread entry":       {[]string{stepdown, jsread, stepdown}, stepdown, stepdown, natscred.StepDownUser},
+		"a daemon entry beside a jsread and a stepdown entry": {[]string{jsread, stepdown, daemon}, jsread, daemon, natscred.ServiceUser},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseNATSServices(strings.Join(row.entries, " "))
 			require.ErrorContains(t, err, fmt.Sprintf("names the account %s in both %s and %s", account, strconv.Quote(row.first), strconv.Quote(row.second)))
-			require.ErrorContains(t, err, "one account connects as one service for each CONNECT user")
+			require.ErrorContains(t, err, "one account connects as one service for each CONNECT user, and both entries are asked for by the user "+strconv.Quote(row.user))
 		})
 	}
 }

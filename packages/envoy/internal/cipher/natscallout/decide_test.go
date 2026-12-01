@@ -296,10 +296,10 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 	}
 }
 
-// Check c-stepdown-select: one account named in a jsread entry and in a stepdown entry, as the
-// deployment names each account its Legion pods run under, is answered by the CONNECT user its
-// connection sends, one entry's grant on each connection: the user stepdown with natsgrant.StepDown
-// as stepdown/<account>, and the user service with natsgrant.JSRead as jsread/<account>. Each is
+// One account named in a jsread entry and in a stepdown entry, as the deployment names each
+// account its Legion pods run under, is answered by the CONNECT user its connection sends, one
+// entry's grant on each connection: the user stepdown with natsgrant.StepDown as
+// stepdown/<account>, and the user service with natsgrant.JSRead as jsread/<account>. Each is
 // decided under both orders of the two entries, the stepdown entry first and the jsread entry
 // first, so an answer from the account's first entry fails one order or the other. An account
 // whose one entry is a jsread entry refuses the user stepdown, and one whose one entry is a

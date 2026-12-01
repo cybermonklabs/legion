@@ -144,7 +144,7 @@ func ParseNATSServices(raw string) ([]NATSService, error) {
 		}
 		key := asked{entry.User(), entry.Account}
 		if other, twice := seen[key]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user (user %s for every kind but %s, user %s for %s), so name it once", NATSServicesVariable, entry.Account, other, text, natscred.ServiceUser, NATSStepDown, natscred.StepDownUser, NATSStepDown)
+			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account, other, text, entry.User())
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)

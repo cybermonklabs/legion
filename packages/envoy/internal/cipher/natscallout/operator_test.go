@@ -601,13 +601,12 @@ func mapped(in []string, f func(string) string) []string {
 	return out
 }
 
-// newOperatorRigSigned is newOperatorRig with signer the operator's key its rows are signed with.
-func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorRig {
+// startCalloutCluster starts three members of a cluster behind the auth service on keys
+// (testnats.StartClusterWithCallout), beside the admin static user adminKey, which publishes and
+// subscribes every subject. On a failure it prints each member's log lines that name a leader.
+func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey string) *testnats.Cluster {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
-	r.cluster = testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -615,14 +614,24 @@ func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Rea
 		// A JetStream answer that names a stream missing which exists comes from a meta leader that
 		// has not applied the stream's assignment yet: each member's leader changes say whether one
 		// came during the test.
-		for i, server := range r.cluster.Servers {
+		for i, server := range cluster.Servers {
 			for _, line := range strings.Split(server.Log(), "\n") {
 				if strings.Contains(line, "leader") {
-					t.Logf("member %s: %s", r.cluster.Name(i), line)
+					t.Logf("member %s: %s", cluster.Name(i), line)
 				}
 			}
 		}
 	})
+	return cluster
+}
+
+// newOperatorRigSigned is newOperatorRig with signer the operator's key its rows are signed with.
+func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorRig {
+	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
+	r.cluster = startCalloutCluster(t, keys, adminKey)
 	if read == nil {
 		read = r.hold.read
 	}

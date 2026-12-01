@@ -178,9 +178,8 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
 // the leader of the notification stream or of one of its consumers to step down and reads
 // nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
-// *, so scopeGrant passes it whole; decideService reaches a stepdown entry only for the CONNECT
-// user natscred.StepDownUser. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// *, so scopeGrant passes it whole. The operator's is the hold row's phase's, which
+// decideOperator reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:

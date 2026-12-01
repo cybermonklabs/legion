@@ -263,6 +263,37 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
+// collisions is each publish entry of grant that collides with a subject of forbidden, by
+// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
+// with it.
+func collisions(grant natsgrant.Permissions, forbidden []string) []string {
+	var found []string
+	for _, entry := range grant.Publish {
+		for _, subject := range forbidden {
+			if natsserver.SubjectsCollide(entry, subject) {
+				found = append(found, entry+" collides with "+subject)
+			}
+		}
+	}
+	return found
+}
+
+// requireTheWholeJetStreamAPICollides is the control of a test that holds a grant's publish clear
+// of forbidden (collisions): a grant of the whole JetStream API collides with each subject of
+// forbidden that is a JetStream call, and with no other.
+func requireTheWholeJetStreamAPICollides(t *testing.T, forbidden []string) {
+	t.Helper()
+	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
+		var want []string
+		for _, subject := range forbidden {
+			if strings.HasPrefix(subject, "$JS.API.") {
+				want = append(want, "$JS.API.> collides with "+subject)
+			}
+		}
+		require.Equal(t, want, collisions(natsgrant.Permissions{Publish: []string{"$JS.API.>"}}, forbidden))
+	})
+}
+
 // The JetStream reader's grant reads JetStream's state and nothing past it: no publish entry of it
 // collides, by nats-server's own rule for two subjects one literal subject could both match
 // (SubjectsCollide), with a read of a stored message (a direct get, a stream message get), a
@@ -281,29 +312,9 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"notifications.>",
 	}
-	// collisions is each publish entry of grant that collides with a forbidden subject, with it.
-	collisions := func(grant natsgrant.Permissions) []string {
-		var found []string
-		for _, entry := range grant.Publish {
-			for _, subject := range forbidden {
-				if natsserver.SubjectsCollide(entry, subject) {
-					found = append(found, entry+" collides with "+subject)
-				}
-			}
-		}
-		return found
-	}
 	require.NotEmpty(t, natsgrant.JSRead().Publish, "JSRead() publishes nothing, so no entry can collide")
-	require.Empty(t, collisions(natsgrant.JSRead()), "JSRead() publishes a subject that reads a message or changes JetStream")
-	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
-		var want []string
-		for _, subject := range forbidden {
-			if strings.HasPrefix(subject, "$JS.API.") {
-				want = append(want, "$JS.API.> collides with "+subject)
-			}
-		}
-		require.Equal(t, want, collisions(natsgrant.Permissions{Publish: []string{"$JS.API.>"}}))
-	})
+	require.Empty(t, collisions(natsgrant.JSRead(), forbidden), "JSRead() publishes a subject that reads a message or changes JetStream")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
 // StepDown is the leader step-down service's grant as the deployment repository renders its static
@@ -374,29 +385,9 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 		"$JS.API.META.LEADER.STEPDOWN",
 		"notifications.>",
 	}
-	// collisions is each publish entry of grant that collides with a forbidden subject, with it.
-	collisions := func(grant natsgrant.Permissions) []string {
-		var found []string
-		for _, entry := range grant.Publish {
-			for _, subject := range forbidden {
-				if natsserver.SubjectsCollide(entry, subject) {
-					found = append(found, entry+" collides with "+subject)
-				}
-			}
-		}
-		return found
-	}
 	require.NotEmpty(t, natsgrant.StepDown().Publish, "StepDown() publishes nothing, so no entry can collide")
-	require.Empty(t, collisions(natsgrant.StepDown()), "StepDown() publishes a subject past the notification stream's leader step-downs")
-	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
-		var want []string
-		for _, subject := range forbidden {
-			if strings.HasPrefix(subject, "$JS.API.") {
-				want = append(want, "$JS.API.> collides with "+subject)
-			}
-		}
-		require.Equal(t, want, collisions(natsgrant.Permissions{Publish: []string{"$JS.API.>"}}))
-	})
+	require.Empty(t, collisions(natsgrant.StepDown(), forbidden), "StepDown() publishes a subject past the notification stream's leader step-downs")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
 // Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a

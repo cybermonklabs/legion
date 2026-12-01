@@ -142,60 +142,27 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 // as the operator again, with natsgrant.Operator(OperatorPhaseHeld) while the hold row reads held,
 // so JetStream answers it a stream list, which no other phase's grant publishes.
 //
-// It fails naming the probe when the probe presents another CONNECT user (service-sys, as the
-// earlier design's would have): the auth service refuses that probe, so the keeper never moves the
-// connection to the later token before the first lapses. It fails at the reconnect when that is
-// decided as someone other than the operator, or under another phase's grant.
+// It fails naming the probe when the probe presents another CONNECT user: the auth service
+// refuses that probe, so the keeper never moves the connection to the later token before the
+// first lapses. It fails at the reconnect when that is decided as someone other than the
+// operator, or under another phase's grant.
 func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 	seen := &presented{}
 	rig := newOperatorRig(t, seen.serviceToken)
-	operator := "operator/" + operatorAccount
 	file := filepath.Join(t.TempDir(), "token")
-	first := platformToken(operatorAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
-	later := platformToken(operatorAccount, time.Now().Add(15*time.Minute))
-	require.NoError(t, os.WriteFile(file, []byte(first+"\n"), 0o600))
-
 	option, keeper := natscred.Service(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
-	var reconnected atomic.Int64
-	nc, err := nats.Connect(rig.url, option, nats.Name("operator"), nats.CustomInboxPrefix(natsgrant.OperatorInbox),
-		nats.Timeout(10*time.Second), nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
-	require.NoError(t, err, "the operator's token was refused:\n%s", rig.log.String())
-	defer nc.Close()
-	before, err := nc.GetClientID()
-	require.NoError(t, err)
-	require.Equal(t, operator, authorizedUser(t, rig.server, before), "the operator's first connection")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go keeper.Keep(ctx, nc)
-
-	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
-	const probeName = "operator probe"
-	var refusedAs []string
-	admitted := func() bool {
-		refusedAs = refusedAs[:0]
-		for _, each := range connections(t, rig.server, "state=closed&auth=1") {
-			if each.Name != probeName {
-				continue
-			}
-			if each.AuthorizedUser == operator {
-				return true
-			}
-			refusedAs = append(refusedAs, each.AuthorizedUser+" ("+each.Reason+")")
-		}
-		return false
-	}
-	if !testwait.Holds(10*time.Second, 100*time.Millisecond, admitted) {
-		t.Fatalf("the keeper's probe %q was never admitted as %s: the hub closed it %d times, as %v, and the connection reconnected %d times\n%s",
-			probeName, operator, len(refusedAs), refusedAs, reconnected.Load(), rig.log.String())
-	}
-
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the keeper's reconnect with the later token", func() bool {
-		return reconnected.Load() == 1 && nc.IsConnected() && seen.count(later) == 2
+	nc := rig.renewedOnce(t, seen, keptService{
+		who:    "the operator",
+		name:   "operator",
+		inbox:  natsgrant.OperatorInbox,
+		probe:  "operator probe",
+		user:   "operator/" + operatorAccount,
+		option: option,
+		keeper: keeper,
+		file:   file,
+		first:  platformToken(operatorAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second)),
+		later:  platformToken(operatorAccount, time.Now().Add(15*time.Minute)),
 	})
-	after, err := nc.GetClientID()
-	require.NoError(t, err)
-	require.NotEqual(t, before, after, "the keeper's reconnect kept the client id of the connection it replaced")
-	require.Equal(t, operator, authorizedUser(t, rig.server, after), "the keeper's reconnect")
 
 	// Released's and prepare's grants do not publish the stream list, so its answer shows the
 	// reconnect was given held's.
@@ -273,35 +240,70 @@ func TestTheStepDownCredentialSendsUserStepDownAndTheReadersToken(t *testing.T) 
 func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 	seen := &presented{}
 	rig := startRig(t, "stepdown/-/*="+stepdownAccount, natscallout.Deps{ServiceToken: seen.serviceToken})
-	stepdown := "stepdown/" + stepdownAccount
 	file := filepath.Join(t.TempDir(), "token")
 	first := platformToken(stepdownAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
-	later := platformToken(stepdownAccount, time.Now().Add(50*time.Minute))
-	require.NoError(t, os.WriteFile(file, []byte(first+"\n"), 0o600))
-
 	option, keeper := natscred.StepDown(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
+	rig.renewedOnce(t, seen, keptService{
+		who:    "the step-down service",
+		name:   "stepdown",
+		inbox:  natsgrant.StepDownInbox,
+		probe:  "stepdown probe",
+		user:   "stepdown/" + stepdownAccount,
+		option: option,
+		keeper: keeper,
+		file:   file,
+		first:  first,
+		later:  platformToken(stepdownAccount, time.Now().Add(50*time.Minute)),
+	})
+	require.Equal(t, 1, seen.count(first))
+	require.Zero(t, rig.refused(t, "service_not_listed"), "a connection of the step-down credential asked for an entry other than its stepdown entry")
+}
+
+// keptService is a service's connection that renewedOnce opens, keeps with its keeper and watches
+// renew once.
+type keptService struct {
+	// who names the service in a failure message; name and inbox are the connection's name and
+	// inbox prefix (nats.Name, nats.CustomInboxPrefix), probe the name the keeper's probe
+	// connects with, and user the name the hub authorizes the connection, the probe and the
+	// reconnect as.
+	who, name, inbox, probe, user string
+	// option and keeper are the service's credential, whose token reader reads file: first when
+	// the connection is made, and later once it is up.
+	option             nats.Option
+	keeper             natscred.Keeper
+	file, first, later string
+}
+
+// renewedOnce opens service's connection to the rig's hub, closed when the test ends, keeps it
+// with its keeper until then, and returns it once the keeper has renewed it: the
+// connection is admitted as service.user; ServiceRenewBefore ahead of the first token's expiry
+// the keeper's probe, presenting the later token, is admitted as service.user; and the keeper
+// reconnects once with the later token, which the auth service is then presented twice (seen),
+// by the probe and by the reconnect, as a new client of the hub's, admitted as service.user
+// again. It fails naming the probe, each user the hub closed it as and why, when the probe is
+// never admitted as service.user.
+func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *nats.Conn {
+	t.Helper()
+	require.NoError(t, os.WriteFile(service.file, []byte(service.first+"\n"), 0o600))
 	var reconnected atomic.Int64
-	nc, err := nats.Connect(rig.url, option, nats.Name("stepdown"), nats.CustomInboxPrefix(natsgrant.StepDownInbox),
+	nc, err := nats.Connect(r.url, service.option, nats.Name(service.name), nats.CustomInboxPrefix(service.inbox),
 		nats.Timeout(10*time.Second), nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
-	require.NoError(t, err, "the step-down token was refused:\n%s", rig.log.String())
-	defer nc.Close()
+	require.NoError(t, err, "%s's token was refused:\n%s", service.who, r.log.String())
+	t.Cleanup(nc.Close)
 	before, err := nc.GetClientID()
 	require.NoError(t, err)
-	require.Equal(t, stepdown, authorizedUser(t, rig.server, before), "the step-down service's first connection")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go keeper.Keep(ctx, nc)
+	require.Equal(t, service.user, authorizedUser(t, r.server, before), "%s's first connection", service.who)
+	go service.keeper.Keep(t.Context(), nc)
 
-	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
-	const probeName = "stepdown probe"
+	require.NoError(t, os.WriteFile(service.file, []byte(service.later+"\n"), 0o600))
 	var refusedAs []string
 	admitted := func() bool {
 		refusedAs = refusedAs[:0]
-		for _, each := range connections(t, rig.server, "state=closed&auth=1") {
-			if each.Name != probeName {
+		for _, each := range connections(t, r.server, "state=closed&auth=1") {
+			if each.Name != service.probe {
 				continue
 			}
-			if each.AuthorizedUser == stepdown {
+			if each.AuthorizedUser == service.user {
 				return true
 			}
 			refusedAs = append(refusedAs, each.AuthorizedUser+" ("+each.Reason+")")
@@ -310,18 +312,17 @@ func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 	}
 	if !testwait.Holds(10*time.Second, 100*time.Millisecond, admitted) {
 		t.Fatalf("the keeper's probe %q was never admitted as %s: the hub closed it %d times, as %v, and the connection reconnected %d times\n%s",
-			probeName, stepdown, len(refusedAs), refusedAs, reconnected.Load(), rig.log.String())
+			service.probe, service.user, len(refusedAs), refusedAs, reconnected.Load(), r.log.String())
 	}
 
 	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the keeper's reconnect with the later token", func() bool {
-		return reconnected.Load() == 1 && nc.IsConnected() && seen.count(later) == 2
+		return reconnected.Load() == 1 && nc.IsConnected() && seen.count(service.later) == 2
 	})
 	after, err := nc.GetClientID()
 	require.NoError(t, err)
 	require.NotEqual(t, before, after, "the keeper's reconnect kept the client id of the connection it replaced")
-	require.Equal(t, stepdown, authorizedUser(t, rig.server, after), "the keeper's reconnect")
-	require.Equal(t, 1, seen.count(first))
-	require.Zero(t, rig.refused(t, "service_not_listed"), "a connection of the step-down credential asked for an entry other than its stepdown entry")
+	require.Equal(t, service.user, authorizedUser(t, r.server, after), "the keeper's reconnect")
+	return nc
 }
 
 // connection is one client connection as a server's monitoring endpoint reports it: auth=1 adds

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -128,19 +127,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	require.NoError(t, err)
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		for i, server := range cluster.Servers {
-			for _, line := range strings.Split(server.Log(), "\n") {
-				if strings.Contains(line, "leader") {
-					t.Logf("member %s: %s", cluster.Name(i), line)
-				}
-			}
-		}
-	})
+	cluster := startCalloutCluster(t, keys, adminKey)
 	first := startReplica(t, cluster.URLs(), keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
 
 	admin, err := testnats.ConnectSeed(t, cluster.URL(), adminSeed)
