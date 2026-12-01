@@ -2321,7 +2321,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 // server.queryEmbedBound) so one degraded request never holds the whole search handler open on a
 // slow or wedged model service.
 func (s *server) embedQuery(ctx context.Context, embedder embed.Embedder, q string) ([]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(s.queryEmbedBound, searchEmbedTimeout))
+	ctx, cancel := s.clock().WithTimeout(ctx, cmp.Or(s.queryEmbedBound, searchEmbedTimeout))
 	defer cancel()
 	vectors, err := embedder.Embed(ctx, []string{q}, embed.InputQuery)
 	if err != nil {
