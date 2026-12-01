@@ -60,9 +60,10 @@ import (
 const renewalLease = 3 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
-// whose bound is two leases plus a slack of a third of a lease, one renewer cycle. At 5 s that slack
-// is about 1.7 s, the lease at which this bound has held under load, in CI and in the stress runs
-// beside renewalLease's rows; at renewalLease it would be 1 s, which no run has measured.
+// whose bound is two leases plus a slack of a third of a lease, one renewer cycle. 5 s is the lease
+// at which this bound has held under load, in CI and in the stress runs beside renewalLease's rows,
+// with a slack of about 1.7 s. At renewalLease the slack would be 1 s, at a lease no run has
+// measured.
 const idleLease = 5 * time.Second
 
 // renewalSecretValue is the value the rig's human-tier TEST_SECRET holds; the use command's child
