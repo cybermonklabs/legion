@@ -8,21 +8,21 @@
 #   gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
 #   bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
+#   ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
 #
-# A default run proves isolation first, then runs the control in a fresh cluster with the same
-# worker image. ANSWER_RUNNER_KIND_CONTROL=1 runs the control alone. It starts Oh My Pi in the
-# daemon with a 4Gi limit, without runner_socket or the sidecar. The same memory load must fail
-# the daemon readiness or restart check. The control alone exits non-zero for that failure.
+# A default run proves isolation, then runs two controls in fresh clusters with the same image.
+# Control 1 runs Oh My Pi in the daemon with a 4Gi limit and no sidecar: memory pressure must
+# fail the daemon readiness or restart check. Control 2 keeps the sidecar but disables its watch:
+# the same slow growth must restart the sidecar. Each control can run alone and fail by design.
 # Requires amd64 Linux, Docker, Go, kubectl, curl, git, jq and sha256sum. Uses the checkout's
 # worker image (worker-image.yaml publishes sha-<12 hex of HEAD>). The parent sets
-# ANSWER_RUNNER_KIND_EXPECT_IMAGE for the control to check that digest. Do not set it yourself.
+# ANSWER_RUNNER_KIND_EXPECT_IMAGE so the controls check that digest. Do not set it yourself.
 # The script keeps ANSWER_RUNNER_EVIDENCE_DIR, or a fresh directory under TMPDIR. No external
 # credentials or model endpoint are needed.
 #
-# The hosted job has 90 minutes: 40 for the isolation arm, about 33 for the control's bounded
-# waits (including four 120-second registry waits), and 17 for the second image pull, builds
-# and teardown. The first hosted run spent 110 seconds on cluster setup and 267 on its cold
-# build, then stopped in services. The complete two-arm duration is not measured yet.
+# The hosted timeout is 135 minutes: 40 for the original isolation arm, 5 for its watch leg,
+# 33 for the no-sidecar arm, up to 33 for the watch-off arm (same setup, only its watch leg),
+# and 24 for repeated image pulls, builds and teardown. These are budgets, not measured times.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -53,11 +53,20 @@ asker=answer-kind-asker
 config=/etc/answer-kind/legion.yaml
 operator_file=/tmp/answer-operator-token
 socket=/run/legion-answers/runner.sock
+answer_volume=${socket%/*}
 runner_limit=$((4 * 1024 * 1024 * 1024))
 hog_pid=
+disk_pid=
+disk_samples="$evidence/disk-samples.tsv"
+pod_ready_previous=
+pod_unready_seconds=0
+pod_ready_sample_at=0
 oom_check=daemon-readiness-through-oom
 restart_failure='daemon restartCount changed from'
 readiness_failure='daemon readiness became false during the overrun'
+watch_check=watch-stops-one-answer
+watch_restart_failure='runner restartCount changed from'
+fault_reply='The Oh My Pi that resumes my conversation failed, so I could not answer. I passed your question to the Legion controller.'
 verdict_failure_prefix='answer runner kind e2e: FAIL at'
 
 begin() { check=$1; check_started=$SECONDS; printf '== %s\n' "$check"; }
@@ -89,6 +98,8 @@ release_resources() (
 )
 cleanup() {
   local rc=$?
+  stop_disk_sampling || :
+  report_pod_ready
   if [ "$resources_released" = 0 ]; then release_resources "$(run_status "$rc")" || :; fi
   note "evidence: $evidence"
   run_verdict "$rc" "answer runner kind e2e: PASS in $((SECONDS - started))s" \
@@ -106,9 +117,86 @@ await() {
   done
 }
 
+# Prefer kubelet accounting for both filesystems. A missing or unavailable reading falls back
+# independently per metric. For rootfs, du must read the overlay upperdir, not the merged image.
+runner_upperdir_bytes() {
+  local id=$1
+  [[ $id =~ ^containerd://[[:xdigit:]]+$ ]] || return 1
+  timeout 5 docker exec "$kind_node" sh -ec '
+    pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")
+    case $pid in ""|*[!0-9]*) exit 1;; esac
+    upper=$(awk '"'"'$5 == "/" && / - overlay / {
+      n = split($NF, options, ",")
+      for (i = 1; i <= n; i++) if (options[i] ~ /^upperdir=/) print substr(options[i], 10)
+    }'"'"' "/proc/$pid/mountinfo")
+    [ -n "$upper" ] && du -s -B1 -- "$upper"
+  ' sh "${id#containerd://}" | cut -f1
+}
+record_disk_sample() {
+  local timestamp=$1 metric=$2 source=$3 bytes=$4
+  if [[ $bytes =~ ^[0-9]+$ ]]; then
+    printf '%s\t%s\t%s\t%s\n' "$timestamp" "$metric" "$source" "$bytes" >>"$disk_samples"
+  fi
+}
+sample_disk() {
+  local timestamp=$1 pod_uid=$2 snapshot summary rootfs volume id
+  summary=$(k --request-timeout=2s get --raw "/api/v1/nodes/$kind_node/proxy/stats/summary" 2>/dev/null) || summary=
+  rootfs=$(jq -r --arg uid "$pod_uid" '
+    .pods[]? | select(.podRef.uid == $uid) | .containers[]? | select(.name == "runner") | .rootfs.usedBytes // empty
+  ' <<<"$summary") || rootfs=
+  volume=$(jq -r --arg uid "$pod_uid" '
+    .pods[]? | select(.podRef.uid == $uid) | .volume[]? | select(.name == "answer-runner") | .usedBytes // empty
+  ' <<<"$summary") || volume=
+  if [[ $rootfs =~ ^[0-9]+$ ]]; then
+    record_disk_sample "$timestamp" runner-rootfs kubelet-rootfs "$rootfs"
+  elif snapshot=$(pod_status 2>/dev/null); then
+    id=$(jq -r '.status.initContainerStatuses[]? | select(.name == "runner" and .state.running) | .containerID' <<<"$snapshot")
+    rootfs=$(runner_upperdir_bytes "$id" 2>/dev/null) || rootfs=
+    record_disk_sample "$timestamp" runner-rootfs du-upperdir "$rootfs"
+  fi
+  if [[ $volume =~ ^[0-9]+$ ]]; then
+    record_disk_sample "$timestamp" engine kubelet-volume "$volume"
+  else
+    volume=$(k --request-timeout=2s exec "$pod" -c daemon -- du -s -B1 -- "$answer_volume/engine" 2>/dev/null | cut -f1) || volume=
+    record_disk_sample "$timestamp" engine du-engine "$volume"
+  fi
+}
+start_disk_sampling() {
+  local pod_uid=$1
+  : >"$disk_samples"
+  (
+    while [ ! -e "$work/stop-disk" ]; do
+      sample_disk "$(date -u +%FT%T.%3NZ)" "$pod_uid"
+      sleep 5
+    done
+  ) &
+  disk_pid=$!
+}
+stop_disk_sampling() {
+  [ -n "$disk_pid" ] || return 0
+  : >"$work/stop-disk"
+  wait "$disk_pid"
+  disk_pid=
+  awk -F '\t' '
+    { key = $2 " (" $3 ")"; if (!(key in peak) || $4 > peak[key]) peak[key] = $4; seen[$2] = 1 }
+    END {
+      for (key in peak) printf "   peak disk %s: %s bytes\n", key, peak[key]
+      if (!seen["runner-rootfs"]) print "   no disk sample for the runner writable layer"
+      if (!seen["engine"]) print "   no disk sample for the engine directory or its volume"
+      exit !(seen["runner-rootfs"] && seen["engine"])
+    }
+  ' "$disk_samples"
+}
+
+report_pod_ready() {
+  [ -n "$pod_ready_previous" ] || return 0
+  note "pod Ready=False for ${pod_unready_seconds}s in the sampled OOM window (last Ready=$pod_ready_previous)"
+  pod_ready_previous=
+}
+
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail 'the proof needs the amd64 kind node and worker image'
-[[ $control == [01] ]] || fail 'ANSWER_RUNNER_KIND_CONTROL must be 0 or 1'
+[[ $control == [012] ]] || fail 'ANSWER_RUNNER_KIND_CONTROL must be 0, 1 or 2'
 for tool in docker go kubectl curl git jq sha256sum; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -145,7 +233,8 @@ test_status=0
 env -u LEGION_TEST_PG_DSN "$work/driver/answer-kind.test" -test.run '^TestAnswerRunnerKindModel' \
   -test.v -test.count=1 -test.timeout=2m 2>&1 | tee "$model_test_log" || test_status=$?
 missing=$(go_tests_passed "$model_test_log" \
-  TestAnswerRunnerKindModelUsesNewestQuestion TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect) ||
+  TestAnswerRunnerKindModelUsesNewestQuestion TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect \
+  TestAnswerRunnerKindModelWatchReleasesOnlyPeers) ||
   fail "no --- PASS line for $missing"
 [ "$test_status" = 0 ] || fail "model fixture tests exited $test_status"
 for service in listener dispatch dev-oidc-issuer; do
@@ -219,10 +308,14 @@ limit=8Gi
 target=runner
 socket_config="  runner_socket: $socket"
 daemon_entry=/proof/answer-kind.test
+answer_seconds=300 # 90s to reach the barrier, up to 135s to grow, and room for the held peers.
+watch_arg=
+if [ "$control" = 2 ]; then watch_arg=', --memory-watch=false'; fi
 if [ "$control" = 1 ]; then
   limit=4Gi
   target=daemon
   socket_config=
+  answer_seconds=180
   # Simulate the host launch path only in the control. Production refuses to answer inside a
   # pod with no runner socket when it sees KUBERNETES_SERVICE_HOST.
   daemon_entry="env -u KUBERNETES_SERVICE_HOST $daemon_entry"
@@ -256,7 +349,7 @@ $socket_config
     anthropic: {base_url: "http://$rig_ip:9080/answer", api_key_file: /etc/answer-kind/model-key}
   prices:
     anthropic/claude-sonnet-5-5: {input: 1, output: 1, cache_write: 1, cache_read: 1}
-  bounds: {concurrent: 4, answer_seconds: 180}
+  bounds: {concurrent: 4, answer_seconds: $answer_seconds}
 EOF
 cat >"$work/models.yml" <<EOF
 providers:
@@ -299,20 +392,21 @@ spec:
   automountServiceAccountToken: false
   securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
 EOF
-if [ "$control" = 0 ]; then
+if [ "$control" != 1 ]; then
 cat <<EOF
   initContainers:
   - name: runner
     restartPolicy: Always
     image: $image
     imagePullPolicy: Never
-    command: [legion, answer-runner, --socket, $socket]
+    command: [legion, answer-runner, --socket, $socket$watch_arg]
     resources:
       requests: {memory: 4Gi}
       limits: {memory: 4Gi}
     volumeMounts:
     - {name: answer-runner, mountPath: /run/legion-answers}
     - {name: answer-files, mountPath: /etc/answer-kind, readOnly: true}
+    - {name: driver, mountPath: /proof, readOnly: true}
 EOF
 fi
 cat <<EOF
@@ -335,6 +429,11 @@ cat <<EOF
     - {name: ANSWER_KIND_CONFIG, value: $config}
     - {name: LEGION_GH_PATH, value: /usr/local/bin/gh}
     - {name: PUBLIC_LEAK_CHECK, value: /bin/false}
+EOF
+if [ "$control" != 1 ]; then
+  printf '    - {name: LEGION_OMP_PATH, value: /proof/omp}\n'
+fi
+cat <<EOF
     readinessProbe:
       httpGet: {path: /healthz, port: 13370}
       periodSeconds: 1
@@ -350,7 +449,7 @@ cat <<EOF
     - {name: settings, mountPath: /etc/answer-kind, readOnly: true}
     - {name: driver, mountPath: /proof, readOnly: true}
 EOF
-if [ "$control" = 0 ]; then
+if [ "$control" != 1 ]; then
   printf '    - {name: answer-runner, mountPath: /run/legion-answers}\n'
 fi
 cat <<EOF
@@ -366,7 +465,7 @@ cat <<EOF
   - name: answer-files
     secret: {secretName: answer-files}
 EOF
-if [ "$control" = 0 ]; then
+if [ "$control" != 1 ]; then
   printf '  - name: answer-runner\n    emptyDir: {sizeLimit: 2Gi}\n'
 fi
 } >"$evidence/pod.yaml"
@@ -382,7 +481,7 @@ cgroup() {
 }
 daemon_memory=$(cgroup daemon memory.max memory.limit_in_bytes)
 [ "${daemon_memory#* }" = "$(( ${limit%Gi} * 1024 * 1024 * 1024 ))" ] || fail "wrong daemon cgroup limit: $daemon_memory"
-if [ "$control" = 0 ]; then
+if [ "$control" != 1 ]; then
   runner_memory=$(cgroup runner memory.max memory.limit_in_bytes)
   [ "${runner_memory#* }" = "$runner_limit" ] || fail "wrong runner cgroup limit: $runner_memory"
 else
@@ -475,6 +574,70 @@ assert_reply() {
   note "$id: $(jq -r '.[0] | .payload // .payload_summary' <<<"$replies")"
 }
 
+pod_status() { k --request-timeout=2s get pod "$pod" -o json; }
+restart_count() {
+  jq -er --arg container "$1" '[.status.containerStatuses[]?, .status.initContainerStatuses[]?] | .[] | select(.name == $container) | .restartCount'
+}
+oom_reason() {
+  jq -r --arg name "$target" '.status.initContainerStatuses[]? | select(.name == $name)
+    | .lastState.terminated.reason // .state.terminated.reason // "unknown"'
+}
+check_oom_group() {
+  local group
+  if [[ $daemon_memory == memory.max\ * ]]; then
+    group=$(exec_in "$target" cat /sys/fs/cgroup/memory.oom.group)
+    [ "$group" = 1 ] || fail "$target memory.oom.group=$group; kind must group-kill the container on a cgroup OOM"
+  fi
+}
+read_restart_baselines() {
+  snapshot=$(pod_status)
+  daemon_before=$(restart_count daemon <<<"$snapshot")
+  target_before=$(restart_count "$target" <<<"$snapshot")
+  [[ $daemon_before == 0 && $target_before == 0 ]] || fail "containers restarted before the injection: daemon=$daemon_before target=$target_before"
+}
+sample_daemon() {
+  local current=$1 pod_ready=${2:-} ready restarts target_restarts
+  restarts=$(restart_count daemon <<<"$current") || fail 'could not read daemon restartCount'
+  target_restarts=$(restart_count "$target" <<<"$current") || fail "could not read $target restartCount"
+  ready=$(jq -er '.status.containerStatuses[] | select(.name == "daemon") | .ready | booleans | tostring' <<<"$current") ||
+    fail 'could not read daemon readiness'
+  printf '%s %sdaemon.ready=%s daemon.restartCount=%s target.restartCount=%s\n' "$(date -u +%FT%T.%3NZ)" \
+    "${pod_ready:+pod.Ready=$pod_ready }" "$ready" "$restarts" "$target_restarts" | tee -a "$evidence/readiness.log"
+  [ "$restarts" = "$daemon_before" ] || fail "$restart_failure $daemon_before to $restarts"
+  [ "$ready" = true ] || fail "$readiness_failure"
+}
+sample_oom() {
+  local ready now=$SECONDS
+  ready=$(jq -er '
+    [.status.conditions[]? | select(.type == "Ready") | .status]
+    | select(length == 1) | .[0] | select(. == "True" or . == "False" or . == "Unknown")
+  ' <<<"$1") || fail 'could not read the pod Ready condition'
+  if [ "$pod_ready_previous" = False ]; then
+    pod_unready_seconds=$((pod_unready_seconds + now - pod_ready_sample_at))
+  fi
+  pod_ready_previous=$ready pod_ready_sample_at=$now
+  sample_daemon "$1" "$ready"
+}
+inspect_controller() {
+  local batch=$1 count=$2 file=$3 i id
+  legion state --json >"$file" || return 1
+  for ((i=0; i<count; i++)); do
+    id=A27-$batch-$((i + 1))
+    jq -e --arg s "${sessions[i]}" --arg ref "envoy:${events[$id]}" \
+      '[.questionsForController[] | select(.session == $s and .ref == $ref and .reason == "omp_failed")] | length == 1' \
+      "$file" >/dev/null || return 1
+  done
+}
+
+if [ "$control" != 1 ]; then
+  snapshot=$(pod_status)
+  pod_uid=$(jq -er '.metadata.uid | strings | select(length > 0)' <<<"$snapshot")
+  start_disk_sampling "$pod_uid"
+else
+  note 'no engine volume or runner writable layer in the no-sidecar control'
+fi
+
+if [ "$control" != 2 ]; then
 begin four-concurrent-answers
 ask_batch four 4
 await 90 'four concurrent model requests' four_in_flight four
@@ -502,43 +665,98 @@ if [[ ! $bytes =~ ^[1-9][0-9]*$ ]] || ((bytes >= runner_limit)); then
   fail "$target peak is not below 4Gi: $peak"
 fi
 note "$target cgroup peak for the four answers (bytes): $peak"
-if [ "$control" = 0 ]; then
-  size=$(exec_in runner du -sb /run/legion-answers/engine)
-  note "engine directory (bytes): $size"
-fi
 pass
+fi
+
+watch_sample() {
+  local current=$1 count reason
+  sample_daemon "$current"
+  count=$(restart_count runner <<<"$current")
+  if [ "$count" != "$target_before" ]; then
+    reason=$(oom_reason <<<"$current")
+    fail "$watch_restart_failure $target_before to $count ($reason)"
+  fi
+}
+growth_started() {
+  local pgid
+  pgid=$(k --request-timeout=2s exec "$pod" -c daemon -- cat "$answer_volume/watch-growth" 2>/dev/null) || return 1
+  [[ $pgid =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$pgid" >"$evidence/watch-growth-pgid.txt"
+}
+watch_peers_held() {
+  request "$model/calls" | jq -e '[.["A27-watch-2"], .["A27-watch-3"], .["A27-watch-4"]]
+    | all(.active == 1 and .total == 1)' >/dev/null
+}
+watch_target_stopped() {
+  local log
+  # A kernel OOM can close the model call before Kubernetes reports the new restartCount.
+  # Keep sampling unless the runner itself logged the stop.
+  reply_arrived A27-watch-1 || return 1
+  log=$(k --request-timeout=2s logs "$pod" -c runner) || return 1
+  grep -F 'memory watch: stopped group=' <<<"$log" >"$evidence/watch-stops.log"
+}
+watch_peer_replies_arrived() {
+  reply_arrived A27-watch-2 && reply_arrived A27-watch-3 && reply_arrived A27-watch-4
+}
+await_with_watch_sample() {
+  local deadline=$((SECONDS + $1)) what=$2 current
+  shift 2
+  while :; do
+    current=$(pod_status) || fail 'could not sample pod status during watch leg'
+    watch_sample "$current"
+    if "$@"; then return; fi
+    (( SECONDS < deadline )) || fail "timed out waiting for $what"
+    sleep 1
+  done
+}
+
+if [ "$control" != 1 ]; then
+  begin "$watch_check"
+  [[ $runner_memory == memory.max\ * ]] || fail 'the runner memory watch needs cgroup v2'
+  check_oom_group
+  read_restart_baselines
+  watch_sample "$snapshot"
+  if [ "$control" = 2 ]; then
+    runner_log=$(k logs "$pod" -c runner)
+    grep -Fq 'memory watch: off reason=--memory-watch=false' <<<"$runner_log" ||
+      fail 'runner did not log that the flag disabled the watch'
+  fi
+  ask_batch watch 4
+  await_with_watch_sample 90 'four watch model requests' four_in_flight watch
+  request "$model/calls" >"$evidence/watch-concurrent.json"
+  register_asker
+  exec_in daemon touch "$answer_volume/watch-start"
+  await_with_watch_sample 15 'the first resident chunk in the marked answer' growth_started
+  pgid=$(cat "$evidence/watch-growth-pgid.txt")
+  note "slow growth started in Oh My Pi group $pgid"
+  await_with_watch_sample 135 'the watch stop and the stopped answer fault' watch_target_stopped
+  [[ $(cat "$evidence/watch-stops.log") != *$'\n'* ]] &&
+    grep -Fq "memory watch: stopped group=$pgid rss_bytes=" "$evidence/watch-stops.log" ||
+    fail "expected exactly one watch stop, for group $pgid"
+  cat "$evidence/watch-stops.log"
+  watch_peers_held || fail 'the watch peers did not stay in flight through the stop'
+  request -X POST "$model/release-watch"
+  await_with_watch_sample 60 'the three watch peer replies' watch_peer_replies_arrived
+  assert_reply A27-watch-1 "$fault_reply"
+  for n in {2..4}; do assert_reply "A27-watch-$n" "Answered A27-watch-$n"; done
+  await_with_watch_sample 60 'the watch fault in legion state --json' inspect_controller watch 1 "$evidence/watch-daemon-state.json"
+  snapshot=$(pod_status)
+  watch_sample "$snapshot"
+  pass
+fi
 
 begin oom-preconditions
-pod_status() { k --request-timeout=2s get pod "$pod" -o json; }
-restart_count() {
-  jq -er --arg container "$1" '[.status.containerStatuses[]?, .status.initContainerStatuses[]?] | .[] | select(.name == $container) | .restartCount'
-}
 ask_batch oom 4
 await 90 'four model requests held for the memory overrun' four_in_flight oom
 register_asker
-snapshot=$(pod_status)
-daemon_before=$(restart_count daemon <<<"$snapshot")
-target_before=$(restart_count "$target" <<<"$snapshot")
-[[ $daemon_before == 0 && $target_before == 0 ]] || fail "containers restarted before the injection: daemon=$daemon_before target=$target_before"
-if [[ $daemon_memory == memory.max\ * ]]; then
-  group=$(exec_in "$target" cat /sys/fs/cgroup/memory.oom.group)
-  [ "$group" = 1 ] || fail "$target memory.oom.group=$group; kind must group-kill the container on a cgroup OOM"
-fi
-sample_daemon() {
-  local current=$1 ready restarts
-  restarts=$(restart_count daemon <<<"$current")
-  ready=$(jq -er '.status.containerStatuses[] | select(.name == "daemon") | .ready | tostring' <<<"$current")
-  printf '%s daemon.ready=%s daemon.restartCount=%s target.restartCount=%s\n' "$(date -u +%FT%T.%3NZ)" \
-    "$ready" "$restarts" "$(restart_count "$target" <<<"$current")" | tee -a "$evidence/readiness.log"
-  [ "$restarts" = "$daemon_before" ] || fail "$restart_failure $daemon_before to $restarts"
-  [ "$ready" = true ] || fail "$readiness_failure"
-}
-sample_daemon "$snapshot"
+check_oom_group
+read_restart_baselines
+sample_oom "$snapshot"
 pass
 
 begin "$oom_check"
 note "triggering cgroup OOM in $target: Python touches each page of anonymous mappings up to 5Gi"
-# Keep the pressure bounded. Use the same command in both arms and start it only in this pod.
+# Keep the pressure bounded. Use the same command with and without the sidecar.
 exec_in "$target" python3 -u -c '
 import mmap
 import os
@@ -558,35 +776,28 @@ deadline=$((SECONDS + 75))
 while :; do
   sleep 1
   snapshot=$(pod_status)
-  sample_daemon "$snapshot"
+  sample_oom "$snapshot"
   if (( $(restart_count "$target" <<<"$snapshot") > target_before )) &&
     jq -e --arg name "$target" '.status.initContainerStatuses[]? | select(.name == $name) | .ready and .started' <<<"$snapshot" >/dev/null; then
     break
   fi
   (( SECONDS < deadline )) || fail "$target did not restart while the daemon stayed ready"
 done
+report_pod_ready
 rc=0
 wait "$hog_pid" || rc=$?
 hog_pid=
 [ "$rc" -ne 0 ] || fail 'pressure process exited normally rather than being killed'
-reason=$(jq -er --arg name "$target" '.status.initContainerStatuses[] | select(.name == $name) | .lastState.terminated.reason' <<<"$snapshot")
+reason=$(oom_reason <<<"$snapshot")
 [ "$reason" = OOMKilled ] || fail "$target restarted for $reason, not OOMKilled"
 note "$target restartCount $(restart_count "$target" <<<"$snapshot") (was $target_before); last exit $reason; pressure exec status $rc"
 pass
 
 begin faults-and-controller
 for n in {1..4}; do
-  assert_reply "A27-oom-$n" 'The Oh My Pi that resumes my conversation failed, so I could not answer. I passed your question to the Legion controller.'
+  assert_reply "A27-oom-$n" "$fault_reply"
 done
-inspect_controller() {
-  legion state --json >"$evidence/daemon-state.json" || return 1
-  for ((i=0; i<4; i++)); do
-    jq -e --arg s "${sessions[i]}" --arg ref "envoy:${events[A27-oom-$((i + 1))]}" \
-      '[.questionsForController[] | select(.session == $s and .ref == $ref and .reason == "omp_failed")] | length == 1' \
-      "$evidence/daemon-state.json" >/dev/null || return 1
-  done
-}
-await 60 'the four faulted questions in legion state --json' inspect_controller
+await 60 'the four faulted questions in legion state --json' inspect_controller oom 4 "$evidence/daemon-state.json"
 jq -c '.questionsForController' "$evidence/daemon-state.json"
 pass
 
@@ -595,7 +806,8 @@ begin answer-after-restart
 await 30 'the replacement runner socket' exec_in runner legion answer-relay --socket "$socket" -- /bin/true
 ask_batch after 1
 assert_reply A27-after-1 'Answered A27-after-1'
-sample_daemon "$(pod_status)"
+snapshot=$(pod_status)
+sample_daemon "$snapshot"
 request "$model/calls" >"$evidence/model-calls.json"
 request "$model/replies" >"$evidence/replies.json"
 for n in {1..4}; do
@@ -608,6 +820,23 @@ done
 note 'four killed answers each made one model request and had one reply after recovery'
 pass
 
+begin disk-peaks
+stop_disk_sampling || fail 'could not measure peak disk use for both runner paths'
+pass
+
+run_control() {
+  local arm=$1
+  local -a control_status=(0 0)
+  mkdir -p "$control_evidence"
+  ANSWER_RUNNER_KIND_CONTROL="$arm" ANSWER_RUNNER_KIND_EXPECT_IMAGE="$image" \
+    ANSWER_RUNNER_EVIDENCE_DIR="$control_evidence" bash "$root/scripts/e2e/answer-runner-kind.sh" 2>&1 |
+    tee "$control_evidence/arm-output.log" || control_status=("${PIPESTATUS[@]}")
+  [ "${control_status[1]}" = 0 ] || fail 'could not record the control output'
+  control_verdict=$(tail -n 1 "$control_evidence/arm-output.log")
+  note "control verdict (exit ${control_status[0]}): ${control_verdict:-no verdict}"
+  [ "${control_status[0]}" = 1 ] || fail "expected control $arm to exit 1"
+}
+
 if [ "$control" = 0 ]; then
   begin negative-control
   # Delete the isolation cluster first. The control creates fresh databases, sessions and
@@ -615,22 +844,24 @@ if [ "$control" = 0 ]; then
   release_resources 0
   resources_released=1
   control_evidence="$evidence/negative-control"
-  mkdir -p "$control_evidence"
-  control_status=(0 0)
-  ANSWER_RUNNER_KIND_CONTROL=1 ANSWER_RUNNER_KIND_EXPECT_IMAGE="$image" \
-    ANSWER_RUNNER_EVIDENCE_DIR="$control_evidence" bash "$root/scripts/e2e/answer-runner-kind.sh" 2>&1 |
-    tee "$control_evidence/arm-output.log" || control_status=("${PIPESTATUS[@]}")
-  [ "${control_status[1]}" = 0 ] || fail 'could not record the control output'
-  control_verdict=$(tail -n 1 "$control_evidence/arm-output.log")
-  note "control verdict (exit ${control_status[0]}): ${control_verdict:-no verdict}"
+  run_control 1
   expected="$verdict_failure_prefix $oom_check:"
-  if [[ ${control_status[0]} != 1 ]] ||
-    ! [[ $control_verdict == "$expected $readiness_failure" ||
-         $control_verdict =~ ^"$expected $restart_failure $daemon_before to "[1-9][0-9]*$ ]]; then
+  if ! [[ $control_verdict == "$expected $readiness_failure" ||
+         $control_verdict =~ ^"$expected $restart_failure 0 to "[1-9][0-9]*$ ]]; then
     fail "expected a daemon readiness or restart failure; observed ${control_verdict:-no verdict}"
   fi
   grep -Fxq 'allocating anonymous pages' "$control_evidence/memory-pressure.log" ||
     fail 'the daemon failed before the control memory load started'
+  pass
+
+  begin negative-control-watch-off
+  control_evidence="$evidence/negative-control-watch-off"
+  run_control 2
+  expected="$verdict_failure_prefix $watch_check: $watch_restart_failure 0 to "
+  [[ $control_verdict =~ ^"$expected"[1-9][0-9]*" (OOMKilled)"$ ]] ||
+    fail "expected the watch leg to fail on a runner OOM restart; observed ${control_verdict:-no verdict}"
+  grep -Exq '[1-9][0-9]*' "$control_evidence/watch-growth-pgid.txt" ||
+    fail 'the runner restarted before the marked answer began to grow'
   pass
 fi
 run_end

@@ -84,7 +84,7 @@ const answerKindWarm = "A27 seed turn complete."
 
 // Each answer carries its own marker. The most recent marked user message is the question,
 // not a marker that remains in the resumed session from a previous batch.
-var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after)-[1-4]\b`)
+var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after|watch)-[1-4]\b`)
 
 type answerKindRequest struct {
 	Model    string `json:"model"`
@@ -114,11 +114,13 @@ type answerKindCall struct {
 }
 
 type answerKindModelRig struct {
-	mu      sync.Mutex
-	calls   map[string]answerKindCall
-	release chan struct{}
-	once    sync.Once
-	replies []listenerwire.Envelope
+	mu           sync.Mutex
+	calls        map[string]answerKindCall
+	release      chan struct{}
+	once         sync.Once
+	replies      []listenerwire.Envelope
+	watchRelease chan struct{}
+	watchOnce    sync.Once
 }
 
 func (m *answerKindModelRig) call(id string, delta int) {
@@ -162,7 +164,13 @@ func (m *answerKindModelRig) messages(w http.ResponseWriter, req *http.Request) 
 		case <-req.Context().Done():
 			return
 		}
-	case strings.HasPrefix(id, "A27-oom-"):
+	case strings.HasPrefix(id, "A27-watch-") && id != "A27-watch-1":
+		select {
+		case <-m.watchRelease:
+		case <-req.Context().Done():
+			return
+		}
+	case strings.HasPrefix(id, "A27-oom-"), id == "A27-watch-1":
 		// No success or error is sent for this batch. The container exit must break the request.
 		<-req.Context().Done()
 		return
@@ -191,6 +199,10 @@ func (m *answerKindModelRig) handler() http.Handler {
 		m.once.Do(func() { close(m.release) })
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /release-watch", func(w http.ResponseWriter, _ *http.Request) {
+		m.watchOnce.Do(func() { close(m.watchRelease) })
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /replies", func(w http.ResponseWriter, _ *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -200,7 +212,10 @@ func (m *answerKindModelRig) handler() http.Handler {
 }
 
 func newAnswerKindModel() *answerKindModelRig {
-	return &answerKindModelRig{calls: make(map[string]answerKindCall), release: make(chan struct{}), replies: []listenerwire.Envelope{}}
+	return &answerKindModelRig{
+		calls: make(map[string]answerKindCall), replies: []listenerwire.Envelope{},
+		release: make(chan struct{}), watchRelease: make(chan struct{}),
+	}
 }
 
 func runAnswerKindModel(ctx context.Context, natsURL string) error {
@@ -252,30 +267,32 @@ func TestAnswerRunnerKindModelUsesNewestQuestion(t *testing.T) {
 	}
 }
 
+func holdAnswerKindModelCall(t *testing.T, model *answerKindModelRig, handler http.Handler, ctx context.Context, id string) <-chan string {
+	t.Helper()
+	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"tools":[{"name":"reply"}]}`, answerKindModel, id)
+	req := httptest.NewRequestWithContext(ctx, "POST", "/answer/v1/messages", strings.NewReader(body))
+	done := make(chan string, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		done <- w.Body.String()
+	}()
+	testwait.Eventually(t, id+" to be held", func() bool {
+		model.mu.Lock()
+		defer model.mu.Unlock()
+		return model.calls[id] == (answerKindCall{Active: 1, Total: 1})
+	})
+	return done
+}
+
 func TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect(t *testing.T) {
 	t.Parallel()
 	model := newAnswerKindModel()
 	handler := model.handler()
-	start := func(ctx context.Context, id string) <-chan string {
-		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"tools":[{"name":"reply"}]}`, answerKindModel, id)
-		req := httptest.NewRequestWithContext(ctx, "POST", "/answer/v1/messages", strings.NewReader(body))
-		done := make(chan string, 1)
-		go func() {
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, req)
-			done <- w.Body.String()
-		}()
-		testwait.Eventually(t, id+" to be held", func() bool {
-			model.mu.Lock()
-			defer model.mu.Unlock()
-			return model.calls[id] == (answerKindCall{Active: 1, Total: 1})
-		})
-		return done
-	}
-	released := start(t.Context(), "A27-four-1")
+	released := holdAnswerKindModelCall(t, model, handler, t.Context(), "A27-four-1")
 	ctx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
-	interrupted := start(ctx, "A27-oom-1")
+	interrupted := holdAnswerKindModelCall(t, model, handler, ctx, "A27-oom-1")
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/release", nil))
 	if body := testwait.Receive(t, "the released Anthropic stream", released); !strings.Contains(body, "Answered A27-four-1") || !strings.Contains(body, "event: message_stop") {
 		t.Fatalf("the released response does not contain the reply tool call and message_stop:\n%s", body)
@@ -283,5 +300,24 @@ func TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect(t *testing.T) {
 	disconnect()
 	if body := testwait.Receive(t, "the disconnected handler to return", interrupted); body != "" {
 		t.Fatalf("the interrupted response wrote bytes: %q", body)
+	}
+}
+
+func TestAnswerRunnerKindModelWatchReleasesOnlyPeers(t *testing.T) {
+	t.Parallel()
+	model := newAnswerKindModel()
+	handler := model.handler()
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	target := holdAnswerKindModelCall(t, model, handler, ctx, "A27-watch-1")
+	peer := holdAnswerKindModelCall(t, model, handler, t.Context(), "A27-watch-2")
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/release", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/release-watch", nil))
+	if body := testwait.Receive(t, "the released watch peer", peer); !strings.Contains(body, "Answered A27-watch-2") || !strings.Contains(body, "event: message_stop") {
+		t.Fatalf("the watch peer did not receive a reply tool call and message_stop:\n%s", body)
+	}
+	disconnect()
+	if body := testwait.Receive(t, "the disconnected watch target", target); body != "" {
+		t.Fatalf("the watch target received a reply without a runner stop: %q", body)
 	}
 }

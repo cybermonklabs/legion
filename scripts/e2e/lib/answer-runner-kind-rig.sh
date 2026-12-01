@@ -40,6 +40,46 @@ DISPATCH_AGENT_TOKEN="$RIG_DISPATCH_TOKEN" ENVOY_TOKEN="$RIG_ENVOY_TOKEN" \
   DISPATCH_PORT=8081 DISPATCH_LISTEN_HOST=0.0.0.0 DISPATCH_SERVER_URL=http://127.0.0.1:8081 \
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
   ENVOY_ACCOUNT_TOKEN_FILE=/tmp/dispatch-listener-token ENVOY_URL=http://127.0.0.1:8080 start dispatch ./dispatch
+
+# The wrapper changes only the memory-watch fixture answer. It execs the image's Oh My Pi,
+# preserving the PID of the group leader that answer-runner started. Panes and probes are unchanged.
+cat >driver/omp <<'EOF'
+#!/bin/sh
+if [ "$HOME" = /run/legion-answers/engine/home ] && [ "$1" = --mode ]; then
+  set -- "$@" --extension /proof/watch-growth.ts
+fi
+exec /opt/omp/bin/omp "$@"
+EOF
+chmod 755 driver/omp
+cat >driver/watch-growth.ts <<'EOF'
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+
+export default function (pi) {
+  pi.on("before_agent_start", (event) => {
+    if (!/\bA27-watch-1\b/.test(event.prompt)) return;
+    const root = "/run/legion-answers";
+    const chunks = [];
+    // /proc/<pid>/stat uses ") " to end the comm field. The third field after it is pgrp.
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    const group = Number(stat.slice(stat.lastIndexOf(") ") + 2).split(" ")[2]);
+    if (group !== process.pid) throw new Error("watch fixture Oh My Pi is not the group leader");
+    const timer = setInterval(() => {
+      // The shell opens this gate only after all four marked model requests are held.
+      if (!existsSync(`${root}/watch-start`)) return;
+      const chunk = new Uint8Array(32 * 1024 * 1024);
+      // Charge physical pages to this process. Reserving virtual address space is not enough.
+      for (let page = 0; page < chunk.length; page += 4096) chunk[page] = 1;
+      chunks.push(chunk);
+      if (chunks.length === 1) {
+        writeFileSync(`${root}/watch-growth.tmp`, `${group}\n`);
+        renameSync(`${root}/watch-growth.tmp`, `${root}/watch-growth`);
+      }
+      // 128 chunks add up to the whole 4 GiB limit, independent of the starting working set.
+      if (chunks.length === 128) clearInterval(timer);
+    }, 1000);
+  });
+}
+EOF
 start model ./driver/answer-kind.test proof-model
 # A service dying ends the container. Keep its individual logs on the mounted scratch directory.
 while :; do
