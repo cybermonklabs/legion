@@ -396,11 +396,11 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 			out = checker.Output{Text: goPackage + "\n", Elapsed: new(500 * time.Millisecond)}
 		case 3:
 			base[1] = "test"
-			args = append(base, "-trimpath", "-list", "TestComp", "./checks")
+			args = append(base, "-trimpath", "-count=1", "-list", "TestComp", "./checks")
 			out = checker.Output{Text: "TestComparison\n", Elapsed: new(time.Second)}
 		case 4:
 			base[1] = "test"
-			args = append(base, "-trimpath", "-json", "-count=1", "-run", "TestComp", "./checks")
+			args = append(base, "-trimpath", "-count=1", "-json", "-run", "TestComp", "./checks")
 			out = checker.Output{Text: text, Elapsed: new(2 * time.Second)}
 		default:
 			t.Fatalf("unplanned command: %v", c.Args)

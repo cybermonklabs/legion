@@ -151,7 +151,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	if match := literalRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
-		listing := capture(goArgs("test", "-list", pattern, pkg), 0, false)
+		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
 		if listing.Incomplete() || listing.Code != 0 {
 			return noresult(listing, "Go could not list selected tests", false)
 		}
@@ -161,7 +161,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			}
 		}
 	}
-	argv := goArgs("test", "-json", "-count=1", "-run", pattern)
+	argv := goTestCommand(test, "-json", "-run", pattern)
 	timeout := checker.Timeout
 	var corpus string
 	var before []string
@@ -226,16 +226,19 @@ func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
 	return env
 }
 
-// goCommand is a go command over a Go test entry, with its build tags. Each check builds in a tree
-// of its own, and without -trimpath go keys every compiled package of the tree on its directory
-// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
-// BuildGo compiled.
+// goCommand is a go command over a Go test entry, with its build tags.
 func goCommand(test manifest.GoTest, subcommand string, args ...string) []string {
-	argv := append([]string{"go", subcommand}, selection.GoTags(test.Tags)...)
-	if subcommand == "test" {
-		argv = append(argv, "-trimpath")
-	}
-	return append(argv, args...)
+	return append(append([]string{"go", subcommand}, selection.GoTags(test.Tags)...), args...)
+}
+
+// goTestCommand is the go test command line of an entry, built here for every caller, so a flag
+// added for one is in the other's build and both read the build cache entries the other filled.
+// Each caller adds what it does with the binary: -list to list its tests, -json and -run to run
+// them, -c and -o to compile it alone. Each check builds in a tree of its own, and without
+// -trimpath go keys every compiled package of the tree on its directory (cmd/go/internal/work
+// buildActionID), so no tree would reuse what another compiled, nor what BuildGo compiled.
+func goTestCommand(test manifest.GoTest, args ...string) []string {
+	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
 }
 
 // goTime splits a go test command's time at the start event it prints once the test binary is

@@ -59,7 +59,7 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 	pkg := selection.GoPackage(test.Package)
 	binary := filepath.Join(s.work, "build-go.test")
 	defer os.Remove(binary)
-	out := s.Capture(ctx, checker.Command{Args: goCommand(test, "test", "-count=1", "-c", "-o", binary, pkg), Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "")})
+	out := s.Capture(ctx, checker.Command{Args: goTestCommand(test, "-c", "-o", binary, pkg), Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "")})
 	if out.Problem != "" {
 		return fmt.Errorf("go test: %s", out.Problem)
 	}
