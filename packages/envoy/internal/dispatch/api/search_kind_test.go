@@ -65,8 +65,9 @@ func resultKinds(results []model.SearchResult) []string {
 }
 
 // kindsPresent is the kinds a page holds, sorted. A test about which kinds a search ranks says
-// nothing about the order they come back in: every match is ranked on one list by one score
-// (searchFusedSQL), so what leads is the best match and not the first kind.
+// nothing about the order they come back in: every match is ranked by one score fused from lists
+// that each run across every kind (searchRankFusedSQL), so what leads is the best match and not
+// the first kind.
 func kindsPresent(results []model.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }

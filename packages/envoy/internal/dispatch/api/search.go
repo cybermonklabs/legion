@@ -39,21 +39,37 @@ import (
 const (
 	searchDefaultLimit = 20
 	searchMaxLimit     = 50
-	// searchFusionK is the fusion constant: a row's legs contribute their own weighted scores,
-	// and their sum is divided by searchFusionK + 1 - the score reciprocal rank fusion gave the
-	// first row of a list, 1/61 - so the keyword leg's rank and the meaning leg's cosine, each on
-	// a scale of its own and weighted below, are softened onto that one scale, the scale every
-	// result's rank has been published on since LEGION-386: a row one leg found at full strength
-	// still scores about 1/61, as the best row of a list did. 60 is the value of the paper that
-	// introduced the method (Cormack, Clarke and Buettcher, 2009) and Elasticsearch's and
-	// OpenSearch's default; nothing tunes it.
+	// searchFusionK is the fusion constant of the two fused CTEs this release keeps as main ran
+	// them. Main's weighted sum (searchFusedSQL), which a search at a cut still runs, has a row's
+	// legs contribute their own weighted scores and divides their sum by searchFusionK + 1 - the
+	// score reciprocal rank fusion gave the first row of a list, 1/61 - so the keyword leg's rank
+	// and the meaning leg's cosine, each on a scale of its own and weighted below, are softened
+	// onto that one scale, the scale every result's rank has been published on since LEGION-386:
+	// a row one leg found at full strength still scores about 1/61, as the best row of a list
+	// did. The related-item check's reciprocal rank fusion (relatedFusedSQL) ranks by it as
+	// well. 60 is the value of the paper that introduced the method (Cormack, Clarke and
+	// Buettcher, 2009) and Elasticsearch's and OpenSearch's default; nothing tunes it. A search
+	// of the present fuses with searchRankFusionK instead.
 	searchFusionK = 60
-	// searchKeywordWeight is what a keyword hit's own rank is worth in the fused score, and the
-	// unit searchMeaningWeight is written in: 1, so a keyword-only search ranks by the row's
-	// length-normalised ts_rank_cd (searchKeywordLegsSQL) and nothing else.
+	// searchRankFusionK, searchRankFusionKeywordWeight and searchRankFusionMeaningWeight are a
+	// search of the present's reciprocal rank fusion (searchRankFusedSQL, RB4 of
+	// dispatch://INFRA-5537/spec): an item scores searchRankFusionKeywordWeight /
+	// (searchRankFusionK + its place on the keyword list) plus searchRankFusionMeaningWeight /
+	// (searchRankFusionK + its place on the meaning list), a list that does not hold it adding
+	// nothing. The three are placeholders - k 60 and both weights 1, which score the first item
+	// of either list 1/61, the scale rank has been published on since LEGION-386 - that the fit
+	// on the tuning half of the search quality set replaces (spec RB4). The weight of an item's
+	// name field, the fit's fourth number, is declared with the list of names that reads it.
+	searchRankFusionK             = 60
+	searchRankFusionKeywordWeight = 1.0
+	searchRankFusionMeaningWeight = 1.0
+	// searchKeywordWeight is what a keyword hit's own rank is worth in main's weighted sum
+	// (searchFusedSQL), which a search at a cut runs, and the unit searchMeaningWeight is written
+	// in: 1, so a keyword-only search at a cut ranks by the row's length-normalised ts_rank_cd
+	// (searchKeywordLegsSQL) and nothing else.
 	searchKeywordWeight = 1.0
-	// searchMeaningWeight is what a meaning hit's cosine similarity is worth beside it. The two
-	// legs score on different scales, and 0.4 is what lines them up on the corpus
+	// searchMeaningWeight is what a meaning hit's cosine similarity is worth beside it in that
+	// sum. The two legs score on different scales, and 0.4 is what lines them up on the corpus
 	// searchMeaningFloor was derived from: ts_rank_cd with length normalisation scores a title
 	// hit 0.5, an issue matched by its spec alone 0.167 and a one-word comment or message body
 	// 0.091 (measured on this corpus's own lexeme weights, A 1.0, C 0.2, D 0.1), while a meaning
@@ -66,10 +82,11 @@ const (
 	// query names leads the page, since ts_rank_cd scores its own key no higher than the title of
 	// another issue citing it (TestSearchListsAnIssueFirstForItsOwnKey), and an issue named beside
 	// words it does not hold matches none of them (TestSearchLeadsWithEveryIssueTheQueryNamesByKey).
-	// 1 is above every score the legs can reach together, (searchKeywordWeight +
-	// searchMeaningWeight) / (searchFusionK + 1), about 0.023, so the lead is absolute rather than
-	// one more term to be outweighed. Among themselves the named issues stand in the order the
-	// query names them (searchPageAndTailSQL).
+	// 1 is above every score the lists can reach together: (searchRankFusionKeywordWeight +
+	// searchRankFusionMeaningWeight) / (searchRankFusionK + 1), about 0.033, in a search of the
+	// present, and (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
+	// 0.023, at a cut. So the lead is absolute rather than one more term to be outweighed. Among
+	// themselves the named issues stand in the order the query names them (searchPageAndTailSQL).
 	searchOwnKeyLead = 1.0
 	// searchBroadenWords is how many of a query's own words the fallback searches for when the
 	// query as typed answers nothing at all (searchRarestWords): its rarest words, and no more of
@@ -94,8 +111,8 @@ const (
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
-	// searchMeaningWeight's share of a score besides. Chosen from embed-v4 pairs on
-	// this corpus: true paraphrase matches scored 0.45-0.50, same-domain-different-issue
+	// a place on the meaning list and that place's share of a score besides. Chosen from embed-v4
+	// pairs on this corpus: true paraphrase matches scored 0.45-0.50, same-domain-different-issue
 	// near-misses 0.34-0.40, and unrelated content topped out at 0.18 (one query, eight unrelated
 	// documents) - 0.25 sits with a wide margin on both sides of that gap. It is not re-derived
 	// per request or per corpus; a corpus whose true matches cluster lower would need a new floor
@@ -118,14 +135,14 @@ const (
 // searchKeywordLegs is the five-kind keyword-ranked union - issue, document, comment, ask,
 // message, each matched against q.tsq and ranked by rank of its own search column - shared
 // verbatim by searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is
-// unioned with the five meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailSQL
-// are the whole of the duplication between the two queries. rank is search's ts_rank_cd
-// (searchKeywordLegsSQL) or the related-item check's coordination rank
-// (relatedCoordinationRank). Every arm carries 'keyword' as its own list column, which the shared
-// fused CTE reads to weigh this leg's score against the meaning leg's; in the keyword-only query
-// it is the only value the column ever takes. Every arm carries q's three filters
-// (searchRowFilters) in the arm itself, so a filtered search reads its own matches as deep as
-// any other search reads, rather than a page of unfiltered ones with the rest struck out.
+// unioned with the five meaning_* CTEs below it - this, the fused CTE (searchRankFusedSQL, or at a
+// cut searchFusedSQL) and searchPageAndTailSQL are the whole of the duplication between the two
+// queries. rank is search's ts_rank_cd (searchKeywordLegsSQL) or the related-item check's
+// coordination rank (relatedCoordinationRank). Every arm carries 'keyword' as its own list
+// column, which the shared fused CTE reads to tell this list's rows from the meaning list's; in
+// the keyword-only query it is the only value the column ever takes. Every arm carries q's three
+// filters (searchRowFilters) in the arm itself, so a filtered search reads its own matches as
+// deep as any other search reads, rather than a page of unfiltered ones with the rest struck out.
 //
 // The issue arm is two arms, not one: the issues q.tsq finds, and the issues the query names by
 // key (q.own_keys, searchOwnIssueKeys). A key is indexed with its project ('infra' <-> '-1042'),
@@ -345,9 +362,9 @@ var (
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
 // onto [0, 1), so a long document no longer scores above a short issue merely by holding more of
-// the query's lexemes, and the one score every kind is now ranked on (searchFusedSQL) can weigh a
-// rank against a cosine similarity. The related-item check's own rank already passes it
-// (relatedCoordinationRank).
+// the query's lexemes, and every kind's keyword rows can be ranked on one list by it
+// (searchRankFusedSQL); at a cut, main's weighted sum (searchFusedSQL) weighs it against a cosine
+// similarity. The related-item check's own rank already passes it (relatedCoordinationRank).
 func searchKeywordRank(searchColumn string) string {
 	return "ts_rank_cd(" + searchColumn + ", q.tsq, 32)"
 }
@@ -361,24 +378,68 @@ func searchKeywordRank(searchColumn string) string {
 // leg (relatedOtherProjectsSQL) all select it.
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
-// searchFusedSQL is the one score every match of both versions' search routes is ranked by, which
-// searchQuery and searchQueryMeaning each pass their body as its "fused" CTE: one scored list
-// across every kind, rather than five lists of their own merged by the position a row holds in
-// its kind. Each leg contributes its own score - the keyword leg's length-normalised ts_rank_cd
-// (searchKeywordLegsSQL), the meaning leg's cosine similarity - weighted onto the one scale the
-// two can be added on (searchKeywordWeight, searchMeaningWeight), the sum divided by
-// searchFusionK + 1. Grouping by
-// (kind, id) is what makes a row both legs found one row scoring the sum of both, which is
-// strictly above what either leg alone gives it, since every leg's own term is positive (a
-// matched tsquery ranks above zero, and a meaning row below searchMeaningFloor never reaches
-// legs). No kind is ranked ahead of another here or in the page, which orders by this score
-// alone, then recency, then id (searchPageAndTailSQL); what position still decides is depth, how
-// many of a leg's rows reach legs at all ($7, contracts.SearchKindDepth), and nothing else. An
-// issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
-// issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
-// order such issues among themselves: in a search of the present by their place in q.own_keys,
-// which is the order the query names them in and, for one number, their project's order, and at
-// a cut by their key (searchPageAndTailSQL).
+// searchRankFusedSQL is the score every match of a search of the present is ranked by, which
+// searchQuery and searchQueryMeaning, and each of their forms (searchKinds.statements), pass
+// their body as its "fused" CTE: reciprocal rank fusion of two lists, the keyword list and the
+// meaning list, each one list across every kind (RB4 of dispatch://INFRA-5537/spec). place is an
+// item's 1-based place on its list, ranked by the list's own score - the keyword rows'
+// length-normalised ts_rank_cd (searchKeywordLegsSQL), the meaning rows' cosine similarity -
+// and an item scores searchRankFusionKeywordWeight / ($8 + its keyword place) plus
+// searchRankFusionMeaningWeight / ($8 + its meaning place), where $8 is searchRankFusionK
+// (searchQueryBase) and a list that does not hold the item adds nothing. An item both lists found
+// therefore scores above what either list alone gives it, the two lists' scales never meet, and
+// no kind is ranked ahead of another here or in the page, which orders by this score alone, then
+// recency, then id (searchPageAndTailSQL). What a row's place in its own kind still decides is
+// depth, how many of a kind's rows reach legs at all ($7, contracts.SearchKindDepth).
+//
+// An item with more than one row on one list takes its best one (distinct on), so it holds one
+// place there. Places are numbered by the list's score, then recency, then id: the order the page
+// gives rows of one score, so a keyword-only search, whose body has one list, orders its page as
+// main's weighted sum (searchFusedSQL) ordered it. own is no score and takes no place: an issue
+// the query names by key stands on the keyword list where its rank puts it, so naming an issue
+// moves no other item's place, and it leads the page by searchOwnKeyLead added to its score
+// instead, with own_lead carrying that fact out of the score so the page can order such issues
+// among themselves, by their place in q.own_keys (searchPageAndTailSQL).
+//
+// It takes relatedFusedSQL's form, with places across every kind where that one numbers each
+// kind's rows apart (pos). k is read from $8, the parameter every statement of search already
+// binds for its fusion: Postgres cannot type a parameter no part of a statement reads, so a k
+// written into the text would leave $8 unread and the statement unprepared. The weights are
+// written into the text, as searchFusedSQL's are. The first item of either list scores 1/61 at
+// the placeholder constants, the scale rank has been published on since LEGION-386.
+var searchRankFusedSQL = fmt.Sprintf(`fused as (
+  select kind, id, bool_or(own) as own_lead,
+         sum((case list when 'keyword' then %[1]g else %[2]g end)::float8 / ($8 + place))
+           + case when bool_or(own) then %[3]g else 0 end as score
+    from (
+      select kind, id, list, own,
+             row_number() over (partition by list order by r desc, updated_at desc, id) as place
+        from (
+          select distinct on (kind, id, list) kind, id, list, own, r, updated_at
+            from legs
+           order by kind, id, list, r desc
+        ) best
+    ) placed
+   group by kind, id
+),
+`, searchRankFusionKeywordWeight, searchRankFusionMeaningWeight, searchOwnKeyLead)
+
+// searchFusedSQL is main's weighted sum, the "fused" CTE search's statements at a cut keep
+// (searchAsOfQuery, searchAsOfMeaningQuery): one scored list across every kind, rather than five
+// lists of their own merged by the position a row holds in its kind. Each leg contributes its own
+// score - the keyword leg's length-normalised ts_rank_cd (searchKeywordLegsSQL), the meaning
+// leg's cosine similarity - weighted onto the one scale the two can be added on
+// (searchKeywordWeight, searchMeaningWeight), the sum divided by searchFusionK + 1, which
+// searchQueryBase binds at $8 for a search at a cut. Grouping by (kind, id) is what makes a row
+// both legs found one row scoring the sum of both, which is strictly above what either leg alone
+// gives it, since every leg's own term is positive (a matched tsquery ranks above zero, and a
+// meaning row below searchMeaningFloor never reaches legs). No kind is ranked ahead of another
+// here or in the page, which orders by this score alone, then recency, then id
+// (searchPageAndTailSQL); what position still decides is depth, how many of a leg's rows reach
+// legs at all ($7, contracts.SearchKindDepth), and nothing else. An issue the query names by key
+// leads the page by searchOwnKeyLead, read from the own column the issue arm carries
+// (q.own_keys), and own_lead carries that fact out of the score so the page can order such
+// issues among themselves, at a cut by their key (searchPageAndTailSQL).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -409,7 +470,8 @@ var (
 // by searchQuery and searchQueryMeaning - the other half of the LEGION-549 round-5 dedup above:
 // identical but for legsSource, the name of the CTE each query's own ranked/fused machinery hands
 // it - searchQuery's single-list legs, or searchQueryMeaning's legs_unique (one representative
-// row per (kind, id) after scoring the keyword and the meaning list together, searchFusedSQL).
+// row per (kind, id) after scoring the keyword and the meaning list together, searchRankFusedSQL,
+// or at a cut searchFusedSQL).
 // legsSource is always one of those two Go identifiers below, never caller input, so there is no
 // SQL injection surface in formatting it directly into the query text.
 //
@@ -560,24 +622,25 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // kind's matches by own, then ts_rank_cd, then recency, then id, and numbers them (pos), and the
 // same partition's count(*), taken before any cut, is that kind's every match (matches).
 // Filtering to pos <= $7 (contracts.SearchKindDepth) then keeps each kind's best $7 as legs,
-// which is how deep a kind is read and no longer where it is ranked: fused (searchFusedSQL)
-// scores what survives by each row's own rank, and the page orders the issues the query names by
-// key first, in the order the query names them, then every row by that score, then the key of a
-// named issue (own_lead, which orders nothing else), then recency, then id, which makes the order
-// total, so consecutive offsets cover the reachable rows once while the corpus holds still. A
-// kind's one weak match therefore no longer outranks the second of fifty strong ones in another
-// kind, and no kind leads a tie by being named first. An issue the query names by key leads the
-// page (searchOwnKeyLead), since ts_rank_cd scores its own key no higher than the title of
-// another issue citing it. legs and fused carry no row's text, so
-// the union, the window and the fused score cost nothing per kind's full body; only the page's
-// own rows pay for one lateral fetch of their text and, after that, a snippet. totals is joined
-// outside the page, so a page past the end still answers how many rows the query matches. This is
-// the keyword-only fallback (LEGION-549 degraded mode); the related-item check runs its body,
-// with its keyword arms ranked by relatedCoordinationRank, over its own q and with the owners it
-// leaves out filtered out of kinds (searchKindsCTE).
+// which is how deep a kind is read and no longer where it is ranked: fused (searchRankFusedSQL)
+// places what survives of every kind on the one keyword list by each row's own rank and scores it
+// by that place, and the page orders the issues the query names by key first, in the order the
+// query names them, then every row by that score, then the key of a named issue (own_lead, which
+// orders nothing else), then recency, then id, which makes the order total, so consecutive
+// offsets cover the reachable rows once while the corpus holds still. A kind's one weak match
+// therefore no longer outranks the second of fifty strong ones in another kind, and no kind leads
+// a tie by being named first. An issue the query names by key leads the page (searchOwnKeyLead),
+// since ts_rank_cd scores its own key no higher than the title of another issue citing it. legs
+// and fused carry no row's text, so the union, the window and the fused score cost nothing per
+// kind's full body; only the page's own rows pay for one lateral fetch of their text and, after
+// that, a snippet. totals is joined outside the page, so a page past the end still answers how
+// many rows the query matches. This is the keyword-only fallback (LEGION-549 degraded mode); the
+// related-item check runs its body, with its keyword arms ranked by relatedCoordinationRank, over
+// its own q and with the owners it leaves out filtered out of kinds (searchKindsCTE), and scored
+// by its own fused CTE (relatedFusedSQL).
 //
 // Parameters: $1 q, $2 project (empty for every project), $3 limit, $4 firstTerm,
-// $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchFusionK, then
+// $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchRankFusionK, then
 // searchQOpener's own six from $9: $9 the fallback's rarest words, $10 the words it excludes,
 // $11 the issues the query names by key, $12 status, $13 author, $14 updated_since
 // (searchQueryArguments), and $15 the acting credential (refs.VisibilityArg). searchQuerySeveral
@@ -585,10 +648,10 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // Until forms each of them with the date window's end at $15, updated_to (searchWindow), and the
 // acting credential at $16.
 var (
-	searchQuery             = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
-	searchQuerySeveral      = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchSeenParam)
-	searchQueryUntil        = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchSeenParamUntil)
-	searchQuerySeveralUntil = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchSeenParamUntil)
+	searchQuery             = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchSeenParam)
+	searchQuerySeveral      = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, "", searchSeenParam)
+	searchQueryUntil        = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsUntilSQL, searchRankFusedSQL, "", searchSeenParamUntil)
+	searchQuerySeveralUntil = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchRankFusedSQL, "", searchSeenParamUntil)
 )
 
 // searchSeenParam and searchMeaningSeenParam are where each of search's own two queries binds
@@ -770,24 +833,25 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // Until forms themselves: its exclusion is empty, and searchKindsCTE writes the arms as they
 // stand for an empty one, so the bytes the pool prepares for a search naming no kind are the
 // bytes the tests read by name. Each binds the acting credential where its search binds it
-// (searchSeenParam, searchMeaningSeenParam, and their Until forms).
+// (searchSeenParam, searchMeaningSeenParam, and their Until forms), and each fuses its lists by
+// rank (searchRankFusedSQL).
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
 	pair.once.Do(func() {
 		exclude := k.exclusion()
-		pair.keyword = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, exclude, searchSeenParam)
-		pair.keywordSeveral = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, exclude, searchSeenParam)
+		pair.keyword = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchRankFusedSQL, exclude, searchSeenParam)
+		pair.keywordSeveral = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, exclude, searchSeenParam)
 		pair.keywordUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
+			searchQueryBody(searchKeywordLegsUntilSQL, searchRankFusedSQL, exclude, searchSeenParamUntil)
 		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
+			searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchRankFusedSQL, exclude, searchSeenParamUntil)
 		meaning := func(legs string, scope meaningProjectScope) string {
 			return searchQOpener(12) +
-				searchQueryMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope)
+				searchQueryMeaningBody(legs, searchRankFusedSQL, exclude, searchMeaningSeenParam, scope)
 		}
 		meaningUntil := func(legs string, scope meaningProjectScope) string {
 			return searchQOpenerIn(12, searchUntil) +
-				searchQueryMeaningBodyIn(legs, searchFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil)
+				searchQueryMeaningBodyIn(legs, searchRankFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil)
 		}
 		pair.meaningEvery = meaning(searchKeywordLegsSQL, meaningEveryProject)
 		pair.meaningScoped = meaning(searchKeywordLegsSQL, meaningOneProject)
@@ -806,9 +870,10 @@ func searchParam(number int) string {
 }
 
 // searchQueryBody is searchQuery after its q, over keywordLegs (searchKeywordLegs), fused (the
-// "fused" CTE scoring what the legs matched, searchFusedSQL or relatedFusedSQL) and without or
-// with an exclusion (searchKindsCTE): every CTE it reads q from and the page. seen is the
-// parameter the acting credential is bound at, which every caller numbers after its own.
+// "fused" CTE scoring what the legs matched, searchRankFusedSQL, searchFusedSQL or
+// relatedFusedSQL) and without or with an exclusion (searchKindsCTE): every CTE it reads q from
+// and the page. seen is the parameter the acting credential is bound at, which every caller
+// numbers after its own.
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
 }
@@ -1071,18 +1136,19 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // above. Every leg now carries which list it belongs to (list), and ranked's window partitions by
 // (kind, list): each list keeps its own top $7, so a row that matches both lists for the same
 // (kind, id) occupies two rows of legs - one per list - each carrying its own score, a
-// ts_rank_cd rank on one list and a cosine similarity on the other. fused weighs those two scales
-// against each other and sums them grouped by (kind, id) (searchFusedSQL): an item only the
-// keyword list reached, only the meaning list reached, or both, is ranked once, and an item both
-// lists found scores above what either list alone would have given it. legs_unique picks one
-// representative row's owner/text-location columns per (kind, id) - both lists' rows carry the
-// same ones, read from the same underlying issue/document/comment/ask/message - preferring the
-// row that names a window, since only that row knows which blocks the hit covers, before the
-// page is cut and joined back to fused's score. total is every distinct (kind, id) either list
-// matched, not a sum of list sizes, so an id both lists reach is counted once.
+// ts_rank_cd rank on one list and a cosine similarity on the other. fused never weighs those two
+// scales against each other: it places every kind's rows on their own list by that list's score
+// and sums each item's reciprocal places grouped by (kind, id) (searchRankFusedSQL), so an item
+// only the keyword list reached, only the meaning list reached, or both, is ranked once, and an
+// item both lists found scores above what either list alone would have given it. legs_unique
+// picks one representative row's owner/text-location columns per (kind, id) - both lists' rows
+// carry the same ones, read from the same underlying issue/document/comment/ask/message -
+// preferring the row that names a window, since only that row knows which blocks the hit covers,
+// before the page is cut and joined back to fused's score. total is every distinct (kind, id)
+// either list matched, not a sum of list sizes, so an id both lists reach is counted once.
 //
 // Parameters: $1 q, $2 project, $3 limit, $4 firstTerm, $5 headlineOptions, $6 offset,
-// $7 contracts.SearchKindDepth, $8 searchFusionK, $9 the query's embedding (a vector literal),
+// $7 contracts.SearchKindDepth, $8 searchRankFusionK, $9 the query's embedding (a vector literal),
 // $10 searchMeaningFloor, $11 the query embedder's identity, then searchQOpener's own six from
 // $12: $12 the fallback's rarest words, $13 the words it excludes, $14 the issues the query names
 // by key, $15 status, $16 author, $17 updated_since (searchMeaningQueryArguments), and $18 the
@@ -1092,17 +1158,17 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // Until forms, the joined shapes a search naming the date window's end runs
 // (meaningStatementFor), take $18 updated_to (searchWindow) and the acting credential at $19.
 var (
-	searchQueryMeaning       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
-	searchQueryMeaningScoped = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProject)
-	searchQueryMeaningJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProjectJoined)
+	searchQueryMeaning       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
+	searchQueryMeaningScoped = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningOneProject)
+	searchQueryMeaningJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningOneProjectJoined)
 
-	searchQueryMeaningSeveral       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjects)
-	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
+	searchQueryMeaningSeveral       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjects)
+	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
 
 	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil)
+		searchQueryMeaningBodyIn(searchKeywordLegsUntilSQL, searchRankFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil)
 	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil)
+		searchQueryMeaningBodyIn(searchKeywordLegsSeveralUntilSQL, searchRankFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil)
 )
 
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
@@ -1175,10 +1241,10 @@ func (scope meaningProjectScope) joined() bool {
 }
 
 // searchQueryMeaningBody is searchQueryMeaning after its q, over keywordLegs (searchKeywordLegs),
-// fused (searchFusedSQL or relatedFusedSQL, as searchQueryBody takes it), without or with an
-// exclusion (searchKindsCTE), and scoped to one project - on the row's own column or on the
-// owner each arm joins - or to every one, each arm keeping a date window of its start alone. seen
-// is the parameter the acting credential is bound at.
+// fused (searchRankFusedSQL, searchFusedSQL or relatedFusedSQL, as searchQueryBody takes it),
+// without or with an exclusion (searchKindsCTE), and scoped to one project - on the row's own
+// column or on the owner each arm joins - or to every one, each arm keeping a date window of its
+// start alone. seen is the parameter the acting credential is bound at.
 //
 // Each candidate CTE binds the predicate of its own node kind besides the one searchKindsCTE
 // binds over every arm: a candidate CTE cuts to its own limit by distance before anything

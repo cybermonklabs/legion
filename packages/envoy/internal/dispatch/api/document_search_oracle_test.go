@@ -613,7 +613,14 @@ type meaningDocumentArmStatement struct {
 	name, live, main string
 	// mainArm is main's meaning_document_candidates as search_oracle_test.go names it apart, for
 	// search's three statements; the related-item check's arm is not named apart there.
-	mainArm   string
+	mainArm string
+	// unscored says the statement is search's own, which fuses its lists by rank (RB4 of
+	// dispatch://INFRA-5537/spec, searchRankFusedSQL) where main's takes a weighted sum: its whole
+	// answer is held to main's as a set of rows with the score left out (unscoredRowText), over
+	// the one page that holds every row it reaches, since RB4 changes the order and the scores and
+	// nothing else. The related-item check's statements fuse as main's do, and are held to main's
+	// row for row.
+	unscored  bool
 	project   string
 	since     *time.Time
 	arguments []any
@@ -657,7 +664,7 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 					name += ", updated since"
 				}
 				statements = append(statements, meaningDocumentArmStatement{
-					name: name, live: search.live, main: search.main, mainArm: search.mainArm, project: project, since: since,
+					name: name, live: search.live, main: search.main, mainArm: search.mainArm, unscored: true, project: project, since: since,
 					arguments: searchMeaningQueryArguments(
 						searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since},
 						queryVector(), f.embedder.Identity()),
@@ -801,7 +808,8 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // an updated_since between two versions' dates. Then it runs each whole statement, this build's
 // and main's, under the settings the route runs meaning statements under
 // (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers row
-// for row.
+// for row, or for search's three, which fuse by rank (RB4), as sets of rows with the score left
+// out (meaningDocumentArmStatement.unscored).
 //
 // The statements are search's three meaning statements and the related-item check's six, which
 // share searchQueryMeaningBody and so the arm. For search's three, the arm cut from main's
@@ -834,8 +842,20 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
 			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
-			wantAnswer := documentSearchRows(t, ctx, fixture.database, statement.main, statement.arguments, settings)
-			gotAnswer := documentSearchRows(t, ctx, fixture.database, statement.live, statement.arguments, settings)
+			read := documentSearchRows
+			if statement.unscored {
+				read = documentSearchUnscoredRows
+			}
+			wantAnswer := read(t, ctx, fixture.database, statement.main, statement.arguments, settings)
+			gotAnswer := read(t, ctx, fixture.database, statement.live, statement.arguments, settings)
+			if statement.unscored {
+				if len(gotAnswer) >= searchDefaultLimit {
+					t.Fatalf("this build's statement filled its page of %d rows, so the page may not hold every row it reaches:\n%s",
+						searchDefaultLimit, strings.Join(gotAnswer, "\n"))
+				}
+				slices.Sort(wantAnswer)
+				slices.Sort(gotAnswer)
+			}
 			if !slices.Equal(gotAnswer, wantAnswer) {
 				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer, "\n"), strings.Join(wantAnswer, "\n"))
 			}

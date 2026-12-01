@@ -5079,9 +5079,13 @@ its pass drops every vector the old identity made, and search finds by meaning o
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
 A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.
 
-Every match is ranked on one list across the kinds, by one score, rather than on a list of its own merged with the others by the position it holds there.
-Each leg contributes its own score — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity — weighted onto the one scale the two can be added on (`searchKeywordWeight` 1, `searchMeaningWeight` 0.4), and the sum is divided by 61, the score reciprocal rank fusion gave the first row of a list, which is the scale `rank` has been published on since LEGION-386.
-A row both legs find scores the sum of both, which is above what either leg alone gives it.
+Every match is ranked on one list across the kinds, by one score, rather than on a list of its own kind merged with the other kinds' lists by the position it holds there.
+In a search of the present that score is reciprocal rank fusion of two lists (`searchRankFusedSQL`): the keyword list, ordered by the keyword leg's `ts_rank_cd` with length normalisation (flag 32), and the meaning list, ordered by the meaning leg's cosine similarity.
+Each of the two is one list across every kind, and a hit's place on it is its position there, 1 for the list's best match; matches that score alike on a list take their places by recency, then id.
+On each list that holds it, a hit scores the list's weight divided by the sum of k and its place, and the answer gives the sum of those terms as the hit's `rank`.
+k is `searchRankFusionK`, 60, and both weights (`searchRankFusionKeywordWeight`, `searchRankFusionMeaningWeight`) are 1 until the fit on the tuning half of the search quality set chooses them (RB4 of dispatch://INFRA-5537/spec), so the best match of one list scores 1/61, the scale `rank` has been published on since LEGION-386.
+A hit both lists find scores the sum of both terms, which is above what either list alone gives it.
+A search at a past time (`as_of`) keeps the weighted sum search ranked by before (`searchFusedSQL`): the keyword leg's rank times `searchKeywordWeight` (1) plus the cosine times `searchMeaningWeight` (0.4), divided by 61.
 No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 An issue the query names by key leads the page by `searchOwnKeyLead`, which is above every score the legs can reach together.
@@ -5155,7 +5159,7 @@ It searches the write's own project in two stages started together:
   At most 25 are kept, highest score first;
   a lexeme no other item holds, one held by more than a tenth of the project's items and more than 10, a number and a hash are dropped, and a word whose df would take the chosen words' summed df past 3,000 is skipped for the next by score, which bounds how many rows the OR of them matches and so its time.
   The query's keyword arms are ranked by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words, where search ranks them by `ts_rank_cd` alone, so an item holding three of the text's rare words outranks one repeating one of them.
-  The rest of the query, the per-kind lists and their fusion, is search's own.
+  The rest of the query, its per-kind lists and its page, is search's own; its fusion is its own (`relatedFusedSQL`), reciprocal rank fusion of each kind's list, which search's present statements no longer run.
 
 - Stage 2, when an embedder is configured, embeds the text and runs search's meaning query, which fuses the same keyword arms with the nearest vectors.
   If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords);

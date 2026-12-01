@@ -532,15 +532,18 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	}
 }
 
-// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the two-leg score
+// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the two-list score
 // search.go's "fused" CTE sums (grouped by (kind, id), the invariant Round 3's review of PR #1764
 // flagged a second per-kind list must preserve): an issue the query both keyword-matches and
-// whose embedding cosine-matches at 0.9 is on both lists, and scores its own weighted
-// ts_rank_cd plus its own weighted cosine; an issue the query shares no word with (so it never
-// enters the keyword list at all) and whose embedding cosine-matches at a weaker 0.4 (above
-// searchMeaningFloor, so it still reaches legs) is on the meaning list alone and scores that leg
-// alone. Summing the legs, rather than taking the better one, is what puts an item both legs
-// found above the same item one leg found - asserted here against each of its own two terms.
+// whose embedding cosine-matches at 0.9 is on both lists, and scores its place on each; an issue
+// the query shares no word with (so it never enters the keyword list at all) and whose embedding
+// cosine-matches at a weaker 0.4 (above searchMeaningFloor, so it still reaches legs) is on the
+// meaning list alone and scores that place alone. Summing the lists, rather than taking the
+// better one, is what puts an item both lists found above the same item one list found -
+// asserted here against each of its own two terms. The terms are rank fusion's (RB4 of
+// dispatch://INFRA-5537/spec, searchRankFusedSQL): the issue on both lists is the query's one
+// keyword match and its nearest vector, first on each, and the other issue second on the
+// meaning list.
 func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.T) {
 	t.Parallel()
 	const bothTitle, bothSpec = "Harbor lantern inspection report", "Body text one."
@@ -572,14 +575,13 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if !sawBoth || !sawMeaningOnly {
 		t.Fatalf("expected both issues in the results; got %+v", response.Results)
 	}
-	// The keyword term is the issue's own rank, read from the same vector the keyword leg ranks,
-	// rather than a number guessed from the title's shape.
-	keywordAlone := searchKeywordWeight * issueKeywordRank(t, database, "lantern inspection", both.Key) / (searchFusionK + 1)
-	meaningAlone := searchMeaningWeight * 0.9 / (searchFusionK + 1)
+	// Each term is the list's weight over searchRankFusionK plus the item's place on that list.
+	keywordAlone := searchRankFusionKeywordWeight / (searchRankFusionK + 1)
+	meaningAlone := searchRankFusionMeaningWeight / (searchRankFusionK + 1)
 	wantBoth := keywordAlone + meaningAlone
-	wantMeaningOnly := searchMeaningWeight * 0.4 / (searchFusionK + 1)
+	wantMeaningOnly := searchRankFusionMeaningWeight / (searchRankFusionK + 2)
 	if math.Abs(scoreBoth-wantBoth) > 1e-6 {
-		t.Errorf("score for the both-lists issue = %v, want %v (its own rank and its own cosine, weighted and summed)", scoreBoth, wantBoth)
+		t.Errorf("score for the both-lists issue = %v, want %v (its place on each list, fused and summed)", scoreBoth, wantBoth)
 	}
 	if math.Abs(scoreMeaningOnly-wantMeaningOnly) > 1e-6 {
 		t.Errorf("score for the meaning-only issue = %v, want %v (the meaning leg alone)", scoreMeaningOnly, wantMeaningOnly)
@@ -591,19 +593,6 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if scoreBoth <= scoreMeaningOnly {
 		t.Errorf("fused score for the both-lists issue = %v, want it greater than the meaning-only issue's %v", scoreBoth, scoreMeaningOnly)
 	}
-}
-
-// issueKeywordRank is what search's keyword leg ranks issue key at for query: ts_rank_cd over the
-// issue's own search vector with the length normalisation searchKeywordLegsSQL passes.
-func issueKeywordRank(t *testing.T, database *store.Store, query, key string) float64 {
-	t.Helper()
-	var rank float32
-	if err := database.Pool.QueryRow(context.Background(),
-		"select ts_rank_cd(search, websearch_to_tsquery('english', $1), 32) from issues where key = $2",
-		query, key).Scan(&rank); err != nil {
-		t.Fatalf("read issue %s's keyword rank: %v", key, err)
-	}
-	return float64(rank)
 }
 
 // TestSearchNeverRanksAVectorOfAnotherIdentity is INFRA-393's "search never compares a query with

@@ -407,8 +407,10 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 // holds it once in a body of filler, the weakest - and that comment has its kind to itself. All
 // three issues list before it. Merging five per-kind lists by position put the comment second,
 // ahead of two of them, because it led a list of its own and a tie went to the kind named first.
-// The scores say the order is the score's: a title hit ranks 1 before normalisation and
-// searchKeywordWeight * 0.5 / (searchFusionK + 1) after it, a one-word body hit a fifth of that.
+// The scores say the order is the score's: each hit scores its place on the one keyword list
+// (RB4 of dispatch://INFRA-5537/spec, searchRankFusedSQL), which ts_rank_cd orders across the
+// kinds - a title hit ranks 1 before normalisation and 0.5 after it, a one-word body hit a fifth
+// of that - so the three title hits take the first three places and the body hit the fourth.
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -445,15 +447,12 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	}
 	// 0.5 is ts_rank_cd's length-normalised rank of a lexeme at weight A (raw 1, divided by
 	// itself plus one); 0.1/1.1 is the same for one at weight D, which a comment's body carries.
-	wantIssue := searchKeywordWeight * 0.5 / (searchFusionK + 1)
-	wantComment := searchKeywordWeight * (0.1 / 1.1) / (searchFusionK + 1)
-	for _, result := range body.Results {
-		want := wantIssue
-		if result.Kind == "comment" {
-			want = wantComment
-		}
+	// So the comment's place on the keyword list is the fourth, after the three issues', and each
+	// result scores the keyword list's weight over searchRankFusionK plus its place.
+	for index, result := range body.Results {
+		want := searchRankFusionKeywordWeight / float64(searchRankFusionK+index+1)
 		if math.Abs(result.Rank-want) > 1e-6 {
-			t.Errorf("%s %s scored %v, want %v", result.Kind, result.ID, result.Rank, want)
+			t.Errorf("%s %s scored %v, want %v, the score of place %d", result.Kind, result.ID, result.Rank, want, index+1)
 		}
 	}
 	hit := searchResultOf(body, "comment", commentID)

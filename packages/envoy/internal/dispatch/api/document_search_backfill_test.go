@@ -135,11 +135,13 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			// main's text takes the eight parameters it knew; search's own binds the bar's
 			// filters and the issues a query names by key beside them (searchQueryArguments),
-			// which this subject leaves empty.
+			// which this subject leaves empty. Search's own statement fuses its keyword list by
+			// rank (RB4 of dispatch://INFRA-5537/spec), which keeps main's order and changes the
+			// score alone, so the rows are compared in order with the score left out.
 			arguments := []any{word, "FILL", searchDefaultLimit, firstTerm(word), headlineOptions,
 				0, contracts.SearchKindDepth, searchFusionK}
-			want := documentSearchRows(t, ctx, database, mainSearchQuery, arguments, nil)
-			got := documentSearchRows(t, ctx, database, searchQuery, searchQueryArguments(
+			want := documentSearchUnscoredRows(t, ctx, database, mainSearchQuery, arguments, nil)
+			got := documentSearchUnscoredRows(t, ctx, database, searchQuery, searchQueryArguments(
 				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}), nil)
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)

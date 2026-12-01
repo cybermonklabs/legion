@@ -1215,8 +1215,13 @@ type SearchResult struct {
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
 	// (pmdoc.DisplaySnippetJSON): present only for a caller that sent `Dispatch-Trees: 1`.
 	SnippetTree DisplayTree `json:"snippet_tree,omitempty"`
-	Rank        float64     `json:"rank"`
-	Href        string      `json:"href"`
+	// Rank is the hit's fused score, which the page is ordered by. In a search of the present it
+	// is reciprocal rank fusion of the hit's places on the keyword list and the meaning list,
+	// each one list across every kind (api's searchRankFusedSQL); at a past time (as_of) it is
+	// the weighted sum of its keyword rank and its cosine (searchFusedSQL). An issue the query
+	// names by key scores 1 more.
+	Rank float64 `json:"rank"`
+	Href string  `json:"href"`
 	// EditedAt is the time a comment's or a message's author last edited it, absent on a hit of
 	// another kind and on a post never edited.
 	EditedAt *time.Time `json:"edited_at,omitempty"`

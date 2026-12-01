@@ -1363,7 +1363,7 @@ type SearchKindParameter = NonNullable<
 
 /**
  * The kinds `GET /api/v1/search` ranks, which its repeated `kind` parameter names: the five the
- * search index holds, in the order the answer's fusion lists them. A party, a component or any
+ * search index holds, in the order every keyword statement unions their arms. A party, a component or any
  * other node is read from its own route, so the search refuses a kind outside these rather than
  * answering an empty page.
  *
@@ -3159,8 +3159,9 @@ export const dispatchToolSpecs = [
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. ' +
-      "Each kind of content is ranked on its own and the lists are merged, so the top holds the best " +
-      "issue, document, ask, comment and message. " +
+      "Matches are ranked by merging two lists by rank, one ordered by the query's words and one by " +
+      "its meaning, each one list across every kind (with as_of, by a weighted sum of the two scores " +
+      "instead), so the top holds the best matches of any kind. " +
       "An issue key such as CORE-12 lists that issue first wherever it stands in the query, a link " +
       "such as dispatch://CORE-12/spec included, and several keys list their issues first in the " +
       "order the query names them. CORE 12, with a space, and a number alone are read as a key only " +

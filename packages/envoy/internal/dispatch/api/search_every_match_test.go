@@ -41,8 +41,9 @@ import (
 //   - The HNSW walk each meaning arm's scan reads its windows through: hnsw.ef_search (400,
 //     searchMeaningScan) nearest vectors before the arm's filters run, which hnsw.iterative_scan
 //     carries on past in order of distance.
-//   - The fused list (searchFusedSQL): no bound of its own, one row for each item the legs
-//     hold, so at most two lists of contracts.SearchKindDepth for each of the five kinds.
+//   - The fused list (searchRankFusedSQL, and at a cut searchFusedSQL): no bound of its own, one
+//     row for each item the legs hold, so at most two lists of contracts.SearchKindDepth for each
+//     of the five kinds.
 //   - At a cut, each post kind's boundary (text_bounds, searchAsOfBoundedPosts): the least rank
 //     of the kind's best contracts.SearchKindDepth rows by rank, every row at or above it kept.
 //   - The page: limit rows from offset, ordered by score, then recency, then id. limit is

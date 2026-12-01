@@ -433,13 +433,22 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParame
 
 // searchQueryBase is the eight parameters both of search's statements open with, in the order
 // searchQuery's own comment names them: the query, the project (projectArgument), the page and
-// the two constants. The statements differ in what follows them - the meaning leg's three, then
-// the opener's own (searchQOpenerArguments) - and each caller appends what it binds, so no
-// caller counts this list's length to splice around it.
+// the two constants, the depth each kind's list is read to and the k of the statement's fusion.
+// The statements differ in what follows them - the meaning leg's three, then the opener's own
+// (searchQOpenerArguments) - and each caller appends what it binds, so no caller counts this
+// list's length to splice around it.
+//
+// k is the fused CTE's own: searchRankFusionK for a search of the present, which fuses by rank
+// (searchRankFusedSQL), and searchFusionK at a cut, whose statements keep main's weighted sum
+// (searchFusedSQL) and with it main's k.
 func searchQueryBase(parameters searchParameters) []any {
+	k := searchRankFusionK
+	if parameters.versions != nil {
+		k = searchFusionK
+	}
 	return []any{parameters.text, parameters.projectArgument(), parameters.limit,
 		parameters.queryReading().firstTerm(), headlineOptions, parameters.offset,
-		contracts.SearchKindDepth, searchFusionK}
+		contracts.SearchKindDepth, k}
 }
 
 // searchQOpenerArguments is searchQOpener's own six, which both statements end with: the

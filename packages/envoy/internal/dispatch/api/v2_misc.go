@@ -231,10 +231,9 @@ func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
 
 // searchResultsV2Description is GET /api/v2/search-results's description.
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
-	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
-	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, the matches counted up to %s, "+
+	"messages: every match ranked on one list across the kinds by one score, with total, the matches counted up to %s, "+
 	"total_capped, true when more match than that, and reachable, how many the pages can reach (each leg's best "+
-	"%d). count is capped, the default, or none, which answers total and reachable null and total_capped false, "+
+	"%d). %scount is capped, the default, or none, which answers total and reachable null and total_capped false, "+
 	"and which the command bar sends on every keystroke. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -264,7 +263,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
 	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. ",
-	searchCountCapText, contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
+	searchCountCapText, contracts.SearchKindDepth, searchRankDescription(), searchBroadenWords, searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax) + searchTimeoutDescription()
 
 // searchResultsV2Query is GET /api/v2/search-results's query.

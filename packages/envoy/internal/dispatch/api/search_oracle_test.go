@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2875,10 +2876,11 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 }
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
-// statement answers them, and the total, the reachable and the items of the page, each written
-// "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's decoded answer.
+// statement answers them, the same rows with the score left out (unscoredRowText), and the total,
+// the reachable and the items of the page, each written "kind/id". It is not search_as_of_test.go's
+// searchAnswer, which is a route's decoded answer.
 type statementAnswer struct {
-	rows             []string
+	rows, unscored   []string
 	total, reachable int64
 	items            []string
 }
@@ -2887,13 +2889,14 @@ type statementAnswer struct {
 // reads its answer. A page past the last row is one row of totals and no item.
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
-	answer := statementAnswer{rows: []string{}}
+	answer := statementAnswer{rows: []string{}, unscored: []string{}}
 	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
 		values, err := row.Values()
 		if err != nil {
 			return err
 		}
 		answer.rows = append(answer.rows, fmt.Sprint(values...))
+		answer.unscored = append(answer.unscored, unscoredRowText(values...))
 		// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
 		// The kind and the id are null on a page past the last row.
 		var kind, id *string
@@ -2972,28 +2975,45 @@ func searchKindFilters(index int) []searchFilter {
 // costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
+// searchFusedRowsMost is the most rows a statement can reach: fused holds one row for each item
+// the legs hold, and the legs at most two lists of contracts.SearchKindDepth for each kind. A
+// page this long from offset 0 holds every row a statement reaches.
+const searchFusedRowsMost = 2 * contracts.SearchKindDepth * len(searchIndexedKinds)
+
 // TestSearchAnswersMainsRowsOrderTotalAndReachable holds R3: each keyword arm ranks and counts
 // every match whatever its age, and a search answers the rows, the order, the total and the
 // reachable main's statements at 497581c7 answer, which are main's statements at 588af9ce byte for
-// byte, for every set of kinds it names. The fixture (newSearchResultsFixture) gives each of the
-// five kinds 1,500 items holding the kind's word, the oldest of them the best match by ts_rank_cd
-// and by vector, and each kind's word is a query.
+// byte, for every set of kinds it names, save for what RB4 of dispatch://INFRA-5537/spec changes.
+// The fixture (newSearchResultsFixture) gives each of the five kinds 1,500 items holding the
+// kind's word, the oldest of them the best match by ts_rank_cd and by vector, and each kind's
+// word is a query.
 //
 // For each query, each of the four statements - searchQuery, and searchQueryMeaning,
 // searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
 // for the word - runs for each project form its caller binds it with (every project and one),
-// with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments and under the settings the route
-// runs it under (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second
-// bound among them (D3). The kinds are no kind named, each of the five kinds alone, and two
-// pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
-// its set's statement (searchKinds.statements) against main's statement for the same set
-// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
-// the same rows in the same order. A search narrowed by nothing, or by kinds that include the
-// word's own, must count all 1,500 of the kind's matches, or the 750 of one project; a search
-// naming only other kinds must count none and page none, and is read at offset 0 alone, since
-// no later page holds anything. The first page of a search whose filters keep the oldest item
-// must hold it.
+// with no filter and with each of status, author, updated_since and kinds alone, this build's
+// text and main's over the same arguments and under the settings the route runs it under
+// (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among
+// them (D3). The kinds are no kind named, each of the five kinds alone, and two pairs of kinds,
+// one holding the word's kind and one not (searchKindFilters). Each search runs its set's
+// statement (searchKinds.statements) against main's statement for the same set
+// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides.
+//
+// RB4 fuses this build's two lists by rank (searchRankFusedSQL) where main's statements take a
+// weighted sum, which changes every row's score and the order of a statement fusing two lists,
+// and nothing else. So each row is compared with its score left out (unscoredRowText). The
+// keyword statement fuses one list, whose places keep main's order: it is read at offsets 0 and
+// 50, and the two answers must be the same rows in the same order. A meaning statement fuses
+// two, and what rank fusion still owes main is the rows: it is read in one page holding every
+// row it reaches (searchFusedRowsMost), and the two answers must be the same rows, the totals
+// and the reachable among them, in any order.
+//
+// A search narrowed by nothing, or by kinds that include the word's own, must count all 1,500 of
+// the kind's matches, or the 750 of one project; a search naming only other kinds must count
+// none and page none, and is read at offset 0 alone, since no later page holds anything. The
+// first page of a search whose filters keep the oldest item must hold it: for a meaning
+// statement, the first searchDefaultLimit rows of its one page, which are the page from offset 0
+// that the route answers, since the order is total.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -3042,7 +3062,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			for _, statement := range statements {
 				for _, project := range statement.projects {
 					for _, filter := range filters {
-						offsets := []int{0, 50}
+						// A keyword statement is read page by page; a meaning statement in the one
+						// page that holds every row it reaches (RB4, the comment above).
+						offsets, limit := []int{0, 50}, searchDefaultLimit
+						if statement.meaning {
+							offsets, limit = offsets[:1], searchFusedRowsMost
+						}
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
@@ -3051,8 +3076,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							if project != every {
 								scope = project
 							}
-							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset}
+							page := fmt.Sprintf("offset %d", offset)
+							if statement.meaning {
+								page = "every reachable row"
+							}
+							t.Run(fmt.Sprintf("%s, %s, %s, %s", statement.name, scope, filter.name, page), func(t *testing.T) {
+								parameters := searchParameters{text: kind.word, project: project, limit: limit, offset: offset}
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
@@ -3068,7 +3097,15 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
 								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, settings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								if !slices.Equal(got.rows, want.rows) {
+								gotRows, wantRows := got.unscored, want.unscored
+								if statement.meaning {
+									if int64(len(got.items)) != got.reachable {
+										t.Fatalf("the page holds %d items of the %d the statement reaches, so the rows compared are not every reachable row",
+											len(got.items), got.reachable)
+									}
+									gotRows, wantRows = slices.Sorted(slices.Values(gotRows)), slices.Sorted(slices.Values(wantRows))
+								}
+								if !slices.Equal(gotRows, wantRows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
 										strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
 								}
@@ -3087,7 +3124,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 											kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
 									}
 								}
-								if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
+								firstPage := got.items[:min(len(got.items), searchDefaultLimit)]
+								if offset == 0 && filter.keepsOldest && !slices.Contains(firstPage, oldest) {
 									t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
 								}
 							})

@@ -90,12 +90,13 @@ func relatedTermWeights(lexemes int) string {
 }
 
 // relatedFusedSQL is the "fused" CTE the check's four statements pass the two shared bodies
-// (searchQueryBody, searchQueryMeaningBody) in place of search's own searchFusedSQL: reciprocal
-// rank fusion over pos, the position ranked already numbered each leg's rows by, so a row is
-// worth 1 / (searchFusionK + pos) on the leg that found it and a row both legs found is worth
-// the sum of its two places.
+// (searchQueryBody, searchQueryMeaningBody) in place of the one search passes them
+// (searchRankFusedSQL, and at a cut searchFusedSQL): reciprocal rank fusion over pos, the
+// position ranked already numbered each leg's rows by within its kind, so a row is worth
+// 1 / (searchFusionK + pos) on the leg that found it and a row both legs found is worth the sum
+// of its two places.
 //
-// The check cannot use search's weighted sum, because under this check the two legs' r are not
+// The check cannot use main's weighted sum, because under this check the two legs' r are not
 // on one scale. The keyword leg here is ranked by relatedCoordinationRank, a sum of the chosen
 // lexemes' BM25 idf - about 2.3 for one matched lexeme of a small project and higher for more -
 // while a meaning leg's r is a cosine similarity, at most 1 and so at most searchMeaningWeight
