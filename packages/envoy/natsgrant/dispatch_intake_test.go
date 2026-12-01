@@ -39,19 +39,24 @@ func consumerAck(name string) string {
 }
 
 // A Dispatch connection's name is read as the intake it asks for only in the three shapes Dispatch
-// names its own connections, for one of Dispatch's two durables and generation tokens of letters
+// names its own connections, for one of Dispatch's three durables and generation tokens of letters
 // and digits alone. Any other name, Dispatch's fixed-mode intakes' and its publisher's included,
-// asks for nothing, so a name can never widen the grant past Dispatch's own two durables.
+// asks for nothing, so a name can never widen the grant past Dispatch's own three durables.
 func TestADispatchConnectionNameIsReadAsTheIntakeItNames(t *testing.T) {
 	for name, want := range map[string]natsgrant.DispatchIntake{
-		natsgrant.DispatchIntakeConnection(bus.DispatchDeliveryDurable, ownGen, ""): {Logical: bus.DispatchDeliveryDurable, Generation: ownGen},
-		natsgrant.DispatchIntakeConnection(bus.DispatchJobDurable, ownGen, oldGen):  {Logical: bus.DispatchJobDurable, Generation: ownGen, Old: oldGen},
-		natsgrant.DispatchCleanupConnection(bus.DispatchDeliveryDurable, oldGen):    {Logical: bus.DispatchDeliveryDurable, Generation: oldGen, Cleanup: true},
-		"dispatch-intake/delivery-events/" + ownGen:                                 {Logical: bus.DispatchDeliveryDurable, Generation: ownGen},
-		"dispatch-intake/delivery-jobs/" + ownGen + "/" + oldGen:                    {Logical: bus.DispatchJobDurable, Generation: ownGen, Old: oldGen},
-		"dispatch-cleanup/delivery-jobs/" + oldGen:                                  {Logical: bus.DispatchJobDurable, Generation: oldGen, Cleanup: true},
+		natsgrant.DispatchIntakeConnection(bus.DispatchDeliveryDurable, ownGen, ""):        {Logical: bus.DispatchDeliveryDurable, Generation: ownGen},
+		natsgrant.DispatchIntakeConnection(bus.DispatchJobDurable, ownGen, oldGen):         {Logical: bus.DispatchJobDurable, Generation: ownGen, Old: oldGen},
+		natsgrant.DispatchCleanupConnection(bus.DispatchDeliveryDurable, oldGen):           {Logical: bus.DispatchDeliveryDurable, Generation: oldGen, Cleanup: true},
+		natsgrant.DispatchIntakeConnection(bus.DispatchLegionStateDurable, ownGen, oldGen): {Logical: bus.DispatchLegionStateDurable, Generation: ownGen, Old: oldGen},
+		natsgrant.DispatchCleanupConnection(bus.DispatchLegionStateDurable, oldGen):        {Logical: bus.DispatchLegionStateDurable, Generation: oldGen, Cleanup: true},
+		"dispatch-intake/delivery-events/" + ownGen:                                        {Logical: bus.DispatchDeliveryDurable, Generation: ownGen},
+		"dispatch-intake/delivery-jobs/" + ownGen + "/" + oldGen:                           {Logical: bus.DispatchJobDurable, Generation: ownGen, Old: oldGen},
+		"dispatch-cleanup/delivery-jobs/" + oldGen:                                         {Logical: bus.DispatchJobDurable, Generation: oldGen, Cleanup: true},
+		"dispatch-intake/legion-state-events/" + ownGen:                                    {Logical: bus.DispatchLegionStateDurable, Generation: ownGen},
+		"dispatch-cleanup/legion-state-events/" + oldGen:                                   {Logical: bus.DispatchLegionStateDurable, Generation: oldGen, Cleanup: true},
 		"dispatch-intake":                  {},
 		"dispatch-job-intake":              {},
+		"dispatch-legion-intake":           {},
 		"dispatch":                         {},
 		"":                                 {},
 		"dispatch-intake/delivery-events":  {},
@@ -85,12 +90,21 @@ func TestADispatchConnectionNameIsReadAsTheIntakeItNames(t *testing.T) {
 	}
 }
 
-// The grant rows of an intake connection named for one generation and the one it replaces: it
-// creates, reads and acknowledges its own generation and reads and deletes the old one, and
-// nothing else of any consumer the fixed grant does not already reach. Its own listener durable is
-// still its own, and the fixed names stay until their rights are revoked separately.
+// The grant rows of an intake connection named for one generation and the one it replaces, for
+// each of Dispatch's durables: it creates, reads and acknowledges its own generation and reads and
+// deletes the old one, and nothing else of any consumer the fixed grant does not already reach,
+// another of Dispatch's durables' generations included. Its own listener durable is still its own,
+// and the fixed names stay until their rights are revoked separately.
 func TestAnIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T) {
-	logical := bus.DispatchDeliveryDurable
+	durables := natsgrant.DispatchDurables()
+	for i, logical := range durables {
+		t.Run(logical, func(t *testing.T) {
+			anIntakeConnectionIsGrantedItsOwnGenerationsExactly(t, logical, durables[(i+1)%len(durables)])
+		})
+	}
+}
+
+func anIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T, logical, another string) {
 	own, old, other := logical+"~"+ownGen, logical+"~"+oldGen, logical+"~"+otherGen
 	grant := natsgrant.Dispatch(exampleMachine, natsgrant.ParseDispatchConnection(natsgrant.DispatchIntakeConnection(logical, ownGen, oldGen)))
 	for subject, want := range map[string]bool{
@@ -117,9 +131,9 @@ func TestAnIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T) {
 		consumerCall("INFO", bus.ListenerDurable(exampleMachine)): true,
 		consumerCall("CREATE", bus.ListenerDurable(exampleMachine)) + ".notifications.>": false,
 		consumerCall("CREATE", bus.ListenerDurable(exampleMachine)):                      true,
-		consumerCreate(bus.DispatchJobDurable + "~" + ownGen):                            false,
-		consumerCreate(logical):         true,
-		consumerCall("DELETE", logical): true,
+		consumerCreate(another + "~" + ownGen):                                           false,
+		consumerCreate(logical):                                                          true,
+		consumerCall("DELETE", logical):                                                  true,
 	} {
 		require.Equal(t, want, allows(grant, subject), "%s for an intake of %s over %s", subject, ownGen, oldGen)
 	}
@@ -132,20 +146,29 @@ func TestAnIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T) {
 	require.Equal(t, fixed.Subscribe, grant.Subscribe)
 }
 
-// A cleanup connection reads and deletes its one generation and nothing more of the fresh names:
-// it creates nothing and acknowledges nothing.
+// A cleanup connection reads and deletes its one generation and nothing more of the fresh names,
+// for each of Dispatch's durables: it creates nothing and acknowledges nothing, and reaches no
+// generation of another of Dispatch's durables.
 func TestACleanupConnectionReadsAndDeletesItsOneGeneration(t *testing.T) {
-	logical := bus.DispatchJobDurable
+	durables := natsgrant.DispatchDurables()
+	for i, logical := range durables {
+		t.Run(logical, func(t *testing.T) {
+			aCleanupConnectionReadsAndDeletesItsOneGeneration(t, logical, durables[(i+1)%len(durables)])
+		})
+	}
+}
+
+func aCleanupConnectionReadsAndDeletesItsOneGeneration(t *testing.T, logical, another string) {
 	gone, other := logical+"~"+oldGen, logical+"~"+otherGen
 	grant := natsgrant.Dispatch(exampleMachine, natsgrant.ParseDispatchConnection(natsgrant.DispatchCleanupConnection(logical, oldGen)))
 	for subject, want := range map[string]bool{
-		consumerCall("INFO", gone):    true,
-		consumerCall("DELETE", gone):  true,
-		consumerCreate(gone):          false,
-		consumerAck(gone):             false,
-		consumerCall("INFO", other):   false,
-		consumerCall("DELETE", other): false,
-		consumerCall("DELETE", bus.DispatchDeliveryDurable+"~"+oldGen): false,
+		consumerCall("INFO", gone):                 true,
+		consumerCall("DELETE", gone):               true,
+		consumerCreate(gone):                       false,
+		consumerAck(gone):                          false,
+		consumerCall("INFO", other):                false,
+		consumerCall("DELETE", other):              false,
+		consumerCall("DELETE", another+"~"+oldGen): false,
 	} {
 		require.Equal(t, want, allows(grant, subject), "%s for a cleanup of %s", subject, oldGen)
 	}

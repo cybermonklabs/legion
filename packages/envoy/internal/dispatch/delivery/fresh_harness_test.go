@@ -244,15 +244,17 @@ func (h *freshHub) publish(t *testing.T, kind durableKind, n int) []uint64 {
 	return sequences
 }
 
-// durableKind is one of the intakes' two durables, as the rows drive it: its name, this build's
-// config of it, timed by a tuning (a row's own, tuningFor), and a subject it captures.
+// durableKind is one of Dispatch's three held durables, as the rows drive it: its name, this
+// build's config of it, timed by a tuning (a row's own, tuningFor), and a subject it captures.
 type durableKind struct {
 	logical string
 	config  func(*intakeTuning) natsgo.ConsumerConfig
 	subject func(n int) string
 }
 
-// durableKinds are the delivery-events and delivery-jobs durables.
+// durableKinds are the delivery-events and delivery-jobs durables, and the Legion state intake's
+// legion-state-events, which takes its durable over through the same heldDurable
+// (NewHeldDurable).
 var durableKinds = []durableKind{
 	{bus.DispatchDeliveryDurable, deliveryConsumerConfig, func(n int) string {
 		return fmt.Sprintf("notifications.github.acme.widgets.issue.%d", n)
@@ -260,6 +262,27 @@ var durableKinds = []durableKind{
 	{bus.DispatchJobDurable, jobConsumerConfig, func(n int) string {
 		return fmt.Sprintf("notifications.github.acme.widgets.job.%d", n)
 	}},
+	{bus.DispatchLegionStateDurable, legionStateConsumerConfig, func(n int) string {
+		return contracts.LegionStateSubject(fmt.Sprintf("acme%d", n))
+	}},
+}
+
+// legionStateConsumerConfig is the Legion state intake's policy of its durable
+// (bus.DispatchLegionStateDurable), built from the constants internal/dispatch/legion builds it
+// from, since this package cannot import that one, which imports it: one push consumer over every
+// Legion deployment's state lane, delivering new messages at its first creation, acknowledged by
+// hand, with a two-minute ack wait and 256 messages pending at the most. It must match
+// legion.consumerConfig (stateSubject, stateAckWait, stateMaxAckPending), whatever the tuning.
+func legionStateConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
+	return natsgo.ConsumerConfig{
+		Durable:        bus.DispatchLegionStateDurable,
+		DeliverSubject: natsgo.NewInbox(),
+		FilterSubject:  contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix,
+		DeliverPolicy:  natsgo.DeliverNewPolicy,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		AckWait:        2 * time.Minute,
+		MaxAckPending:  256,
+	}
 }
 
 // durableProcess is one envoy-dispatch process's take-over and delivery of one durable: a
@@ -278,6 +301,9 @@ type durableProcess struct {
 	// guard, when set on a fixed-mode process, is told when its take-over reads the store converted
 	// (heldDurable.guardFixedNames), as StartIntakes wires a fixed intake.
 	guard func(error)
+	// bound, when set, is the owner's callback each take-over runs once it has bound the durable
+	// (heldDurable.bound, NewHeldDurable's bound), as the Legion state intake's takenOver is.
+	bound func()
 
 	mu      sync.Mutex
 	handled map[uint64]int
@@ -302,6 +328,11 @@ func atStep(step func(p *durableProcess, point, name string) error) processOptio
 	return func(p *durableProcess) { p.step.Store(&step) }
 }
 
+// onBound gives the process's durable bound as its owner's callback (heldDurable.bound).
+func onBound(bound func()) processOption {
+	return func(p *durableProcess) { p.bound = bound }
+}
+
 // startDurableProcess runs kind's durable as a process of its own in mode, over pool's database
 // and the hub, timed by the row's tuning (tuningFor), until the test ends or its stop is called.
 func startDurableProcess(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, mode consumernames.Mode, options ...processOption) *durableProcess {
@@ -322,6 +353,7 @@ func startDurableProcess(t *testing.T, hub *freshHub, pool *store.Pool, kind dur
 	key := func(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "all", nil, true }
 	held := newHeldDurable(tuningFor(t), reader, process.leases, kind.config, key, process.handle)
 	process.held = &held
+	held.bound = process.bound
 	if mode == fixedNames && process.guard != nil {
 		held.guardFixedNames(second.Pool, process.guard)
 	}
@@ -380,6 +412,9 @@ func seedPreviousHolder(t *testing.T, hub *freshHub, pool *store.Pool, kind dura
 	name := consumernames.FreshName(kind.logical)
 	config := kind.config(tuningFor(t))
 	config.Durable, config.DeliverPolicy, config.OptStartSeq = name, natsgo.DeliverAllPolicy, 0
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
 	config.Metadata[consumernames.LogicalMetadataKey] = kind.logical
 	sub, err := conn.SubscribeSync(config.DeliverSubject)
 	if err != nil {
@@ -599,7 +634,8 @@ func writeSelectionRow(t *testing.T, pool *store.Pool, logical string, start uin
 	}
 }
 
-// readyForFresh writes what the cutover leaves: the sentinel done, and a row for each durable.
+// readyForFresh writes what the cutover leaves: the sentinel done, and a row for each of Dispatch's
+// three durables.
 func readyForFresh(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	writeCutover(t, pool, consumernames.CutoverDone)

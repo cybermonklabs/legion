@@ -1,11 +1,11 @@
 package delivery
 
-// The fresh consumer names of the intakes' two durables (fresh_names.go), each row run for
-// delivery-events and delivery-jobs through the rig of fresh_harness_test.go: envoy-dispatch
-// processes over one Postgres, connecting through the auth service by the names their take-overs
-// give each connection. Each race regression fails at the build before the fresh mode, whose
-// take-over deletes and creates one fixed name; each compatibility control passes at both. The
-// rows named TestForcedOrder… run on both hooked nats-server versions under
+// The fresh consumer names of Dispatch's three held durables (fresh_names.go), each row run for
+// delivery-events, delivery-jobs and legion-state-events through the rig of fresh_harness_test.go:
+// envoy-dispatch processes over one Postgres, connecting through the auth service by the names
+// their take-overs give each connection. Each race regression fails at the build before the fresh
+// mode, whose take-over deletes and creates one fixed name; each compatibility control passes at
+// both. The rows named TestForcedOrder… run on both hooked nats-server versions under
 // scripts/forced-order.sh as well as here.
 
 import (
@@ -513,6 +513,37 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	}
 }
 
+// A fresh take-over runs its owner's callback once it has bound the durable (NewHeldDurable's
+// bound), as the fixed take-over does (finishTakeOver): the Legion state intake queues its
+// projects' whole reads there (legion.Intake.takenOver), so a fresh holder that never ran it would
+// deliver every state message against a cursor no starting point read. Each take-over runs it
+// once: a current removed outside the intake is taken over again, and the callback runs again.
+func TestAFreshTakeOverRunsItsOwnersBoundCallback(t *testing.T) {
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			hub, pool := freshRig(t, 0)
+			var bound atomic.Int32
+			startDurableProcess(t, hub, pool, kind, freshNames, onBound(func() { bound.Add(1) }))
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			waitFor(t, 20*time.Second, func() bool { return bound.Load() == 1 }, func() string {
+				return fmt.Sprintf("the take-over that bound %s ran its owner's callback %d times, want once", current, bound.Load())
+			})
+			_, js := hub.admin(t)
+			if err := js.DeleteConsumer(bus.Stream, current); err != nil {
+				t.Fatalf("delete the current outside the intake: %v", err)
+			}
+			waitFor(t, 40*time.Second, func() bool {
+				next := currentName(t, pool, kind.logical)
+				return next != "" && next != current
+			}, func() string { return "no generation replaced the current removed outside the intake" })
+			next := awaitDelivering(t, hub, pool, kind.logical)
+			waitFor(t, 20*time.Second, func() bool { return bound.Load() == 2 }, func() string {
+				return fmt.Sprintf("the take-over that bound %s after %s ran the callback %d times in all, want twice", next, current, bound.Load())
+			})
+		})
+	}
+}
+
 // Race regression, lost selection state: with the table, its sentinel or the durable's row
 // missing, or the cutover not run or rolled back, the fresh take-over refuses before it creates
 // anything, says so at ERROR naming the durable and why, and never falls back to the fixed name.
@@ -662,13 +693,13 @@ func everyInterruptionOfAFreshTakeOverIsFinishedByTheNextHolder(t *testing.T, to
 
 // Dispatch's durable creator names as the family table does: its Config's prefix, fixed name,
 // metadata and key rule are the table's for Dispatch's store (consumernames.FamilyNaming of
-// DispatchFamily), the first two the durable's own name, the key rule taking only Dispatch's two
+// DispatchFamily), the first two the durable's own name, the key rule taking only Dispatch's three
 // durables; and consumernames.CheckFamily, the one public fence, gives the answer each case pins.
 // The controls, run with a fault and seen failing: a creator whose prefix is not the table's, and
 // one whose key rule is LogicalNaming's, which takes any key.
 func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 	for i, kind := range durableKinds {
-		other := durableKinds[len(durableKinds)-1-i].logical
+		other := durableKinds[(i+1)%len(durableKinds)].logical
 		t.Run(kind.logical, func(t *testing.T) {
 			store, err := pgstore.New(consumernames.DispatchFamily, nil)
 			if err != nil {
@@ -696,13 +727,13 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 			if creator.CheckKey == nil {
 				t.Fatalf("the creator of %s has no key rule; want the table's", kind.logical)
 			}
-			for _, key := range []string{kind.logical, other, "legion-go-p-github", "notifications"} {
+			for _, key := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, "legion-go-p-github", "notifications"} {
 				own, family := creator.CheckKey(key), table.CheckKey(key)
 				if (own == nil) != (family == nil) {
 					t.Errorf("the creator's key rule on %q = %v, the table's %v; want the same answer", key, own, family)
 				}
-				if want := key == kind.logical || key == other; (own == nil) != want {
-					t.Errorf("the creator's key rule on %q = %v; want it taken %t, as Dispatch's store takes only its two durables", key, own, want)
+				if want := slices.ContainsFunc(durableKinds, func(k durableKind) bool { return k.logical == key }); (own == nil) != want {
+					t.Errorf("the creator's key rule on %q = %v; want it taken %t, as Dispatch's store takes only its three durables", key, own, want)
 				}
 			}
 			reserved := time.Unix(1_700_000_000, 0)
@@ -730,13 +761,13 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 // for the next holder's Step 0 to adopt; here that candidate is made again under its name, at its
 // start, with one setting changed, before the next holder starts. One with another ack policy,
 // which no update changes, is refused: the take-over says why at ERROR, nothing is published, and
-// the record keeps the operation open on that candidate. One with the other durable's filter, which
+// the record keeps the operation open on that candidate. One with another durable's filter, which
 // an update changes, is adopted and brought back to the durable's own filter before the next
 // holder binds it, which then delivers the messages published since. Control: at the build before
 // this check, the first is adopted and the second delivers on the other filter.
 func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 	for i, kind := range durableKinds {
-		other := durableKinds[len(durableKinds)-1-i].config(tuningFor(t)).FilterSubject
+		other := durableKinds[(i+1)%len(durableKinds)].config(tuningFor(t)).FilterSubject
 		for name, row := range map[string]struct {
 			change  func(*natsgo.ConsumerConfig)
 			adopted bool

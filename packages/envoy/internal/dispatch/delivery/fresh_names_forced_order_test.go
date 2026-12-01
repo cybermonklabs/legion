@@ -2,9 +2,9 @@
 
 package delivery
 
-// The held state write of a take-over's predecessor, for the intakes' two durables, on the hooked
-// nats-server (scripts/forced-order.sh): nats-server answers a consumer's delete while its state
-// writer can still write, so a write held across the delete, released after the successor is
+// The held state write of a take-over's predecessor, for Dispatch's three held durables, on the
+// hooked nats-server (scripts/forced-order.sh): nats-server answers a consumer's delete while its
+// state writer can still write, so a write held across the delete, released after the successor is
 // created, lands where the predecessor's name points. The build before the fresh mode creates its
 // successor under that same name, so the late write lands in the successor's file and the
 // successor, once its store restarts, has skipped a message nobody acknowledged on it. A fresh
