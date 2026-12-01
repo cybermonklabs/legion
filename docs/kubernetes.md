@@ -4782,6 +4782,34 @@ The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
 20261130050204_claim_review_launch adds `claims.review_launch_head` and `claims.review_launch_generation`, both nullable with no default, so every row already there holds null in both, which the claim store reads as no recorded launch; it touches none of the six, so the block holds over it and leaves the columns standing, which the earlier release names in no statement; it has no down file, and nothing of it need come off for a rollback, since every launch the earlier release makes moves a claim's generation past the one recorded there.
+
+20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project.
+It touches none of the phase-entry block's six columns.
+Keep the additive schema on rollback.
+Before starting a daemon that predates publication or switching to `dispatch_token_file`, stop all publishers for the affected project.
+Before clearing the binding, confirm that Dispatch finished processing every publication already sent by those publishers.
+A publication still in flight can restore a binding after a clear.
+Do not proceed if you cannot confirm the requests have finished.
+While Dispatch still serves the route, clear the binding with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` on a credential that can write the project's issues.
+A bearer that does not prove a session must also send its session actor in the body: `"actor":{"kind":"session","id":"<session-id>"}`.
+Confirm that `GET` on the same route returns `session: null` before starting the earlier daemon.
+That daemon cannot maintain the binding and ignores the new outbox kind.
+To discard a pending publication for one project, delete only its `project_controller_publish` row, whose `outbox.issue` is the bare project key.
+Before restoring an older `outbox_kind_check` that excludes this kind, delete all pending rows of this kind with publishers stopped.
+A broker-enabled daemon that supports publication queues the current controller again at boot, even if no row was pending.
+
+20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
+Capability mints and registrations advance the same revision, including session replacements within a capability generation.
+It touches none of the phase-entry block's six columns. Leave the revision column in place on rollback.
+When upgrading from the prerelease route, upgrade every Dispatch replica that serves it before sending versioned publications. Older replicas do not enforce the revision.
+Stop prerelease daemons for the project before enabling versioned publication. Their writes do not advance the revision.
+Do not start a publisher on a reset daemon database or an older checkpoint. Dispatch retains its highest accepted revision even after a clear.
+Do not advance a stale counter to catch up.
+If the binding is no longer trustworthy, stop publication and clear the binding as above.
+Recover offline from a controller record that preserves its revision history.
+Mint a fresh capability before resuming publication.
+If that history is unavailable, keep publication stopped until the operator can arrange authenticated recovery that excludes earlier publishers and their in-flight requests.
+
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

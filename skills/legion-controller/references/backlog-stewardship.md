@@ -22,17 +22,17 @@ Run the pass at most once a turn, after the wake's work, as the last step before
 
 1. Read the weekly-planning issue and its newest `plan-week-*` artifact (by its latest `artifact.version` event) before you change any issue.
 2. Rank the plan by the deployment's priorities (`dispatch priorities --project <KEY>`). An issue ranks at the highest priority its `Advances:` line names, its own or inherited, and below all when it advances none. A line that lists several issues ranks at its highest issue. Order the lines by rank, highest first, keeping the plan's order within a rank. Move a line that breaks this order, unless a person asked for another order of that work: then cite that request beside the line (a request to do the work is no request about its order). Name each move in your turn's summary.
-3. For every plan line whose key has this project's prefix (`daemon.project`), make the board order match the line order exactly, from the plan alone.
-   An issue with no priority of its own takes that of the nearest issue above it that has one.
+3. Match board order exactly to plan line order for this project's keys (`daemon.project` prefix). Use the plan alone for order.
+   An issue with no own priority takes the nearest priority above it.
    Make an issue P0 only on the project owner's own words cited on the issue, not from a plan line alone.
    P0 work starts outside the regular admission cap.
    Use your own broker credential for every write that makes work P0:
    - Set priority 0.
    - Move an issue under a P0 issue (`--parent`).
-   - Clear an issue's own priority so it takes P0 from above (`--clear-priority`).
+   - Clear an issue's priority to inherit P0 (`--clear-priority`).
    - File a child under a P0 issue with no priority of its own.
 
-   If Dispatch returns `403 OAUTH_SCOPE_REQUIRED`, tell the owner to set P0 in the browser.
+   On `403 OAUTH_SCOPE_REQUIRED`, tell the owner to set P0 in the browser.
    Give a new issue under a P0 issue a priority from 1 to 3 unless the owner's words make it P0.
    Set any other priority a line states, and leave it where it states none.
    Change the P0 bound (`set_p0_bound`, `clear_p0_bound`) only on a person's word, cited in its reason.

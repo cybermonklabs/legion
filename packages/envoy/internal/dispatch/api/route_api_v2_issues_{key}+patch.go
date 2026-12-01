@@ -73,18 +73,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above "+
 			"it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and "+
 			"the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of "+
-			"0 needs the p0 scope or the project's published controller on its own broker credential when the write "+
+			"0 needs the p0 scope or the project's registered controller on its own broker credential when the write "+
 			"makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
 			"WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 "+
 			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no "+
-			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority), "+
-			"and so does each issue under it that has none, so a move under a parent needs the same authority where it makes the "+
-			"issue, or an issue under it that takes its priority from it, go from a resolved priority of 1 to 3, or "+
-			"none, to P0. A clear of the issue's own priority (priority null) needs the same authority where the "+
-			"issue would then take P0 from an issue above it. Without p0 scope or the written project's proven controller, "+
-			"such a move or clear is 403 OAUTH_SCOPE_REQUIRED naming p0 at the same step as a priority of 0, and writes nothing; "+
-			"the check reads the whole chain above the issue as the write leaves it, its issues of projects the "+
-			"credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as "+
+			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
+			"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless "+
+			"the written project's registered controller uses its own broker credential. A clear of the issue's "+
+			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
+			"the written project's registered controller uses its own broker credential. Non-P0 means a resolved "+
+			"priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes "+
+			"P0. The controller's credential must prove the registered session. Without either authority, Dispatch "+
+			"refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
+			"with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole "+
+			"chain above the issue as the write leaves it, its issues of projects the credential cannot see included. "+
+			"A move that leaves each resolved priority as it was needs no scope, as "+
 			"a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) "+
 			"needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor "+
 			"does unlink_children, since a child it makes a root keeps its own priority and a child with none then "+

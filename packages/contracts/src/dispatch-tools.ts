@@ -1529,7 +1529,11 @@ export const dispatchToolSpecs = [
       parent: z
         .string()
         .describe(
-          "Optional parent issue, in any project. A new issue with no priority of its own takes the priority its parent reads (the parent's own, else that of the nearest issue above it that has one), so a create with no priority under a parent that reads P0 needs the p0 scope unless your session is that parent's own architect."
+          "Optional parent issue, in any project. A new issue without its own priority takes the nearest priority above it. " +
+            "A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies " +
+            "or the controller registered for the new issue's project uses its own broker credential. " +
+            "The controller's credential must prove the registered session. The architect's credential must prove its " +
+            "session when the parent's project requires proven sessions."
         )
         .optional(),
       blocked_by: z
@@ -1569,7 +1573,12 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope or the project's registered controller's own broker credential. An issue with no priority of its own takes its parent's priority. Under a P0 parent the same authorization is required, unless your session qualifies as the parent's architect. A priority from 1 to 3 needs no scope."
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+            "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
+            "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
+            "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
+            "for the new issue's project uses its own broker credential. The controller's credential must prove the " +
+            "registered session. The architect's credential must prove its session when the parent's project requires proven sessions."
         )
         .optional(),
       assignee: z
@@ -1701,7 +1710,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. The same rule applies to a clear that makes the issue inherit P0. A clear of an own 0 needs neither."
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+            "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
+            "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
+            "its project's registered controller uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A clear of an own 0 needs neither."
         ),
       assignee: z
         .string()
@@ -1730,7 +1743,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. A move that makes work P0 needs the p0 scope or the registered controller's own broker credential for the project of the issue being moved. A move that leaves priorities unchanged or sets no parent needs neither."
+          "Parent issue key, in any project. Null clears the parent. A parent in another project passes on no repository, " +
+            "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
+            "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
+            "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
