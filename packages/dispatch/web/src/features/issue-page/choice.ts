@@ -3,22 +3,24 @@ import { useCallback } from "react";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
+import { useUserPreference } from "../shell/userPreference";
 import { newPageIssue } from "./new-page-parameter";
-import {
-  type IssuePageChoice,
-  issuePageChoiceChanged,
-  issuePageChoiceKey,
-  useStoredIssuePageChoice,
-} from "./stored-choice";
+import type { IssuePageChoice } from "./stored-choice";
+
+/** The choice as it is stored. Module-level, so the setter `useUserPreference` returns keeps one
+ *  identity across renders. */
+function writeChoice(choice: IssuePageChoice): string {
+  return choice;
+}
 
 /**
  * The reader's issue page and the one way to change it, kept in this browser for the signed-in
- * login (`dispatch.issue.page:<login>`); Dispatch holds nothing of it. The choice is read from
- * the one store of the tab (`useStoredIssuePageChoice` in `stored-choice.ts`, which says why it
- * is not `useUserPreference`), and a write here tells every reader of that store at once.
+ * login (`dispatch.issue.page:<login>`); Dispatch holds nothing of it. Whatever needs the choice
+ * calls this hook, and `useUserPreference` gives a choice made through one caller to every
+ * caller at once, and one made in another tab too.
  *
- * With nobody signed in the choice is `tabs` and a write stores nothing. A write the browser
- * refuses (private mode, a full quota) changes nothing, as `recordRecent` in
+ * With nobody signed in the choice is `tabs` and a choice changes nothing. A write the browser
+ * refuses (private mode, a full quota) changes nothing either, as `recordRecent` in
  * `features/search/recents.ts` does.
  *
  * A signed-in reader at an issue's address that carries `?issue_page=new` (`newPageIssue`) has
@@ -27,19 +29,22 @@ import {
 export function useIssuePageChoice(): [IssuePageChoice, (next: IssuePageChoice) => void] {
   const login = useQuery(whoAmIQuery()).data?.login;
   const { pathname, search } = useLocation();
-  const choice = useStoredIssuePageChoice(login);
+  // Nothing stored, and a stored word that is neither page's, read as today's page.
+  const [choice, store] = useUserPreference<IssuePageChoice>(
+    "issue.page",
+    (stored) => (stored === "outline" ? "outline" : "tabs"),
+    writeChoice
+  );
   const choose = useCallback(
     (next: IssuePageChoice) => {
       if (login === undefined) return;
       try {
-        window.localStorage.setItem(issuePageChoiceKey(login), next);
+        store(next);
       } catch {
         // The browser kept nothing, so every caller keeps the page it has.
-        return;
       }
-      issuePageChoiceChanged();
     },
-    [login]
+    [login, store]
   );
   const opened = login !== undefined && newPageIssue(pathname, search) !== undefined;
   return [opened ? "outline" : choice, choose];
