@@ -1727,6 +1727,10 @@ Treat the conversation and request evidence as run data.
 Every workflow row must pass.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
+Before suspending the pre-change reviewer, the rig checks its conversation for an assistant thinking block with a non-empty signature and records how many turns it took.
+It resends the same task if necessary and fails bring-up if none of the three turns produces a signed thinking block.
+On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
+The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
 The control rows repeat the answering rows' reads after the rig removes the `answers` block.
 

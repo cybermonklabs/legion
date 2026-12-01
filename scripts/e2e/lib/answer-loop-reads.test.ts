@@ -1715,6 +1715,80 @@ describe("the stopped agents' conversations", () => {
     expect(read("omp_signed_replay '' null").text).toBe("0/0");
   });
 
+  test("the signed-thinking prerequisite reads assistant blocks from either session store", () => {
+    const signed = { type: "thinking", thinking: "A blocker.", thinkingSignature: "signed" };
+    const cases = [
+      { role: "assistant", block: signed, code: 0 },
+      { role: "assistant", block: { type: "text", text: "A blocker." }, code: 1 },
+      { role: "assistant", block: { ...signed, thinkingSignature: "" }, code: 1 },
+      { role: "user", block: signed, code: 1 },
+    ];
+    const file = join(dir, "signed-thinking.jsonl");
+    for (const { role, block, code } of cases) {
+      const text = `${JSON.stringify({ type: "message", message: { role, content: [block] } })}\n`;
+      writeFileSync(file, text);
+      const rows = shq(JSON.stringify([{ text }]));
+      expect(
+        run(
+          `agent[files:pre_change.file]=${shq(file)}; conversation_holds_signed_thinking pre_change`
+        ).code
+      ).toBe(code);
+      expect(
+        run(`store=postgres; pg_rows=${rows}; conversation_holds_signed_thinking pre_change`).code
+      ).toBe(code);
+    }
+    expect(run("conversation_holds_signed_thinking empty").code).toBe(1);
+    expect(run("conversation_holds_signed_thinking gone").code).toBe(1);
+  });
+
+  test("bring-up repeats the reviewer's task at most twice and only suspends with signed thinking", () => {
+    const bringUp = (signedAt: number) =>
+      run(`${rig("fail")}
+${rig("produce_pre_change")}
+check=bring-up
+questions_file=${shq(liveQuestions)}
+work=$fixtures; omp_bin=omp; base_home=home; base_profile=base
+agent[files:pre_change.tree]=tree
+agent[files:pre_change.issue]=child
+write_legion_config() { :; }
+claim_token() { printf '%s\\n' "$2"; }
+start_daemon() { :; }
+provision_workspace() { :; }
+write_prompt() { :; }
+claims_cmd() { [ "$1" != suspend ] || printf 'suspend %s\\n' "$3" >&2; }
+expected_task=$(jq -er .agents.pre_change.task "$questions_file")
+spawn_agent() { [ "$5" = "$expected_task" ]; }
+deliver_task() {
+  [ "$1" = reviewer ] && [ "$2" = "$expected_task" ] || return 1
+  printf 'redeliver\\n'
+}
+turn=0
+await_turn() {
+  turn=$((turn + 1))
+  agent[files:pre_change.session]=session-reviewer
+  agent[files:pre_change.file]=${shq(emptyConversation)}
+  if [ "$turn" = ${signedAt} ]; then
+    agent[files:pre_change.file]=${shq(conversations.reviewer)}
+  fi
+}
+until_true() { :; }
+stop_daemon() { :; }
+carry_pre_change_session() { :; }
+produce_pre_change`);
+    for (const turns of [1, 2, 3]) {
+      expect(bringUp(turns)).toEqual({
+        code: 0,
+        out: "redeliver\n".repeat(turns - 1),
+        err: `NOTE pre-change reviewer session session-reviewer holds signed thinking (turns: ${turns})\nsuspend reviewer\nsuspend architect\nNOTE the base daemon ran the Oh My Pi reviewer session-reviewer and stopped\n`,
+      });
+    }
+    expect(bringUp(0)).toEqual({
+      code: 1,
+      out: "redeliver\nredeliver\n",
+      err: "FAIL bring-up: pre-change reviewer session session-reviewer: none of its 3 turns held a signed thinking block\n",
+    });
+  });
+
   test("omp_thinking_level reads the level a conversation last ran at, off where none is named", () => {
     expect(read('omp_thinking_level "$(conversation_text gpt)"')).toEqual({
       code: 0,
@@ -2462,20 +2536,35 @@ done`);
     expect(run("efforts_all '[]' high").code).toBe(1);
   });
 
+  // These historical captures kept ordinary reasoning ids. Project only their request input
+  // into the current pin's wire shape; leave the stored and returned items intact.
+  const idless = 'map(if .type == "reasoning" then del(.id) else . end)';
+  const replayCalls = (calls: string) => `${calls} | jq -c 'map(.request_body.input |= ${idless})'`;
+
   test("reasoning_replayed reads whether a request carries each reasoning item the transcript stores", () => {
     const request = (ordinal: number) =>
       `request=$(jq -c 'select(.label == "daemon-files" and .ordinal == ${ordinal}) | .request_body
-        | .input = ([{type:"reasoning",id:"rs_failed",encrypted_content:"gAAAAAB-rs-failed-stored"}] + .input)' "$gpt_evidence/model-calls.jsonl")`;
+        | .input = ([{type:"reasoning",encrypted_content:"gAAAAAB-rs-failed-stored"}] + (.input | ${idless}))' "$gpt_evidence/model-calls.jsonl")`;
     const replayed = 'reasoning_replayed "$(conversation_text gpt)" "$request"';
     expect(read(`${request(1)}; ${replayed}`)).toEqual({ code: 0, text: "3 3" });
     // The second answer's first request carries them too, after the first answer's own.
     expect(read(`${request(3)}; ${replayed}`).text).toBe("3 3");
-    // An item replayed with other encrypted content than the transcript stored, or not at all, is
-    // named by its id.
-    const other = `${request(1)}; request=$(jq -c '.input |= map(if .id? == "rs_two" then .encrypted_content = "gAAAAAB-rs-two-other" else . end)' <<<"$request")`;
-    expect(read(`${other}; ${replayed}`).text).toBe("2 3 rs_two");
-    const dropped = `${request(1)}; request=$(jq -c '.input |= map(select(.id? != "rs_one"))' <<<"$request")`;
-    expect(read(`${dropped}; ${replayed}`).text).toBe("2 3 rs_one");
+    // Changed, absent or incorrectly identified reasoning is reported by its stored id.
+    const edit = (filter: string) =>
+      `${request(1)}; request=$(jq -c '.input |= ${filter}' <<<"$request"); ${replayed}`;
+    const two = '.encrypted_content? == "gAAAAAB-rs-two-stored"';
+    expect(read(edit(`map(if ${two} then .encrypted_content += "x" else . end)`)).text).toBe(
+      "2 3 rs_two"
+    );
+    for (const id of ['"rs_two"', "null"]) {
+      expect(read(edit(`map(if ${two} then .id = ${id} else . end)`)).text).toBe("2 3 rs_two");
+    }
+    expect(read(edit(`map(select(.encrypted_content? != "gAAAAAB-rs-one-stored"))`)).text).toBe(
+      "2 3 rs_one"
+    );
+    expect(read(edit(`map(if ${two} then {type:"message", content:[.]} else . end)`)).text).toBe(
+      "2 3 rs_two"
+    );
     // A transcript that stores none leaves nothing to replay.
     expect(
       read(`${request(1)}; reasoning_replayed "$(conversation_text gpt_plain)" "$request"`).text
@@ -2491,21 +2580,56 @@ done`);
     expect(read("reasoning_replayed '' ''")).toEqual({ code: 0, text: "0 0" });
   });
 
+  test("both reasoning reads require the stored id only before a computer call in the same response", () => {
+    const transcript = 'transcript=$(cat "$fixtures/omp-gpt-computer.jsonl")';
+    const returned = `output=$(jq -sc '.[-1].message.providerPayload.items' <<<"$transcript")`;
+    const replay = 'reasoning_replayed "$transcript" "$request"';
+    const responseBodies = [
+      '{status:"completed",output:$output}',
+      '([$output[] | {type:"response.output_item.done",item:.}] + [{type:"response.completed"}] | map("data: " + tojson) | join("\\n\\n"))',
+    ];
+    for (const [id, replayed, carried] of [
+      ['{id:"rs_computer"}', "3 3", "3 3"],
+      ['{id:"rs_other"}', "2 3 rs_computer", "2 3"],
+      ["{}", "2 3 rs_computer", "2 3"],
+    ]) {
+      const request = `request=$(jq -cn --argjson output "$output" '{
+        input: [$output[] | select(.type == "reasoning") |
+          if .id == "rs_computer" then del(.id) + ${id} else del(.id) end]
+      }')`;
+      const body = `${transcript}; ${returned}; ${request}`;
+      expect(read(`${body}; ${replay}`)).toEqual({ code: 0, text: replayed });
+      for (const response of responseBodies) {
+        const calls = `calls=$(jq -cn --argjson output "$output" --argjson request "$request" '
+          [(${response} | {response_body:.}), {request_body:$request}]')`;
+        expect(read(`${body}; ${calls}; reasoning_carried "$calls"`)).toEqual({
+          code: 0,
+          text: carried,
+        });
+      }
+    }
+  });
+
   // Measured through the model gateway on 2026-11-18: a streamed Responses answer names one
   // reasoning item's encrypted content three times, a shorter one in `response.output_item.added`
   // and two of one length that differ in `response.output_item.done` and `response.completed`, and
   // the next step carried the done event's byte for byte. The fixture's three differ the same way,
   // so a read of `response.completed` fails the passing case here.
   test("reasoning_carried reads what an earlier step returned off its output_item.done event", () => {
-    const first = `evidence=$gpt_evidence; calls=$(answer_calls daemon-files 'A10-gpt-1)' 'A10-gpt-2)')`;
+    const calls = `answer_calls daemon-files 'A10-gpt-1)' 'A10-gpt-2)'`;
+    const first = `evidence=$gpt_evidence; calls=$(${replayCalls(calls)})`;
     expect(read(`${first}; reasoning_carried "$calls"`)).toEqual({ code: 0, text: "1 1" });
+    expect(read(`evidence=$gpt_evidence; reasoning_carried "$(${calls})"`)).toEqual({
+      code: 0,
+      text: "0 1",
+    });
     // A later request carrying the item as `response.completed` or `output_item.added` holds it
     // carries nothing of what the step returned.
     for (const content of ["gAAAAAB-rs-a1-completed", "gAAAAAB-rs-a1-added"]) {
-      const carrying = `${first}; calls=$(jq -c '.[1].request_body.input |= map(if .id? == "rs_a1" then .encrypted_content = "${content}" else . end)' <<<"$calls")`;
+      const carrying = `${first}; calls=$(jq -c '.[1].request_body.input |= map(if .encrypted_content? == "gAAAAAB-rs-a1-done" then .encrypted_content = "${content}" else . end)' <<<"$calls")`;
       expect(read(`${carrying}; reasoning_carried "$calls"`).text).toBe("0 1");
     }
-    const dropped = `${first}; calls=$(jq -c '.[1].request_body.input |= map(select(.id? != "rs_a1"))' <<<"$calls")`;
+    const dropped = `${first}; calls=$(jq -c '.[1].request_body.input |= map(select(.encrypted_content? != "gAAAAAB-rs-a1-done"))' <<<"$calls")`;
     expect(read(`${dropped}; reasoning_carried "$calls"`).text).toBe("0 1");
     // An answer of one call owes nothing: what its last call returned no later call carries.
     expect(
@@ -2520,10 +2644,10 @@ done`);
   // An answer of three calls whose first returned reasoning: the loop carries it in both later
   // calls, so a read that judged only the call after it would pass a third call that dropped it.
   test("reasoning_carried holds every later call of an answer to what an earlier one returned", () => {
-    const three = `evidence=$gpt_evidence; calls=$(answer_calls daemon-postgres 'A10-gpt-3)')`;
+    const three = `evidence=$gpt_evidence; calls=$(${replayCalls("answer_calls daemon-postgres 'A10-gpt-3)'")})`;
     expect(read(`${three}; jq length <<<"$calls"`).text).toBe("3");
     expect(read(`${three}; reasoning_carried "$calls"`)).toEqual({ code: 0, text: "2 2" });
-    const third = `${three}; calls=$(jq -c '.[2].request_body.input |= map(select(.id? != "rs_p1"))' <<<"$calls")`;
+    const third = `${three}; calls=$(jq -c '.[2].request_body.input |= map(select(.encrypted_content? != "gAAAAAB-rs-p1-done"))' <<<"$calls")`;
     expect(read(`${third}; reasoning_carried "$calls"`).text).toBe("1 2");
   });
 
@@ -2536,9 +2660,8 @@ done`);
   // answers did; the third, asked gpt-reason-reversed, returned rs_r2 beside its gh call, and its
   // later request carried the done event's content.
   const chain = (n: number) =>
-    `evidence=$gpt_reasoning_evidence; calls=$(answer_calls daemon-files 'A10-gpt-${n})' 'A10-gpt-${n + 1})')`;
-  const carriedOf = (n: number) =>
-    `"$(reasoning_carried "$(answer_calls daemon-files 'A10-gpt-${n})' 'A10-gpt-${n + 1})')")"`;
+    `evidence=$gpt_reasoning_evidence; calls=$(${replayCalls(`answer_calls daemon-files 'A10-gpt-${n})' 'A10-gpt-${n + 1})'`)})`;
+  const carriedOf = (n: number) => `"$(${chain(n)}; reasoning_carried "$calls")"`;
   const reasoningQuestions = (JSON.parse(readFileSync(liveQuestions, "utf8")) as QuestionsFile).a10
     .reasoning;
 
@@ -2551,10 +2674,10 @@ done`);
     // The later request carrying the item as the stream's `response.completed` or
     // `output_item.added` holds it, or not at all, carries nothing of what the step returned.
     for (const content of ["gAAAAAB-rs-r2-completed", "gAAAAAB-rs-r2-added"]) {
-      const changed = `${chain(3)}; calls=$(jq -c '.[1].request_body.input |= map(if .id? == "rs_r2" then .encrypted_content = "${content}" else . end)' <<<"$calls")`;
+      const changed = `${chain(3)}; calls=$(jq -c '.[1].request_body.input |= map(if .encrypted_content? == "gAAAAAB-rs-r2-done" then .encrypted_content = "${content}" else . end)' <<<"$calls")`;
       expect(read(`${changed}; reasoning_carried "$calls"`).text).toBe("0 1");
     }
-    const dropped = `${chain(3)}; calls=$(jq -c '.[1].request_body.input |= map(select(.id? != "rs_r2"))' <<<"$calls")`;
+    const dropped = `${chain(3)}; calls=$(jq -c '.[1].request_body.input |= map(select(.encrypted_content? != "gAAAAAB-rs-r2-done"))' <<<"$calls")`;
     expect(read(`${dropped}; reasoning_carried "$calls"`).text).toBe("0 1");
     // The reply that answer posted holds its question's keys.
     const reply = `reply=$(jq -r 'select(.ordinal == 6) | .response_body' "$gpt_reasoning_evidence/model-calls.jsonl" | sed -n 's/^data: //p' | jq -R -r 'fromjson? | select(.type == "response.output_item.done") | .item.content[0].text | fromjson | .text')`;
@@ -2629,7 +2752,7 @@ done`);
     expect(read(`${withCut(0)}; reasoning_carried "$calls"`)).toEqual({ code: 0, text: "1 1" });
     // The skip is the cut call's alone: the step that returned rs_r2 still owes it to the call
     // made again, which fails when it drops it.
-    const dropped = `${withCut(1)}; calls=$(jq -c '.[2].request_body.input |= map(select(.id? != "rs_r2"))' <<<"$calls")`;
+    const dropped = `${withCut(1)}; calls=$(jq -c '.[2].request_body.input |= map(select(.encrypted_content? != "gAAAAAB-rs-r2-done"))' <<<"$calls")`;
     expect(read(`${dropped}; reasoning_carried "$calls"`).text).toBe("1 2");
   });
 
@@ -2645,7 +2768,7 @@ done`);
   // either, since the clause then has a carry to judge, and fails it. Past the list it asks
   // nothing: that is the bound.
   test("a10_next_question asks the next reasoning question while no answer owed a carry", () => {
-    const recorded = `evidence=$gpt_reasoning_evidence; questions_file=${shq(liveQuestions)}`;
+    const recorded = `questions_file=${shq(liveQuestions)}`;
     expect(read(`${recorded}; a10_next_question 0 ${carriedOf(1)} ${carriedOf(2)}`)).toEqual({
       code: 0,
       text: reasoningQuestions[0],

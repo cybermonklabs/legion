@@ -698,11 +698,16 @@ assistant_texts_after() {
       end'
 }
 # The pinned Messages adapter writes thinkingSignature in the session and signature on the wire.
+omp_signed_thinking='def signed_thinking_signatures:
+  split("\n")[] | fromjson? | objects | select(.type == "message" and .message.role == "assistant")
+  | .message.content[]? | objects | select(.type == "thinking") | .thinkingSignature | strings | select(length > 0); '
+# conversation_holds_signed_thinking NAME checks for the signed thinking A10 will replay.
+conversation_holds_signed_thinking() {
+  conversation_text "$1" | jq -R -s -e "$omp_signed_thinking"'any(signed_thinking_signatures; true)' >/dev/null
+}
 omp_signed_replay() {
   local sigs
-  sigs=$(jq -R -s -c '
-    [split("\n")[] | fromjson? | select(.type == "message" and .message.role == "assistant")
-      | .message.content[]? | select(.type == "thinking") | .thinkingSignature | strings | select(length > 0)]' <<<"$1")
+  sigs=$(jq -R -s -c "$omp_signed_thinking"'[signed_thinking_signatures]' <<<"$1")
   jq -nr '(input) as $sigs | (input) as $request
     | [$request.messages[]? | select(.role == "assistant") | .content[]? | objects
          | select(.type == "thinking") | .signature] as $wire
@@ -724,24 +729,45 @@ omp_turns='def assistant_turns: [split("\n")[] | fromjson? | objects
 def failed: (.stopReason? // "") | IN("aborted", "error");
 def replayable: ((.stopReason? // "") | IN("length", "aborted", "error") | not)
   or any(.content[]?; .type == "toolCall" or (.type == "text" and ((.text // "") | length > 0))); '
+# Match the pin's Responses history sanitizer (packages/ai/src/utils.ts): within one
+# response, a reasoning item keeps its id only if a computer_call with a string id follows it.
+# Read the items backwards to track whether a computer call follows the current item.
 openai_reasoning='def encrypted_reasoning: objects
-  | select(.type? == "reasoning" and (.id? | type) == "string" and (.encrypted_content? | type) == "string")
-  | {id, encrypted_content}; '
-# omp_reasoning_items TRANSCRIPT prints, as one JSON array, the OpenAI reasoning items an Oh My Pi
-# conversation's assistant turns store, each as {id, encrypted_content}: the items of type
-# `reasoning` in a turn's providerPayload (an openaiResponsesHistory), those with both an id and
-# encrypted content. Do not drop an entire turn merely because Oh My Pi recorded a fault.
+  | select(.type? == "reasoning" and (.encrypted_content? | type) == "string");
+def client_input_boundary:
+  if .type == "message" or ((has("type") | not) and (.role | type) == "string") then .role != "assistant"
+  elif .type == "additional_tools" then .role != "assistant"
+  elif .type == "tool_search_output" then .execution != "server"
+  else .type | IN("input_text", "input_image", "input_file", "input_audio",
+    "function_call_output", "custom_tool_call_output", "computer_call_output", "local_shell_call_output",
+    "shell_call_output", "apply_patch_call_output", "mcp_approval_response",
+    "compaction", "compaction_summary", "compaction_trigger", "item_reference") end;
+def expected_reasoning:
+  [foreach (arrays | reverse[] | objects) as $item (false;
+    if $item | client_input_boundary then false
+    elif $item.type == "computer_call" and ($item.id | type) == "string" then true
+    else . end;
+    . as $linked | $item | encrypted_reasoning
+    | {id: (.id | strings // null), encrypted_content, keep_id: ($linked and (.id | type) == "string")})] | reverse[];
+def request_reasoning: [.input? | arrays | .[] | encrypted_reasoning];
+def carried_by($sent):
+  . as $item | any($sent[];
+    .encrypted_content == $item.encrypted_content
+    and (if $item.keep_id then .id == $item.id else has("id") | not end)); '
+# omp_reasoning_items TRANSCRIPT reads the encrypted reasoning in the assistant turns' native
+# Responses history, keeping stored ids for diagnostics and marking which ids go on the wire.
+# Do not drop an entire turn merely because Oh My Pi recorded a fault.
 omp_reasoning_items() {
   local items
   items=$(jq -R -s -c "$omp_turns$openai_reasoning"'[assistant_turns[] | select(replayable)
-    | (.providerPayload.items? // [])[]? | encrypted_reasoning]' <<<"${1:-}" 2>/dev/null) || items=
+    | (.providerPayload.items? // []) | expected_reasoning]' <<<"${1:-}" 2>/dev/null) || items=
   printf '%s\n' "${items:-[]}"
 }
 # omp_openai_summary TRANSCRIPT: what an Oh My Pi conversation's own turns hold, as one JSON object:
 # how many assistant turns and how many of them failed (omp_turns), the distinct
 # `<provider>/<api>/<model>` they ran on, and, of the turns the pin replays, the tool calls and
-# the OpenAI reasoning items, all of them (`reasoning`) and those with an id and encrypted content
-# (`encrypted`, omp_reasoning_items). A GPT-6.1 transcript whose `encrypted` or `tool_calls` is 0
+# the OpenAI reasoning items, all of them (`reasoning`) and those with encrypted content
+# (`encrypted`). A GPT-6.1 transcript whose `encrypted` or `tool_calls` is 0
 # leaves A10's GPT-6.1 clause short of what it replays, which the check reads as a FAIL.
 omp_openai_summary() {
   local summary
@@ -1045,29 +1071,27 @@ calls_efforts() {
 efforts_all() {
   jq -e --arg e "$2" 'length > 0 and all(.[]; . == $e)' <<<"$(calls_efforts "$1")" >/dev/null 2>&1
 }
-# reasoning_replayed TRANSCRIPT REQUEST prints `<carried> <stored> [<missing>]`: how many reasoning
-# items an Oh My Pi TRANSCRIPT stores (omp_reasoning_items), how many of them REQUEST, the body of
-# an OpenAI Responses call, carries as a reasoning input item with that id and that encrypted
-# content, byte for byte, and the ids of those it does not carry, joined by commas. The replay
-# holds when the transcript stores some and the request carries each one; `0 0` is a transcript
-# that stores none and leaves nothing to replay. The two go to jq on its standard input, never as
-# arguments: a conversation's encrypted content outgrows one. A request that is no JSON carries
-# none of them.
+# reasoning_replayed TRANSCRIPT REQUEST prints `<carried> <stored> [<missing>]`. A request's
+# reasoning input item must carry the stored encrypted content byte for byte, and must carry
+# the stored id only for computer-linked reasoning. Missing items are listed by stored id.
+# `0 0` means the transcript stores none; a request that is no JSON carries none.
+# Send both inputs to jq on stdin: a conversation's encrypted content outgrows an argument.
 reasoning_replayed() {
   local stored answer
   stored=$(omp_reasoning_items "$1")
   answer=$(jq -n -r "$openai_reasoning"'(input) as $stored | (input) as $request
-    | [$request | .. | encrypted_reasoning] as $sent
-    | [$stored[] | select(. as $item | any($sent[]; . == $item) | not) | .id] as $missing
-    | "\(($stored | length) - ($missing | length)) \($stored | length) \($missing | join(","))"' \
+    | ($request | request_reasoning) as $sent
+    | [$stored[] | select(carried_by($sent) | not)] as $missing
+    | "\(($stored | length) - ($missing | length)) \($stored | length) \($missing | map(.id // "(no-id)") | join(","))"' \
     <<<"${stored:-[]}"$'\n'"${2:-null}" 2>/dev/null) ||
-    answer=$(jq -r '"0 \(length) \(map(.id) | join(","))"' <<<"${stored:-[]}" 2>/dev/null) || answer=
+    answer=$(jq -r '"0 \(length) \(map(.id // "(no-id)") | join(","))"' <<<"${stored:-[]}" 2>/dev/null) || answer=
   answer=${answer% }
   printf '%s\n' "${answer:-0 0}"
 }
-# OMP's openai-shared.ts decodes reasoning from response.output_item.done. Check each
-# finished step's exact id and ciphertext against each later request in the same answer.
-# A stream without a terminal completion did not produce a finished step.
+# reasoning_carried CALLS prints `<carried> <owed>` across pairs of a finished step's reasoning
+# item and each later request in the same answer. Match the done item's encrypted content byte
+# for byte and apply the same id rule as reasoning_replayed. A stream without terminal completion
+# did not produce a finished step.
 reasoning_carried() {
   local answer
   answer=$(jq -r "$openai_reasoning"'def returned:
@@ -1075,14 +1099,14 @@ reasoning_carried() {
         [split("\n")[] | rtrimstr("\r") | select(startswith("data:")) | ltrimstr("data:") | ltrimstr(" ")
           | fromjson? | objects] as $events
         | if any($events[]; .type == "response.completed") then
-            [$events[] | select(.type == "response.output_item.done") | .item | encrypted_reasoning]
+            [$events[] | select(.type == "response.output_item.done") | .item]
           else [] end
-      elif type == "object" and .status == "completed" then [.output[]? | encrypted_reasoning]
+      elif type == "object" and .status == "completed" then (.output // [])
       else [] end;
-    def sent: [.request_body.input[]? | encrypted_reasoning];
     (if type == "array" then . else [] end) as $calls
-    | [range($calls | length) as $i | ($calls[$i].response_body | returned)[] as $item
-        | range($i + 1; $calls | length) as $j | ($calls[$j] | sent) | any(.[]; . == $item)]
+    | [$calls[].request_body | request_reasoning] as $sent
+    | [range($calls | length) as $i | ($calls[$i].response_body | returned | expected_reasoning) as $item
+        | range($i + 1; $calls | length) as $j | $item | carried_by($sent[$j])]
     | "\(map(select(.)) | length) \(length)"' <<<"${1:-[]}" 2>/dev/null) || answer=
   printf '%s\n' "${answer:-0 0}"
 }

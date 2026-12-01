@@ -1552,7 +1552,7 @@ open_tree_lifecycle() {
 # The base daemon runs and suspends a real reviewer before the branch daemon starts.
 # The branch must answer from that session, not from a replacement or an imported fixture.
 produce_pre_change() {
-  local token architect tree=${agent[$store:pre_change.tree]} base_omp=$omp_bin
+  local token architect task turns=1 tree=${agent[$store:pre_change.tree]} base_omp=$omp_bin
   write_legion_config "$work/base-$store.yaml" base
   token=$(claim_token "${agent[$store:pre_change.issue]}" reviewer)
   architect=$(claim_token "$tree" architect)
@@ -1560,8 +1560,18 @@ produce_pre_change() {
   start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
   provision_workspace "$tree"
   claims_cmd spawn --json --tree "$tree" --issue "$tree" --role architect --prompt-file "$(write_prompt architect "$tree")" >/dev/null
-  spawn_agent pre_change reviewer "$tree" "${agent[$store:pre_change.issue]}" "$(jq -r .agents.pre_change.task "$questions_file")"
+  task=$(jq -r .agents.pre_change.task "$questions_file")
+  spawn_agent pre_change reviewer "$tree" "${agent[$store:pre_change.issue]}" "$task"
   await_turn pre_change
+  while ! conversation_holds_signed_thinking pre_change; do
+    if [ "$turns" -eq 3 ]; then
+      fail "pre-change reviewer session ${agent[$store:pre_change.session]}: none of its $turns turns held a signed thinking block"
+    fi
+    deliver_task "$token" "$task"
+    await_turn pre_change
+    turns=$((turns + 1))
+  done
+  note "pre-change reviewer session ${agent[$store:pre_change.session]} holds signed thinking (turns: $turns)"
   claims_cmd suspend --claim "$token" >/dev/null
   until_true 120 "the pre-change reviewer to be suspended" claim_is "$token" '.state == "suspended"'
   claims_cmd suspend --claim "$architect" >/dev/null
@@ -3418,12 +3428,12 @@ check_a9() {
 #   and each answered line names it (calls_on_model);
 #   (a) every request carries `reasoning.effort` at the level the conversation last ran at, in
 #   the pin's words for it (omp_thinking_level, openai_effort, efforts_all);
-#   (b) each of the two cache answers' first request carries every reasoning item the transcript
-#   stores, its id and encrypted content byte for byte (reasoning_replayed), the transcript read
-#   just before that question, so the second answer's holds the first answer's appended turns too;
+#   (b) each of the two cache answers' first request carries every reasoning item's encrypted
+#   content as the transcript stored it, and its id only for computer-linked items
+#   (reasoning_replayed); the second transcript holds the first answer's appended turns too;
 #   (c) over every answer asked, every request after a step whose response returned reasoning
-#   carries it as that response's `response.output_item.done` event holds it (reasoning_carried,
-#   summed by carried_total); an incomplete stream is not a finished step;
+#   carries the encrypted content from `response.output_item.done` under the same id rule
+#   (reasoning_carried, summed by carried_total); an incomplete stream is not a finished step;
 #   (d) the second answer, asked ten seconds after the first answer is posted,
 #   reads the conversation from cache: its first call's own response reports
 #   cached input tokens (call_cached_tokens), and its cost line a cache read (cache_read_tokens).
