@@ -13,20 +13,23 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the
-// request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
+// publishCaptured publishes, through Publish, the topic, message, payload, urgency and dedupe key
+// of the request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
 // listener that answers with the answer fixture captured: its status, its headers but
 // Content-Length, and its body. It answers what Publish answered. The payload is the notice as the
 // request carried it, a JSON document in a string, handed to Publish as that document
-// (json.RawMessage), whose encoding is its own bytes.
+// (json.RawMessage), whose encoding is its own bytes. A request saved with no urgency is published
+// with none, which the listener reads as med.
 func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, error) {
 	t.Helper()
 	var request struct {
 		Topic     string `json:"topic"`
 		Message   string `json:"message"`
 		Payload   string `json:"payload"`
+		Urgency   string `json:"urgency"`
 		DedupeKey string `json:"dedupe_key"`
 	}
 	if err := json.Unmarshal(sent, &request); err != nil {
@@ -53,7 +56,7 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	defer server.Close()
 
 	holder, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
-		json.RawMessage(request.Payload), request.DedupeKey)
+		json.RawMessage(request.Payload), texts.Urgency(request.Urgency), request.DedupeKey)
 	mu.Lock()
 	defer mu.Unlock()
 	if requests != 1 {
