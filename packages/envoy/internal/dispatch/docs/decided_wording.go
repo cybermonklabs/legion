@@ -19,17 +19,25 @@ import (
 
 // decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
 // earlier release wrote a document's rewording into the row (LEGION-651): an answered or resolved
-// ask with an ask.edited after its latest ask.answered or ask.resolved, and no ask.opened between,
-// gets that edit's previous wording - the first such edit's - wherever its row asks something else
-// (decidedWordingDiffers). An answer changed after the edit is a decision on the edited wording, so
-// its ask is left as it is, as is a field an older event did not record. $1 names the asks it may
+// ask with an ask.edited after its latest ask.answered or ask.resolved not marked quiet, and no
+// ask.opened between, gets that edit's previous wording - the first such edit's - wherever its row
+// asks something else (decidedWordingDiffers). An answer changed after the edit is a decision on
+// the edited wording, so its ask is left as it is, as is a field an older event did not record. An
+// ask.resolved marked quiet (model.AskEventPayload.Quiet) decides nothing: on a closed issue it is
+// the delete's or the restore's rewrite of the resolution of an ask the close withdrew (api's
+// withdrawDocumentAsks and restoreDocumentAsks). Taken for the latest decision, it would leave an
+// edit written between the withdrawal and it before the decision, and the row would keep that
+// edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite carries the key,
+// which is omitted when false, so every other one is distinct from 'true'. $1 names the asks it may
 // restore, through their primary key; null, it reads every decided ask, at boot. Either way it
-// reads events through events_ask_payload_id (migration 0030).
+// reads events through events_ask_payload_id (migration 0030); the condition on quiet filters the
+// rows that index returns.
 const decidedWordingEdits = `
 	with decided as (
 		select a.id,
 			(select max(d.id) from events d
-			 where d.type in ('ask.answered', 'ask.resolved') and d.payload->>'id' = a.id::text) as decision
+			 where d.type in ('ask.answered', 'ask.resolved') and d.payload->>'id' = a.id::text
+				and (d.payload->>'quiet') is distinct from 'true') as decision
 		from asks a
 		where a.state in ('answered', 'resolved') and ($1::uuid[] is null or a.id = any($1::uuid[]))
 	),
