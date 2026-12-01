@@ -1,0 +1,48 @@
+kind: Fixed
+body: |-
+  Dispatch links an email address in a document's text whole or not at all. The run of RFC 5322
+  local-part characters that ends at the `@` is linked whole where every character of it is one
+  GFM links (`-`, `.`, `+`, `_`, a letter or a digit), and is stored as written otherwise, so
+  `projects/example-project/serviceAccounts/agent-hosts@example-project.iam.gserviceaccount.com` is
+  stored with no link, where it used to be linked from the hyphen. Go's reader and the browser
+  editor's engine apply the same rule. An address split by inline markup (`*agent*-hosts@…`) keeps
+  the earlier reading, and so does a web address that GFM links into the address, or an earlier
+  link the reader made next to an email link the writer wrote. A text stored before this change
+  keeps the links its markdown names.
+
+  Every write that carries the writer's text (an upload, `POST /api/v1/markdown/round-trip`, an
+  edit's insert, block replace and inline replace, an accepted suggestion) stores what main stores:
+  where the rule's tree does not read back, the write stores the first of three tiers that does
+  (the base reader's links on that tree, the base reader's reading of the writer's markdown, that
+  reading written by this renderer), and a tier is taken only where it differs from the rule's
+  reading in links alone. An edit stores what an upload of the same text stores, and keeps a
+  comment's anchor. The exception: for a shape of the third tier, a second write of the stored
+  text can store it in another spelling, which `dispatch artifact` then names.
+
+  The browser editor keeps each `mailto:` link whose text is its target's whole address on the
+  whole address, in every transaction a person dispatches (typing, a paste, a drop, a deletion, a
+  mark toggle, undo, redo), and links an address once a space or a line end ends it. A link whose
+  text is not its target's address stays as it is. An address that nothing ends, such as one at the
+  end of the document, is plain in the live document and one whole link in its version, as before.
+  The settlement's live repair adds no link on an address the editor links itself, judges a repair
+  by what it changes in the room's tree (so a heading's id or a list item's label stops none), and
+  repairs at the next settlement a link it wrote that a keystroke left on part of an address, also
+  across a restart (table `doc_live_repair_links`). The browser path's exception: a paste of one of
+  10 of the deep review's 19,914 generated shapes that main stores (1794, 4781, 6772, 9161, 9382,
+  11970, 15366, 17501, 17667, 19977) can be versioned so that it reads back otherwise in its text
+  or marks, and 17586 in its links alone, and no other; of the 86 texts main refuses, a paste
+  versions at most 51 so (50 of them as at the pre-split commit, and 2732 in its links alone, whose last address the engine
+  leaves plain where a `*` splits it while the room's rendering links it whole).
+
+  A paste into the browser editor puts in the engine's reading of the pasted text, with no round
+  trip through HTML, so a quote around a list, a table's unaligned column, `Hello<br>world` and a
+  Dispatch link keep what the writer pasted; a pasted soft line break stays a hard break. A
+  Dispatch link pasted as HTML takes its target from `data-dispatch-href`, then
+  `data-dispatch-ref`, then `href`. A mark a person sets over a selection marks the text in it
+  alone, never a footnote reference or an image, as the readers store it, and `Mod-Shift-z` redoes
+  the last undo whichever undo history took it.
+
+  The stored rendering's `RendererVersion` is 5 and the display tree's `DisplayTreeVersion` is 6.
+time: 2026-12-04T00:30:00Z
+custom:
+  Issue: INFRA-4848
