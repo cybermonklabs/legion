@@ -224,13 +224,19 @@ workflow's one concurrency group keeps one run of main at a time, so no other ru
 tag between this step and the plugins' build jobs. publish's "legion: Check the linked
 plugin pair" refuses to release this legion unless npm then carries exactly this pair.
 
-## Why legion_build reads the contract order before setup-go
+## How legion_build stamps the contract order
 
-The stamp of this commit's contract entries in main's merge order, which the build links in
-(.github/scripts/release-build-legion.sh says why it refuses to build without one). The
-checkout's fetch-depth 0 holds this commit's history and main's: it fetches every branch into
-refs/remotes/origin, so refs/remotes/origin/main is there, the main the script reads. As the
-tags are, it is read before setup-go, so no dependency code has run yet.
+The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
+merge order before dependency code runs: fetch-depth 0 fetches every branch into
+refs/remotes/origin, so refs/remotes/origin/main, the main the script reads, is there, and the
+stamp is read before setup-go, as the tags are. The build links that stamp into the archive;
+.github/scripts/release-build-legion.sh refuses to build without one and says why.
+The smoke test checks the version, commit and linked plugins, then holds `legion version
+--contracts` line by line to the stamp: `contract` L plus the stamp's count of ids, L the
+greatest number of packages/contracts/fixtures/daemon-api/released-contracts.json; `order
+stamped`, even with no entries (the stamp `v1:`); and each id of the stamp in its order, the
+k-th numbered L + k and followed by its slug. An unstamped archive reports `order id`, so it
+fails the smoke test even where its ids fall in the stamp's order.
 
 ## What the legion build writes and why it is static
 
@@ -243,33 +249,13 @@ Go module that target's binary compiles in (scripts/go-third-party-notices.sh, r
 build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
 publish writes SHA256SUMS over the archives it accepts.
 
-## What legion_build's smoke test holds
-
-`legion version` names the release, the commit and the linked plugin pair. Then `legion
-version --contracts` is held line by line to the stamp the build linked: `contract` L plus
-the stamp's count of ids, L the greatest number of
-packages/contracts/fixtures/daemon-api/released-contracts.json; `order stamped`, for the
-stamp `v1:` of no entry too; and each id of the stamp in its order, the k-th numbered L + k
-and followed by its slug. An archive linked with no stamp prints `order id`, so it fails
-here even where its ids fall in the stamp's order.
-
-## What legion_build's changelog step renders
-
-This release's own changelog entries, as in pi_envoy_build and for the reasons
-.github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders gives: the
-fragments under packages/daemon/.changes/unreleased/ that this release's own commits first
-added, and the `notes` line fold-notes prints says whether there were any.
-
 ## What legion_names checks
 
-The private-name check of the changelog entries legion_build rendered, over the very file
-publish writes into the GitHub release's body, through
-.github/workflows/release-notes-names.yaml, whose header says why it is a job of its own and
-what it runs. It runs whenever legion_build released, and checks when that release rendered
-entries. publish needs this job, and its legion steps run only when it succeeded, so a finding
-releases nothing of legion. pi_envoy_names and pi_legion_names run the same check over the
-changelog entries pi_envoy_build and pi_legion_build rendered, and publish's steps for each
-package run only when its names job succeeded.
+legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
+legion_build produced one. It has its own job so the term list never reaches the build.
+The publish steps for Legion require it to succeed. pi_envoy_names and pi_legion_names run the
+same check over the changelog entries pi_envoy_build and pi_legion_build rendered, and
+publish's steps for each of those packages require its names job to succeed.
 
 ## What pi_envoy_build hands to publish
 
@@ -302,7 +288,9 @@ A fragment stays under packages/pi-envoy/.changes/unreleased/ after the release 
 it, so fold-notes renders the ones this release's own commits first added, which are the
 ones its tag will hold. A release no fragment belongs to renders no file, and the `notes`
 line fold-notes prints says which of the two it was, since publish cannot look into the
-artifact before it downloads it.
+artifact before it downloads it. legion_build's step of the same name renders legion's the same
+way: the fragments under packages/daemon/.changes/unreleased/ that this release's own commits
+first added, and the same `notes` line says whether there were any.
 
 ## Why pi_envoy_build points its manifest at the packed bundle
 
@@ -415,14 +403,12 @@ repository, and the Environment's branch policy admits runs from main alone. A p
 dispatched run of any other branch runs that branch's own workflow files, and a pull request's
 jobs run its own, so a repository secret could be printed by any change that edits a workflow
 before a person reviews it; an Environment secret reaches a job only when the run is on main,
-whose workflow files came through review and the merge queue. So publish, claude_envoy_names,
-release-notes-names.yaml's job (which legion_names, pi_envoy_names and pi_legion_names call, and
-release-envoy-listener.yaml's release_names), the listener's release_publish and envoy-infra's
-publish each name `environment: release`, with `deployment: false`, which reads the
-Environment's secrets and records no deployment. A caller passes no secret to the called
-workflow: `on.workflow_call` cannot pass an Environment's secret, and the called job reads it
-itself. .github/scripts/check-workflow-secrets.py holds every workflow to this; the Environment and
-its branch policy are repository settings.
+whose workflow files came through review and the merge queue.
+Each names and publish job that reads a stored secret names `environment: release` itself,
+with `deployment: false`. The names jobs call the scanner action from their own steps:
+an Environment secret resolves to an empty string in a reusable workflow if the caller does
+not pass it. .github/scripts/check-workflow-secrets.py disallows forwarding stored secrets.
+The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
 
