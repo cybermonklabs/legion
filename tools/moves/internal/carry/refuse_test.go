@@ -258,7 +258,8 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 					}
 				}
 				content := testrepo.Read(t, ws, path)
-				if !strings.Contains(content, "\""+target+"\"") || !(strings.Contains(content, "\""+branch+"\"") || strings.Contains(content, "\"Merge main@origin into the branch\" (restore destination)")) {
+				branchLabelled := strings.Contains(content, "\""+branch+"\"") || strings.Contains(content, "\"Merge main@origin into the branch\" (restore destination)")
+				if !strings.Contains(content, "\""+target+"\"") || !branchLabelled {
 					t.Fatalf("%s: %s's markers do not carry the labels the report names:\n%s", mode, path, content)
 				}
 				snapshot := ""
