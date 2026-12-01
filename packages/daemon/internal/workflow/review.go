@@ -666,8 +666,8 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // it are the merger's to decide, and the merger asks the implementer when it needs it. A held
 // issue stands at the phase its hold is from (record.StandsAt), so the worker of the step its hold
 // keeps is told.
-// A role named twice, the implementer holding the step, is told once, and an issue with no running
-// step where it stands names no worker of a step (addressRoles). told is what the settlement
+// A role named twice, the implementer holding the step, is told once, and an issue where no step
+// works names no worker of a step (addressRoles). told is what the settlement
 // standing for the head said before this
 // one (settledView), so a second settlement of the same head that leaves the same conclusions
 // tells nobody again, and so does a settlement that stands for no head. Linger holds a member of a
