@@ -9,7 +9,7 @@ services:
   # acceptance service builds its own image, so the recipe needs none of the production service's
   # variables.
   postgres-acceptance:
-    image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:f1e37b7e778d829006d769363a4afba9add5c27c477344bbf4dad4d87e0d4c9b
     network_mode: host
     command:
       ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${DISPATCH_ACCEPTANCE_PG_PORT:-55434}"]
