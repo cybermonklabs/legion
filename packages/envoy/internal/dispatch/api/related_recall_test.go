@@ -22,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
@@ -237,14 +239,30 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus, options testServerOptio
 	return srv, database, refreshed
 }
 
+// recallStaged is what recallStagePair staged for a pair: the target's primary document, the
+// spec it now holds (the one its query was filed against) and the spec it held before, which the
+// document's windows in a vector set were built from (recallMeaning.stageTargetWindows).
+type recallStaged struct {
+	document, spec, specBefore string
+}
+
+// specChanged reports whether the staged spec says anything the one the document held before it
+// does not. The two are compared by their words: a create stores the markdown its own render
+// writes, which is the corpus's copy of that version with other whitespace, and windowing a
+// document again for whitespace alone would cost a pass and a call of the model and leave the
+// same text.
+func (staged recallStaged) specChanged() bool {
+	return strings.Join(strings.Fields(staged.spec), " ") != strings.Join(strings.Fields(staged.specBefore), " ")
+}
+
 // recallStagePair sets the database as it stood when a pair's query was filed, as far as the
-// check reads it, and answers what puts it back as loadRecallCorpus left it. The target takes its
-// title and spec as of that filing, so an issue that is the target of several queries filed at
-// different times holds, for each, its text at that query's filing. The query is taken out of
-// the search, its issue's and its spec's vectors emptied: it is not a competitor of its own text.
-// Every other issue stays as it is now. The term statistics are refreshed after, as each pair's
-// picker would have read them over that state.
-func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, pair recallRecord) (restore func()) {
+// check reads it, and answers what it staged and what puts it back as loadRecallCorpus left it.
+// The target takes its title and spec as of that filing, so an issue that is the target of
+// several queries filed at different times holds, for each, its text at that query's filing. The
+// query is taken out of the search, its issue's and its spec's vectors emptied: it is not a
+// competitor of its own text. Every other issue stays as it is now. The term statistics are
+// refreshed after, as each pair's picker would have read them over that state.
+func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, pair recallRecord) (recallStaged, func()) {
 	t.Helper()
 	ctx := context.Background()
 	exec := func(what, statement string, arguments ...any) {
@@ -278,7 +296,7 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 	if _, err := refreshSearchTermStats(ctx, database.Pool, corpus.project); err != nil {
 		t.Fatalf("refresh the term statistics for %s: %v", pair.Query, err)
 	}
-	return func() {
+	return recallStaged{document: artifactID, spec: stagedSpec, specBefore: markdown}, func() {
 		t.Helper()
 		exec("restore the target's title", setTitle, pair.Target, title)
 		exec("restore the target's spec", setSpec, artifactID, number, markdown)
@@ -501,6 +519,11 @@ const recallWindowTicks = 100000
 // every call - fails the test rather than hold it to the test binary's own timeout.
 const recallEmbedWait = 2 * time.Hour
 
+// recallEmbedBatches bounds the batches one staged document's windows take to embed
+// (recallMeaning.embedPending): far past the batches a document of any corpus makes, so a queue
+// that embeds nothing and reports no block fails the test rather than spin.
+const recallEmbedBatches = 10000
+
 // recallSetRows is the table of the set's rows and the condition that keeps them to the set.
 func (m *recallMeaning) recallSetRows() (table, where string) {
 	if m.set.Store == vectorsets.SetRowsStore {
@@ -524,6 +547,22 @@ func (m *recallMeaning) counts(t *testing.T, database *store.Store) (items, lack
 	return items, lacking, failed
 }
 
+// recallDocsService is the test server's document service, which windows the corpus.
+func recallDocsService(t *testing.T, srv *server) *docs.Service {
+	t.Helper()
+	service, ok := srv.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatal("the test server holds no document service to run the block-index tick with")
+	}
+	return service
+}
+
+// queueDeps is the set's queue as a server paces it: what embedCorpus runs and what one staged
+// document's windows are embedded through (embedPending).
+func (m *recallMeaning) queueDeps(database *store.Store) embedqueue.Deps {
+	return embedqueue.Deps{Store: database, Embedder: m.client, Set: m.set, Sets: m.sets}.Paced()
+}
+
 // embedCorpus windows and embeds the corpus once into the set, as a server does: the backfill
 // marks every owner for a set of the new store (vectorsets.MarkOwners), the block-index tick
 // windows every owner owed until a tick finds nothing to do (reconcileUntilIdle), and the set's
@@ -538,14 +577,11 @@ func (m *recallMeaning) embedCorpus(t *testing.T, srv *server, database *store.S
 	if err := vectorsets.MarkOwners(ctx, database); err != nil {
 		t.Fatalf("mark the corpus's owners for %s: %v", m.set, err)
 	}
-	service, ok := srv.deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatal("the test server holds no document service to run the block-index tick with")
-	}
+	service := recallDocsService(t, srv)
 	reconcileUntilIdle(t, service, recallWindowTicks)
 	windowed := time.Since(started)
 
-	deps := embedqueue.Deps{Store: database, Embedder: m.client, Set: m.set, Sets: m.sets}.Paced()
+	deps := m.queueDeps(database)
 	run, stop := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	go func() {
@@ -753,6 +789,218 @@ func (m *recallMeaning) stageTargetVector(t *testing.T, database *store.Store, p
 	return func() { set("restore", kept) }
 }
 
+// recallWindowRow is one window row of the set as the staging keeps it: the text it holds, and
+// the whole row as jsonb, which puts it back with every column it had.
+type recallWindowRow struct{ text, row string }
+
+// documentWindows is every window row of document's blocks in the set, by its id: the rows the
+// meaning arms rank the document's passages from (`<artifact id>#<block>`, refs' window write).
+func (m *recallMeaning) documentWindows(t *testing.T, database *store.Store, document string) map[string]recallWindowRow {
+	t.Helper()
+	table, where := m.recallSetRows()
+	rows, err := database.Pool.Query(context.Background(), `
+		select id, text_snapshot, to_jsonb(r)::text from `+table+` r
+		 where kind = $1 and split_part(id, '#', 1) = $2`+where, refs.DocumentWindowKind, document)
+	if err != nil {
+		t.Fatalf("read the windows of %s in %s: %v", document, m.set, err)
+	}
+	defer rows.Close()
+	windows := map[string]recallWindowRow{}
+	for rows.Next() {
+		var id string
+		var window recallWindowRow
+		if err := rows.Scan(&id, &window.text, &window.row); err != nil {
+			t.Fatalf("read a window of %s in %s: %v", document, m.set, err)
+		}
+		windows[id] = window
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the windows of %s in %s: %v", document, m.set, err)
+	}
+	return windows
+}
+
+// markDocumentOwed marks document owed its windows in the set, as a write that changes what its
+// passages say marks it: a mark of the set for a set of the new store
+// (embedding_windows_owe_owners, which marks every live set of the new store, and the run
+// registers one), and windows_owed_at on its block-index row for the embeddings store's set,
+// which that mark does not reach (refs.DocumentsOwedWindows).
+func (m *recallMeaning) markDocumentOwed(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	statement := `select public.embedding_windows_owe_owners($1, array[$2]::text[])`
+	arguments := []any{refs.DocumentWindowKind, document}
+	if m.set.Store == vectorsets.EmbeddingsStore {
+		statement = `update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid`
+		arguments = []any{document}
+	}
+	tag, err := database.Pool.Exec(context.Background(), statement, arguments...)
+	if err != nil {
+		t.Fatalf("mark %s owed its windows in %s: %v", document, m.set, err)
+	}
+	if tag.RowsAffected() == 0 {
+		t.Fatalf("marking %s owed its windows in %s marked nothing", document, m.set)
+	}
+}
+
+// embedPending embeds every row of the set that lacks a vector of its current text, batch after
+// batch, through the queue's own pass (embedqueue.ProcessBatch) rather than the loop embedCorpus
+// runs: one staged document's windows are a handful of rows, and a pass that reads them embeds
+// them with no wait of its own.
+func (m *recallMeaning) embedPending(t *testing.T, database *store.Store) {
+	t.Helper()
+	deps := m.queueDeps(database)
+	for batch := 0; ; batch++ {
+		if batch == recallEmbedBatches {
+			t.Fatalf("%d batches of the queue of %s still had rows lacking a vector", batch, m.set)
+		}
+		succeeded, failed, blocked, _, err := embedqueue.ProcessBatch(context.Background(), deps)
+		if err != nil {
+			t.Fatalf("embed the rows of %s that lack a vector: %v", m.set, err)
+		}
+		if succeeded+failed == 0 || blocked {
+			return
+		}
+	}
+}
+
+// stageTargetWindows windows the target's primary document again from the spec the pair stages
+// and embeds those windows, so the check's meaning stage ranks the document's passages as they
+// stood when the query was filed. Without it they would be the windows of the spec the corpus
+// loaded - its latest - which the filer never saw, and a target the check listed by one of them
+// would be counted for text written after its query (RC8).
+//
+// The document is windowed by the arm that windows every document (docs.Service.windowDocument):
+// its live text is no longer its latest version's, which the staging has just rewritten, so the
+// arm windows that version's markdown and covers each of its blocks that the document's index or
+// its live text accounts for (heldVersionBlocks). Here neither does: both hold the spec the
+// corpus loaded, and the staging wrote another. A staged document's windows therefore hold
+// their context alone - the project, the document and the title the pair staged - or, where no
+// block of the staged spec is left to name one, the document holds no window at all. The spec
+// of the moment reaches the ranking through the target's issue row, whose text holds its head
+// (targetVectors); what it never reaches the ranking through is the later spec.
+//
+// What it answers puts the set's rows for the document back exactly as they were - every column
+// of every row it held, by the rows themselves (documentWindows), not by windowing and embedding
+// again, which would write other moments and call the model again for texts it has embedded.
+func (m *recallMeaning) stageTargetWindows(t *testing.T, service *docs.Service, database *store.Store, staged recallStaged) (restore func()) {
+	t.Helper()
+	kept := m.documentWindows(t, database, staged.document)
+	m.markDocumentOwed(t, database, staged.document)
+	reconcileUntilIdle(t, service, recallWindowTicks)
+	m.embedPending(t, database)
+	windows := m.requireStagedWindows(t, database, staged)
+	t.Logf("windowed %s again from the spec as of its query's filing: %d windows in %s, %d before",
+		staged.document, len(windows), m.set, len(kept))
+	return func() {
+		m.restoreDocumentWindows(t, database, staged.document, kept)
+	}
+}
+
+// requireStagedWindows answers the document's windows in the set, and fails the test unless they
+// are the staged spec's and are embedded: no word the spec before the staging held and the
+// staged one does not stands in any of them, which a window built before the staging would
+// hold, and each of them carries a vector of its own text, which a meaning arm reads it by. The
+// words are compared whole (strings.Fields of each text), so a word of the staged spec is no
+// cover for the longer word of the spec before it that holds it.
+func (m *recallMeaning) requireStagedWindows(t *testing.T, database *store.Store, staged recallStaged) map[string]recallWindowRow {
+	t.Helper()
+	windows := m.documentWindows(t, database, staged.document)
+	words := func(from string, into map[string]bool) map[string]bool {
+		if into == nil {
+			into = map[string]bool{}
+		}
+		for _, word := range strings.Fields(from) {
+			into[word] = true
+		}
+		return into
+	}
+	held := words(staged.spec, nil)
+	var windowed map[string]bool
+	for _, window := range windows {
+		windowed = words(window.text, windowed)
+	}
+	var left []string
+	for word := range words(staged.specBefore, nil) {
+		if !held[word] && windowed[word] {
+			left = append(left, word)
+		}
+	}
+	slices.Sort(left)
+	if len(left) > 0 {
+		shown := make([]string, 0, len(windows))
+		for id, window := range windows {
+			shown = append(shown, id+": "+text.HeadRunes(window.text, 200))
+		}
+		slices.Sort(shown)
+		t.Fatalf("the windows of %s in %s still hold %d words of the spec it held before the staging (%q and the rest), so the check would rank text the query's filer never saw. Its windows are:\n\t%s",
+			staged.document, m.set, len(left), left[0], strings.Join(shown, "\n\t"))
+	}
+	table, where := m.recallSetRows()
+	var lacking int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from `+table+`
+		 where kind = $1 and split_part(id, '#', 1) = $2 and text_snapshot ~ '[^[:space:]]'
+		   and (embedding is null or embedded_hash is distinct from content_hash)`+where,
+		refs.DocumentWindowKind, staged.document).Scan(&lacking); err != nil {
+		t.Fatalf("count the windows of %s in %s that lack a vector: %v", staged.document, m.set, err)
+	}
+	if lacking > 0 {
+		t.Fatalf("%d of the %d staged windows of %s in %s lack a vector of their text", lacking, len(windows), staged.document, m.set)
+	}
+	return windows
+}
+
+// restoreDocumentWindows puts the set's window rows of document back as kept holds them: the
+// staged rows deleted, each kept row written again with every column it carried
+// (jsonb_populate_recordset over the row the staging read), and the mark the staging made
+// cleared, which the window write clears as it writes. It fails the test unless the rows are
+// then the ones kept holds, column for column.
+func (m *recallMeaning) restoreDocumentWindows(t *testing.T, database *store.Store, document string, kept map[string]recallWindowRow) {
+	t.Helper()
+	ctx := context.Background()
+	table, where := m.recallSetRows()
+	rows := make([]string, 0, len(kept))
+	for _, window := range kept {
+		rows = append(rows, window.row)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("restore the windows of %s in %s: %v", document, m.set, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from `+table+` where kind = $1 and split_part(id, '#', 1) = $2`+where,
+		refs.DocumentWindowKind, document); err != nil {
+		t.Fatalf("delete the staged windows of %s in %s: %v", document, m.set, err)
+	}
+	if len(rows) > 0 {
+		if _, err := tx.Exec(ctx, `insert into `+table+` select * from jsonb_populate_recordset(null::`+table+`, $1::jsonb)`,
+			"["+strings.Join(rows, ",")+"]"); err != nil {
+			t.Fatalf("write the windows of %s in %s again: %v", document, m.set, err)
+		}
+	}
+	if m.set.Store == vectorsets.EmbeddingsStore {
+		_, err = tx.Exec(ctx, `update document_block_versions set windows_owed_at = null where artifact_id = $1::uuid`, document)
+	} else {
+		_, err = tx.Exec(ctx, `delete from embedding_windows_owed where set_id = $1 and kind = $2 and owner_key = $3`,
+			m.set.ID, refs.DocumentWindowKind, document)
+	}
+	if err != nil {
+		t.Fatalf("clear the mark of %s in %s: %v", document, m.set, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("restore the windows of %s in %s: %v", document, m.set, err)
+	}
+	after := m.documentWindows(t, database, document)
+	if len(after) != len(kept) {
+		t.Fatalf("%s holds %d windows in %s after the staging, want the %d it held before", document, len(after), m.set, len(kept))
+	}
+	for id, window := range kept {
+		if after[id].row != window.row {
+			t.Fatalf("the window %s of %s in %s is\n%s\nafter the staging, want the row it held before\n%s", id, document, m.set, after[id].row, window.row)
+		}
+	}
+}
+
 // rank is the check's meaning stage for a pair's query at floor (relatedMeaningStage): the text's
 // vector, the meaning query over the terms stage 1 picked, the set read at floor, and the query's
 // own issue left out as the check leaves out the issue it is filed for. A text the picker found
@@ -809,10 +1057,12 @@ func (m *recallMeaning) logCounts(t *testing.T, open, every []int, openOf, every
 // (relatedMeaningStage, then fillRelatedItems), at each floor of the list: the corpus is loaded
 // into a database whose set is that embedder's, at that text version and size, windowed and
 // embedded once (recallMeaning.embedCorpus), and each floor ranks from those vectors, with the
-// target's own vector that of its text as of the query's filing, the text the pair stages
-// (recallMeaning.targetVectors, stageTargetVector). It gives RC8's open-pair and every-pair
-// counts at each floor (recallMeaning.logCounts). DISPATCH_RECALL_SHUFFLE_VECTORS=<seed>
-// shuffles the set's vectors among the corpus's items first, cc-related's negative control.
+// target's own vectors those of its text as of the query's filing: its issue row's, from the
+// text the pair stages (recallMeaning.targetVectors, stageTargetVector), and its spec's
+// windows, written again from the staged spec and embedded where that spec is not the one they
+// were built from (stageTargetWindows). It gives RC8's open-pair and every-pair counts at each
+// floor (recallMeaning.logCounts). DISPATCH_RECALL_SHUFFLE_VECTORS=<seed> shuffles the set's
+// vectors among the corpus's items first, cc-related's negative control.
 func TestRelatedRecallOnDuplicates(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
@@ -832,10 +1082,12 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	ctx := context.Background()
 	var queryVectors embed.Embedder
 	var targetVectors [][]float32
+	var service *docs.Service
 	if meaning != nil {
 		meaning.embedCorpus(t, srv, database)
 		queryVectors = meaning.queryVectors(t, corpus)
 		targetVectors = meaning.targetVectors(t, database, corpus)
+		service = recallDocsService(t, srv)
 	}
 
 	rankings := []string{"old 40-word OR query", "the check's keyword query"}
@@ -857,13 +1109,24 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	// done counts the replayed pairs R1 leaves out: those whose target is already closed.
 	done := 0
 	for pairIndex, pair := range corpus.pairs {
-		restore := recallStagePair(t, database, corpus, pair)
+		staged, restoreText := recallStagePair(t, database, corpus, pair)
+		restores := []func(){restoreText}
 		if targetVectors != nil {
-			// The target's row of the set holds the vector of its text as of this query's
-			// filing while this pair is ranked, as its title and its spec do; a shuffled run
-			// keeps the vector the shuffle gave the row (targetVectors).
-			restoreText, restoreVector := restore, meaning.stageTargetVector(t, database, pair, targetVectors[pairIndex])
-			restore = func() { restoreVector(); restoreText() }
+			// The target holds, while this pair is ranked, the vectors of its text as of the
+			// query's filing: its issue row's, and, where the pair staged another spec than the
+			// one its windows were built from, its spec's windows written again from that spec
+			// and embedded. A shuffled run keeps the vectors the shuffle gave the rows
+			// (targetVectors).
+			restores = append(restores, meaning.stageTargetVector(t, database, pair, targetVectors[pairIndex]))
+			if staged.specChanged() {
+				restores = append(restores, meaning.stageTargetWindows(t, service, database, staged))
+			}
+		}
+		// Each stage is undone in the order the pair put it on, last first.
+		restore := func() {
+			for at := len(restores) - 1; at >= 0; at-- {
+				restores[at]()
+			}
 		}
 		text := corpus.queryText(pair)
 		picked, err := recallPick(ctx, srv, corpus.project, text, corpus.queryTitle(pair), pair.Query)
