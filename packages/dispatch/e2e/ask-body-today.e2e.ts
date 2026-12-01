@@ -6,7 +6,7 @@
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
 // data-ask-answer. Only real options carry data-ask-option. The body's question, type, author
 // and time share the first line, except that the document frame draws the question and type,
-// and an open decision block draws the author and time in its own header (INFRA-3231's R7);
+// and an open decision block draws the author and time in its own header;
 // in a body narrower than 32rem the type, author and time stand under the question.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
@@ -402,8 +402,8 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         other,
         body.locator(ANSWER),
         button(body, surface.changing ? "Save answer" : "Answer"),
-        // The split button's chevron, whose menu holds Ask back and Decline to answer
-        // (INFRA-3231's R7); a change of a recorded answer is saved or cancelled alone.
+        // The split button's chevron, whose menu holds Ask back and Decline to answer;
+        // a change of a recorded answer is saved or cancelled alone.
         button(body, surface.changing ? "Cancel" : "More actions"),
       ]);
 
@@ -583,14 +583,14 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(body).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(body.getByText(KIND)).toHaveCount(0);
   // Who asked and when are the card's first line, which the block draws in its own header above
-  // the document's text (`AskBlockCard`'s provenance slot, INFRA-3231's R7), not in the body.
+  // the document's text (`AskBlockCard`'s provenance slot), not in the body.
   const line = frame.locator("[data-dispatch-ask-provenance]");
   await expect(line.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(line.locator("time").first()).toHaveAttribute("datetime", /.+/);
 
   // The awaiting pane uses ApprovalChip's Approve; the same request's earlier approval and
   // Show diff are drawn on its card in the drawer, not duplicated under the header chip. The card
-  // carries no mark of its kind (INFRA-3231's R7).
+  // carries no mark of its kind.
   await page.goto("/agents");
   await peekTrigger(page).click();
   const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);
@@ -1065,8 +1065,8 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, the one read R21 adds and the two INFRA-3231's R7 adds (a decision block's
- *  question read where its card is drawn outside its block, and the picture it holds). In
+ *  already use, the one read R21 adds and the two a decision block's card adds (its question
+ *  read where its card is drawn outside its block, and the picture it holds). In
  *  particular a document read here must be for the document actually drawn, never decisions.md
  *  on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
@@ -1129,8 +1129,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (shell.has(sent.pathname)) return true;
     // A decision block's card drawn outside its block - a row of the drawer, a turn of the
     // Conversation, the Decisions tab - reads the block's question with its writer's marks from
-    // the block's document (`useBlockQuestion`, INFRA-3231's R7), and draws the picture that
-    // question holds: the reads R7 adds.
+    // the block's document (`useBlockQuestion`), and draws the picture that question holds.
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
     if (sent.pathname === `${api}/me/replies`) {
       return (
@@ -1385,7 +1384,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await showQuestionChoice(shaped);
   await button(shaped, "Ask back instead").waitFor({ state: "visible" });
   await capture("Conversation/questionShaped/choice", shaped);
-  // Today's card opens Decline to answer from its split button's menu (INFRA-3231's R7); the
+  // Today's card opens Decline to answer from its split button's menu; the
   // legacy build the inventory is also recorded on draws a button of that name.
   const decline = turn(page, seeded.byOption);
   const declineButton = button(decline, "Decline to answer");
@@ -1447,7 +1446,7 @@ const NEW_DECLINE =
 
 /** What a legacy inventory reads on an open ask's card that today's card leaves, on purpose, to
  *  its split button's menu, to the picker that menu opens and to the popover the asker's name
- *  opens - none of which the inventory opens - or no longer draws (INFRA-3231's R7): Decline to
+ *  opens - none of which the inventory opens - or no longer draws: Decline to
  *  answer and Ask back, the hand-on control and its "Asked of", the Reaches list's region, the
  *  approval request's mark, and the turn line's "Waiting on" "you", which names no turn of the
  *  reader's own now. The Reaches toggle's own name counts its sessions (`/^Reaches \d/`). */
@@ -1485,7 +1484,7 @@ function compareInventory(before: Inventory, after: Inventory): void {
       now.sharedAskBody ||
       (part === "Conversation/byOption/decline" &&
         after.records["Conversation/byOption"]?.sharedAskBody === true);
-    // The decline dialog's record keeps its own Decline to answer: only a card leaves R7's parts.
+    // The decline dialog's record keeps its own Decline to answer: only a card leaves those parts out.
     const card = part !== "Conversation/byOption/decline";
     const dropped = (name: string) =>
       name === DISCLOSURE ||

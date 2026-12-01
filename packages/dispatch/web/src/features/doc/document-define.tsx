@@ -1,4 +1,4 @@
-// Define in a document (INFRA-3231's R7, INFRA-3552's R4): the reader selects words of a
+// Define in a document: the reader selects words of a
 // document and presses Define on the selection bar, `d`, or the editor's own chord; what the
 // words mean there is drawn beside them (`DefinePopover`). The live document and a past version
 // both offer it, wherever they are drawn, for a document of an issue and of a project alike.

@@ -54,7 +54,7 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 		}
 	}
 
-	// No answer came: the rewrite reads the record alone (change 4).
+	// No answer came: the rewrite reads the record alone.
 	if _, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords}, askRecord(), Answer{}); err != nil {
 		t.Fatal(err)
 	}

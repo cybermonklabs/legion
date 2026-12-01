@@ -161,7 +161,7 @@ export function OpenedRecord({
   const askOpen = record.kind === "ask" && record.root.state === "open";
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
-  // Quote reply (INFRA-3231's R7, `threads/quote-reply.ts`): an entry's words and a settled ask's
+  // Quote reply (`threads/quote-reply.ts`): an entry's words and a settled ask's
   // record quote into the box at the record's foot, while no reply of it is out; an open ask's
   // entries quote into the ask body's answer box, the record's one box at rest, as its question
   // and options do.

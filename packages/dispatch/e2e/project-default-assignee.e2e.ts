@@ -170,7 +170,7 @@ test("issue and document pages follow a default move: a question's card names th
   try {
     // 1. Alice reads the issue's page and the document's page, two tabs of one context. Each
     // question waits on her, so neither card names whose turn it is: a card names the turn only
-    // where it is not the reader's own (INFRA-3231's R7).
+    // where it is not the reader's own.
     const issuePage = await alice.newPage();
     const issueCard = await conversationCard(issuePage, issue.key, issueAsk.id);
     const docPage = await alice.newPage();

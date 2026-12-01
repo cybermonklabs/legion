@@ -1,6 +1,6 @@
 import { harnessPorts } from "./harness-ports";
 
-// The stand-in model (INFRA-3231): the model service every model group of the server calls, since
+// The stand-in model: the model service every model group of the server calls, since
 // `e2e/run-server.sh` hands this listener's URL to the server as DISPATCH_TEST_MODEL_URL under
 // DISPATCH_TEST_HOOKS=1. It answers both protocols a group speaks, over plain HTTP: Anthropic
 // Messages (`POST /v1/messages`) and OpenAI Chat Completions (`POST <any path>/chat/completions`,

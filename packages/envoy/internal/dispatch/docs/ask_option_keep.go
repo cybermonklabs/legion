@@ -8,8 +8,8 @@ import (
 )
 
 // LostOptionWords weighs a rewrite of the options of a decision block that is not written yet by
-// the ask-edit route's own refusal (refuseLostOptionWords), so the reviewer of INFRA-3231 can say
-// that the rewrite would not be applied before it tries to write it: markdown is the document,
+// the ask-edit route's own refusal (refuseLostOptionWords), so the reviewer can say that the
+// rewrite would not be applied before it tries to write it: markdown is the document,
 // blockID the decision block, and options the rewrite's options. It answers the refusal, an
 // *ErrAskBlockUnrepresentable on the options, where the write would delete words only the
 // document holds; nil where it would delete none; and an error where markdown holds no decision

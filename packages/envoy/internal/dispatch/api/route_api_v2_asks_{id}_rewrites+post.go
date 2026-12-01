@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
-		Description: "Rewrite an open question for its reader (INFRA-3231's R7): answers 202 at once with {ask_id, started, " +
+		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?} as every ask read carries " +
 			"it: rewriting while the rewrite runs. One rewrite of an ask runs at a time: a request while one runs starts none " +
 			"(started false) and gets that run's result. The rewrite reads Dispatch's record and, where the session that asked " +

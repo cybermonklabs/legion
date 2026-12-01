@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// writing_settings.go reads the settings of a person's Rewrite and Define (INFRA-3231's R7): the
+// writing_settings.go reads the settings of a person's Rewrite and Define: the
 // rule sets they apply, the model group they call, the deployments' quotas, and a test process's
 // stand-in model and test models. It reads them into writingSettings, and a model group into the
 // model it calls and its share of the pacer (modelGroup.agentloopModel, modelGroup.pace); it calls

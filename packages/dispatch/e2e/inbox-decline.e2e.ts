@@ -50,7 +50,7 @@ test.beforeEach(async ({ context }) => {
 });
 
 /** Whether the card `card` draws offers **Decline to answer**, the person's way out of a
- *  question: an item of the menu the card's split button opens by its chevron (INFRA-3231's R7),
+ *  question: an item of the menu the card's split button opens by its chevron,
  *  the card drawing no button of its own for it. A closed question's card is its record, with no
  *  split button and so no menu at all. The menu is closed again before this answers. */
 async function offersDecline(page: Page, card: Locator): Promise<boolean> {
@@ -209,7 +209,7 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
 
   // The approval request is answered with Approve or Request changes, and the server refuses a
   // decline of one, so its card offers the person no such way out. Its card carries no mark of
-  // its kind (INFRA-3231's R7): its question names the document's version it asks about.
+  // its kind: its question names the document's version it asks about.
   const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
   await expect(approvalCard).toContainText("(version 1)?");
   const options = approvalCard.getByRole("group", { name: "Answer options" });

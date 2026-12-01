@@ -295,7 +295,7 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     await assertPageFits(page);
 
     // An urgent question's words start as high. Its urgency is its card's coloured edge and the
-    // card's name, and no word in the strip (INFRA-3231's R7).
+    // card's name, and no word in the strip.
     await selectRow(page, seed.longId);
     const longWords = view.getByTestId(`ask-${seed.longId}`).getByText(seed.longFirstLine);
     await expect(longWords).toBeVisible();

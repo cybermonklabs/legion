@@ -1,6 +1,6 @@
-// The selection bar over words a reader selected in an ask, a comment or a message (INFRA-3231's
-// R7): the document editor's own bar (`@legion/proof-editor`'s
-// `dispatch-action-bar.ts`) drawn for the texts outside a document. It offers Quote reply (`q`)
+// The selection bar over words a reader selected in an ask, a comment or a message: the document
+// editor's own bar (`@legion/proof-editor`'s `dispatch-action-bar.ts`) drawn for the texts
+// outside a document. It offers Quote reply (`q`)
 // wherever the text has a reply box, and Define (`d`) where the text offers it (an ask's words),
 // each with its key beside its name. Mounted once, by the shell: each text records what it does
 // with a selection of its words (`useQuoteTarget`), and the bar asks the one holding the selection.

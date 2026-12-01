@@ -235,7 +235,7 @@ test("Retry of a failed delivery on a closed issue posts a new attempt", async (
 });
 
 // A closed issue's document takes no edit, so the browser writes no mark: the selection bar offers
-// Comment, and Define, which writes nothing either (INFRA-3231's R7); the comment names its text
+// Comment, and Define, which writes nothing either; the comment names its text
 // by quote, the server writes the mark, and the thread arrives in the margin.
 test("a margin comment on a closed issue's spec posts with its quote @phone", async ({
   browser,

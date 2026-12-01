@@ -48,7 +48,7 @@ const asker = {
   as: "agent" as const,
 };
 
-/** The ask card's split button, whose menu holds Hand this question to… (INFRA-3231's R7): the
+/** The ask card's split button, whose menu holds Hand this question to…: the
  *  card draws it wherever it draws an open ask, and nothing of it once the ask is closed. */
 function handOnControl(card: Locator): Locator {
   return card.locator("[data-ask-menu-button]");
@@ -172,7 +172,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 2. Alice hands it to bob with the control on the question's card, in the view her row
     // opens, which names nobody's turn while it waits on her: a question of the reader's own is
-    // hers to answer (INFRA-3231's R7). The hand-on is her own write, so the view then reads her
+    // hers to answer. The hand-on is her own write, so the view then reads her
     // next question, as the column does, and she goes back to the list from there.
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);

@@ -29,8 +29,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The ask card's one control and its keys (INFRA-3231's R7, check a48f52d8): the rows of
- * INFRA-3552's check c6 on each surface, with the check's changes. The card has one split button
+ * The ask card's one control and its keys (check a48f52d8): the card on each surface. The card
+ * has one split button
  * - Answer, a thin divider and a chevron - and no other button that opens its menu; the chevron
  * opens it even while Answer cannot be pressed; the menu holds Rewrite, Ask back, Hand this
  * question to…, Decline to answer and Define selected words, in that order, in three groups, each
@@ -44,7 +44,7 @@ import { asUser } from "./users";
  * Unsubscribe take a session off it. With the card, row or block in hand, `1`-`9`, Enter, `r`,
  * `b`, `n` and `a` act; inside the answer box they type.
  *
- * c6's row that reads the keymap registry is the web app's unit test
+ * The check that reads the keymap registry is the web app's unit test
  * (`web/src/features/shell/keymap.test.ts`): it reads no page.
  *
  * At the commit before the change this file fails: the card has no split button, and `r`, `b`,
@@ -68,7 +68,7 @@ function menu(page: Page): Locator {
   return page.locator("[data-ask-menu]");
 }
 
-/** Every surface of the card: the six of c1 and the issue page's two views. */
+/** Every surface of the card: the six card surfaces and the issue page's two views. */
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
 /** The card's one split button: its action and its chevron, and no other control that opens a
@@ -121,8 +121,8 @@ async function clearSelection(page: Page): Promise<void> {
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
 }
 
-/** c6 on one surface: the one split button and its menu, Define greyed until words are selected,
- *  what the card leaves out, and the keys 1 to the last option, r, b, n and a. */
+/** Menu and keys on one surface: the one split button and its menu, Define greyed until words
+ *  are selected, what the card leaves out, and the keys 1 to the last option, r, b, n and a. */
 async function menuOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);

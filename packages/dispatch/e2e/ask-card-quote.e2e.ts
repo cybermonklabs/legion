@@ -43,7 +43,7 @@ import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 
 /**
- * Quote reply (INFRA-3231's R7, check 2d58a78d). Selecting words of an ask, a comment, a reply or
+ * Quote reply (check 2d58a78d). Selecting words of an ask, a comment, a reply or
  * a message whose thread takes a reply shows a bar over them with Quote reply (`q`), and over an
  * open ask's question or options, or an answered ask's while its answer is changed, Define (`d`)
  * too; on a phone the bar stands at the foot of the screen. Quote reply puts the selection into

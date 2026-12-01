@@ -39,7 +39,7 @@ import {
 import { useIssueKeymap } from "./useIssueKeymap";
 
 /**
- * The selection bar's `q` and `d` on the new issue page (INFRA-3231's R7): the page's scope is
+ * The selection bar's `q` and `d` on the new issue page: the page's scope is
  * `issue` (`useIssueKeymap.ts`), so the words a reader selects in a thread's opened record
  * (`threads/ThreadRecord.tsx`) are quoted and defined by the keys of that scope, whether the
  * focus is on the page or on the record's row in the list beside it. Details, drawn beside the

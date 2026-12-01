@@ -130,7 +130,7 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
-	// RewriteDefine is a person's Rewrite and Define (INFRA-3231's R7, rewrite_define.go); nil is
+	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine *RewriteDefine

@@ -1,6 +1,6 @@
 -- 20261119050001_writing_check_events.up.sql — one row for each writing-check or Rewrite event.
 --
--- INFRA-3231: this table holds the outcomes of the writing check and reviewer work, and of each
+-- This table holds the outcomes of the writing check and reviewer work, and of each
 -- Rewrite a person asks for (`rewrite_requested`). At this head, Dispatch writes only
 -- `rewrite_requested` rows (when a person requests a Rewrite of an ask, through
 -- store.InsertWritingCheckEvent); the other outcome values in the check constraint are reserved
@@ -18,8 +18,8 @@
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one neither reads nor writes it, so it rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. The identifier is the UTC moment of the forward merge
--- of main on 2026-11-19 it was named at. `migrationid` requires such a timestamp, not an order:
+-- migrations") and the census answers 0. Its identifier is a UTC timestamp; `migrationid`
+-- requires such a timestamp, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot (internal/dispatch/store/migrate_out_of_order_test.go).

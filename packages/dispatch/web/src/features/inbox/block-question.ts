@@ -22,7 +22,7 @@ export function blockQuestionMarkdown(
 }
 
 /** The question of a decision block's ask with its writer's marks, for the Inbox's card and the
- *  margin's (INFRA-3231's R7, as the architect ruled): read from the block's document, which the
+ *  margin's: read from the block's document, which the
  *  page reads once for every card of it. Undefined for an ask that is no decision block, and
  *  until the document is read, when the card shows the ask's own question. */
 export function useBlockQuestion(ask: {

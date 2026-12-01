@@ -17,7 +17,7 @@ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(nu
 /**
  * One of the open item's marks, drawn in the phone reading view's strip, beside its title: an
  * approval's state (`PaneHead`'s `mark`). A question's urgency is no mark of the strip's: its
- * card's coloured edge keeps it (`AskCard`, INFRA-3231's R7). The strip keeps the marks in the
+ * card's coloured edge keeps it (`AskCard`). The strip keeps the marks in the
  * order they are drawn. Nothing anywhere else, nor before the strip is drawn.
  */
 export function StripMark({ children }: { children: ReactNode }): ReactNode {

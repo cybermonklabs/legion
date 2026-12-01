@@ -191,7 +191,7 @@ async function openReferencePicker(page: Page): Promise<Locator> {
 }
 
 /** The ask's Reaches list, which the chevron beside its asker's name opens in a popover on its
- *  card (INFRA-3231's R7): opened, and answered. */
+ *  card: opened, and answered. */
 async function askRecipients(page: Page, askId: string): Promise<Locator> {
   return openAskRecipients(page.getByTestId(`ask-${askId}`));
 }

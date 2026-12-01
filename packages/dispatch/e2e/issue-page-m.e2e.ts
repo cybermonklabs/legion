@@ -2952,7 +2952,7 @@ function handOnControl(scope: Locator | Page, askId: string): Locator {
   return scope.locator(`select[data-ask-hand-on="${askId}"]`);
 }
 
-/** An ask card's split button, whose menu holds Hand this question to… (INFRA-3231's R7): the
+/** An ask card's split button, whose menu holds Hand this question to…: the
  *  card draws it wherever it draws an open ask - the Inbox, a margin, a decision block. */
 function cardHandOn(card: Locator): Locator {
   return card.locator("[data-ask-menu-button]");
@@ -3074,7 +3074,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     ).toBeVisible();
 
     // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens, which names nobody's turn while it waits on her (INFRA-3231's R7). The hand-on is
+    // opens, which names nobody's turn while it waits on her. The hand-on is
     // her own write, so the view then reads her next question, as the column does, and she goes
     // back to the list from there.
     await selectRow(alicePage, moved.id);
@@ -5993,7 +5993,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(facts.getByText(/^Reworded by /)).toBeVisible();
 
       // The list stands open in the facts under its `Reaches N` heading (`AskRecipients`, which
-      // the card's asker popover draws too, INFRA-3231's R7).
+      // the card's asker popover draws too).
       const recipients = facts.getByRole("region", { name: "Recipients" });
       await expect(
         recipients.getByRole("heading", { name: "Reaches 2" }),

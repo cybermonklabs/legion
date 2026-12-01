@@ -44,8 +44,8 @@ type AskBlockEdit struct {
 	Multiple *bool
 	Urgency  *string
 	// QuestionMarkdown is whether Question is markdown rather than plain text: a rewrite's
-	// question (INFRA-3231's Decision 23), which reads the block's question as the document
-	// holds it (AskBlockQuestionMarkdown) and writes it back with its pictures, links and marks.
+	// question, which reads the block's question as the document holds it
+	// (AskBlockQuestionMarkdown) and writes it back with its pictures, links and marks.
 	// The row still takes the plain text the block parses back to, and a write that would drop
 	// a picture or a link the question holds is refused (refuseDroppedInlines). Every other edit
 	// writes its question as the plain text a person or an agent sends.
@@ -422,8 +422,8 @@ func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 // refuseDroppedInlines refuses a markdown question's write (AskBlockEdit.QuestionMarkdown) whose
 // question paragraphs, after, leave out a picture or a link the block's, before, hold: each
 // picture's address must still be a picture's, and each link's address a link's. A rewrite keeps
-// them (INFRA-3231's R7), and the reviewer weighs the markdown it read before it writes
-// (reviewer.Preserve); this is the write's own guard, over the trees, which a picture written as
+// them, and the reviewer weighs the markdown it read before it writes (reviewer.Preserve); this
+// is the write's own guard, over the trees, which a picture written as
 // a bare address or a link written as plain text cannot pass.
 func refuseDroppedInlines(before, after *pmdoc.Node) error {
 	pictures, links := inlineTargets(before)

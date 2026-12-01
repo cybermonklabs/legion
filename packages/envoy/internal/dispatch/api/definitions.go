@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// definitions.go serves Define for a person (INFRA-3231's Decision 24, INFRA-3552's R4): what
+// definitions.go serves Define for a person: what
 // words the person selected mean where the text uses them. Each route is served at /api/v1 and
 // /api/v2 by one declaration.
 //

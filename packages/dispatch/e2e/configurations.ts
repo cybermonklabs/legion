@@ -216,8 +216,8 @@ export function duplicateRows<Row extends ListedRow>(
  *  would leave that test measuring a lane the shard job does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
-/** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`, INFRA-3231's
- *  R7, check e9277b51), and the variable the config writes for every worker where the command
+/** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
+ *  check e9277b51), and the variable the config writes for every worker where the command
  *  line names it. Like `visual.e2e.ts`'s rows, the spec's one row is in every listing and runs
  *  only where it is asked for: a run that does not name the project finds the variable unset and
  *  the row skips itself, so no lane pays for 25 pictures and the seeding they read.

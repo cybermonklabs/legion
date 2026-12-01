@@ -102,7 +102,7 @@ func TestAStepCarriesTheModelTheProviderServed(t *testing.T) {
 
 // A step of a call through the model gateway carries the model the gateway's answer names. The
 // stand-in serves, byte for byte, the gateway's own stream for one claude-opus-5-5 call on
-// Anthropic's Messages API, captured from the gateway on 2026-11-30: the request body
+// Anthropic's Messages API, captured from the gateway: the request body
 // {"model":"claude-opus-5-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"Reply with the single word OK."}]}
 // in $REQUEST_FILE, the gateway's address in $GATEWAY_URL, and its key in $GATEWAY_KEY, which the
 // secrets broker gave and no command line held:

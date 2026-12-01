@@ -2893,7 +2893,7 @@ function inboxAt(width: "the reading column" | "a row's own card"): {
 }
 
 // The card's keys reach the selected question from its row and from inside its card, and in each
-// scope no two bindings of one key can act at once (INFRA-3231's R7, after INFRA-3552's R6): the
+// scope no two bindings of one key can act at once: the
 // Inbox's own card keys stand down while the focus is inside a card, whose own keys act on it.
 for (const width of ["the reading column", "a row's own card"] as const) {
   test(`with ${width}, no two bindings of a key act at once, from the row or inside the card`, async () => {

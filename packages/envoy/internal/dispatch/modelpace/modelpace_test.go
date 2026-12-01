@@ -182,7 +182,7 @@ func TestTwoCallersOfOneDeploymentStayInsideItsQuota(t *testing.T) {
 	}
 }
 
-// The control (INFRA-3552's c2): one caller given a limiter of its own on the same deployment -
+// The control: one caller given a limiter of its own on the same deployment -
 // what a caller that builds a pacer of its own gets, as the answerer's private one did - takes
 // its whole ceiling beside the other's, and the check above reads the deployment's quota broken.
 func TestACallerWithALimiterOfItsOwnBreaksTheDeploymentsQuota(t *testing.T) {

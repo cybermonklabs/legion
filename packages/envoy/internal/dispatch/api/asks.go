@@ -697,7 +697,7 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 // the block parses back to, so the document's next version holds the wording; the row, the ask's
 // references and its parts follow, and an ask.edited holding the previous wording is appended,
 // each queued on the ledger in that order. rewrite, where set, is the rewrite the edit is: the
-// event carries it and is quiet, so it reaches no session as a card (INFRA-3552's R3). It answers
+// event carries it and is quiet, so it reaches no session as a card. It answers
 // the ask as edited, its previous wording and the event, which is the appended one once the
 // caller's commit has run the write phase, and which the caller publishes then.
 func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {

@@ -87,8 +87,8 @@ const tables = [
   "user_sessions",
 ];
 
-// Rewrite's and Define's tables (INFRA-3231's R7 and R8, migrations 20261119050001,
-// 20261119050003 and 20261119050006). No foreign key ties writing_check_events or word_questions
+// Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
+// 20261119050006). No foreign key ties writing_check_events or word_questions
 // to an issue, and the reader's words route adds up word_questions, so a row that reads it would
 // count every earlier row's Define. ask_rewrites and definitions carry a foreign key into asks and
 // artifacts, which the closure below follows, and are named beside the other two so this list

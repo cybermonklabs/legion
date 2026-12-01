@@ -76,7 +76,7 @@ type Document struct {
 	BlockID, Quote string
 }
 
-// Record is Dispatch's record of one text (INFRA-3552's R2): every input of a model call about the
+// Record is Dispatch's record of one text: every input of a model call about the
 // text besides the rules. It holds no session text. The server builds it from the store
 // (BuildRecord), and a call's user message shows it (Record.input).
 type Record struct {
@@ -108,8 +108,7 @@ type Record struct {
 // readerStopWords are the function words a call does not show among the reader's words: the
 // articles, the pronouns, the forms of "be", "do" and "have", and the most common conjunctions
 // and prepositions. A function word is no term the reader did not know, and the reader_words rule
-// set on one made a rewrite put other words in place of each "it" or "you" of a text (INFRA-3231's
-// round 2).
+// set on one made a rewrite put other words in place of each "it" or "you" of a text.
 var readerStopWords = func() map[string]bool {
 	words := map[string]bool{}
 	for _, word := range strings.Fields(`

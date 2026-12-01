@@ -317,7 +317,7 @@ export function broadcastSendState(
         lines.length === 0
           ? null
           : lines.flatMap((line, index) => (index === 0 ? line : [" ", ...line])),
-      // A quote (`> ` lines) is not the reader's own words (INFRA-3231's R7).
+      // A quote (`> ` lines) is not the reader's own words.
       refusal: ownWords(body).trim() === "" ? ["Type a message first."] : null,
       refusalOnNotice: false,
     };

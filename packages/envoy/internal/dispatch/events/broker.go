@@ -507,9 +507,9 @@ func Quiet(e model.Event) bool {
 		// author. Retain it for every stream consumer without waking anyone.
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
-		// A person's Rewrite of an ask that runs, and one that failed or was not applied
-		// (INFRA-3552's R3): an open page follows the rewrite on them, and no session is told
-		// of either as a card. Its ask.edited is quiet by its payload (quietAskEdit).
+		// A person's Rewrite of an ask that runs, and one that failed or was not applied: an open
+		// page follows the rewrite on them, and no session is told of either as a card. Its
+		// ask.edited is quiet by its payload (quietAskEdit).
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated",

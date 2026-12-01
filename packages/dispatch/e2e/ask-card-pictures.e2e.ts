@@ -91,15 +91,15 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The ask card's 25 pictures (INFRA-3231's R7, check e9277b51, Decision 22 of its plan): the
- * demo's fixture text (`ask-card-fixtures.ts`) seeded into the real stack, with the stand-in model
- * and the fake Envoy in place of the prototype's stub, and each picture the spec's Design names
+ * The ask card's 25 pictures (check e9277b51): the demo's fixture text (`ask-card-fixtures.ts`)
+ * seeded into the real stack, with the stand-in model and the fake Envoy in place of the
+ * prototype's stub, and each picture the design names
  * taken again from the build, at the demo's own sizes - 1440x900, and 390x844 for the two phone
  * pictures - each in a fresh context, as the demo's own run took them. Where
  * DISPATCH_E2E_ASK_CARD_DEMO names a directory of the demo's pictures, each is laid beside the
  * demo's of the same screen with its share of changed pixels (`ask-card-pictures-diff.ts`).
  *
- * The Design names 29 pictures. The four of a text the reviewer of R5 held or rewrote
+ * The design names 29 pictures. The four of a text a pre-send reviewer held or rewrote
  * (ask-card-07, 21, 22 and 23) are not taken: that reviewer is not in this build. What the
  * prototype's stub faked, the server does here: a person's Rewrite and Define call the stand-in,
  * and the asking agent's answer to a definition is the reply to the side question Dispatch sends
@@ -259,7 +259,7 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
     await createIssueArtifact("PANE-1", {
       content: version.markdown,
       name: ledgerName,
-      // Each upload replaces the spec, so it names the version it replaces (main's #3000).
+      // Each upload replaces the spec, so it names the version it replaces.
       precondition: await documentBase(spec("PANE-1")),
       summary: version.summary,
     });
@@ -442,7 +442,7 @@ async function openBlock(page: Page): Promise<Locator> {
 }
 
 /** The phone Inbox with the flip audit's card open. Below the reading column's width the Inbox's
- *  rows hold no card (INFRA-5200, on main after the demo's base): the row opens a reading view in
+ *  rows hold no card: the row opens a reading view in
  *  place of the list, which draws the card as the reading pane does. */
 async function phoneCard(page: Page, id: string): Promise<Locator> {
   const card = cardOf(inboxPane(page), id);

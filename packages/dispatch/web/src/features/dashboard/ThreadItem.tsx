@@ -190,7 +190,7 @@ function ReplyThread({
 }): ReactNode {
   const queryClient = useQueryClient();
   const { agents, reach } = useReachedAgents();
-  // Quote reply (INFRA-3231's R7, `threads/quote-reply.ts`): the thread's words go into its reply
+  // Quote reply (`threads/quote-reply.ts`): the thread's words go into its reply
   // box, while the root takes a reply and none of the box's is out.
   const { sending } = useSending(replySendKey(root.id));
   const entry = (post: CommentWithTrees | MessageWithTrees) => (
@@ -345,7 +345,7 @@ function AskThreadItem({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  // Quote reply (INFRA-3231's R7, `threads/quote-reply.ts`): an open ask's replies quote into the
+  // Quote reply (`threads/quote-reply.ts`): an open ask's replies quote into the
   // ask body's answer box, as its question and options do; a settled ask's record and replies
   // into the thread's reply box, while no reply is out. Each box is named for this item alone,
   // since the page can draw the same ask elsewhere beside it.

@@ -1020,7 +1020,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
     // Dashboard's own words, and the words of the ask body, the decision card and a thread item
     // that the first five items draw between them. The ask body draws no "Asked of" label: its
-    // hand-on is an item of its split button's menu (INFRA-3231's R7).
+    // hand-on is an item of its split button's menu.
     const labels = [
       DASHBOARD_WORDS.parts.phase,
       DASHBOARD_WORDS.parts.waiting,
@@ -1118,7 +1118,7 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
 // Dashboard uses only page colours. First check that the reported controls are present:
 // the decision's heading, author, dot, time, state, statement link and actions; the ask's
 // options, descriptions and its split button - Answer, and the chevron whose menu holds Decline
-// to answer (INFRA-3231's R7). On the old runtime these draw off the palette.
+// to answer. On the old runtime these draw off the palette.
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
 // control under the first five, and in each scheme a read polled until its colours settle.
 test("Dashboard draws only the page's colours, in light and in dark", async ({ browser }) => {

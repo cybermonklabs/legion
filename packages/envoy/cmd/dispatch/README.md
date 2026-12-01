@@ -5206,7 +5206,7 @@ The delete of a comment or an issue message whose text a run gave its model ends
 
 ## Rewrite and Define
 
-A person's Rewrite of an open question and Define of words they selected (INFRA-3231's R7, `internal/dispatch/api/ask_rewrite.go` and `definitions.go`) call the component's Rewrite and Define (`internal/dispatch/reviewer`) with the model group `DISPATCH_REWRITE_DEFINE_MODEL_*` and the rule sets of `DISPATCH_REVIEWER_RULES`.
+A person's Rewrite of an open question and Define of words they selected (`internal/dispatch/api/ask_rewrite.go` and `definitions.go`) call the component's Rewrite and Define (`internal/dispatch/reviewer`) with the model group `DISPATCH_REWRITE_DEFINE_MODEL_*` and the rule sets of `DISPATCH_REVIEWER_RULES`.
 `writing_settings.go` reads their settings at boot and refuses a value it cannot use, naming the setting; it calls nothing and reads no file.
 Both are on whenever the model group is set, because a person chooses to use them; with it unset their routes answer `503` (`REWRITE_NO_MODEL`, `DEFINE_NO_MODEL`).
 The Rewrite and Define routes need the `person` scope; the reader's words route does not, since an agent's token reads it.
@@ -5242,12 +5242,12 @@ Every read of an ask carries `rewrite {state, by, at, original, reason?}` where 
 It comes from the ask's newest `ask.edited` that is a rewrite, or from a person's Rewrite that runs or failed after the wording was last written (`text_rewrites.go`).
 No event payload carries it, and a read at a past time leaves it out.
 
-A day's Rewrite runs, with why the failed ones failed:
+Today's Rewrite runs, with why the failed ones failed:
 
 ```sql
 select ask_id, state, reason, asked_by->>'id' as person, started_at, finished_at
 from ask_rewrites
-where started_at >= '2026-11-15' and started_at < '2026-11-16'
+where started_at >= current_date and started_at < current_date + interval '1 day'
 order by started_at;
 ```
 

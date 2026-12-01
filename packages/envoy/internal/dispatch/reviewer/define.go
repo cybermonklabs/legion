@@ -30,7 +30,7 @@ type defineReply struct {
 // ErrNoWords is a Define of no words, which makes no call.
 var ErrNoWords = errors.New("reviewer: define names no words")
 
-// Define says what words mean where record's text uses them (Decision 24, change 6), by rules,
+// Define says what words mean where record's text uses them, by rules,
 // from the record and, where answer holds one, the writer's answer. Each item of words is one
 // selection of the person's. A model call that gives no usable answer is a *ModelError, and the
 // Defined then still carries the calls made.
@@ -71,7 +71,7 @@ func Define(ctx context.Context, m Model, rules []RuleSet, record Record, words 
 }
 
 // DefineQuestion is the side question Dispatch sends the writer session of a text of kind, whose
-// id is id, for a person's Define of words in it (INFRA-3552's R4): what the session means by
+// id is id, for a person's Define of words in it: what the session means by
 // those words.
 func DefineQuestion(id string, kind Kind, words []string) (string, error) {
 	return render("define-question", questionData{ID: id, Kind: kind.spoken(), Words: words})

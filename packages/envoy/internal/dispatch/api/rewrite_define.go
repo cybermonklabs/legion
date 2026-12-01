@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// rewrite_define.go is Rewrite and Define for a person (INFRA-3231's R7, INFRA-3552's R1 to R4):
+// rewrite_define.go is Rewrite and Define for a person:
 // the component's Rewrite and Define (internal/dispatch/reviewer) on the server, with the model
 // group DISPATCH_REWRITE_DEFINE_MODEL_* names. A person's Rewrite of an ask is ask_rewrite.go, a
 // person's Define of words definitions.go, and the `rewrite` every read of an ask carries
@@ -16,7 +16,7 @@ import (
 // use them; with it unset their routes answer 503.
 
 // sideQuestionWait is how long a rewrite waits for the asking session's answer to its side
-// question, and how long a definition takes the session's answer (INFRA-3552's R2 and R4). It is a
+// question, and how long a definition takes the session's answer. It is a
 // variable so that a test can shorten the wait; a run reads it as it starts (askRewriteSideQuestion)
 // and a read of a run's state reads it too (askRewriteBound), so a test that shortens it lets every
 // run it started end before it puts the wait back.
@@ -43,9 +43,9 @@ func NewRewriteDefine(cfg RewriteDefineConfig) *RewriteDefine {
 }
 
 // sideQuestionSession answers whether writer, the session that asked a question, takes a side
-// question now: Envoy holds its record, it has not gone, and its host advertises btw
-// (INFRA-3552's R2 and R4). live asks, as a definition does, for a session Envoy reads live; a
-// rewrite also asks an unresponsive one, whose delivery path still accepts a side question.
+// question now: Envoy holds its record, it has not gone, and its host advertises btw. live asks,
+// as a definition does, for a session Envoy reads live; a rewrite also asks an unresponsive one,
+// whose delivery path still accepts a side question.
 func (s *server) sideQuestionSession(ctx context.Context, writer string, live bool) bool {
 	if writer == "" || s.deps.Envoy == nil {
 		return false

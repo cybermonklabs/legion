@@ -740,7 +740,7 @@ func main() {
 		slog.Error("dispatch: build the answerer", "error", err)
 		os.Exit(1)
 	}
-	// Rewrite and Define (INFRA-3231's R7) are nil where their model group is unset, which
+	// Rewrite and Define are nil where their model group is unset, which
 	// newRewriteDefine logs, and on whenever it is set.
 	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
 	if err != nil {

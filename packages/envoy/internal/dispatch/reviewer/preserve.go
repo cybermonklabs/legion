@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Keep is one rule of what a rewrite keeps (INFRA-3231's R5, INFRA-3552's R1).
+// Keep is one rule of what a rewrite keeps.
 type Keep string
 
 // The rules of what a rewrite keeps.
@@ -68,9 +68,9 @@ const (
 const firstLineWords = 12
 
 // recordRunWords is the most words in a row a rewrite may hold of the record that neither the
-// text nor the writer's answer holds. On INFRA-3231's harness runs, each rewrite that pasted the
-// record held a run of several hundred words of it; each other rewrite with a run past 100
-// words lost facts of the text, and the longest run of a rewrite that lost none was 67 words.
+// text nor the writer's answer holds. In harness runs, each rewrite that pasted the record held
+// a run of several hundred words of it; each other rewrite with a run past 100 words lost facts
+// of the text, and the longest run of a rewrite that lost none was 67 words.
 const recordRunWords = 100
 
 // NotApplied is a rewrite that breaks a rule of what a rewrite keeps, which is therefore not

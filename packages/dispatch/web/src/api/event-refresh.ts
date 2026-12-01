@@ -641,7 +641,7 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
 // The ask lifecycle events, listed rather than matched on the `ask.` prefix so a new one falls
 // to the default branch instead of silently routing here. A person's Rewrite starting or failing
 // (`ask.rewriting`, `ask.rewrite_failed`) moves the `rewrite` every read of the ask carries, so an
-// open card follows it (INFRA-3231's R7); a Rewrite that is applied is the ask's `ask.edited`.
+// open card follows it; a Rewrite that is applied is the ask's `ask.edited`.
 function isAskEvent(event: DispatchEvent): boolean {
   return (
     event.type === "ask.opened" ||

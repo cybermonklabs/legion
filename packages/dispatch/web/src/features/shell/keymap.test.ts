@@ -931,10 +931,10 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
 });
 
 /**
- * The browser and macOS keys Define's key avoids, as the four pages listed them when they were
- * read on 2026-11-30: every shortcut of each page that holds Ctrl and Alt, or Cmd with Option or
- * Control, and a letter or a digit. Each row cites its page; Firefox's live page served a bot
- * challenge, so its copy of 2026-01-01 on the Internet Archive was read.
+ * The browser and macOS keys Define's key avoids, as the four pages listed them: every shortcut
+ * of each page that holds Ctrl and Alt, or Cmd with Option or Control, and a letter or a digit.
+ * Each row cites its page; Firefox's live page served a bot challenge, so its copy on the
+ * Internet Archive was read.
  */
 const BROWSER_AND_MACOS_KEYS: readonly {
   readonly page: string;
@@ -955,7 +955,7 @@ const BROWSER_AND_MACOS_KEYS: readonly {
     ],
   },
   {
-    page: "Firefox, https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly (its Internet Archive copy of 2026-01-01)",
+    page: "Firefox, https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly (its Internet Archive copy)",
     keys: [
       "Ctrl+Alt+G",
       "Ctrl+Alt+P",
@@ -994,8 +994,8 @@ const BROWSER_AND_MACOS_KEYS: readonly {
 ];
 
 /** The macOS page's Finder section binds Option+Cmd+Y, a Quick Look slideshow of the selected
- *  files, which acts in the Finder alone (INFRA-3231's spec, "The design as it runs"): named here,
- *  and not counted among the keys Define's key avoids. */
+ *  files, which acts in the Finder alone: named here, and not counted among the keys Define's
+ *  key avoids. */
 const FINDER_ONLY_KEY = {
   key: "Option+Cmd+Y",
   page: "macOS, https://support.apple.com/en-us/102650, its Finder section",
@@ -1054,8 +1054,8 @@ function modifiedKeysIn(
   return found;
 }
 
-// Define in a document's edit view is Ctrl+Alt+Y, Cmd+Alt+Y on a Mac (INFRA-3231's spec, "The
-// design as it runs"): `doc/ProofDocument.tsx`'s `define-selection-in-editor`, `$mod+Alt+y`. No
+// Define in a document's edit view is Ctrl+Alt+Y, Cmd+Alt+Y on a Mac: `doc/ProofDocument.tsx`'s
+// `define-selection-in-editor`, `$mod+Alt+y`. No
 // other binding of the app, and no key of the document editor's own keymaps, may take that press,
 // and no browser or macOS takes it in a browser window before the page hears it.
 test("Define's modified key binds nothing else and is no browser's or macOS's key", () => {

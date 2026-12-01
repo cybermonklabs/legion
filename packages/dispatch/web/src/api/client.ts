@@ -1554,7 +1554,7 @@ export class DispatchApiClient {
   }
 
   /** `POST /api/v1/asks/{id}/rewrites`: rewrite an open question so its reader can answer it
-   *  without the asking agent's conversation (INFRA-3231's R7). It answers at once, with the
+   *  without the asking agent's conversation. It answers at once, with the
    *  rewrite running (`rewrite.state` `rewriting`), and rewrites in the background: the rewrite
    *  ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed` and its reason, both of
    *  which an open page follows on the live socket. One rewrite of an ask runs at a time, so a

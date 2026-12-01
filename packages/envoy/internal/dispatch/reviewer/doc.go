@@ -1,6 +1,5 @@
-// Package reviewer is the model component of INFRA-3231's changes 4 to 6: the rewrite of a text
-// from Dispatch's record for its reader (Rewrite, changes 4 and 5) and the definition of words a
-// person selected in it (Define, change 6).
+// Package reviewer is the model component for rewriting a text from Dispatch's record for its
+// reader (Rewrite) and defining words a person selected in it (Define).
 //
 // Every input a model call reads is built here: Dispatch's record of a text (Record, built from
 // the store by BuildRecord), the rule sets (RuleSet), the prompts (prompts/) and the side

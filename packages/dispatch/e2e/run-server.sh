@@ -236,7 +236,7 @@ fi
 # the harness starts beside the fake Envoy (e2e/harness-listeners.ts), and the server takes it as
 # DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so every model group a run sets
 # calls it, over plain HTTP and with no credential. The one group set here is Rewrite and
-# Define's (INFRA-3231's R7), which a person chooses to use and which answers 503 with no group:
+# Define's, which a person chooses to use and which answers 503 with no group:
 # its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
 # Define. A caller that starts no stand-in (an acceptance script, the skill-scenarios rig) sets no

@@ -1,5 +1,5 @@
 -- 20261119050006_rewrites_and_definitions.up.sql — a person's Rewrite of an ask, and a person's
--- Define of words (INFRA-3231's R7 and Decisions 23 and 24 of its plan, INFRA-3552's R1 to R4).
+-- Define of words.
 --
 -- ask_rewrites holds the latest Rewrite a person asked for of each ask (api/ask_rewrite.go). Its
 -- row is the one rewrite of the ask that runs at a time: a request while a fresh run is
@@ -8,8 +8,8 @@
 -- failed with reason, which the card shows as the failed rewrite's tooltip. asked_by is the
 -- person's actor, original the wording the run read ({body, options, multiple}), and
 -- question_message the message that holds the side question Dispatch sent the asking session
--- (INFRA-3552's R3: kept as a message to that session, on its own conversation, and linked to the
--- ask), null where none was sent. calls holds each model call the run made, in the shape a
+-- (kept as a message to that session, on its own conversation, and linked to the ask), null where
+-- none was sent. calls holds each model call the run made, in the shape a
 -- definition's calls have ({purpose, deployment, served, input_tokens, output_tokens,
 -- cache_write_tokens, cache_read_tokens, fault}), written once its model call ends; [] for a run
 -- that made none. The rewritten wording's own record is the ask.edited event, whose previous
@@ -26,8 +26,8 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one neither reads nor writes them, so this rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. The identifier is the UTC moment of the forward merge
--- of main on 2026-11-19 it was named at. `migrationid` requires such a timestamp, not an order:
+-- migrations") and the census answers 0. Its identifier is a UTC timestamp; `migrationid`
+-- requires such a timestamp, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot (internal/dispatch/store/migrate_out_of_order_test.go).

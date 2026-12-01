@@ -343,7 +343,7 @@ test("an open question names whose turn it is only where it is not the reader's,
   try {
     const body = within(bodyOf(mine.container));
     await body.findByRole("radio", { name: "Hold" });
-    // The reader's own question waits on them wherever it is drawn (INFRA-3231's R7).
+    // The reader's own question waits on them wherever it is drawn.
     expect(body.queryByTestId("turn-ask-1")).toBe(null);
     expect(body.queryByText(/Asked of/)).toBe(null);
     expect(body.queryByRole("combobox", { name: "Hand this question to" })).toBe(null);
@@ -645,9 +645,9 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
 ];
 
-// INFRA-3231's R7 on every surface that draws an open ask: one split button, whose menu holds
-// the card's other actions in three groups, a shorter menu on an approval request, and no split
-// button on the Answers page's change card, which keeps Save answer.
+// On every surface that draws an open ask: one split button, whose menu holds the card's other
+// actions in three groups, a shorter menu on an approval request, and no split button on the
+// Answers page's change card, which keeps Save answer.
 test("AskBody draws the split button on every host", async () => {
   const user = userEvent.setup();
   const asks = [

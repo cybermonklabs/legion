@@ -1,10 +1,10 @@
-/** The ask card's browser checks (INFRA-3231's R7, INFRA-3552's R1 to R6): the question they
+/** The ask card's browser checks: the question they
  *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
  *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts` and
  *  `ask-card-quote.e2e.ts`.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
- *  project. The question is the shape of a Legion finding (INFRA-3552's c1): a short first line
+ *  project. The question is the shape of a Legion finding: a short first line
  *  the controller finds the finding by, the question, a link, a `Ref:` line and a picture line,
  *  each of which a rewrite keeps.
  */
@@ -84,7 +84,7 @@ function blockSpec(question: string): string {
   return `${SPEC}\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${fixtureQuestion(question)}\n\n- Run it first: Audit before the move.\n${MARKUP_OPTION_LINE}\n:::\n`;
 }
 
-/** The surfaces an open question is answered on: the six of INFRA-3552's R1, and the two views
+/** The surfaces an open question is answered on: the six card surfaces, and the two views
  *  main added to an issue's page since, which draw the ask by its body with no card around it -
  *  the Dashboard tab's waiting list, and the new issue page's opened thread record. */
 export type Surface =
@@ -97,7 +97,7 @@ export type Surface =
   | "dashboard tab"
   | "thread record";
 
-/** The six surfaces of INFRA-3552's R1, which every check of the card runs on. */
+/** The six card surfaces, which every check of the card runs on. */
 export const SURFACES: readonly Surface[] = [
   "inbox row",
   "reading pane",
@@ -207,7 +207,7 @@ export interface Hand {
 /** Opens `surface` on `seeded`'s question at 1440 px and waits for its card. An Inbox row is a
  *  row of the Inbox's drawer, the one Inbox that draws each row as its own card: below 1280 px
  *  the Inbox page's row names the ask alone, and the reading view it opens draws the card as the
- *  reading pane does (INFRA-5200). The thread record is the new issue page's, which this turns on
+ *  reading pane does. The thread record is the new issue page's, which this turns on
  *  for alice in the page's context before it loads. */
 export async function openSurface(page: Page, surface: Surface, seeded: Seeded): Promise<Hand> {
   const { askId, issueKey } = seeded;
@@ -515,7 +515,7 @@ export async function askBack(card: Locator, text: string): Promise<void> {
 
 /** Opens the popover the asker's name opens on `card` (`PanelTrigger`, its chevron beside the
  *  name), which holds the session's copy handles and the Reaches list, and answers that list: the
- *  card itself carries no line of it (INFRA-3231's R7). */
+ *  card itself carries no line of it. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await card.locator('[data-control="panel-trigger"]').click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });

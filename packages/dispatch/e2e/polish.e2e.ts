@@ -72,7 +72,7 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
     // The author line carries the label, and so does the follower chip in the popover the
-    // chevron beside the author's name opens (INFRA-3231's R7) - the same text in both places.
+    // chevron beside the author's name opens - the same text in both places.
     await expect(card.getByText(label, { exact: true })).toHaveCount(1);
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");

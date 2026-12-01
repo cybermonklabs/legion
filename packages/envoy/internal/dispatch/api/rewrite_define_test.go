@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A person's Rewrite and Define on the server (INFRA-3231's R7 and Decisions 23 and 24,
-// INFRA-3552's R1 to R4): a stand-in model that rewrites and defines, a fake listener whose
+// A person's Rewrite and Define on the server: a stand-in model that rewrites and defines, a fake
+// listener whose
 // writer session advertises the capabilities a test gives it and keeps every send, and an issue
 // alice holds, on which the writer session asks.
 
@@ -503,7 +503,7 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	}
 }
 
-// The side question's answer is read only within its wait (INFRA-3552's R2): an answer that comes
+// The side question's answer is read only within its wait: an answer that comes
 // before sideQuestionWait ends is in the rewrite's model call, and one that comes after it is not,
 // and the rewrite goes on without it. The test shortens the wait and lets every run it started end
 // before it puts the wait back, since each run's goroutine reads it; so it runs alone, never in

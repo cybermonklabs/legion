@@ -2959,9 +2959,9 @@ type AskEditEventPayload struct {
 	// they carry every event. The first move after an opening or a hand-back is not quiet, even
 	// when a thread reply left the request waiting on its agent, unless it keeps the request
 	// waiting on the human. Every rewrite's edit (Rewrite set) is quiet too, so a rewrite starts
-	// no turn of any agent (INFRA-3552's R3).
+	// no turn of any agent.
 	Quiet bool `json:"quiet,omitempty"`
-	// Rewrite is set on the ask.edited of a rewrite (INFRA-3231's Decision 23): whose rewrite it
+	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
 	// is, who asked for it and why, and whether it read the asking session's answer. Previous
 	// holds the original wording. Its actor and EditedBy are Dispatch itself.
 	// The key `rewrite` shadows the read-only Ask.Rewrite, which no payload carries.
@@ -2973,9 +2973,9 @@ const RewriteByPerson = "person"
 
 // AskRewriteEdit is the record of a rewrite an ask.edited carries: By is RewriteByPerson,
 // AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
-// whether the rewrite read the asking session's answer to Dispatch's side question (INFRA-3552's
-// R2), and QuestionMessage the message that keeps that question and its answer, on the asking
-// session's own conversation (INFRA-3552's R3), absent where no side question was sent.
+// whether the rewrite read the asking session's answer to Dispatch's side question, and
+// QuestionMessage the message that keeps that question and its answer, on the asking session's
+// own conversation, absent where no side question was sent.
 type AskRewriteEdit struct {
 	By              string `json:"by"`
 	AskedBy         Actor  `json:"asked_by"`
@@ -2995,7 +2995,7 @@ const (
 )
 
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
-// written or failed (INFRA-3231's Decision 23): its state (RewriteRewriting, RewriteRewritten,
+// written or failed: its state (RewriteRewriting, RewriteRewritten,
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
 // failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
 // rewritten ask's comes from its ask.edited, and a run that goes on or failed from its

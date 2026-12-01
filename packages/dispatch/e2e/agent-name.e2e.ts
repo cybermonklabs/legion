@@ -65,9 +65,9 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Inbox ask cards: the asker's control, which opens its popover of copy handles and Reaches
-    // (INFRA-3231's R7), stays, and the live link sits beside it, never inside it. The card is the
-    // pane's, beside the list from 1280 px (INFRA-575) and in place of it below (INFRA-5200), so
+    // Inbox ask cards: the asker's control, which opens its popover of copy handles and Reaches,
+    // stays, and the live link sits beside it, never inside it. The card is the pane's, beside
+    // the list from 1280 px and in place of it below, so
     // each question is read on the card its row opens.
     await page.goto("/");
     for (const [askId, id, name, running] of [
@@ -186,7 +186,7 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
 // The ask card's provenance line holds the asker's control, which opens the asker's popover, with
 // the live link beside it, and the time. On a phone the live link's 44 px touch box leaves the
 // asker's name a few letters ("Le…") unless the asker gets a line of its own. The turn is named
-// under the question only where it is not the reader's own (INFRA-3231's R7), so the reader's own
+// under the question only where it is not the reader's own, so the reader's own
 // question names none.
 //
 // It stayed on the real stack after a measurement, not by the exclusion rules: moved to the

@@ -413,7 +413,7 @@ test("AskCard exposes medium urgency to screen readers without an inline label",
 });
 
 // The card's coloured edge keeps the urgency, and its name tells a screen reader; no label on the
-// card repeats it, since the row that opens the card already names it (INFRA-3231's R7).
+// card repeats it, since the row that opens the card already names it.
 test("AskCard keeps a blocking urgency in its edge and its name, with no urgency label", () => {
   const input = ask({ urgency: "blocking" });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);

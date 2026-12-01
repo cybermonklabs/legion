@@ -1,5 +1,5 @@
-// Rewrite and Define (INFRA-3231's R7): what a read carries of a rewrite - the `rewrite` every
-// read of an ask declares in `@legion/contracts` (Decision 23) - which wording a card shows of a
+// Rewrite and Define: what a read carries of a rewrite - the `rewrite` every
+// read of an ask declares in `@legion/contracts` - which wording a card shows of a
 // rewritten ask, and where the words a reader defines stand. The routes themselves are the typed
 // client's (`api.rewriteAsk`, `api.defineWords`, `api.getDefinition`).
 import type { TextRewrite, TextWording } from "../../api/types";

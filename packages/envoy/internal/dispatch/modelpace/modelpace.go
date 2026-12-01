@@ -1,4 +1,4 @@
-// Package modelpace paces this process's calls to each model deployment it calls (INFRA-3231): one
+// Package modelpace paces this process's calls to each model deployment it calls: one
 // token limiter per deployment, which every caller of that deployment shares, so the process
 // never spends more of a deployment's quota a minute than the deployment has, however many of its
 // parts call it. Each caller's own tokens-per-minute setting is a ceiling on its share inside

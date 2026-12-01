@@ -1328,7 +1328,7 @@ the multiprocess job has a step that builds the same binary.
 
 ## The ask-card job, the lane it runs on and its budgets
 
-The ask card's rows (INFRA-3231's R7: e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to (dispatch://INFRA-1407's R1), so they carry no `@pr` and the pull-request lane runs them here.
+The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
 On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
 Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, and the server built once so the harness finds it current.
@@ -1338,7 +1338,7 @@ Its Postgres is a `docker run` of the image its "Pull the ask-card stack's Postg
 Like the embedder job its rows upload no blob report: the merge job joins the shard and alone legs, and this job's own conclusion is what the calling job (ci.yaml's dispatch-browser-pr) reads.
 It is in the merge job's `needs` and in that job's name filter, where it gets a null leg and is passed over by reading one, exactly as embedder is.
 
-The budgets follow this file's rule, from the job's own runs on pull request #3981, read from GitHub's jobs API on 2026-11-30.
+The budgets follow this file's rule, from the job's own runs read from GitHub's jobs API.
 Those runs also ran ask-card-reviewer.e2e.ts, which this job does not run, and not the phone row that the section on this job's browser step names.
 Run 44557664075 (job 135678256428, fb63391f) took 432 s, the browser step 255 s and the install 8 s; run 44541397676 (job 135620579087, 531b0a61) took 429 s, the browser step 250 s and the install 9 s; both started a `services:` Postgres.
 Run 44954889405 (job 137001425688, 8813966a), on the harness's Postgres, took 345 s, the browser step 216 s, the install 8 s, the pull 11 s and the connections read 1 s.

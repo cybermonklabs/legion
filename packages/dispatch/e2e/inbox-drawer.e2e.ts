@@ -146,7 +146,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
     // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
     // picker, while the issue's question waits on her - while she is its assignee. Its card names
-    // whose turn it is only where the turn is not the reader's own (INFRA-3231's R7): a question
+    // whose turn it is only where the turn is not the reader's own: a question
     // that waits on bob says "Waiting on bob", and one that waits on alice, read by alice, names
     // no turn at all.
     const listedInDrawer = await watchShown(page, `Priority of ${key}`, inDrawer);

@@ -264,7 +264,7 @@ function bindingApplies(scope: string, id: string): boolean {
 
 // In the drawer the dialog scope is the only one consulted, so the card's keys and the list's
 // Escape share it with the drawer's own Close; in each scope no two bindings of one key can act
-// at once (INFRA-3231's R7, after INFRA-3552's R6), and Escape acts in its order: a card asking
+// at once, and Escape acts in its order: a card asking
 // back returns to answering, and the reader stays in the card.
 test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape leaves Ask back in the card", async () => {
   const user = userEvent.setup();

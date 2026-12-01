@@ -72,7 +72,7 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   }));
   expect(widths.scroll).toBe(widths.client);
 
-  // The asker's chevron opens a popover holding the session's handles (INFRA-3231's R7).
+  // The asker's chevron opens a popover holding the session's handles.
   await asker.tap();
   const handles = page.getByRole("dialog");
   await expect(

@@ -150,7 +150,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	}; !reflect.DeepEqual(entriesOf(record.WriterTexts), want) {
 		t.Errorf("writer's texts = %q, want %q", entriesOf(record.WriterTexts), want)
 	}
-	// Decision 19: the words recorded before the text, never one recorded after it.
+	// Only the words recorded before the text, never one recorded after it.
 	if want := []string{"store"}; !reflect.DeepEqual(record.ReaderWords, want) {
 		t.Errorf("reader words = %q, want %q", record.ReaderWords, want)
 	}

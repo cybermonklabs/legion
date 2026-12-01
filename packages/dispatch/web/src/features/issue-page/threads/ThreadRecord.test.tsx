@@ -707,7 +707,7 @@ describe("the new page's palette (R9, root R42)", () => {
   });
 
   // The record's ask body offers Decline to answer from its split button's menu, which has no
-  // button of its own on the record (INFRA-3231's R7); the dialog it opens draws in the page's
+  // button of its own on the record; the dialog it opens draws in the page's
   // palette.
   test("an open question opened in its record draws Decline to answer's dialog in the new page's palette", async () => {
     const window = stubWindow(1440);

@@ -247,7 +247,7 @@ export type DispatchEvent =
       readonly type: "ask.asked_of";
       readonly payload: AskEventPayload;
     })
-  /** A person's Rewrite of an ask started (INFRA-3231's R7): the ask's `rewrite` reads
+  /** A person's Rewrite of an ask started: the ask's `rewrite` reads
    *  `rewriting`. Quiet: no session gets it as a card, and an open page follows the rewrite on it.
    *  The rewrite ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed`. */
   | (DispatchEventBase & {

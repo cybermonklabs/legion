@@ -55,8 +55,8 @@ test("the ask card lists the issue's claimant and route, and drops the claimant 
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    // The routing list is in the popover the chevron beside the asker's name opens (INFRA-3231's
-    // R7); the card itself carries no line of it.
+    // The routing list is in the popover the chevron beside the asker's name opens; the card
+    // itself carries no line of it.
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 3");
     await expect(

@@ -4,7 +4,7 @@ import { pressMenuItem } from "./ask-card";
 
 /**
  * Hands the question `card` draws over to `login`, as a reader does: Hand this question to… in
- * the menu of the card's split button (INFRA-3231's R7), and the person in the picker that opens
+ * the menu of the card's split button, and the person in the picker that opens
  * over the page (`components/PeoplePicker.tsx`), which reads the people only once it is open.
  * Naming the assignee of the ask's own issue is how a reader hands it back.
  */

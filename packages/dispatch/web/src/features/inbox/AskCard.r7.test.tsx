@@ -19,7 +19,7 @@ import { appKeymap } from "../shell/keymap";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 
-// The ask card as INFRA-3231's R7 has it: one split button whose menu holds the card's other
+// The ask card's controls and layout: one split button whose menu holds the card's other
 // actions in three groups with their keys, the rewrite's one badge, whose turn it is only where
 // it is not the reader's, the line that names who handed the question on, and no urgency or
 // Asked-of label.

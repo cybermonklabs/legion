@@ -63,9 +63,9 @@ export const TEXT_REWRITE_STATES = ["rewriting", "rewritten", "failed"] as const
 /** Whose rewrite it is: a person's Rewrite. */
 export const TEXT_REWRITE_BY = ["person"] as const;
 
-/** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed
- *  (INFRA-3231's Decision 23): its `state`, whose rewrite it is (`by`), when it started, was
- *  written or failed (`at`), the wording before it (`original`), and why a failed one failed
+/** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed: its
+ *  `state`, whose rewrite it is (`by`), when it started, was written or failed (`at`), the
+ *  wording before it (`original`), and why a failed one failed
  *  (`reason`, which the card shows only as the badge's tooltip). Absent where no rewrite touched
  *  the text, and on every event payload. */
 export const textRewriteFields = {
@@ -365,7 +365,7 @@ export const WrittenAskEditEventPayloadSchema = z
      *  move after an opening or a hand-back included, even when a thread reply left the request
      *  waiting on its agent, unless that move keeps the request waiting on the human. */
     quiet: z.literal(true).optional(),
-    /** On the `ask.edited` of a rewrite (INFRA-3231's Decision 23): whose rewrite it is (`by`: a
+    /** On the `ask.edited` of a rewrite: whose rewrite it is (`by`: a
      *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
      *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
      *  answer on the session's own conversation (`question_message`, absent where none was sent).

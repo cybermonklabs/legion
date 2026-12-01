@@ -137,7 +137,7 @@ export function askUploadOwner(
       : { project: documentProject };
 }
 
-/** Whether the form's answer box takes a Quote reply (INFRA-3231's R7): an open question's, and
+/** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
  *  question back is out. A decision block's, like every other text inside a document, takes
  *  none. The body's own question and options quote into it, and so do the texts its caller draws
@@ -204,8 +204,8 @@ export interface AskBodyProps {
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
-  /** Where the caller's texts around the body quote to (INFRA-3231's R7,
-   *  `threads/quote-reply.ts`): `answer` names the body's answer box, which takes a quote handed
+  /** Where the caller's texts around the body quote to (`threads/quote-reply.ts`): `answer` names
+   *  the body's answer box, which takes a quote handed
    *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller draws - as it
    *  takes one of its own question and options; `record` is the settled record as a text of Quote
    *  reply, which the caller says a quote of goes into its thread's reply box. Without it the
@@ -223,8 +223,8 @@ export interface AskBodyProps {
   /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
   rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind at the right end of the first line, the words
-   *  a card leaves out (INFRA-3231's R7): the ask's urgency word ("Blocking", "High"), where an
-   *  urgency so high carries one (R17), and an approval request's mark. Dashboard sets it, where
+   *  a card leaves out: the ask's urgency word ("Blocking", "High"), where an urgency so high
+   *  carries one, and an approval request's mark. Dashboard sets it, where
    *  no card stands around the body. Off, the body draws neither: the card's coloured edge keeps
    *  the urgency, its name says it to a screen reader, and an approval request's question begins
    *  "Approve" and names its document. */
@@ -247,7 +247,7 @@ export interface AskBodyProps {
  * a document's ask block the block's frame draws the question and its kind, so the body draws
  * neither, and no bullet; its first line keeps who asked and when, in the block's header where
  * the block hands one (`provenanceSlot`). The answer box always stands in place under the
- * options, with the card's split button under it (INFRA-3231's R7): Answer, and a menu of the
+ * options, with the card's split button under it: Answer, and a menu of the
  * card's other actions - Rewrite, Ask back, Hand this question to…, Decline to answer and Define
  * selected words - which the card's keys press too (`inbox/ask-card-keys.ts`). The asker's
  * name opens a popover of the session's copy handles and of every session the answer reaches

@@ -1,4 +1,4 @@
-/** How Define's citation names the block it cites (INFRA-3231's R7, as the architect ruled): by
+/** How Define's citation names the block it cites: by
  *  what the block carries - its own label where it is a typed block with one, the bold lead of a
  *  requirement's or a check's first paragraph up to its first full stop ("R3" of
  *  "**R3. Flip audit.**"), else the text of the heading it stands under, and "block" only where

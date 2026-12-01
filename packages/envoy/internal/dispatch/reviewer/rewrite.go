@@ -4,7 +4,7 @@ import (
 	"context"
 )
 
-// Answer is the writer session's answer to Dispatch's one side question (changes 5 and 6): the
+// Answer is the writer session's answer to Dispatch's one side question: the
 // question Dispatch sent (RewriteQuestion, DefineQuestion) and the text the agent wrote for a
 // person in answer. It is no session text. The zero Answer is none: the session was not running,
 // its host answers no side question, or no answer came in time, and the call reads the record
@@ -25,9 +25,8 @@ type Rewritten struct {
 }
 
 // Rewrite writes record's text again for its reader by rules, from the record and, where answer
-// holds one, the writer's answer: change 4 with no answer, change 5 and a person's Rewrite with
-// it. A model call that gives no usable answer is a *ModelError, and the Rewritten then still
-// carries the calls made.
+// holds one, the writer's answer. A model call that gives no usable answer is a *ModelError, and
+// the Rewritten then still carries the calls made.
 func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answer Answer) (Rewritten, error) {
 	p, err := prepare(PurposeRewrite, rules, record, extra{question: answer.Question, answer: answer.Text})
 	if err != nil {
@@ -67,7 +66,7 @@ type questionData struct {
 }
 
 // RewriteQuestion is the side question Dispatch sends the writer session of text, whose id is id,
-// before a person's Rewrite of it (INFRA-3552's R2): what the reader needs to answer it, or to
+// before a person's Rewrite of it: what the reader needs to answer it, or to
 // understand it, without the session's conversation.
 func RewriteQuestion(id string, text Text) (string, error) {
 	return render("rewrite-question", questionData{ID: id, Kind: text.Kind.spoken(), Ask: text.Kind.asks(), Text: spokenText(text)})

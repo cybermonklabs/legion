@@ -1,4 +1,4 @@
-/** The comparison of the ask card's pictures (INFRA-3231's R7, check e9277b51): each picture the
+/** The comparison of the ask card's pictures (check e9277b51): each picture the
  *  build drew beside the demo's picture of the same screen, and the share of its pixels that
  *  changed. `ask-card-pictures.e2e.ts` compares as it takes the pictures where it is given the
  *  demo's, and `e2e/tools/ask-card-pictures-diff.ts` compares a directory of pictures taken

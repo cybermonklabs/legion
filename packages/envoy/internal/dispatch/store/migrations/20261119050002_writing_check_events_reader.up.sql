@@ -1,6 +1,6 @@
 -- 20261119050002_writing_check_events_reader.up.sql — each writing check event names its reader.
 --
--- INFRA-3231: `reader` is the login of the person the text reaches, and null where a row has no
+-- `reader` is the login of the person the text reaches, and null where a row has no
 -- person as its reader. At this head, Dispatch writes only `rewrite_requested` rows (Rewrite),
 -- with the requesting person's login in `reader`.
 --
@@ -16,8 +16,8 @@
 -- takes ACCESS EXCLUSIVE on writing_check_events for the catalog write alone and scans no stored
 -- row. Every stored row satisfies it, since the check it replaces is narrower, and every row
 -- written after it is checked. No row is backfilled: a row written before this migration recorded
--- no reader, and its null says so. Its identifier is the UTC moment of the forward merge of main
--- on 2026-11-19 it was named at. `migrationid` requires such a timestamp, not an order:
+-- no reader, and its null says so. Its identifier is a UTC timestamp; `migrationid` requires such
+-- a timestamp, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot (internal/dispatch/store/migrate_out_of_order_test.go).

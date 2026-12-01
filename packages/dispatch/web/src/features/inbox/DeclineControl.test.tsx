@@ -174,7 +174,7 @@ function backdrop(container: HTMLElement): Element {
 }
 
 /** The card's Decline to answer, from its split button's menu, which opens the dialog: the card
- *  draws no button of its own for it (INFRA-3231's R7). */
+ *  draws no button of its own for it. */
 async function chooseDecline(user: UserEvent, container: HTMLElement): Promise<void> {
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   await user.click(
@@ -190,9 +190,9 @@ async function menuItems(user: UserEvent, container: HTMLElement): Promise<strin
 }
 
 /** Whether the card offers Decline to answer anywhere: a button of its own, as `main`'s card
- *  drew, or the item its split button's menu lists, which is where the card offers it now
- *  (INFRA-3231's R7). A card that draws no split button, as a closed question's does, has no menu
- *  to list it. It opens the menu to read it (`menuItems`), and closes it again. */
+ *  drew, or the item its split button's menu lists, which is where the card offers it now. A
+ *  card that draws no split button, as a closed question's does, has no menu to list it. It
+ *  opens the menu to read it (`menuItems`), and closes it again. */
 async function offersDecline(user: UserEvent, container: HTMLElement): Promise<boolean> {
   if (within(container).queryByRole("button", { name: "Decline to answer" }) !== null) return true;
   const more = within(container).queryByRole("button", { name: "More actions" });

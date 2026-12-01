@@ -44,8 +44,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * Define (INFRA-3231's R7 and R8, check 57ed2962): the rows of INFRA-3552's check c3, then the
- * reader's words route for the words defined. Select words in an open question on each surface
+ * Define (check 57ed2962): Define on each surface, then the reader's words route for the words
+ * defined. Select words in an open question on each surface
  * and press `d` - or, in a decision block inside the document editor, Ctrl+Alt+Y, the editor's
  * own key (Cmd+Alt+Y on a Mac) - and the definition from Dispatch's record shows beside them,
  * with a link to the spec block the stand-in cited; the live asking session gets one side
@@ -100,7 +100,7 @@ async function define(page: Page, surface: Surface, hand: Hand): Promise<string>
   return typeof body === "object" && body !== null && "id" in body ? String(body.id) : "";
 }
 
-/** c3 on one surface: the record's definition beside the words with the cited block's link, one
+/** Define on one surface: the record's definition beside the words with the cited block's link, one
  *  side question to the live asking session, its answer beside the first, no message - by the
  *  API or on the agent's page - and no event, the ask unchanged with no edit, one model call, and
  *  Escape closing the definition. */
@@ -356,7 +356,7 @@ test("a definition is its reader's alone, and its words are her words", async ({
   expect(mine.total).toBe(ids.length);
   expect((await listMyDefinitions({}, { login: "bob" })).items ?? []).toHaveLength(0);
 
-  // R8: each Define use is alice's question about those words, which her words route lists, and
+  // Each Define use is alice's question about those words, which her words route lists, and
   // bob's lists neither; bob may not read hers.
   const words = ((await getReaderWords("alice")).items ?? []).map((entry) => entry.word);
   expect(words).toEqual(expect.arrayContaining([WORDS, "cold start"]));

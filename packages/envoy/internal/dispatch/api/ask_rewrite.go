@@ -24,7 +24,7 @@ import (
 )
 
 // ask_rewrite.go serves POST /asks/{id}/rewrites at /api/v1 and /api/v2, a person's Rewrite of an
-// open question (INFRA-3231's R7 and Decision 23, INFRA-3552's R1 to R3). The route answers at once
+// open question. The route answers at once
 // and the rewrite runs in the background:
 //
 //   - One rewrite of an ask runs at a time (ask_rewrites): a request while a fresh run is
@@ -35,7 +35,7 @@ import (
 //     that advertises btw, Dispatch sends it one side question as its own system actor: a message
 //     to that session, on its own conversation and not on the issue, whose text names the ask
 //     (createStoredMessage). The run waits at most the side question's wait for the session's
-//     reply, which the message thread keeps (INFRA-3552's R3).
+//     reply, which the message thread keeps.
 //   - The component's Rewrite reads Dispatch's record and the answer, and its Preserve says
 //     whether the rewrite keeps what a rewrite keeps.
 //   - The rewrite is applied through the edit route's own writer (writeAskEdit), a decision

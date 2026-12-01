@@ -2252,8 +2252,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ProofDocument rebuild failure": "text-rose-700 dark:text-rose-400",
     "ProofDocument load failure": "text-rose-700 dark:text-rose-400",
 
-    // The ask card as INFRA-3231's R7 draws it: no urgency label, so no room above the card for
-    // one.
+    // The ask card draws no urgency label, so no room above the card for one.
     "AskCard card":
       "relative rounded-xl border-l-4 shadow-sm px-4 pt-4 pb-4 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-rose-500 dark:border-l-rose-400",
     // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
@@ -2274,8 +2273,7 @@ test("the default shapes keep their recorded class strings", async () => {
     // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
     "AskCard asker's name":
       "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
-    // The span of the turn line that says who handed the question on (INFRA-3231's R7, which
-    // draws no Asked-of label).
+    // The span of the turn line that says who handed the question on (no Asked-of label).
     "AskCard handed on": "shrink-0",
     // The answer box is the shared field (features/conversation/MentionField.tsx): the label
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
@@ -2283,7 +2281,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh]",
-    // components/SplitButton.tsx (INFRA-3231's R7): the split button's action while
+    // components/SplitButton.tsx: the split button's action while
     // nothing is picked, and the Ask back item of the menu its chevron opens.
     "AskCard Answer":
       "min-h-[42px] rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold disabled:cursor-not-allowed disabled:text-slate-400 dark:disabled:text-slate-500",
@@ -2317,7 +2315,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
     "AskCard Cancel, changing an answer":
       "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
-    // The ask card's children a press draws (INFRA-3231's R7), as each draws today:
+    // The ask card's children a press draws, as each draws today:
     // features/inbox/RewriteBadge.tsx's pill in each state, and the button around a pressable
     // one; components/PeoplePicker.tsx's panel, box and people; and
     // features/inbox/DefinePopover.tsx's popover, meaning, link and the asking agent's answer.
@@ -3184,8 +3182,7 @@ test("the default shapes keep their recorded class strings", async () => {
   // The card's own elements: a blocking question in full, whose turn is a person's other than
   // the reader, who handed it on, its answer box, its split button and the Ask back of the menu
   // its chevron opens, and the actions a question-shaped answer offers. The card draws no urgency
-  // label and hands the question on from its menu, with no picker of its own on the card
-  // (INFRA-3231's R7).
+  // label and hands the question on from its menu, with no picker of its own on the card.
   const question = openAsk({
     asked_of_at: "2026-10-09T00:00:00Z",
     asked_of_by: "bob@example.com",
@@ -3318,7 +3315,7 @@ test("the default shapes keep their recorded class strings", async () => {
 
   // A compact approval request: its document, and the reason Request changes asks for. The card
   // draws no urgency label, and no label that it asks for an approval, which the question under
-  // the document's link begins with (INFRA-3231's R7).
+  // the document's link begins with.
   const approval = openAsk({
     approval: {
       artifact_id: "artifact-1",

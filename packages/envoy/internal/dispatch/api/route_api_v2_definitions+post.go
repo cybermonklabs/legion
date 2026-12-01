@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/definitions", Auth: authAny,
-		Description: "Define words a person selected (INFRA-3231's Decision 24) {ask_id?, document?, words}: the words are in " +
+		Description: "Define words a person selected {ask_id?, document?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file or an image or " +
 			"an agent conversation's upload, words that name no words, or a selection the text does not hold: the ask's " +

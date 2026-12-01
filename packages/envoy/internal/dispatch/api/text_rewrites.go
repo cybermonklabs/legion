@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite,
-// INFRA-3231's Decision 23). It is read beside the rest of what a read attaches, never by a write,
-// never into an event payload, and never at a cut (queueAskReadDetails, attachAskReadFields):
+// text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite). It is
+// read beside the rest of what a read attaches, never by a write, never into an event payload,
+// and never at a cut (queueAskReadDetails, attachAskReadFields):
 //
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and

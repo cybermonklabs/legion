@@ -1,4 +1,4 @@
-// Package plainwords is the text of the plain-words rules agents write by (INFRA-3231, R6):
+// Package plainwords is the text of the plain-words rules agents write by:
 // ce-noslop's tests, its pattern catalog and its terminology, and the six phrases it tells agents
 // to stop. Rewrite's and Define's prompts (internal/dispatch/reviewer) hold these rules.
 //

@@ -832,7 +832,7 @@ export async function handAskOn(
   await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
 }
 
-/** `POST /api/v1/asks/{id}/rewrites`: a person's Rewrite of an open question (INFRA-3231's R7),
+/** `POST /api/v1/asks/{id}/rewrites`: a person's Rewrite of an open question,
  *  answered at once while the rewrite runs in the background. */
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
   return post("/api/v1/asks/{id}/rewrites", { params: { id } }, options);

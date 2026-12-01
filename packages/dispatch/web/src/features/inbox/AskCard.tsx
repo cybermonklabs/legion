@@ -117,7 +117,7 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
  * ask's thread - and draws each above the body or below it, never between its parts: the thread
  * above it where the reader's thread order puts the answer box at the foot (Oldest first), else
  * below it. The urgency is the card's coloured edge alone, and its name for a screen reader: no
- * label on the card repeats it (INFRA-3231's R7), in a phone's reading view either. It also holds
+ * label on the card repeats it, in a phone's reading view either. It also holds
  * the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's thread.
  */
 export function AskCard({

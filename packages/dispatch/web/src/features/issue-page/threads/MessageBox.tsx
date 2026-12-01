@@ -145,7 +145,7 @@ export function MessageBox({
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
-  // Quote reply (INFRA-3231's R7, `threads/quote-reply.ts`): the quote goes at the end of the
+  // Quote reply (`threads/quote-reply.ts`): the quote goes at the end of the
   // words, and the cursor waits on the empty line under it once the field holds it
   // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
   // before it mounted is taken as it mounts.

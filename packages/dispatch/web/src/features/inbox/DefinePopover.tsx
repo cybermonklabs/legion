@@ -116,7 +116,7 @@ async function citedText(route: DispatchReferenceRoute) {
   return undefined;
 }
 
-/** How Define's citation reads (INFRA-3231's R7): the document, then the block it cites by what
+/** How Define's citation reads: the document, then the block it cites by what
  *  the block carries (`citationLabel`), "PANE-5 spec · R3"; the document alone where the
  *  citation names no block, and the reference's own short form until the document is read. */
 function useCitationName(route: PagedReferenceRoute): string {

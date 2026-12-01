@@ -39,8 +39,8 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * Rewrite (INFRA-3231's R7, check 372934ca): the rows of INFRA-3552's check c1 on each of its six
- * surfaces, with the check's changes. The Rewrite route answers at once and the card shows the
+ * Rewrite (check 372934ca): Rewrite on each of its six surfaces. The Rewrite route answers at
+ * once and the card shows the
  * badge Rewriting… while the rewrite runs, then the new wording in place under the badge
  * Rewritten and no other text about the rewrite; the badge and `w` show the original wording in
  * place under the badge Original, and again the rewrite; a decision block shows the original
@@ -94,7 +94,7 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   expect(answer).toMatchObject({ rewrite: { state: "rewriting" } });
 }
 
-/** The whole of c1's first rows on one surface: Rewrite offered with its key, `r` answered at
+/** Rewrite on one surface: Rewrite offered with its key, `r` answered at
  *  once with the badge Rewriting…, the new wording in place under Rewritten, the original - its
  *  question and its options - one key and one press away, the read carrying the rewrite and its
  *  original in each state, and the quiet event holding who asked and why. */

@@ -1520,7 +1520,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-1",
-      // The split button's chevron, which `main`'s card does not have (INFRA-3231): the title it
+      // The split button's chevron, which `main`'s card does not have: the title it
       // draws today, which it keeps outside `NoTooltips`. The session's handles follow it, in the
       // asker's popover, which is drawn at the end of the page's body.
       "More actions",
@@ -1537,7 +1537,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      // The split button's chevron (INFRA-3231), as in the row above.
+      // The split button's chevron, as in the row above.
       "More actions",
     ],
   ],
@@ -1546,7 +1546,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       "alice",
       localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands at the end of the body's first line (INFRA-3231's R7), and
+      // The card's reference stands at the end of the body's first line, and
       // the hint names the split button's action, before its chevron.
       "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
@@ -2256,8 +2256,8 @@ const ON_PAGE_FILES = [
   "features/ask-body/AskTurnLine.tsx",
   "features/doc/ApprovalChip.tsx",
   // The card's Answer, which the split button draws, and the card's children a press draws. The
-  // card's own article draws no words of the page's palette since INFRA-3231's R7 moved the
-  // asker's popover into the ask body, so it holds no ON_PAGE table.
+  // card's own article draws no words of the page's palette since the ask body draws the
+  // asker's popover, so it holds no ON_PAGE table.
   "features/inbox/AskThread.tsx",
   "features/inbox/DefinePopover.tsx",
   "features/inbox/RewriteBadge.tsx",

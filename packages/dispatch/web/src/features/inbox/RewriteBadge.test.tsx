@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { RewriteBadge } from "./RewriteBadge";
 
-// The one mark a rewrite leaves (INFRA-3231's R7): Rewriting… while it runs, Rewritten once it is
+// The one mark a rewrite leaves: Rewriting… while it runs, Rewritten once it is
 // in place, Original while the original wording shows, and Rewrite failed with its reason only
 // in the tooltip.
 

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// newRewriteDefine builds a person's Rewrite and Define (api.RewriteDefine, INFRA-3231's R7), or
+// newRewriteDefine builds a person's Rewrite and Define (api.RewriteDefine), or
 // nil where their model group (DISPATCH_REWRITE_DEFINE_MODEL_*) is unset, which it logs: their
 // routes then answer that no model is set. They are on whenever the group is set, because a
 // person chooses to use them. Their calls are charged to the group's share of its deployment on

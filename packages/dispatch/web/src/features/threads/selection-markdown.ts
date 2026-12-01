@@ -1,4 +1,4 @@
-// Quote reply's Markdown (INFRA-3231's R7): the words a reader selected,
+// Quote reply's Markdown: the words a reader selected,
 // read from the elements the page draws them with back into the Markdown that draws them again,
 // as GitHub's Quote reply does (`@github/quote-selection` converts the selected HTML to
 // Markdown). That library is not used: its latest release (2.2.0) ships no code, and 2.1.0 leaves

@@ -100,7 +100,7 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
     // The card spends no word on a question's urgency - its accent is the whole mark, and its
-    // accessible name says it (INFRA-3231's R7) - while the row it belongs to wears the urgency
+    // accessible name says it - while the row it belongs to wears the urgency
     // mark the list gained, which is the word itself (`RowUrgencyMark`, outside the card).
     await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
@@ -108,9 +108,9 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
 
     const blockingCard = await askCard(page, blocking.id);
     // The ask's own reference is on the provenance line; the session's own handles - its ID,
-    // its title, its tmux target - are in the popover the chevron beside the asker's name opens
-    // (INFRA-3231's R7), so the line fits a phone and a 280 px margin without pushing the
-    // reference out of reach (LEGION-67).
+    // its title, its tmux target - are in the popover the chevron beside the asker's name opens,
+    // so the line fits a phone and a 280 px margin without pushing the reference out of reach
+    // (LEGION-67).
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
     await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
@@ -661,8 +661,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await expect(rows.nth(1)).toHaveAttribute("data-inbox-row", untouched.id);
     const handedBack = await askCard(page, clarifying.id);
     await expect(handedBack.getByText("The release candidate.")).toBeVisible();
-    // Her own question again: a card names whose turn it is only where it is not the reader's
-    // (INFRA-3231's R7).
+    // Her own question again: a card names whose turn it is only where it is not the reader's.
     await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveCount(0);
 
     const questionShaped = await createAsk(
@@ -1868,7 +1867,7 @@ test("an ask card's time stays with its author, never opening a line of its own 
 // Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
 // list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
 // head's priority and Snooze, and the card's own split button - Answer, and Ask back and Decline
-// to answer in its menu - and the asker's popover, which holds Reaches (INFRA-3231's R7). These
+// to answer in its menu - and the asker's popover, which holds Reaches. These
 // rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading

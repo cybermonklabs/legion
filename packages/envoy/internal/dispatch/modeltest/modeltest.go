@@ -1,4 +1,4 @@
-// Package modeltest is the stand-in model of Dispatch's Go tests (INFRA-3231): one httptest
+// Package modeltest is the stand-in model of Dispatch's Go tests: one httptest
 // server that answers both protocols a model group speaks, Anthropic Messages (POST /v1/messages)
 // and OpenAI Chat Completions (POST <any path>/chat/completions), each whole or streamed as the
 // request asks, from the replies a test scripts, and that keeps every request it got. A test

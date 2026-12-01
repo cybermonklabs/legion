@@ -54,7 +54,7 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
     // The routing list is in the popover the chevron beside the asker's name opens, under its
-    // `Reaches N` heading (INFRA-3231's R7); the card itself carries no line of it.
+    // `Reaches N` heading; the card itself carries no line of it.
     await expect(card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
     const followers = await openAskRecipients(card);
     await expect(followers).toContainText("Reaches 2");

@@ -1,4 +1,4 @@
-// Quote reply (INFRA-3231's R7): the reader selects words of an ask, a
+// Quote reply: the reader selects words of an ask, a
 // comment, a reply or a message and presses Quote reply on the selection bar
 // (`SelectionBar.tsx`), or `q`. The reply box of that same thread opens, or is used where it is
 // open, and takes the words as a Markdown quote of the Markdown that draws them

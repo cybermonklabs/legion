@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// reader_words.go serves the words a reader asked about (INFRA-3231's R8): the words of their
+// reader_words.go serves the words a reader asked about: the words of their
 // recorded word questions, Define uses among them (store.ReaderWords), which Define records
 // (definitions.go). Rewrite and Define read them as part of the record (reviewer.BuildRecord).
 
@@ -27,8 +27,8 @@ type readerWordsQuery struct {
 	Reader string `query:"reader"`
 }
 
-// readsWordsOf reports whether a caller reads the recorded words of the person login (Decision 14
-// of INFRA-3231's plan): any agent's token reads any reader's, because an agent writes for the
+// readsWordsOf reports whether a caller reads the recorded words of the person login: any agent's
+// token reads any reader's, because an agent writes for the
 // person who reads it, and a person signed in at a browser (human) reads their own alone. A person
 // in person is a browser's caller; every bearer, a personal token included, is the credential an
 // agent writes with.
