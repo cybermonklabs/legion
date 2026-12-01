@@ -150,8 +150,8 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 
 // StepIsOf answers, at phase.Step, for the role of the running step alone: an issue at step whose
 // task stands at checker's step, a role of the deployment, answers true for checker and false for
-// another role of the deployment and for a role of Legion's. At any other phase, which is one
-// role's, it answers true for each of them.
+// another role of the deployment and for a role of Legion's. At any other phase it answers true for
+// each of them, and the caller's own comparison of the phase decides there.
 func TestStepIsOfAnswersForTheRunningStepsRoleAlone(t *testing.T) {
 	atStep := Issue{Phase: phase.Step, StepRole: "checker"}
 	atTesting := Issue{Phase: phase.Testing, StepRole: "checker"}
