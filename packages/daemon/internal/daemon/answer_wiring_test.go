@@ -327,7 +327,18 @@ func TestACyberPolicyRefusalIsRecordedOnTheClaimAndTheNextQuestionCallsNoModel(t
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	loop, seen := answerQuestionLoop(t, st, s, c, file, &config.Answers{})
+	seen := make(chan answer.Request, 4)
+	cfg := config.Config{Answers: &config.Answers{}}
+	p := plan{project: c.Project}
+	loopCfg := answerQuestionLoopConfig(t, st, s, c, file, cfg, p, func(_ context.Context, req answer.Request) (answer.Reply, error) {
+		seen <- req
+		return answer.Reply{Fault: answer.CyberPolicy, Calls: 1}, nil
+	})
+	loop, err := answerloop.New(loopCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runAnswerLoop(t, t.Context(), loop)
 	receiveAnswerQuestion(t, loop, c, "first")
 	assertPassedAnswer(t, st, c.Project, 1, answerloop.ReasonHeldForCyberPolicy)
 	if got := len(seen); got != 1 {
@@ -344,17 +355,29 @@ func TestACyberPolicyRefusalIsRecordedOnTheClaimAndTheNextQuestionCallsNoModel(t
 	}
 }
 
-func TestCloudSQLAnswerUsesTheDaemonsPrivateProxyDSNFile(t *testing.T) {
+func TestCloudSQLAnswerLookupUsesTheProxyClientURLAndKeepsTheEngineDSNFile(t *testing.T) {
 	t.Parallel()
 	st, s, m := answerMachine(t, fake.NewRuntime(), supervise.StateSuspended, supervise.SuspendedByOperator)
 	db := ompsessions.Database{Instance: "project:region:instance", Name: "sessions", User: "daemon@example.iam",
 		ImpersonateServiceAccount: "pods@example.iam.gserviceaccount.com", WriterAudience: "pod-audience"}
-	cfg := config.Config{StateDir: s.cfg.StateDir, Answers: &config.Answers{ConversationStore: config.ConversationStore{Database: db}}}
+	cfg := config.Config{
+		StateDir: testtmp.Dir(t, filepath.Join("conv-4294967295", ompsessions.SocketName)),
+		Answers:  &config.Answers{ConversationStore: config.ConversationStore{Database: db}},
+	}
 	var proxy sessionproxy.Config
+	var listener net.Listener
 	closed := false
 	settled, backfill, closeProxy, err := answerConversationStore(t.Context(), cfg, "", func(_ context.Context, received sessionproxy.Config) (io.Closer, error) {
 		proxy = received
-		return answerProxyCloser(func() { closed = true }), nil
+		var err error
+		listener, err = net.Listen("unix", proxy.Socket)
+		if err != nil {
+			return nil, err
+		}
+		return answerProxyCloser(func() {
+			_ = listener.Close()
+			closed = true
+		}), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -378,16 +401,42 @@ func TestCloudSQLAnswerUsesTheDaemonsPrivateProxyDSNFile(t *testing.T) {
 			t.Fatalf("%s: stat = %v, %v; want mode %o", path, info, err, mode)
 		}
 	}
-	if body, err := os.ReadFile(file); err != nil || strings.TrimSpace(string(body)) != endpoint.AgentURL() {
-		t.Fatalf("proxy URL file = %q, %v", body, err)
+	body, err := os.ReadFile(file)
+	agentURL := strings.TrimSpace(string(body))
+	if err != nil || agentURL != endpoint.AgentURL() {
+		t.Fatalf("proxy DSN file = %q, %v; want AgentURL %q", body, err, endpoint.AgentURL())
 	}
 	c := m.View()
-	loop, seen := answerQuestionLoop(t, st, s, c, "table-key-not-a-file", settled.Answers)
-	receiveAnswerQuestion(t, loop, c, "proxy")
-	if req := testwait.Receive(t, "an answer request through the proxy", seen); req.Store.DSNFile != file || req.Store.SessionDir != "" {
-		t.Fatalf("answer request store = %+v, want only DSNFile %s", req.Store, file)
+	p := plan{project: c.Project, answers: answersReads{backfillDSN: backfill}}
+	loopCfg := answerQuestionLoopConfig(t, st, s, c, "table-key-not-a-file", settled, p, func(context.Context, answer.Request) (answer.Reply, error) {
+		t.Error("the loop called the engine without a session row")
+		return answer.Reply{}, errors.New("unexpected answer call")
+	})
+	if got, want := loopCfg.SessionTableURL, endpoint.ClientURL(); got != want || got == agentURL {
+		t.Fatalf("loop session lookup URL = %q; want ClientURL %q, not the engine DSN file's AgentURL %q", got, want, agentURL)
 	}
-	assertPassedAnswer(t, st, c.Project, 1, answerloop.ReasonHeldForCyberPolicy)
+	if got := loopCfg.Answers.ConversationStore.DSNFile; got != file {
+		t.Fatalf("engine DSN file = %q; want %q", got, file)
+	}
+	loop, err := answerloop.New(loopCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := runAnswerLoop(t, t.Context(), loop)
+	receiveAnswerQuestion(t, loop, c, "proxy")
+	// Accept only; the stand-in is not Postgres and does not answer the startup packet.
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			_ = conn.Close()
+		}
+		accepted <- err
+	}()
+	if err := testwait.Receive(t, "the loop's session lookup to connect to the daemon's proxy socket", accepted); err != nil {
+		t.Fatal(err)
+	}
+	stop()
 	closeProxy()
 	if _, err := os.Stat(dir); !closed || !os.IsNotExist(err) {
 		t.Fatalf("proxy closed=%t, directory stat=%v", closed, err)
@@ -448,7 +497,7 @@ func (unusedAnswerTools) Open(context.Context, ghtool.Agent, string) (answerloop
 	return unusedAnswerTool{}, nil
 }
 
-func answerQuestionLoop(t *testing.T, st *store.Store, s *supervision, c supervise.ClaimView, location string, answers *config.Answers) (*answerloop.Loop, <-chan answer.Request) {
+func answerQuestionLoopConfig(t *testing.T, st *store.Store, s *supervision, c supervise.ClaimView, location string, cfg config.Config, p plan, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) answerloop.Config {
 	t.Helper()
 	client := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -462,22 +511,12 @@ func answerQuestionLoop(t *testing.T, st *store.Store, s *supervision, c supervi
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := make(chan answer.Request, 4)
-	cfg := config.Config{Answers: answers, EnvoyURL: client.URL}
-	p := plan{project: c.Project}
+	cfg.EnvoyURL = client.URL
 	w := workflowRuntime{pool: st.Pool(), records: projectRecords{project: c.Project, Store: record.NewStore()}, log: quietLogger()}
-	loopCfg := w.answersLoop(cfg, p, s, st, dispatch.New(client.URL, dispatch.BearerTransport("test", nil)), ghTools{}, func(_ context.Context, req answer.Request) (answer.Reply, error) {
-		seen <- req
-		return answer.Reply{Fault: answer.CyberPolicy, Calls: 1}, nil
-	})
+	loopCfg := w.answersLoop(cfg, p, s, st, dispatch.New(client.URL, dispatch.BearerTransport("test", nil)), ghTools{}, runAnswer)
 	loopCfg.Answers.Bounds = config.AnswerBounds{Answer: time.Minute, Concurrent: 1, DailyUSD: 1}
 	loopCfg.Issues, loopCfg.Tools = answerTestFacts{}, unusedAnswerTools{}
-	loop := answerloop.New(loopCfg)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); loop.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return loop, seen
+	return loopCfg
 }
 
 func receiveAnswerQuestion(t *testing.T, loop *answerloop.Loop, c supervise.ClaimView, id string) {

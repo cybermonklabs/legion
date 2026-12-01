@@ -93,7 +93,8 @@ func (h *conversationHistory) start(ctx context.Context) (stop func()) {
 type startConversationProxy func(context.Context, sessionproxy.Config) (io.Closer, error)
 
 // openCloudSQLConversations starts the daemon's own proxy under parent. The engine reads the agent
-// URL from a private file beside the socket. Go uses the client URL only for backfill.
+// URL from a private file beside the socket. The backfill and the loop's session lookup use the
+// client URL instead.
 func openCloudSQLConversations(ctx context.Context, parent string, database ompsessions.Database, start startConversationProxy) (file, clientURL string, stop func(), err error) {
 	if start == nil {
 		start = func(ctx context.Context, cfg sessionproxy.Config) (io.Closer, error) {

@@ -100,7 +100,7 @@ func TestAClaimStartedDuringAnAnswerGetsTheQuestionWithoutAnOfflineReply(t *test
 	gate, _, views := newTestGate(t)
 	engine := &gatedAnswerEngine{attempts: make(chan string, 1), registered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
 	gate.engine = engine
-	loop := answerloop.New(answerloop.Config{
+	loop, err := answerloop.New(answerloop.Config{
 		Project: "legion",
 		Answers: config.Answers{Bounds: config.AnswerBounds{Answer: time.Minute, ModelCalls: 1, OutputTokens: 100, Concurrent: 1, DailyUSD: 50}},
 		Store:   st, Dispatch: dispatch.New(dispatchServer.URL, dispatch.BearerTransport("t", nil)), Envoy: notify.New(listener.URL, "t"), Gate: gate,
@@ -123,6 +123,9 @@ func TestAClaimStartedDuringAnAnswerGetsTheQuestionWithoutAnOfflineReply(t *test
 		Now: func() time.Time { return now },
 		Log: quietLogger(), Sweep: testwait.Poll,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	handoff := intake.Handoff{
 		OriginalTopic: "notifications.agent.ses_tester", TargetSession: "ses_tester", RoleToken: string(gateToken), Project: "legion",
 		Envelope: intake.HandoffEnvelope{EventID: "evt-1", Source: "agent", SourceEventID: "s", SourceSession: "ses_asker",
@@ -737,7 +740,7 @@ func TestAGhWriteBeforeAFaultIsInTheReplyAndTheControllersRecords(t *testing.T) 
 
 	records := record.NewStore()
 	gate, _, _ := newTestGate(t)
-	loop := answerloop.New(answerloop.Config{
+	loop, err := answerloop.New(answerloop.Config{
 		Project: "legion",
 		Answers: config.Answers{Bounds: config.AnswerBounds{ModelCalls: 2, Concurrent: 1, DailyUSD: 50}},
 		Store:   st, Dispatch: dispatch.New(dispatchServer.URL, dispatch.BearerTransport("t", nil)), Envoy: notify.New(listener.URL, "t"), Gate: gate,
@@ -759,6 +762,9 @@ func TestAGhWriteBeforeAFaultIsInTheReplyAndTheControllersRecords(t *testing.T) 
 		},
 		Now: func() time.Time { return now }, Log: quietLogger(),
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	handoff := intake.Handoff{
 		OriginalTopic: "notifications.agent.ses_tester", TargetSession: "ses_tester", RoleToken: string(gateToken), Project: "legion",
 		Envelope: intake.HandoffEnvelope{EventID: "evt-1", Source: "agent", SourceEventID: "s", SourceSession: "ses_asker",

@@ -142,6 +142,13 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 		stopTools()
 		return nil, fmt.Errorf("the answer loop: %w", err)
 	}
+	loop, err := answerloop.New(w.answersLoop(cfg, p, s, st, client, tools, engine.Answer))
+	if err != nil {
+		engine.Close()
+		stopTools()
+		return nil, fmt.Errorf("the answer loop: %w", err)
+	}
+	a.loop = loop
 	a.engine = engine
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	s.answerGate.engine = engine
@@ -152,7 +159,6 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 	status.host = a.host
 	line, _ := status.AnswersOMPLine()
 	w.log.Info(answersOMPMessage, append(attrs, "line", line)...)
-	a.loop = answerloop.New(w.answersLoop(cfg, p, s, st, client, tools, engine.Answer))
 	return func() { a.close(); stopTools() }, nil
 }
 
@@ -161,7 +167,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 // record, the gh tool (tools, answersTools'), the dispatch tool where boot found its command
 // (answersDispatchTools), the web_search tool where answers configures it (answersWebSearchTools),
 // the engine's answer call, the outbox rows that wake a released agent (releasedWakes) and the
-// project's pause flag.
+// project's pause flag. The loop and the conversation backfill use the same pgx URL.
 func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision, st *store.Store, client answerloop.Dispatch, tools ghTools, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) answerloop.Config {
 	// The loop reads the flag the machines read (supervise.Deps.Paused): while the project is
 	// paused its answers' tools refuse every write, and a model call the provider fails keeps its
@@ -175,7 +181,8 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 		}
 	}
 	return answerloop.Config{
-		Project: p.project, Answers: *cfg.Answers, Store: st, Dispatch: client,
+		Project: p.project, SessionTableURL: p.answers.backfillDSN,
+		Answers: *cfg.Answers, Store: st, Dispatch: client,
 		Envoy: notify.New(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]), Gate: s.answerGate,
 		Issues: recordFacts{w}, Tools: tools, DispatchTools: answersDispatchTools(cfg, p.answers.dispatch, st, w.log),
 		WebSearchTools: answersWebSearchTools(*cfg.Answers, st, w.log),

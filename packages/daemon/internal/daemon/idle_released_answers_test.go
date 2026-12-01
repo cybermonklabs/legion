@@ -218,8 +218,17 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 			return r.answer(req), nil
 		})
 	r.cfg.Tools = noTool{}
-	r.loop = answerloop.New(r.cfg)
+	r.resetLoop()
 	return r
+}
+
+func (r *releasedRig) resetLoop() {
+	r.t.Helper()
+	loop, err := answerloop.New(r.cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.loop = loop
 }
 
 func (r *releasedRig) refreshPause() {
@@ -574,7 +583,7 @@ func TestIdleReleasedAgentsWakeRowIsWrittenOnceAndThePauseHoldsIt(t *testing.T) 
 	comment := releasedComment(releasedPerson, "c-root", "Thanks, that settles it.")
 	r.handOff(comment)
 	r.handOff(comment)
-	r.loop = answerloop.New(r.cfg)
+	r.resetLoop()
 	r.handOff(comment)
 	messages := r.agentMessages()
 	if len(messages) != 1 {

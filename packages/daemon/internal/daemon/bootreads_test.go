@@ -10,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
@@ -168,10 +170,8 @@ func TestBootRefusesAConversationStoreFileWithNoURL(t *testing.T) {
 	}
 }
 
-// Under runtime.tmux.session_store postgres boot reads the session database's URL from
-// runtime.tmux.session_dsn_file, which the boot gate probes; with `answers` set that URL is the
-// answer loop's conversation store, in the one place the loop reads it from whichever key named
-// the file (config settles answers.conversation_store's file to the tmux one).
+// Boot reads the tmux session database URL for the boot gate and the backfill. The answer
+// loop uses the same URL for its session lookup, and the engine keeps the panes' DSN file.
 func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
 	t.Parallel()
 	onPath := t.TempDir()
@@ -191,12 +191,73 @@ func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
 			reads.tmux.sessionDSN, reads.answers.backfillDSN)
 	}
 
-	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
+	// The loader settles the engine's DSN file to the same file the panes use.
+	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), file)
 	if reads, err = readBoot(cfg, lookup, os.Getenv, false, quietLogger()); err != nil {
 		t.Fatalf("readBoot under a tmux session database with answers: %v", err)
 	}
 	if reads.answers.backfillDSN != conversationsDSN || tmuxOptions(cfg, "test", nil, "", "", quietLogger()).SessionDSNFile != file {
 		t.Fatalf("tmux Postgres did not reach the backfill and the panes")
+	}
+	assertAnswerLoopConversationStore(t, cfg, reads, conversationsDSN, file)
+}
+
+func TestPostgresAndFilesAnswerLoopsUseTheBackfillURLAndKeepTheEngineDSNFile(t *testing.T) {
+	t.Parallel()
+	onPath := t.TempDir()
+	gh := binary(t, onPath, "gh")
+	leakguardtest.Write(t, onPath, leakguardtest.Passes)
+	lookup := environLookup([]string{"PATH=" + onPath, "LEGION_GH_PATH=" + gh, leakguard.TagVariable + "=" + leakCheckTag})
+
+	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
+		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+		cfg.Runtime.Kubernetes.SessionStore = ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}
+		cfg.LeakCheck = leakCheckSetting
+		file := dsnFileOf(t, conversationsDSN+"\n")
+		cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), file)
+		reads, err := readBoot(cfg, lookup, os.Getenv, true, quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAnswerLoopConversationStore(t, cfg, reads, conversationsDSN, file)
+	})
+	t.Run("files", func(t *testing.T) {
+		t.Parallel()
+		cfg := testConfig(t)
+		cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
+		reads, err := readBoot(cfg, lookup, os.Getenv, false, quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAnswerLoopConversationStore(t, cfg, reads, "", "")
+	})
+}
+
+func assertAnswerLoopConversationStore(t *testing.T, cfg config.Config, reads bootReads, wantURL, wantFile string) {
+	t.Helper()
+	p := plan{project: reads.project, answers: reads.answers}
+	settled, backfill, stop, err := answerConversationStore(t.Context(), cfg, p.answers.backfillDSN, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	p.answers.backfillDSN = backfill
+	w := workflowRuntime{log: quietLogger()}
+	loopCfg := w.answersLoop(settled, p, &supervision{}, nil, nil, ghTools{}, nil)
+	if got := loopCfg.SessionTableURL; p.answers.backfillDSN != wantURL || got != wantURL {
+		t.Fatalf("backfill URL = %q, loop session lookup URL = %q; want both %q", p.answers.backfillDSN, got, wantURL)
+	}
+	if got := loopCfg.Answers.ConversationStore.DSNFile; got != wantFile {
+		t.Fatalf("engine DSN file = %q; want %q", got, wantFile)
+	}
+	if wantFile != "" {
+		if body, err := os.ReadFile(wantFile); err != nil || string(body) != wantURL+"\n" {
+			t.Fatalf("engine DSN file contents = %q, %v; want the original URL and newline", body, err)
+		}
+	}
+	if _, err := answerloop.New(loopCfg); err != nil {
+		t.Fatal(err)
 	}
 }
 
