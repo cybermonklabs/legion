@@ -178,6 +178,15 @@ It carries:
   A role cannot install them in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
 
+- GNU tar at `/usr/bin/tar`, which is not Debian's binary but the Dockerfile's `tar` stage's static build on musl of Ubuntu's tar source package, at the version `ARG TAR_VERSION` pins:
+  Debian 13's tar follows a link that an earlier archive left and writes outside the extraction folder (CVE-2025-45582), while Ubuntu's own fixed tar, which calls glibc's `openat2`, fails every extraction of a nested member where `openat2` answers `ENOSYS`.
+  This build carries gnulib's `openat2`, whose fallback walks the member's path itself when the call answers `ENOSYS`, so it refuses that write and extracts nested members both where `openat2` answers and where it answers `ENOSYS`.
+  `dpkg-divert` keeps a later install of Debian's `tar` package off `/usr/bin/tar`:
+  Debian's binary then lands at `/usr/libexec/tar.debian`, on no `PATH`.
+  Against Debian's tar it lacks SELinux context support (`--selinux` says "SELinux support is not available", and no caller in this repository passes it) and message catalogues, and it resolves user and group names through `/etc/passwd` and `/etc/group` alone, the one source the image's `/etc/nsswitch.conf` names for them.
+  The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the tar checks of `packages/daemon/docker/tar/` pass both where `openat2` answers and where it answers `ENOSYS` (the tar gate, which the Dockerfile's header describes).
+  `scripts/e2e/tar-pin.sh`, which `e2e.yaml` runs each night, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
+
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
   The package installs no applet links, so `wget` and `sh` stay GNU wget and dash, and a role runs an applet as `busybox <applet>`.

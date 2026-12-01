@@ -178,6 +178,7 @@ images:
 
   # The worker image's toolchain and runtime-base stages, and the merge window worker's image,
   # whose conflict method needs trixie's git 2.47 (packages/envoy/docker/merge-window.Dockerfile).
+  # scripts/e2e/tar-pin.sh tests Debian 13's stock tar in this copy.
   - upstream: docker.io/library/debian:trixie-slim
     tag: debian-trixie-slim-f6b08b09
     digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
