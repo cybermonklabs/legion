@@ -221,6 +221,10 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.workspace != nil {
+		// A link's target may hold what an earlier pass copied, as a link to
+		// an ancestor of an input does, so the later passes keep each path
+		// the tree holds: both copies come from one checkout.
+		mode.keep = true
 		copied := slices.Clone(paths)
 		for len(links) > 0 {
 			var next []string
