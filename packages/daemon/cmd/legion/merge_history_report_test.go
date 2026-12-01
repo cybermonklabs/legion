@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -26,22 +27,25 @@ const mainsNewestAtTheChainsMerge = 20261130050204
 // store open on it. With main it holds main's schema, every embedded migration up to
 // mainsNewestAtTheChainsMerge, each applied and its version recorded as Migrate records it, so a
 // Migrate of it would apply this branch's own migrations alone, as it would on a deployment's
-// database; without it, every migration, as Migrate leaves it.
+// database; without it, every migration, as a clone of the package's migrated template holds it.
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
+	if !main {
+		dsn := testpg.Clone(t, "legion_merge_history")
+		st, err := store.Open(ctx, dsn)
+		if err != nil {
+			t.Fatalf("open the store: %v", err)
+		}
+		t.Cleanup(st.Close)
+		return dsn, st
+	}
 	dsn := testdb.Database(t, "legion_merge_history")
 	st, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if !main {
-		if _, err := st.Migrate(ctx); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
-		return dsn, st
-	}
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
