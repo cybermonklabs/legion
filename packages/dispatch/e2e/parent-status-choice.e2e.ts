@@ -13,9 +13,10 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
-import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
+import { type KeyedWrite, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
+import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -215,7 +216,7 @@ interface LaneDropLeftOut {
 }
 
 /**
- * The lane drop the four rows below begin with, its question closed while its chosen change is
+ * The lane drop the five rows below begin with, its question closed while its chosen change is
  * out: the P0 lane's anchor and the tree `name`, with `seeded` run on that tree before the board
  * loads for a row that seeds more; that tree's parent's chosen change held at the route
  * (`holdChosenChange`); the board with Show lanes; the parent's card dragged from the No priority
@@ -872,6 +873,45 @@ test("parent-status-choice: a chosen change refused after its question closed is
       line,
       "the landing of a move pressed before the refusal took the refusal off the board"
     ).toHaveText(refusal);
+  } finally {
+    await context.close();
+  }
+});
+
+// Once the reader has left the board, nothing of it is drawn to say why a move did not land, so a
+// chosen change refused then is the shell's Pending changes' to keep. Here the reader closes the
+// question while the change is held at the route and goes to the Inbox, and the change is refused
+// with no board left. The assertion on Pending changes fails where a chosen change's refusal is
+// its surface's whether or not that surface is drawn: nobody is left to show it, and the store
+// lets the write go with nothing said of what became of it.
+// SLOW(>=2s): a seeded tree of four issues on the board's lanes, a whole-card drag, the
+// question's dry runs, and a page change with the chosen change held at the route.
+test("parent-status-choice: a chosen change refused after its question closed and the reader left the board is said in the shell's Pending changes", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const { change, tree } = await laneDropLeftOut(page, "Gone");
+    const label = `${tree.parent.key} set to ${statusText("backlog")}`;
+
+    // The reader leaves the board for the Inbox while the chosen change is still held at the
+    // route, so no board is drawn when it is answered.
+    await navigateInApp(page, "/");
+    await expect(page.locator("main").getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Project board" })).toHaveCount(0);
+
+    // Dispatch refuses the change, and the shell's Pending changes holds it in Dispatch's words,
+    // with Retry and Discard.
+    const refusal = "The status change was refused.";
+    change.refuse(refusal);
+    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await expect(
+      line,
+      "the shell's Pending changes says nothing of the change refused once the board had gone"
+    ).toContainText(`Not saved: ${label} — ${refusal}`);
+    await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
   } finally {
     await context.close();
   }
