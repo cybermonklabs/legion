@@ -1,4 +1,4 @@
-import type { ElementHandle } from "@playwright/test";
+import type { ElementHandle, Frame } from "@playwright/test";
 
 import { expect, type Locator, type Page, type Request, type Route } from "./test";
 
@@ -39,12 +39,25 @@ export async function captureControl(control: Locator, label: string) {
   return control.elementHandle();
 }
 
+/** Describe an unexpected focus holder without changing the focus assertion. */
+export async function describeFocus(scope: Frame | Page | null, tag: string): Promise<string> {
+  if (tag === "BODY" || tag === "none" || scope === null) return tag;
+  // Focus may move between reads. Keep the original tag if the snapshot is unavailable.
+  const snapshot = await scope
+    .locator("*:focus")
+    .ariaSnapshot({ timeout: 100 })
+    .catch(() => "");
+  return snapshot.split("\n", 1)[0]?.replace(/^- |:$/g, "") || tag;
+}
+
 async function activeElement(control: ElementHandle): Promise<string> {
-  return control.evaluate((node) =>
+  // This instant's focus decides only whether to describe a mismatch.
+  const focus = await control.evaluate((node) =>
     document.activeElement === node
       ? "pressed control"
       : (document.activeElement?.tagName ?? "none")
   );
+  return focus === "pressed control" ? focus : describeFocus(await control.ownerFrame(), focus);
 }
 
 /** Wait for rendering and let a request started by the key reach the route handler. */

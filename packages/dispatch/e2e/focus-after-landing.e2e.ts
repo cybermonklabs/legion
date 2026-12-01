@@ -5,7 +5,13 @@
  */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, snoozeAsk } from "./api";
-import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
+import {
+  afterPress,
+  captureControl,
+  describeFocus,
+  expectRetainedFocus,
+  holdRequests,
+} from "./held-press";
 import {
   askCard,
   askControls,
@@ -76,13 +82,15 @@ async function pressAndRelease(
 async function expectHandoff(target: Locator, name: string) {
   await expect
     .poll(
-      () =>
-        target.evaluate((node) => {
-          const active = document.activeElement;
-          return active === node
+      async () => {
+        // This instant's focus decides only whether to describe a mismatch.
+        const focus = await target.evaluate((node) =>
+          document.activeElement === node
             ? "expected control"
-            : (active?.getAttribute("aria-label") ?? active?.tagName);
-        }),
+            : (document.activeElement?.tagName ?? "none")
+        );
+        return focus === "expected control" ? focus : describeFocus(target.page(), focus);
+      },
       { message: `focus goes to ${name}, not BODY`, timeout: 1000 }
     )
     .toBe("expected control");
