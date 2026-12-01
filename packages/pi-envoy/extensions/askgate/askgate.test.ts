@@ -3905,13 +3905,14 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   test("the runner answers when the script ends, and a helper the script left running goes with it", async () => {
     enterRow();
     const pidFile = path.join(work, "dry-run-helper.pid");
-    // The helper inherits the script's stdout, so a read that waited for the pipe to close would
-    // wait for the helper until the 5 s limit, and answer timed out. It sleeps far past the test's
-    // timeout, so only the kill ends it in time.
+    // The helper inherits the script's stdout, so a runner that waited for the pipe to close would
+    // wait for the helper until the run's limit, and answer timed out. The limit is the row's time
+    // left, so only the command's guard ends the run: the host's speed cannot make a correct runner
+    // time out. The helper sleeps past the command's guard, so only the kill ends it in time.
     const result = await core.spawnDryRun(`sleep 600 & echo $! > '${pidFile}'; echo out`, {
       cwd: work,
       env: { PATH: process.env.PATH ?? "", HOME: work },
-      timeoutMs: 5_000,
+      timeoutMs: Math.floor(timeLeft()),
     });
     const helper = Number(fs.readFileSync(pidFile, "utf8").trim());
     try {
