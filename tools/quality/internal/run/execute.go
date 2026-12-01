@@ -58,6 +58,9 @@ type ExecOptions struct {
 	// Unrouted runs workflows that hold no paths filter, as pull_request_target's do: their own
 	// conditions alone select the work, so a run with no router is no unknown selection.
 	Unrouted bool
+	// Exclusive, when set, names the steps that take every slot, so that no other step runs beside
+	// them: a step of several GiB, two of which would not fit the machine's memory together.
+	Exclusive func(s *Step) bool
 }
 
 // LocalAction is the command's own implementation of a remote action.
@@ -142,6 +145,8 @@ type executor struct {
 	sel   CISelection
 	opts  ExecOptions
 	slots chan struct{}
+	// exclusive is held while an exclusive step takes every slot.
+	exclusive sync.Mutex
 	// prep is held by each preparation: the jobs' installs and generators share this machine's
 	// tree, HOME and caches, where CI gives each job a runner of its own, so they run one at a
 	// time. A check takes no lock: it starts once its own job's preparations are done, beside

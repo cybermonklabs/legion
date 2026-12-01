@@ -175,6 +175,44 @@ func TestAStepsNotesReachItsResultAndTheSummary(t *testing.T) {
 	}
 }
 
+// A step the run must hold the machine for (one of several GiB, as the Go steps of the local
+// memory table are) takes every slot: no other step runs beside it, so two of them never add up
+// past a default pod's memory.
+func TestAnExclusiveStepRunsAlone(t *testing.T) {
+	job := routerWorkflow + `  heavy:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Heavy
+        run: date +%s.%N > "$RUNNER_TEMP/../heavy.start"; sleep 1; date +%s.%N > "$RUNNER_TEMP/../heavy.end"
+  light:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Light one
+        run: sleep 0.4
+      # prepush: check
+      - name: Light two
+        run: sleep 0.4
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, c *run.Contexts) {
+		o.Exclusive = func(s *run.Step) bool { return s.Name == "Heavy" }
+	})
+	heavy := result(t, res, "Heavy")
+	for _, name := range []string{"Light one", "Light two"} {
+		r := result(t, res, name)
+		if r.Status != run.StepPassed || heavy.Status != run.StepPassed {
+			t.Fatalf("%s is %+v, Heavy %+v", name, r, heavy)
+		}
+		if r.Started.Before(heavy.Finished) && heavy.Started.Before(r.Finished) {
+			t.Errorf("%s ran from %s to %s, beside Heavy (%s to %s)", name, r.Started.Format(time.StampMicro), r.Finished.Format(time.StampMicro), heavy.Started.Format(time.StampMicro), heavy.Finished.Format(time.StampMicro))
+		}
+	}
+}
+
 // The image runner's refusal reaches that file, and its tool is recorded.
 func TestImageRunnerRefusalNamesItselfIncomplete(t *testing.T) {
 	dir := t.TempDir()

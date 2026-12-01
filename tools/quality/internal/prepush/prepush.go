@@ -318,6 +318,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv, TempDir: tmp, StepEnv: stepEnv,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.selectOnly,
 		RecordGroup: tree.RecordGroup, RunToken: token,
+		// A step of the local memory table holds a few GiB: it runs alone.
+		Exclusive: func(s *run.Step) bool { return len(stepEnv(s, nil)) > 0 },
 	}
 	res, err := run.ExecuteCI(ctx, plan, sel, execOpts)
 	if err == nil {

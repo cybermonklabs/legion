@@ -411,6 +411,30 @@ func TestALocalStepEnvironmentFollowsTheStepAcrossAJobRename(t *testing.T) {
 	}
 }
 
+// A step the local memory table names holds the machine: no other step runs beside it, since two
+// such steps of a few GiB each pass a default pod's memory together.
+func TestALocalStepOfTheTableRunsAlone(t *testing.T) {
+	job := "  vet:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Vet for darwin\n        run: sleep 1\n  other:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Other one\n        run: sleep 0.4\n      # prepush: check\n      - name: Other two\n        run: sleep 0.4\n"
+	old := localStepEnv
+	t.Cleanup(func() { localStepEnv = old })
+	localStepEnv = map[string]map[string]string{
+		".github/workflows/ci.yaml#vet/Vet for darwin": {"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB"},
+	}
+	co := runCheckout(t, job)
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vet := result(t, res, "Vet for darwin")
+	for _, name := range []string{"Other one", "Other two"} {
+		r := result(t, res, name)
+		if r.Started.Before(vet.Finished) && vet.Started.Before(r.Finished) {
+			t.Errorf("%s ran beside the table's step", name)
+		}
+	}
+}
+
 // Each step the local memory table names is a step of this repository's CI, so a renamed step
 // cannot leave its entry pointing at nothing.
 func TestTheLocalStepTableNamesRealSteps(t *testing.T) {

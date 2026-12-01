@@ -725,9 +725,9 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	}
 	// The slot is held until the step's end is logged, so the log never shows more steps running
 	// than the slots allow.
-	e.slots <- struct{}{}
+	held := e.acquire(s)
 	stepCtx, spent := js.clock.step(js.ctx)
-	release := sync.OnceFunc(func() { spent(); <-e.slots })
+	release := sync.OnceFunc(func() { spent(); held() })
 	defer release()
 	e.logf("▶ %s: %s", js.n.display, s.Display())
 	out, err := proc.RunCommand(stepCtx, cmd)
@@ -1128,4 +1128,24 @@ func (e *executor) remoteIn(js *jobState, s *Step, c Contexts, res *StepResult, 
 	e.logf("%s %s: %s (%s, %.1fs) %s", mark(res.Status), js.n.display, s.Display(), res.Status, res.Seconds, res.Reason)
 	release()
 	return effect
+}
+
+// acquire takes a slot for step s, or every slot for a step opts.Exclusive names, and returns the
+// release of what it took. One exclusive step takes the slots at a time, so two never hold part
+// of them each and wait on the other.
+func (e *executor) acquire(s *Step) func() {
+	n := 1
+	if e.opts.Exclusive != nil && e.opts.Exclusive(s) {
+		n = cap(e.slots)
+		e.exclusive.Lock()
+		defer e.exclusive.Unlock()
+	}
+	for range n {
+		e.slots <- struct{}{}
+	}
+	return func() {
+		for range n {
+			<-e.slots
+		}
+	}
 }
