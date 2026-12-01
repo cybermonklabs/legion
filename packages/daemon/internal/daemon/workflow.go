@@ -1725,7 +1725,7 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 }
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
-// step that takes work (workflow.OpenStepsOf, which reads the running steps with the issue),
+// step that takes work (workflow.FirstOpenStep, which reads the running steps with the issue),
 // which the pod start gate puts first among the starts no request
 // raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
@@ -1741,8 +1741,8 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	if open := workflow.OpenStepsOf(*issue); len(open) > 0 {
-		return open[0].Role, nil
+	if open, ok := workflow.FirstOpenStep(*issue); ok {
+		return open.Role, nil
 	}
 	return "", nil
 }

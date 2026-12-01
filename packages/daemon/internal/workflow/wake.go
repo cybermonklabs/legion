@@ -983,45 +983,64 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
-// OpenWorkers is the role of the worker of each of issue's steps that take work (OpenStepsOf),
-// each role once, in the steps' order, and none where no step takes work. It answers which roles
-// a pause's stop, a release and a cancel of a release while the project is paused arm a backstop
-// for — an architect gets none, because nothing of its own is due and a sub-architect woken for
-// nothing would hold a pod open for the backstop period.
+// OpenWorkers is the role of the worker of each of issue's steps that take work (OpenRoleSteps),
+// in the steps' order, and none where no step takes work. It answers which roles a pause's stop,
+// a release and a cancel of a release while the project is paused arm a backstop for — an
+// architect gets none, because nothing of its own is due and a sub-architect woken for nothing
+// would hold a pod open for the backstop period.
 func OpenWorkers(issue record.Issue) []claim.Role {
 	var workers []claim.Role
-	for _, step := range OpenStepsOf(issue) {
-		if !slices.Contains(workers, step.Role) {
-			workers = append(workers, step.Role)
-		}
+	for _, step := range OpenRoleSteps(issue) {
+		workers = append(workers, step.Role)
 	}
 	return workers
 }
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
-// order: each that is not held, whose role is not the architect, whose steps (the owner's
-// acceptance) are the architect's own turn rather than a worker's. An issue that stands at no step
-// has none (record.RunningOf: admitted, awaiting_person, awaiting_children and done), a stopped
-// task's step is no running step, and a held issue's steps are each held, so none of those is among
-// them until a release of the hold gives its steps back. For an issue of one task it answers the
-// one step whose role works the phase it stands in, and none where no worker does. It is the one
-// statement of "the steps that take work" each path that brings a worker back to its work reads:
-// each loops over every step it answers — which ready claim is sent its step's task (readyStep),
-// which suspended claims the boot resumes (suspendedPhaseOwners), which claim the silence repair
-// prompts (unpromptedPhaseWorker), which roles a CI settlement wakes (settlementWakeRoles, which
-// wakes the issue's own architect in accepting, where no step takes work), which roles a
-// release and a pause's stop may arm a backstop for (OpenWorkers), which claims an idle
-// release keeps (idleOpenSteps), and which roles the promotion brings back on their work
-// (PromotedOwners) — and which role's start the pod start gate puts first, the first open step's
-// (internal/daemon's workflowRuntime.phaseRole).
+// order: none while the issue is held, whose hold holds each step it runs, and each other whose
+// role is not the architect, whose steps (the owner's acceptance) are the architect's own turn
+// rather than a worker's. An issue that stands at no step has none (record.RunningOf: admitted,
+// awaiting_person, awaiting_children and done), a stopped task's step is no running step, and a
+// held issue's steps come back only with a release of the hold. For an issue of one task it
+// answers the one step whose role works the phase it stands in, and none where no worker does.
+// It is the one statement of "the steps that take work" each path that brings a worker back to
+// its work reads.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
-		if !step.Held && step.Role != claim.RoleArchitect {
+		if takesWork(issue, step) {
 			open = append(open, step)
 		}
 	}
 	return open
+}
+
+// takesWork says whether step, a running step of issue, takes work (OpenStepsOf).
+func takesWork(issue record.Issue, step record.RunningStep) bool {
+	return issue.Hold == nil && step.Role != claim.RoleArchitect
+}
+
+// FirstOpenStep is the first of issue's steps that take work (OpenStepsOf), in task id order,
+// and false where none does, with no slice built.
+func FirstOpenStep(issue record.Issue) (record.RunningStep, bool) {
+	for _, step := range issue.Running {
+		if takesWork(issue, step) {
+			return step, true
+		}
+	}
+	return record.RunningStep{}, false
+}
+
+// OpenRoleSteps is the first of issue's steps that take work (OpenStepsOf) of each role that
+// works one, in task id order: one step for each such role.
+func OpenRoleSteps(issue record.Issue) []record.RunningStep {
+	var steps []record.RunningStep
+	for _, step := range OpenStepsOf(issue) {
+		if _, seen := openStepIn(steps, step.Role); !seen {
+			steps = append(steps, step)
+		}
+	}
+	return steps
 }
 
 // IssueAtStep is issue as a reader that gives step its work reads it: the issue standing at the

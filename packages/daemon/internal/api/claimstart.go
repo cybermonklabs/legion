@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -106,7 +105,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // not happened. The line this logs says the start waits and for what.
 func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
 	waits *slotWait, restarted bool) {
-	if !isPhaseWorker(c.Role) || s.pool == nil || s.roleFor == nil {
+	if !isPhaseWorker(c.Role) || s.pool == nil {
 		return 0, "", nil, false
 	}
 	if stopping := s.stopRefusal("retry"); stopping != "" {
@@ -164,16 +163,17 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 }
 
 // worksPhase says whether role works a step of recorded at the phase it works
-// (record.Issue.WorkingPhase): a running step of the role stands there, held or not
-// (record.Issue.RunningAt), or the issue is held there for its stopped task and the step the stop
-// ended is the role's (record.Store.StoppedStep, read in a short read-only transaction of its own).
-// A stopped task's step is no running step, and a retry of its role is the workflow's to refuse
-// with the stop's own answer. A record the daemon does not hold works no step.
+// (record.Issue.WorkingPhase), by the workflow's rule (record.WorksAt): a running step of the
+// role stands there, held or not (record.Issue.RunsAt), or the issue is held there for its stopped
+// task and the step the stop ended is the role's (record.Store.StoppedStep). The stop's step is
+// read in a short read-only transaction of its own, and only for an issue held for its stopped
+// task. A stopped task's step is no running step, and a retry of its role is the workflow's to
+// refuse with the stop's own answer. A record the daemon does not hold works no step.
 func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role claim.Role) (bool, error) {
 	if recorded == nil {
 		return false, nil
 	}
-	if slices.ContainsFunc(recorded.RunningAt(recorded.WorkingPhase()), func(step record.RunningStep) bool { return step.Role == role }) {
+	if recorded.RunsAt(recorded.WorkingPhase(), role) {
 		return true, nil
 	}
 	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
@@ -181,8 +181,8 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 	}
 	var works bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stopped, ok, err := s.records.StoppedStep(ctx, tx, *recorded)
-		works = ok && stopped.Role == role
+		var err error
+		works, err = record.WorksAt(ctx, s.records, tx, *recorded, recorded.WorkingPhase(), role)
 		return err
 	})
 	return works, err

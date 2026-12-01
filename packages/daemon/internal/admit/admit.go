@@ -969,7 +969,7 @@ type phaseWorker struct {
 func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map[string]record.Issue,
 	facts record.LineFacts,
 ) []phaseWorker {
-	steps := workflow.OpenStepsOf(issue)
+	steps := workflow.OpenRoleSteps(issue)
 	if len(steps) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
 		return nil
 	}
@@ -980,7 +980,7 @@ func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map
 	var workers []phaseWorker
 	for _, step := range steps {
 		token, err := claim.NewToken(project, issue.Key, step.Role)
-		if err != nil || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
+		if err != nil {
 			continue
 		}
 		workers = append(workers, phaseWorker{issue: workflow.IssueAtStep(issue, step), root: root, role: step.Role, token: token})
@@ -3753,7 +3753,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// Accepting's role is an architect, which no phase start brings back here: the root's is
 		// promotion's own start, and a child's own comes back below with the member's other roles
 		// that have run. The owners are the roles of the member's steps that take work, read with
-		// the member (workflow.PromotedOwners): each of its running steps.
+		// the member (workflow.PromotedOwners).
 		owners := workflow.PromotedOwners(member)
 		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a
 		// merged root stands in merging for as long as the rest of its tree runs, and giving its

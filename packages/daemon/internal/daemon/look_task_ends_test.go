@@ -351,7 +351,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			Releaser:      r.rt,
 			Trees:         r.st,
 			Handlers:      r.handlers,
-			RoleFor:       workflow.RoleFor,
 		})
 		// Mint a controller grant and invoke POST /legion/v1/claims/fresh-session.
 		grantReq := httptest.NewRequest(http.MethodPost, "/legion/v1/grants", bytes.NewBufferString("{}"))

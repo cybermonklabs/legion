@@ -584,26 +584,16 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 	return told, nil
 }
 
-// PodKeep is what an update round's keep of an issue's pod reads (R7 of #5285, internal/daemon's
-// keepPodForRound): where the issue stands: its phase, the phase its hold is from ("" where it is
-// not held), and the read of its running steps (pods.RunningColumn, Planned and Running as
-// pods.IdleView holds them), whose steps that take work (workflow.OpenStepsOf, of
-// record.IssueStanding) name the role the keep tells where it runs in the pod (no phase where the
-// store holds no such issue).
-type PodKeep struct {
-	Phase    phase.Phase
-	HeldFrom phase.Phase
-	Planned  bool
-	Running  []pods.RunningRow
-}
-
 // podKeepSQL is PodKeepOf's read of where the issue stands.
 var podKeepSQL = `select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i where i.key = $1 and lower(i.project) = $2`
 
-// PodKeepOf reads issue's PodKeep.
-func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, error) {
-	var keep PodKeep
+// PodKeepOf reads what an update round's keep of issue's pod reads (R7 of #5285, internal/daemon's
+// keepPodForRound): where the issue stands (pods.StepStanding), whose steps that take work
+// (workflow.OpenStepsOf, of record.IssueStanding) name the role the keep tells where it runs in
+// the pod, and no phase where the store holds no such issue.
+func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.StepStanding, error) {
+	var keep pods.StepStanding
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var issuePhase, heldFrom string
 		var running []byte
@@ -619,7 +609,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, 
 		return err
 	})
 	if err != nil {
-		return PodKeep{}, fmt.Errorf("read the kept pod of %s: %w", issue, err)
+		return pods.StepStanding{}, fmt.Errorf("read the kept pod of %s: %w", issue, err)
 	}
 	return keep, nil
 }

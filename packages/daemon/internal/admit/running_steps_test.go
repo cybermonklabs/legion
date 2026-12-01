@@ -2,8 +2,11 @@ package admit
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -96,5 +100,85 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 		if got := workflow.PromotedOwners(issue(t, pool, key)); !slices.Equal(got, want) {
 			t.Errorf("the promotion's owners of %s = %v, want %v", key, got, want)
 		}
+	}
+}
+
+// oneTaskPlans is a record store whose read of a run's plan answers its first task alone, the one
+// task a walk reads (record.StoredPlan.Task refuses a plan of several), while the plan rows an
+// issue's running steps are read from (pods.RunningColumn) keep each task.
+type oneTaskPlans struct{ record.Store }
+
+func (s oneTaskPlans) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
+	stored, err := s.Store.Plan(ctx, tx, issue, generation)
+	if err != nil || stored == nil || len(stored.Tasks) < 2 {
+		return stored, err
+	}
+	first := stored.Tasks[0]
+	stored.Tasks, stored.Steps = stored.Tasks[:1], map[string][]record.PlanStep{first.Task: stored.Steps[first.Task]}
+	return stored, nil
+}
+
+// A promotion starts the worker of each running step of a member on its work: LEGION-306, a member
+// of the running tree in implementing with task a at the implementer's step and task b at the
+// reviewer's (putThreeTasks), each worker's claim suspended by the daemon, has both owners started
+// by startMidPhaseMembers, the implementer and then the reviewer, in task id order. A plan of two
+// tasks cannot be walked in this release, so the store answers the walk with task a alone
+// (oneTaskPlans), which each owner's start reads.
+//
+// The fault it catches is a promotion that starts its first owner alone (its control: the loop over
+// owners[:1]).
+func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	plans := oneTaskPlans{record.NewStore()}
+	engine := workflow.New(plans, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Clock: func() time.Time { return fixedNow }}, log)
+	admission := New(plans, engine, 1, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	runningTree(t, pool, false)
+	const member = "LEGION-306"
+	parent := rmRoot
+	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
+	putThreeTasks(t, pool, member)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		putClaimRow(t, pool, rmRoot, member, role, 1, "suspended")
+	}
+	root := issue(t, pool, rmRoot)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		issues, _, _, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("promote the members of %s: %v", rmRoot, err)
+	}
+	// Each owner's start raises the entry of its role's phases row (workflow's enter), so the rows
+	// say each start ran, whichever start row the outbox keeps of two that the one task the walk
+	// reads places at one step.
+	var rows []record.PhaseRow
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if rows, err = record.NewStore().Phases(context.Background(), tx, member); err != nil {
+			t.Fatalf("read the phases rows of %s: %v", member, err)
+		}
+	})
+	var got []string
+	for _, row := range rows {
+		if row.Entry > 0 {
+			got = append(got, string(row.Role))
+		}
+	}
+	slices.Sort(got)
+	if want := []string{string(claim.RoleImplementer), string(claim.RoleReviewer)}; !slices.Equal(got, want) {
+		t.Fatalf("the promotion of %s raised the entries of %v (rows %+v, starts %+v), want %v: the worker of each running step",
+			member, got, rows, memberStarts(t, pool, member), want)
 	}
 }

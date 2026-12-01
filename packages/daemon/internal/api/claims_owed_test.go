@@ -995,17 +995,18 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	})
 }
 
-// A daemon that cannot say which role works a phase answers 500, not "nothing owed": the answer
-// says only what the record says, and an empty answer would give a guess as the record's word.
-// The reminder reads the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746
-// R7); the daemon's silence sweep sends a quiet worker that owes its phase its task again.
-func TestClaimOwedIsAFailureWhereTheDaemonCannotReadWhoWorksThePhase(t *testing.T) {
+// A daemon that reads no issue record answers 500, not "nothing owed": the answer says only what
+// the record says, and an empty answer would give a guess as the record's word. The reminder reads
+// the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746 R7); the daemon's
+// silence sweep sends a quiet worker that owes its phase its task again.
+func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	serveOwedOver(h, nil, record.NewStore())
 	recorder := askOwed(h, OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret})
 	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("owed on a daemon with no RoleFor = %d, want 500; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("owed on a daemon with no Pool = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
 }
 

@@ -32,15 +32,15 @@ type newsHolder struct {
 
 // phaseHolder is the holder of member's phase where a phase worker holds it: the claim, in the
 // project whose token is project, of the role of member's step that takes work, the first in task
-// id order (workflow.OpenStepsOf: not held, not the architect's). A member none of whose steps
+// id order (workflow.FirstOpenStep: not held, not the architect's). A member none of whose steps
 // takes work, accepting among them, which the owning architect holds (newsClaims.holderOf), and a
 // token that cannot be built name none.
 func phaseHolder(project string, member record.Issue) (newsHolder, bool) {
-	open := workflow.OpenStepsOf(member)
-	if len(open) == 0 {
+	open, ok := workflow.FirstOpenStep(member)
+	if !ok {
 		return newsHolder{}, false
 	}
-	role := open[0].Role
+	role := open.Role
 	token, err := claim.NewToken(project, member.Key, role)
 	if err != nil {
 		return newsHolder{}, false

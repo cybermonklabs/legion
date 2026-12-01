@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -93,7 +94,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // work than the row on record, and the architect's notice once for each pod (store's
 // recordDecline). So a read after a turn that finds the same work moves the row's moment and tells
 // nobody.
-func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep store.PodKeep) (bool, error) {
+func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
@@ -138,8 +139,8 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // standing where keep says (workflow.OpenWorkers of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
 // and is not gone: the one role a round's keep tells by a message of its own (recordPodKept).
-func openPhaseWorker(issue string, group []supervise.Claim, round string, keep store.PodKeep) (supervise.Claim, bool) {
-	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep.Phase, keep.HeldFrom, keep.Planned, keep.Running))
+func openPhaseWorker(issue string, group []supervise.Claim, round string, keep pods.StepStanding) (supervise.Claim, bool) {
+	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep))
 	if len(workers) == 0 {
 		return supervise.Claim{}, false
 	}
