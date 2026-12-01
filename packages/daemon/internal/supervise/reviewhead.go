@@ -6,28 +6,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A reviewer works in a clone of its own, which the launch that starts its process makes or
-// brings to the head the launch's spec gives it (runtime.SpawnSpec.ReviewHead): the daemon's host
-// does it on tmux (internal/daemon's specs.ensureReviewClone), and the reviewer's role-init does it
-// in a pod (internal/launcher's roleWorkspace). Nothing moves that clone while the process
-// runs, and a reviewer outlives the round its process was launched for: the next round, and a
-// merge forward's hold or landed message, reach the same process. So the daemon hands a reviewer
-// nothing at a head its process was not launched at. Where the head the record holds for the
-// issue's pull request now (Deps.ReviewHead) is not the head the reviewer's launch gave it, the
-// process is replaced, on the same session, by a launch that reads the record's head
-// (ReviewHeadMoved, relaunchAtReviewHead), and what was held for it goes to the process that
-// launch starts, once it is ready. That launch refuses to start the reviewer where its clone
-// cannot stand at the head (workspace.ProvisionReviewClone).
+// A reviewer's process reads the head supplied at launch without changing the
+// shared checkout. A reviewer can outlive its round. Before sending its next
+// task or held message, the daemon compares the launch head with its recorded
+// pull request head. If they differ, it replaces the process on the same
+// session and sends only after the new process is ready.
 //
 // The relaunch goes through the launch path every replacement takes (replaceProcess): it is paced
 // as every launch is (reserveWake), a held suspension ends it in a suspension, and the process it
 // lets go records what that ended (endReviewHead), which the next process is told.
 //
-// Where the clone stands is the claim's own record of its launch (Claim.ReviewLaunchHead and
-// ReviewLaunchGeneration), which the store keeps, so a daemon that restarts and re-adopts a live
-// reviewer whose head has not moved hands it its next task in the process it found running. Only a
-// row that records no head for the process the claim records — one a release before this one
-// launched — sends that reviewer's next task to a launch at the record's head.
+// The claim stores the head and generation of its launch. A restarter can
+// adopt a recorded process at the same head. A process with no recorded
+// launch head must be replaced before it receives the next review task.
 
 // reviewAt is a head the record held, at a generation of the claim's, as reviewRaisedFor keeps the
 // one a relaunch was raised for; known is false while none was raised.

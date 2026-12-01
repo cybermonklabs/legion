@@ -60,10 +60,17 @@ func (store reviewObjectStore) prepare(ctx context.Context, run Runner, base, he
 	if n != 0 {
 		targets := missing[:n]
 		refetch := false
+		havePinned := have != ""
+		if !havePinned {
+			have = reviewNegotiationTip(filepath.Dir(store.objects))
+		}
 		// A complete local endpoint can reduce the transfer. Negotiation
 		// does not establish evidence for the review.
 		if have != "" && store.objectCommand(ctx, "rev-list", "--quiet", "--objects", have, "--").Run() != nil {
-			targets, have, refetch = tips, "", true
+			have = ""
+			if havePinned {
+				targets, refetch = tips, true
+			}
 		}
 		if err := store.fetchCommits(ctx, run, origin, targets, have, refetch); err != nil {
 			return err

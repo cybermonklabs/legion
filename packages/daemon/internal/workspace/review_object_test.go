@@ -136,6 +136,7 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 	stale := commit("stale tracking ref\n")
 	fixture.Run(root, git, "clone", "--no-local", origin, ws.Clone)
 	fixture.Run(ws.Clone, git, "worktree", "add", "--detach", ws.Dir, stale)
+	fixture.Run(ws.Clone, git, "pack-refs", "--all")
 	head := commit("pinned\n")
 	fixture.Run(origin, git, "checkout", "--detach", fork)
 	base := commit("forge base\n")
@@ -148,10 +149,18 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 		}
 	}
 	refs := fixture.Out(ws.Clone, git, "for-each-ref")
-	run := NewRunnerIn(fixture.Env, CommandTimeout, map[string]string{"git": git})
+	trace := filepath.Join(root, "cold-negotiation.log")
+	run := NewRunnerIn(append(fixture.Env, "GIT_TRACE_PACKET="+trace), CommandTimeout, map[string]string{"git": git})
 	err = PrepareReviewObjects(t.Context(), run, git, ws.Dir, base, head, ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }})
 	if err != nil {
 		t.Fatal(err)
+	}
+	wire, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(wire, []byte("> have "+stale+"\n")) {
+		t.Fatal("fetch did not negotiate from the existing clone's packed default tip")
 	}
 	if data, err := ReadReviewFile(t.Context(), git, ws.Dir, head, name); err != nil || string(data) != "pinned\n" {
 		t.Fatalf("fetched file = %q, %v", data, err)

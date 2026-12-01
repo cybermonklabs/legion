@@ -407,13 +407,24 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
-	prompt := c.sh.prompt()
-	if !strings.Contains(prompt.Message, want) {
-		t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, prompt.Message, want)
+	for {
+		switch frame := c.sh.next().(type) {
+		case shimwire.NegotiateProtocol:
+			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
+				Data: json.RawMessage(`{"isStreaming":false}`)})
+		case shimwire.Prompt:
+			if !strings.Contains(frame.Message, want) {
+				t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, frame.Message, want)
+			}
+			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+			c.startTurn(frame.ID)
+			return frame
+		default:
+			t.Fatalf("the daemon sent %#v while the %s was idle, want a prompt", frame, c.role)
+		}
 	}
-	c.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	c.startTurn(prompt.ID)
-	return prompt
 }
 
 // startTurn is the agent beginning a turn, on the prompt id when the daemon sent one and on
@@ -434,6 +445,12 @@ func (c *liveClaimant) startTurn(prompt string) {
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
+	if status, body := c.p.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()},
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("report no background activity after the %s's turn: %d %s", c.role, status, body)
+	}
 	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {
 		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
@@ -566,7 +583,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,
-			"base": map[string]string{"ref": g.base},
+			"base": map[string]string{"ref": g.base, "sha": "123456789abcdef0123456789abcdef012345678"},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
 		}
 		if g.mergeState != "" {
