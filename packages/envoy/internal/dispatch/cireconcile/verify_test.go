@@ -115,7 +115,7 @@ func (h *harness) waitForState(why string, done func(cistore.State) bool) cistor
 // and its webhook lands, the head settles after a verify read of its own.
 func TestARefusedCreationWebhookIsFoundByTheVerifyReadAndTheHeadStaysOpen(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 
@@ -165,7 +165,7 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 		{name: "the check suites listing fails after the runs were read", path: checkSuitesPath},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h := newVerifyHarness(t, reviewerAppID)
+			h := newVerifyHarness(t, verdictAppID)
 			h.listHead()
 			settlements := h.subscribe()
 			run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -199,7 +199,7 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 // record holds, and the request is deleted.
 func TestAnEmptyCompleteVerifyReadAnswersTheRequest(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -224,7 +224,7 @@ func TestAnEmptyCompleteVerifyReadAnswersTheRequest(t *testing.T) {
 // listener writes no verify request.
 func TestWithVerifyOffAHeadSettlesFromItsWebhooksAndNoRequestIsWritten(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -243,7 +243,7 @@ func TestWithVerifyOffAHeadSettlesFromItsWebhooksAndNoRequestIsWritten(t *testin
 // took. The time from the pass's start to the publication is logged for each head.
 func TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	pulls := []fakePull{head(21), head(22), head(23)}
 	h.listHeads(pulls...)
 	for i, pull := range pulls {
@@ -269,7 +269,7 @@ func TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest(t *testing.T) 
 // Dispatch process, whose writes land -- publishes.
 func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -308,7 +308,7 @@ const verifyGaveUp = "ci verify gave up an episode: no later read of the head me
 // again, at 31 minutes, writes the answer, and the head is published.
 func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoes(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	start := time.Now()
@@ -369,7 +369,7 @@ func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoe
 // publishes.
 func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	start := time.Now()
@@ -450,7 +450,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 // ERROR and deletes the request.
 func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	h.post("check_run", webhookBody("check_run", run), "d1")
@@ -505,7 +505,7 @@ func TestPermanentVerifyFailuresAreTheOnesNoLaterReadMends(t *testing.T) {
 // asks once more) and the head is published.
 func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	clock := time.Now()
@@ -545,7 +545,7 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 // costs the walk: the answer is written and the head is published.
 func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 	h.github.refuseStatuses(gitHubRepository, headSHA)
 	h.listHead()
@@ -575,7 +575,7 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 // that the pass goes on to the next request, whose installation may be another.
 func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -633,7 +633,7 @@ func (l *countingLeases) count() int {
 // under the loop's lease, and a lease it cannot take answers nothing.
 func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	leases := &countingLeases{}
 	h.reconciler.VerifyLeases = leases
@@ -694,7 +694,7 @@ func (h *harness) readRequests() []contracts.CIReadRequest {
 // after that reports none.
 func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	h.pass()
 	settlements := h.subscribe()
@@ -732,7 +732,7 @@ func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 // still open at its commit, which the same verify pass reads.
 func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	closed, moved, open := head(81), head(82), head(83)
 	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", longAgo)
@@ -831,7 +831,7 @@ func TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement(t *testin
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			h := newVerifyHarness(t, reviewerAppID)
+			h := newVerifyHarness(t, verdictAppID)
 			if c.statuses {
 				h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 			}
@@ -868,7 +868,7 @@ func TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement(t *testin
 // request at once.
 func TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	first, second := head(91), head(92)

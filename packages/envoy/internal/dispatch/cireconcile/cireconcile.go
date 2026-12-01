@@ -125,8 +125,10 @@ type Reconciler struct {
 	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
 	// of its own.
 	Open func() (Writer, error)
-	// VerdictAppID identifies the App whose tester and architect runs count. A read leaves out
-	// that App's suites and every legion-verdict run.
+	// VerdictAppID comes from DISPATCH_VERDICT_APP_ID or its former name.
+	// It selects the only App whose tester and architect runs count and whose
+	// suites are excluded. When empty, no such runs count and all completed
+	// suites count. A legion-verdict run never counts.
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.

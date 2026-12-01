@@ -125,8 +125,8 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
-	// VerdictAppID is shared with the listener so a GitHub read cannot put the App's output
-	// back into a record the listener already settled.
+	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
+	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	VerdictAppID string
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
@@ -1333,7 +1333,7 @@ func main() {
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {
-			slog.Info("dispatch: the CI reconcile pass trusts no tester or architect verdict and leaves no App's suites out: DISPATCH_VERDICT_APP_ID and its former name DISPATCH_REVIEWER_APP_ID are unset")
+			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and keeps every completed suite: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID")
 		}
 		reconciler.GitHubReads = recordGitHubRead
 		// The period argument is what makes one process serve each period (duty_passes): the

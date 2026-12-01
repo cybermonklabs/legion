@@ -170,10 +170,9 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 
 // recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
 // status maps to no observation (contracts.GithubStatusObservation) and is not recorded, so a
-// context that stays pending holds no head back. A status goes through no review App rule: a
-// status named for a verdict check is an entry of its own and never stands for that check. cistore
-// answers a status its bounds refuse as no change and no error, so every failed write here is one
-// a later read might make land.
+// context that stays pending holds no head back. A status named legion-verdict is an
+// ordinary status, not a verdict check run. The store reports refused statuses as no
+// change and no error, so a write error here is one a later read can retry.
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
@@ -268,7 +267,9 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 	return changedRecord, ok
 }
 
-// The daemon's own verdict is output, not an input to CI settlement.
+// recordVerdict applies the App rule to check runs, not commit statuses.
+// Warn when a verdict run is untrusted or the App is unset.
+// The daemon's own legion-verdict run is expected output, so log its exclusion at DEBUG.
 func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pullHead) bool {
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.VerdictAppID) {
 	case contracts.VerdictNoVerdictApp:

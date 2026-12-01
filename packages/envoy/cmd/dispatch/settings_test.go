@@ -1312,14 +1312,22 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot.VerdictAppID != "5341243" {
 				t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
 			}
+			var logged cmdtest.LockedBuffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
+				start := len(logged.String())
 				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 					t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
 				}
+				var warning struct {
+					Level string `json:"level"`
+					Value string `json:"value"`
+				}
+				if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value {
+					t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
+				}
 			}
-			// Its reader: the pass main starts, which compares a verdict check's app.id against
-			// this id. The pass this builds runs nothing, so the rate limits it would read make
-			// an empty database every database it needs, as the sweeper's own case above does.
+			// The former setting supplies the same verdict App ID as the current setting.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},

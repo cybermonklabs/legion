@@ -397,8 +397,8 @@ The Dispatch service reads its addresses (`DISPATCH_SERVER_URL` and the lists be
 | `DISPATCH_URL` | no | Host-adapter override for the Dispatch base URL; use with `DISPATCH_TOKEN`. |
 | `DISPATCH_TOKEN` | host adapters | Bearer token paired with `DISPATCH_URL`. |
 | `DISPATCH_APP_CLIENT_ID` | GitHub App | The GitHub App's client ID; with its private key (the `pem` in the data volume's `app.json`) Dispatch handles webhooks and architecture sources and reads GitHub for the web app. `DISPATCH_APP_CLIENT_SECRET` is removed and refused at startup. |
-| `DISPATCH_VERDICT_APP_ID` | with the listener's `ENVOY_VERDICT_APP_ID` | Set it to the listener's verdict App ID. Dispatch uses the same check-run and suite filters during CI reconciliation. Compose reads this variable first, then `ENVOY_VERDICT_APP_ID`. Invalid values for this setting refuse startup. |
-| `DISPATCH_REVIEWER_APP_ID` | no | Former name of `DISPATCH_VERDICT_APP_ID`, read only when the current name is unset or blank. Compose takes it from `ENVOY_REVIEWER_APP_ID`. An invalid legacy value matches no App and produces a warning. Dispatch accepts leading zeros in decimal IDs, but the listener does not. |
+| `DISPATCH_VERDICT_APP_ID` | with the listener's `ENVOY_VERDICT_APP_ID` | Set it to the listener's verdict App ID. Otherwise Dispatch can record a suite the listener excluded and trigger a second settlement. Compose reads this variable first, then `ENVOY_VERDICT_APP_ID`. An invalid value refuses startup. |
+| `DISPATCH_REVIEWER_APP_ID` | no | Former name of `DISPATCH_VERDICT_APP_ID`, read only when the current name is unset or blank. Compose takes it from `ENVOY_REVIEWER_APP_ID`. An invalid legacy value warns and matches no App. If neither name selects an App, Dispatch records no `tester` or `architect` runs and records every completed suite. Use an ID without leading zeros: Dispatch accepts them, but the listener does not. |
 | `DISPATCH_INSECURE_COOKIE` | HTTP | Set to `1` whenever browsers reach Dispatch over `http://` (the tailnet deployment); leave unset behind an HTTPS terminator. |
 
 The Dispatch signing material is a named volume; the database is external.
