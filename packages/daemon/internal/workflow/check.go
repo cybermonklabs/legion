@@ -673,11 +673,12 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // the check as not run. Every other look names when the check is next looked at (nameWake: the
 // clamped wake the record already carries, with reason as what wakes it), which is the one thing
 // that starts the look after this one — nothing else reads production any more. An issue whose
-// work runs again (record.RunsAgain: a next change, a root reopened inside its linger, whose own
-// roles work it now, or a done child set back to todo, ReenterChild) writes that row and suspends
-// nobody: the check waits, its wake row defers itself while the run holds the issue
-// (checkWakeDue). The check closes with the next merge (closeEarlierCheck), when the run leaves
-// without a replacement check (leave), or at its bound (checkBound).
+// work runs again (record.RunsAgain: a root reopened inside its linger, whose own roles work it
+// now, or a done child set back to todo, ReenterChild) writes that row and suspends nobody: the
+// check waits, its wake row defers itself while the run holds the issue (checkWakeDue). The
+// check closes with the next merge (closeEarlierCheck), when the run leaves without a
+// replacement check (leave), or at its bound (checkBound). A next change, the third way an
+// issue runs again, closes the check as not run when it starts (StartNextChange).
 // The claim of the check's role is then suspended, its session kept. Where the check's role is also
 // the agent of the issue's open retro after its close (retroHoldsRole), its claim is the retro's
 // and is not suspended; the suspension waits while that claim holds the pod. Where the issue is

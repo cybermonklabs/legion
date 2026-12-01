@@ -846,10 +846,12 @@ Each look's report gives `check_opened_at`, the RFC 3339 opening time its task g
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
 `check_opened_at` alone selects a report on that check: without it, `handoff_complete` completes a step, never a look, whatever phase the issue is in.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
-An issue that runs again (a re-entered child or a re-admitted root) keeps its open check.
-The daemon closes the earlier check as not run when a later merge into the default branch replaces it or when the issue leaves the workflow without such a merge to check.
-It also closes the check as not run instead of starting the last look if the check's bound comes due while the issue is still running again and no look is open.
-A merge into a stacked base provides no replacement at departure unless a later merge already brought the change into the default branch.
+A check stays open when a child re-enters or a root is re-admitted.
+The daemon closes an open check as `not_run` when it starts a next change.
+After re-entry or re-admission, a later merge into the default branch closes the earlier check as `not_run` if it replaces that check.
+Leaving the workflow without such a merge also closes the earlier check as `not_run`.
+If that check's bound comes due during the re-entered or re-admitted run and no look is open, the daemon closes it as `not_run` instead of starting the last look.
+A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The

@@ -614,26 +614,35 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 	return nil
 }
 
+const stackedMergeNoMoveClause = " This merge closes nothing and moves no phase."
+
 // mergedIntoOtherBase tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
 func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
-	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
+	reason := fmt.Sprintf("Pull request #%d merged into `%s`.", pr.Number, pr.Base)
 	if issue.Phase == phase.Done {
-		return reason + fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
+		return reason + stackedMergeNoMoveClause +
+			fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
 			" The issue was already done before this merge. Do not write its status."
 	}
-	reason += stackedDefaultBranchClause(issue.DefaultBranch, path, checksProduction)
+	reason += stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
+	reason += stackedMergePathFact(issue.DefaultBranch, path, checksProduction)
 	if checksProduction {
 		reason += stackedCheckClause(issue.DefaultBranch, path)
 	}
+	reason += stackedMergeNoMoveClause
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return reason + " A person closes the root issue. `close_root` refuses it once its phase has started."
 	}
 	return reason + " " + endChildWords
 }
 
-// stackedDefaultBranchClause gives the facts that the check clause does not say.
-func stackedDefaultBranchClause(defaultBranch string, path stackedCheckPath, checksProduction bool) string {
+func stackedBaseMergeClause(defaultBranch, base string) string {
+	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
+}
+
+// stackedMergePathFact gives the facts that the check clause does not say.
+func stackedMergePathFact(defaultBranch string, path stackedCheckPath, checksProduction bool) string {
 	switch path.kind {
 	case stackedCheckUnknown:
 		return fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.", defaultBranch)
@@ -643,28 +652,15 @@ func stackedDefaultBranchClause(defaultBranch string, path stackedCheckPath, che
 		}
 		return fmt.Sprintf(" The change reached the default branch `%s` through pull request #%d's merge.", defaultBranch, path.merge.Number)
 	case stackedCheckWait:
-		var reason string
 		switch path.cause {
-		case stackedWaitUnmerged:
 		case stackedWaitOlder:
-			reason = fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
-				defaultBranch, path.waitFor)
+			return fmt.Sprintf(" The recorded merge of `%s` will not carry the change: that branch merged before it received the change.", path.waitFor)
 		case stackedWaitUnordered:
-			reason = fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
-				path.waitFor, defaultBranch)
-		default:
-			return ""
+			return fmt.Sprintf(" Legion cannot tell whether the recorded merge of `%s` came before or after this merge (both merged in the same second or no merge time was recorded)."+
+				" Legion counts only a later merge of `%s` as carrying the change.", path.waitFor, path.waitFor)
 		}
-		if !checksProduction {
-			reason += stackedLaterMergeClause(defaultBranch, path.waitFor)
-		}
-		return reason
 	}
 	return ""
-}
-
-func stackedLaterMergeClause(defaultBranch, base string) string {
-	return fmt.Sprintf(" The change reaches the default branch `%s` only through a later merge of `%s`, directly or through later base merges.", defaultBranch, base)
 }
 
 func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
