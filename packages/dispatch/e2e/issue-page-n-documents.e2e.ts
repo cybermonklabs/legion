@@ -2743,6 +2743,56 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
   });
 });
 
+/** A table of sixteen columns, wider than a phone's screen, as an agent's report holds one. */
+const WIDE_TABLE = [
+  `| ${Array.from({ length: 16 }, (_, index) => `Column ${index + 1}`).join(" | ")} |`,
+  `|${" --- |".repeat(16)}`,
+  `| ${Array.from({ length: 16 }, (_, index) => `value ${index + 1}`).join(" | ")} |`,
+].join("\n");
+
+// Part N's R9 (spec v132): with Dashboard on, "at 320, 390, 768, 1024, 1280, 1440 and 1920 px no
+// part of the page scrolls in two dimensions". The row above reads Dashboard on R7's seed, whose
+// waiting threads hold no wide block. Here the reader's comment thread on Dashboard holds the
+// planner's reply with a table of sixteen columns, as an agent's report does. A node's words
+// scroll such a table inside themselves (`styles.css`, `[data-node-words]`); Dashboard's thread
+// item draws the reply's words outside that rule (`dashboard/ThreadItem.tsx`), so the table runs
+// past the item and the page. Written by the tester of round 6, who saw the root issue's copy's
+// Dashboard at 390 px 637 px wide on a preview of the tested tree.
+// SLOW(>=2s): the whole issue seeded with a thread, then a load of Dashboard at two widths.
+test("a wide table in a thread Dashboard lists scrolls inside itself, and the page does not @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  await phase(
+    browser,
+    async () => {
+      const seeded = await seedWholeIssue();
+      const root = await createComment(seeded.key, { body: "Which runs did the change pass?" });
+      await createComment(
+        seeded.key,
+        { body: `The runs, one column each:\n\n${WIDE_TABLE}`, reply_to: root.id },
+        asPlanner
+      );
+      return { ...seeded, threadId: root.id };
+    },
+    async (page, seeded) => {
+      for (const width of [PHONE.width, 1440]) {
+        await page.setViewportSize({
+          height: width < 1024 ? PHONE.height : DESKTOP.height,
+          width,
+        });
+        await openPageState(page, seeded.key, { kind: "view", preset: "dashboard" });
+        await expect(
+          dashboardView(page).getByTestId(`dashboard-item-thread-${seeded.threadId}`),
+          `Dashboard lists no thread for the reader's comment at ${width} px`
+        ).toBeVisible();
+        await assertPageFits(page);
+        await assertNoSidewaysScroll(dashboardView(page));
+      }
+    }
+  );
+});
+
 /** How many characters of an id an address writes short: the fewest the server resolves. */
 const SHORT_ID = 8;
 
