@@ -19,9 +19,8 @@ export function focusOnDocument(): boolean {
  *  inside `place` can put it on such an element: WebKit's press focuses the first element, from
  *  the pressed one up, that takes a mouse focus. On macOS and iOS a button takes none unless it
  *  has a `tabindex` of its own; an element with a `tabindex` takes one, and so does the root of an
- *  editable area. Where none does, the focus stays on the body. This is the one statement of that
- *  walk for the app's code (`watchFocusLeaving`, `CopyButton`'s `followFocus` and
- *  `useFormFocusHandOff` point here); `e2e/safari-press.ts` states it for the e2e suite. */
+ *  editable area. Where none does, the press takes the focus to the body. `e2e/safari-press.ts`
+ *  makes this press for the e2e suite. */
 export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
 }
