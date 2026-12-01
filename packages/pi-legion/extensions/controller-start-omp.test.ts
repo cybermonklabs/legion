@@ -1329,7 +1329,8 @@ await connection.close();`,
       new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
     );
 
-    const sid = `silent-${randomUUID()}`;
+    // Include 503 in the ID to check that only the error cause is matched.
+    const sid = `silent-503-${randomUUID()}`;
     // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
     const [silentOutcome, silentBounded] = await sentAlone(sid);
@@ -1339,13 +1340,15 @@ await connection.close();`,
     // A session that never subscribed is the unheard half above, whose send meets a 503: the
     // cause text names that error beside "still unanswered" when an earlier request met it, so
     // the silent half refuses it, and holds that the one request out was taken.
-    expect(silentOutcome).not.toMatch(/503|no responders/i);
+    const noRespondersCause =
+      /took no relay frame on \S+(?: within \d+ ms)?: .*(?:\b503\b|no responders)/i;
+    expect(silentOutcome).not.toMatch(noRespondersCause);
     // On a bound of its own each request waits a second, so the cause the last one met is
     // nats.js's own timeout, and never a 503.
     expect(silentBounded).toMatch(
       new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
     );
-    expect(silentBounded).not.toMatch(/503|no responders/i);
+    expect(silentBounded).not.toMatch(noRespondersCause);
   },
   RELAY_ROW_GUARD_MS
 );
