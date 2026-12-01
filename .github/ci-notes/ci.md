@@ -1250,7 +1250,8 @@ ci-ok condenses every job's result into one check: it fails when a job `changes`
 not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
-alone (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
+alone, and runs that job on the daily run under the name `private-names (schedule)`
+(#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
 at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
 and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
 verdict rides on that job's own check run — a job's check run is in its run's own check suite,
@@ -1542,6 +1543,15 @@ holds that name (ci_filter_coverage.py's DISPATCH_NAMES), and ci-router-outputs.
 scope step's schedule arm, with a copy of this file without it, which selects no job on a
 scheduled run whose filters all say no.
 
+private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
+tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
+check main's ruleset requires, stays off every run a merge group did not start, as pr-title's
+`(schedule)` name keeps the plain pr-title off a scheduled run. What the job runs on that run is
+main's own: a schedule runs main's copy of this file over main's tip, so no pull request changes
+it, and the job holds no list (PRIVATE_NAME_PUBLIC_ONLY=yes) and `contents: read` alone.
+check-ci-filters.sh holds its name and its `if:` (workflow_paths.py's merge_group_check_name and
+MERGE_GROUP_CHECK_JOB_IF).
+
 ## What a dispatched run of a branch selects, and when to ask for every job
 
 A dispatched run of any branch but exactly refs/heads/main selects the jobs its own commit's diff
@@ -1783,9 +1793,10 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
-`private-names` runs on a merge group alone, for the check of that name: its result is the
-group's `private-names` check run, so it carries no report step, and the verdict waits for
-nothing of it (the next section says why the job exists).
+`private-names` runs on a merge group's first attempt, for the check of that name, and on the
+daily run, as `private-names (schedule)`: its result is the group's `private-names` check run, so
+it carries no report step, and the verdict waits for nothing of it (the next section says why the
+job exists).
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -1797,12 +1808,14 @@ CI_OK_SELECTED_BY, a JSON object, is.
 request's head, from a `pull_request_target` run that checks the head and its text with the
 deployment's own list (.github/ci-notes/private-names.md). No `pull_request_target` run comes on
 a merge group, so once main's ruleset requires `private-names`, the queue needs that check from
-this job: it runs on the group's first attempt alone, holds no secret, since a pull request's own
+this job: it runs on the group's first attempt, holds no secret, since a pull request's own
 workflow files run it, and runs the rules check-private-names.sh spells over the group's tree
-(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression whose condition is its `if:`, so on
-every other run GitHub skips it and its check run carries the expression's text, never
-`private-names`: a skipped job's check run is a pass, and a pull request's head must get
-`private-names` from the list's run and nothing else.
+(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression that is `private-names` only where a
+group's first attempt runs it. On the daily run the job runs as `private-names (schedule)`
+(#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on every other run GitHub
+skips it and its check run carries the expression's text, never `private-names`: a skipped job's
+check run is a pass, and a pull request's head must get `private-names` from the list's run and
+nothing else.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
@@ -4237,8 +4250,8 @@ away, while what both cases must get is a verdict, so the job runs on both and a
 concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
 attempt above the first. `pr-title`, another job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
-`private-names` runs on a merge group's first attempt alone, under a name whose condition is its
-`if:`, so a skipped run of it posts no check of that name
+`private-names` runs on a merge group's first attempt and on the daily run alone, under a name
+that is `private-names` on that attempt alone, so a skipped run of it posts no check of that name
 (#the-private-names-job-on-a-merge-group).
 
 On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not

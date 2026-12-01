@@ -189,7 +189,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
-# expression whose condition is its `if:`, so a skip posts that expression's text and no check of
+# expression that is the required check only where a group's first attempt runs it
+# (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
 # the required name, and a re-run attempt leaves the first attempt's check standing.
 RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"

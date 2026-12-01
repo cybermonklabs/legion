@@ -50,8 +50,8 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter, UniqueKeyLoader,
-                            events, glob_regex, merge_group_check_name, unread_filter_patterns)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
+                            UniqueKeyLoader, events, glob_regex, merge_group_check_name, unread_filter_patterns)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
@@ -2686,9 +2686,11 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # expression at all.
 #
 # A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
-# workflow, so its ci.yaml job runs on a merge group's first attempt alone (MERGE_GROUP_CHECK_IF)
-# and carries merge_group_check_name's expression, whose condition is that `if:`: every other run
-# skips it, evaluates no name, and posts the expression's text, never the check.
+# workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
+# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
+# that attempt alone: a scheduled run, which no merge group started, is `<check> (schedule)`, as
+# pr-title's is, and every other run skips the job, evaluates no name, and posts the expression's
+# text, never the check.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -2733,9 +2735,9 @@ def quoted_names(named: str) -> set:
 # doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
 # dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
 # which reports no verdict to itself and judges the jobs its needs: names, and every other
-# REQUIRED_CHECKS job (pr-title, and private-names, which runs on a merge group alone), whose own
-# check run is a required check of its own: the queue reads it rather than the verdict, so it
-# carries no report step and the verdict waits for nothing of it.
+# REQUIRED_CHECKS job (pr-title, and private-names, which runs on a merge group and a scheduled
+# run alone), whose own check run is a required check of its own: the queue reads it rather than
+# the verdict, so it carries no report step and the verdict waits for nothing of it.
 EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above and ci-ok-report.sh's yq read write the same keys again.
 
@@ -2836,8 +2838,9 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                           f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
                           f"and a scheduled run, which carry no pull request's text to check, report "
                           f"{job_id} (dispatch) and {job_id} (schedule)")
-                why = (f"it reports {job_id} on a merge group's first attempt alone and every run that skips it "
-                       f"posts the expression's text, never a passing {job_id}" if merge_group else
+                why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
+                       f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
+                       f"expression's text, never a passing {job_id}" if merge_group else
                        f"a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's tree "
                        f"rather than a merge with the base, reports under a name of its own and never sits beside "
                        f"the pull request's {job_id} on the branch's head, while {others}")
@@ -2899,10 +2902,11 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                         f"GitHub writes for a job it skips"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
-        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_IF:
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
-                                            f"give it `if: {MERGE_GROUP_CHECK_IF}`, the condition its name holds, "
-                                            f"so it runs on a merge group's first attempt and nowhere else"))
+                                            f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
+                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
+                                            f"run, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "

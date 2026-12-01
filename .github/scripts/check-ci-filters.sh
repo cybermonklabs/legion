@@ -140,10 +140,13 @@
 #      expression's literal text, so a dispatch and a scheduled run must run it to name it
 #      pr-title (dispatch) and pr-title (schedule); a
 #      private-names job that is missing, since the merge queue gets that check from it alone,
-#      whose `if:` is any but `github.event_name == 'merge_group' && github.run_attempt == '1'`, or
-#      whose `name:` is any but `${{ <that if:> && 'private-names' || 'private-names (not run)' }}`,
-#      since a pull request's head gets the check from .github/workflows/private-names.yaml and
-#      nothing else may post it there; a
+#      whose `if:` is any but `(github.event_name == 'merge_group' && github.run_attempt == '1') ||
+#      github.event_name == 'schedule'`, or whose `name:` is any but `${{ github.event_name ==
+#      'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name ==
+#      'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}`, since a pull
+#      request's head gets the check from .github/workflows/private-names.yaml and nothing else
+#      may post it there, and a scheduled run, which no merge group started, must carry no check
+#      of that name; a
 #      ci-ok job — the verdict, whose own
 #      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
