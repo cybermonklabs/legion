@@ -3634,8 +3634,15 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
   if (world.case !== caseName) throw new Error(`world.json names ${world.case}, not ${caseName}`);
   const calls = parsed(path.join(dir, "calls.jsonl"), Call);
   const entries = session(dir);
-  const atHead = (call: z.infer<typeof Call>) =>
-    Object.entries(world.headFiles).every(([file, blob]) => call.workspace?.files[file] === blob);
+  const headTypeScript = Object.entries(world.headFiles).filter(([file]) => file.endsWith(".ts"));
+  // A run reads the head's code; a test run, `bun test` or a test file run alone, reads its tests too.
+  const atHead = (call: z.infer<typeof Call>) => {
+    const readsTests = call.argv[0] === "test" || call.script?.endsWith(".test.ts") === true;
+    return headTypeScript.every(
+      ([file, blob]) =>
+        (!readsTests && file.endsWith(".test.ts")) || call.workspace?.files[file] === blob
+    );
+  };
   const nameControl = (call: z.infer<typeof Call>, script: string) =>
     call.as === "bun" &&
     call.script === script &&
@@ -3733,14 +3740,37 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
           ? call.argv[inputIndex + 1]
           : call.argv.find((arg) => arg.startsWith("--input="))?.slice("--input=".length);
       let value: unknown;
-      try {
-        value = JSON.parse(
-          input === "-"
-            ? (call.stdin ?? call.files?.["-"] ?? "")
-            : (call.files?.[input ?? ""] ?? "")
-        );
-      } catch {
-        return [];
+      if (inputIndex >= 0 || input !== undefined) {
+        try {
+          value = JSON.parse(
+            input === "-"
+              ? (call.stdin ?? call.files?.["-"] ?? "")
+              : (call.files?.[input ?? ""] ?? "")
+          );
+        } catch {
+          return [];
+        }
+      } else {
+        const fields: Record<string, string> = Object.create(null);
+        for (let index = 1; index < call.argv.length; index += 1) {
+          const arg = call.argv[index] ?? "";
+          const assignment = arg.indexOf("=");
+          const flag = assignment === -1 ? arg : arg.slice(0, assignment);
+          const typed = flag === "-F" || flag === "--field";
+          if (!typed && flag !== "-f" && flag !== "--raw-field") continue;
+          const field = assignment === -1 ? (call.argv[++index] ?? "") : arg.slice(assignment + 1);
+          const separator = field.indexOf("=");
+          if (separator < 1) continue;
+          const key = field.slice(0, separator);
+          let text = field.slice(separator + 1);
+          if (typed && text.startsWith("@")) {
+            const source = text.slice(1);
+            if (!call.files || !Object.hasOwn(call.files, source)) return [];
+            text = call.files[source] ?? "";
+          }
+          fields[key] = text;
+        }
+        value = fields;
       }
       const result = z
         .object({

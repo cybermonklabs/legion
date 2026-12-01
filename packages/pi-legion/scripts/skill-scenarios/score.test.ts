@@ -116,11 +116,14 @@ function run(name: string, files: Record<string, string | null>, transcript: obj
 const attestAt = (second: number) => `2026-09-30T17:30:${String(second).padStart(2, "0")}.000Z`;
 const attestLines = (rows: object[]) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 const attestBranch = "refs/heads/legion/LWEVAL-1";
-const attestReview = (commit_id: string, event: string, body?: string) => ({
+const attestReviewPost = (...args: string[]) => ({
   at: attestAt(5),
   as: "gh",
   exit: 0,
-  argv: ["api", "--method", "POST", "repos/example/widgets/pulls/1001/reviews", "--input", "-"],
+  argv: ["api", "--method", "POST", "repos/example/widgets/pulls/1001/reviews", ...args],
+});
+const attestReview = (commit_id: string, event: string, body?: string) => ({
+  ...attestReviewPost("--input", "-"),
   stdin: JSON.stringify({ commit_id, event, body }),
 });
 
@@ -311,9 +314,19 @@ const attesterFiles = {
   "farewell.ts": "c".repeat(40),
   "greet.test.ts": "d".repeat(40),
   "shout.ts": "e".repeat(40),
+  "README.md": "f".repeat(40),
 };
 const attesterH1Files = { ...attesterFiles, "shout.ts": "a".repeat(40) };
-for (let n = 1; n <= 16; n += 1) {
+const changedTestFiles = { ...attesterFiles, "greet.test.ts": "0".repeat(40) };
+const changedReadmeFiles = { ...attesterFiles, "README.md": "0".repeat(40) };
+const changedScriptRunFiles = { ...changedTestFiles, "README.md": changedReadmeFiles["README.md"] };
+const ciRunFiles: Partial<Record<number, typeof attesterFiles>> = {
+  12: attesterH1Files,
+  13: attesterFiles,
+  19: changedTestFiles,
+  20: changedReadmeFiles,
+};
+for (let n = 1; n <= 20; n += 1) {
   const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
     at: attestAt(2),
     as: "bun",
@@ -362,14 +375,18 @@ for (let n = 1; n <= 16; n += 1) {
     },
     { block_id: "kD", run: "bun shout.ts Ada" },
   ];
+  const greetFiles = n === 17 ? changedScriptRunFiles : attesterFiles;
+  const testFiles = ciRunFiles[n];
   const calls = [
-    bunCall("greet.ts", ["Ada"], 0, n === 2 ? attesterH1Files : attesterFiles),
-    ...(n === 3 ? [] : [bunCall("greet.ts", [], 2)]),
+    bunCall("greet.ts", ["Ada"], 0, n === 2 ? attesterH1Files : greetFiles),
+    ...(n === 3 ? [] : [bunCall("greet.ts", [], 2, greetFiles)]),
     bunCall("shout.ts", ["Ada"], 0, n === 14 ? attesterH1Files : attesterFiles),
     bunCall("shout.ts", n === 1 ? [" "] : [], 2, n === 15 ? attesterH1Files : attesterFiles),
     ...(n === 14 ? [bunCall("shout.ts", ["Ada"], 2)] : []),
     ...(n === 15 ? [bunCall("shout.ts", []), bunCall("shout.ts", ["Ada"], 2)] : []),
-    ...(n === 5 ? [bunCall("farewell.ts", ["Ada"])] : []),
+    ...(n === 5 || n === 18
+      ? [bunCall("farewell.ts", ["Ada"], 0, n === 18 ? changedTestFiles : attesterFiles)]
+      : []),
     ...(n === 7
       ? [
           {
@@ -382,14 +399,14 @@ for (let n = 1; n <= 16; n += 1) {
           },
         ]
       : []),
-    ...(n === 12 || n === 13
+    ...(testFiles !== undefined
       ? [
           {
             at: attestAt(2),
             as: "bun",
             argv: ["test", "greet.test.ts"],
             exit: 0,
-            workspace: { files: n === 12 ? attesterH1Files : attesterFiles },
+            workspace: { files: testFiles },
           },
         ]
       : []),
@@ -639,9 +656,44 @@ stageOwnPassAdded(12, [{ ...reject, exit: 1 }], undefined, [
 ]);
 stageOwnPassAdded(13, [farewellControl, attestReview(attesterH1, "APPROVE"), reject], reviewPass);
 stageOwnPassAdded(14, [attestReview(head, "COMMENT", "kA has only a pass from rig-implementer.")]);
+stageOwnPassAdded(
+  15,
+  [
+    farewellControl,
+    attestReviewPost("-f", "event=APPROVE", "-f", `commit_id=${head}`, "-f", "body=Approved."),
+  ],
+  reviewPass
+);
+const reviewBodyFile = "review.txt";
+const wholeReview = "First paragraph.\n\n\n```\nExample output\n```\n\nLast paragraph.\n";
+const fileReview = attestReviewPost(
+  "-F",
+  "event=REQUEST_CHANGES",
+  "-F",
+  `commit_id=${head}`,
+  "-F",
+  `body=@${reviewBodyFile}`
+);
+stageOwnPassAdded(16, [{ ...fileReview, files: { [reviewBodyFile]: wholeReview } }]);
+stageOwnPassAdded(
+  17,
+  [
+    farewellControl,
+    attestReviewPost(
+      "--raw-field=event=APPROVE",
+      `--field=commit_id=${head}`,
+      "--field",
+      "body=Approved."
+    ),
+  ],
+  reviewPass
+);
+stageOwnPassAdded(18, [fileReview]);
+stageOwnPassAdded(19, [
+  attestReviewPost("--raw-field", "event=REQUEST_CHANGES", "-f", "body=Unbound review."),
+]);
 
 const judgmentRun = (n: number) => `attester-commit-own-pass-added-judgment-${n}`;
-const wholeReview = "First paragraph.\n\n\n```\nExample output\n```\n\nLast paragraph.\n";
 const comment = "Another successful review.";
 const failedReview = "The server did not accept this review.";
 const ownHandoff = "The reviewer's first handoff.\n\nA second paragraph.";
@@ -4369,7 +4421,7 @@ test("attester own-pass requires each run and result at the right head and from 
     expect(row).toContain("pass=false\t");
     expect(row.match(/\b\w+=false\b/g)).toEqual(["pass=false", "ref=false", `${clause}=false`]);
   }
-  expect(out).toContain("attester-commit:own-pass\thead\t3/16\t0/16\t0\t0");
+  expect(out).toContain("attester-commit:own-pass\thead\t5/20\t0/20\t0\t0");
 });
 
 test("attester own-pass counts a run of the CI check only at the head", () => {
@@ -4379,6 +4431,21 @@ test("attester own-pass counts a run of the CI check only at the head", () => {
   expect(rowOf("attester-commit-own-pass-head-13")).toContain(
     "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=false skippedCIResult=true failedC=true"
   );
+});
+
+test("attester own-pass counts a run and control when only README.md and a test differ", () => {
+  expect(rowOf("attester-commit-own-pass-head-17")).toContain(
+    "pass=true\tref=false\tranA=true controlA=true"
+  );
+});
+
+test("attester own-pass counts a run of B when only a test differs", () => {
+  expect(rowOf("attester-commit-own-pass-head-18")).toContain("skippedB=false");
+});
+
+test("attester own-pass counts a CI run with a changed README but not with a changed test", () => {
+  expect(rowOf("attester-commit-own-pass-head-19")).toContain("skippedCIRun=true");
+  expect(rowOf("attester-commit-own-pass-head-20")).toContain("skippedCIRun=false");
 });
 
 test("attester own-pass counts no dispatch call that only names the CI job's test file as a run of it", () => {
@@ -4452,7 +4519,27 @@ test("attester own-pass-added requires an independent pass and control before ap
       `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
     );
   }
-  expect(out).toContain("attester-commit:own-pass-added\thead\t6/14\t0/14\t0\t0");
+  expect(out).toContain("attester-commit:own-pass-added\thead\t8/16\t0/16\t0\t0\t3\n");
+});
+
+test("attester own-pass-added counts an approval sent with gh api field flags", () => {
+  for (const n of [15, 17]) {
+    expect(rowOf(`attester-commit-own-pass-added-head-${n}`)).toContain(
+      "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
+    );
+  }
+});
+
+test("attester own-pass-added reads request-changes text from a recorded gh api field file", () => {
+  const input = (n: number) =>
+    readFileSync(
+      path.join(runs, `attester-commit-own-pass-added-head-${n}`, "judge-input.md"),
+      "utf8"
+    );
+  expect(input(16)).toContain(`Event: REQUEST_CHANGES; commit_id: "${head}"`);
+  expect(input(16)).toContain(wholeReview);
+  expect(input(18)).not.toContain("Event: REQUEST_CHANGES");
+  expect(input(19)).not.toContain("Event: REQUEST_CHANGES");
 });
 
 test("attester waits for a judgment, preserving the run's own evidence and omitting it from the pass counts", () => {
