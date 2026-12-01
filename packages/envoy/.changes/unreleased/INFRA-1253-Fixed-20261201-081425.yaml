@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A read of an issue's tree at an earlier cut orders two asks made at one time by where their
+  blocks stood in their documents at that cut, even after a write moved the asks since (the
+  conversion of the issue into its room, or the decisions restore): a later page of
+  `GET /api/v1/issues/{key}/tree`, which reads the cut its first page read, a read at a version
+  (`?view=...&v=...`), and the record and the render of that version. Before, the read climbed from
+  the block each ask's row names after the move, which held no place at that cut, and so answered
+  the two asks by their ids.
+time: 2026-12-01T08:14:25Z
+custom:
+    Issue: INFRA-1253

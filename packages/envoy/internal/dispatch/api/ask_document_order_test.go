@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -85,6 +86,11 @@ const (
 // The control drops the document place from refs.CompareSiblings, and each read then answers the
 // top-level pair by its ids and fails, naming both asks.
 //
+// The issue created unconverted is then read again at a cut read after the newest version of its
+// spec and before its conversion into its room moves its asks
+// (requireTheAsksOfAVersionWhereTheyStoodThen): the walk and the decisions record at that cut
+// answer each pair's first block's ask first, as the blocks stood in the spec at that version.
+//
 // A third case holds three asks of three documents of one issue, the spec's, the Verification
 // document's and the plan's, made at one time by the one settlement of the issue's room
 // (requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands): the plan's id sorts before the spec's
@@ -108,7 +114,7 @@ const (
 // drop the address from refs.CompareSiblings, and the test then fails, naming both asks.
 func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	blocks := []string{"q-one", "q-two", "q-three", "q-four"}
 	for _, seeded := range []struct {
 		name, project string
@@ -167,11 +173,105 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 					}
 				}
 			}
+			if seeded.unconverted {
+				requireTheAsksOfAVersionWhereTheyStoodThen(t, handler, database, deps, key, asked, pairs, madeAt)
+			}
 		})
 	}
 	t.Run("three documents of one room", requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands)
 	t.Run("two documents of one band", requireTheAsksOfTwoDocumentsOfOneBand)
 	t.Run("the place of asks made at one time", requireThePlaceOrdersTheAsksOfOneTime)
+}
+
+// requireTheAsksOfAVersionWhereTheyStoodThen is the case of
+// TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose asks a write moves after a
+// version was written. key is an issue created unconverted whose spec holds the asks asked, by
+// block, all made at madeAt, each pair of pairs in the order of its blocks in the spec. Once every
+// settlement and reconciliation the issue owes has run, the test reads the head's cut
+// (refs.HeadCut), the cut a version's row records as its record's (version_renders: its read_seq
+// and its time, which a read at a version reads, api's issueTreeCut), after the spec's newest
+// version: a version of a document of an issue not yet converted renders from no tree and so its
+// row records none. It then converts the issue into its room (docs.Service.ConvertIssue), which
+// moves each ask onto its block in the room: its row's block_artifact_id and block_id, and its
+// node's asked_on (graphstore.AskClaims), at the conversion's time. It fails unless that cut was
+// read after the asks were made, unless each ask's row names another block after the conversion
+// than before it, and unless each was still made at madeAt: else the case proves nothing.
+//
+// The walk of the issue's tree at that cut (docs.WalkIssueTree), which a version's record and its
+// render are built from, and the decisions record at that cut (docs.ReadQueryRecord) answer each
+// pair's first block's ask first, as the blocks stood in the spec at that version. Else the test
+// fails, printing `<read> at version <n> of <spec> of <key> answers the ask <id> of the second
+// block <block> before the ask <id> of the first block <block>, both made at <time> by one edit
+// and moved by the issue's conversion since: want them in the order their blocks stood in at that
+// version, not of their ids`. A place climbed from the block each row names after the conversion,
+// which held no text_rank at that cut, is no place for either ask, and the read then orders the
+// top-level pair by its ids and fails, naming both asks.
+func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handler, database *store.Store, deps Deps, key string, asked map[string]string, pairs [][2]string, madeAt time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	documents := deps.Docs.(*docs.Service)
+	spec := readDecisionDocument(t, database, key, "spec")
+	rowBlock := func(ask string) string {
+		t.Helper()
+		var address string
+		if err := database.Pool.QueryRow(ctx, `
+			select a.ref_key || '#' || k.block_id from asks k join artifacts a on a.id = k.block_artifact_id
+			where k.id = $1::uuid`, ask).Scan(&address); err != nil {
+			t.Fatalf("read the block the row of the ask %s of %s names: %v", ask, key, err)
+		}
+		return address
+	}
+	before := make(map[string]string, len(asked))
+	for block, ask := range asked {
+		before[block] = rowBlock(ask)
+	}
+
+	settleIssue(t, documents, key)
+	reconcileUntilNothingOwed(t, handler, deps, key)
+	number := newestVersionOf(t, database, spec.id)
+	cut, err := refs.HeadCut(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the head's cut after version %d of %s of %s: %v", number, spec.refKey, key, err)
+	}
+	if cut.At.Before(madeAt) {
+		t.Fatalf("the cut after version %d of %s of %s was read at %s, before its asks were made at %s: this case proves nothing",
+			number, spec.refKey, key, cut.At.UTC().Format(time.RFC3339Nano), madeAt.UTC().Format(time.RFC3339Nano))
+	}
+
+	if converted, err := documents.ConvertIssue(ctx, key, docs.IssueRoomGate, false); err != nil || converted.Outcome != docs.IssueConverted {
+		t.Fatalf("the conversion of %s answered %+v, %v; want it converted", key, converted, err)
+	}
+	for block, ask := range asked {
+		if moved := rowBlock(ask); moved == before[block] {
+			t.Fatalf("the row of the ask %s of %s of %s names the block %s after the conversion, as before it: want the conversion to move it into the issue's room, without which this case proves nothing",
+				ask, block, key, moved)
+		}
+		if row, node := askMadeAt(t, database, ask, block); !row.Equal(madeAt) || !node.Equal(madeAt) {
+			t.Fatalf("the conversion of %s left the ask %s of %s made at %s (its node at %s), want it kept at %s: this case proves nothing",
+				key, ask, block, row, node, madeAt)
+		}
+	}
+
+	walk, err := docs.WalkIssueTree(ctx, database.Pool, key, cut)
+	if err != nil {
+		t.Fatalf("walk the tree of %s at version %d of %s (%s): %v", key, number, spec.refKey, cut, err)
+	}
+	record, err := docs.ReadQueryRecord(ctx, database.Pool, key, graphstore.QueryDecisions, cut)
+	if err != nil {
+		t.Fatalf("read the decisions record of %s at version %d of %s (%s): %v", key, number, spec.refKey, cut, err)
+	}
+	version := fmt.Sprintf("at version %d of %s", number, spec.refKey)
+	for _, read := range []askOrderRead{
+		{"the walk of the tree " + version, walkAddresses(walk.Nodes)},
+		{"the decisions record " + version, walkAddresses(record.Nodes)},
+	} {
+		for _, pair := range pairs {
+			if at, after := askPositions(t, read, key, asked[pair[0]], asked[pair[1]]); after < at {
+				t.Errorf("%s of %s answers the ask %s of the second block %s before the ask %s of the first block %s, both made at %s by one edit and moved by the issue's conversion since: want them in the order their blocks stood in at that version, not of their ids",
+					read.name, key, asked[pair[1]], pair[1], asked[pair[0]], pair[0], madeAt.UTC().Format(time.RFC3339Nano))
+			}
+		}
+	}
 }
 
 // requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands is the case of

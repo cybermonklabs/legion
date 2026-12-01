@@ -145,23 +145,30 @@ func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issu
 // conversationItemsStatement lists an issue's items, its comments those comments selects, as c,
 // each ask with the kind its row holds (asks.kind), which is empty for a comment and a message,
 // and its place among the issue's documents and in the document that holds its block
-// (DocumentPlace), as of $2. The place climbs from the block node the ask's row names,
-// `<ref_key>#<block_id>`, as its asked_on names it (graphstore.AskPlaces.On), up its text_parent
-// chain (up), one block a step, reading at each step the block's text_rank and its text_parent,
-// until the chain reaches a document's node, at most authoredChainDepth steps: the place is that
-// document's band (DocumentBandSQL), when it was created and its ref_key, read off its artifacts
-// row by that ref_key in one join, and the text_ranks of the chain, the top level's first, joined
-// by spaces. All four are null for an ask on no block, whose chain holds no text_rank at some
-// step, reaches no document or reaches a document the store holds no row of, and for a comment
-// and a message. Each step reads the tuples out of its block as the walk reads a node's value and
-// its placement (asOfValue, asOfRelation), through graph_tuples_as_of_out - or
-// graph_tuples_current for the text_parent, keyed on the block and the kind as well, where the
-// planner costs it lower - and the block's document by artifacts' key, all in this one statement.
+// (DocumentPlace), as of $2. The place climbs from the block node the ask stood on at $2: the far
+// end of its asked_on as of $2 (asOfRelation over graphstore.TupleAskedOn), so a write that moves
+// the ask since - the decisions restore, the conversion of its issue into its room
+// (graphstore.AskClaims) - leaves the place a read at an earlier cut answers as it stood then.
+// Only where no asked_on stood at $2 - an ask whose node holds none, as one an earlier release
+// marked before the census states its block pointer (graphcensus' backfillAskedOn) - is it the
+// block its row names, `<ref_key>#<block_id>` (graphstore.AskPlaces.On). It climbs up the block's
+// text_parent chain (up), one block a step, reading at each step the block's text_rank and its
+// text_parent, until the chain reaches a document's node, at most authoredChainDepth steps: the
+// place is that document's band (DocumentBandSQL), when it was created and its ref_key, read off
+// its artifacts row by that ref_key in one join, and the text_ranks of the chain, the top level's
+// first, joined by spaces. All four are null for an ask on no block, whose chain holds no
+// text_rank at some step, reaches no document or reaches a document the store holds no row of,
+// and for a comment and a message. The asked_on and each step read the tuples out of their node as
+// the walk reads a node's value and its placement (asOfValue, asOfRelation), through
+// graph_tuples_as_of_out - or graph_tuples_current for the text_parent, keyed on the block and the
+// kind as well, where the planner costs it lower - and the block's document by artifacts' key, all
+// in this one statement.
 func conversationItemsStatement(comments string) string {
 	return `
 		with recursive asked (id, created_at, ask_kind, address) as (
-			select k.id, k.created_at, k.kind, block.ref_key || '#' || k.block_id
+			select k.id, k.created_at, k.kind, coalesce(stood.to_id, block.ref_key || '#' || k.block_id)
 			from asks k
+			left join lateral (` + asOfRelation(`'`+graphstore.KindAsk+`'`, `k.id::text`, graphstore.TupleAskedOn, `t.at <= $2`) + `) stood on true
 			left join lateral (select a.ref_key from artifacts a where a.id = k.block_artifact_id and k.block_id is not null) block on true
 			where k.issue_key = $1 and k.created_at <= $2
 		), up (ask, kind, id, depth, path) as (
