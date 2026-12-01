@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -110,6 +111,10 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
+	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
+	// and each role the deployment defines. register_plan judges a plan against it. A server given
+	// none takes Legion's own (plan.BuiltinRoles).
+	Deployment plan.Deployment
 	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
 	// the order the file names them: what the controller's registration answers both launch forms
 	// and the controller secret route answers `legion controller start`
@@ -366,6 +371,8 @@ type server struct {
 	controller      ControllerStore
 	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
 	steps []record.DesignStep
+	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
+	deployment plan.Deployment
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
@@ -463,6 +470,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
 	}
+	if opts.Deployment.Roles == nil {
+		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	}
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
@@ -483,6 +493,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		dispatchProject:    opts.DispatchProject,
 		controller:         opts.Controller,
 		steps:              opts.Steps,
+		deployment:         opts.Deployment,
 		watchedWorkflows:   WatchedWorkflowsOf(opts.WatchedWorkflows),
 		controllerLaunched: opts.ControllerLaunched,
 		pluginRelaunchable: opts.PluginRelaunchable,
