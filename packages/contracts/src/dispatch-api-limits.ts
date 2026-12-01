@@ -726,6 +726,14 @@ export const DISPATCH_AS_OF_SEARCH_NOT_FILLED = "AS_OF_SEARCH_NOT_FILLED";
  * value is the cut in RFC 3339, with six fractional digits, in UTC: `2026-11-19T22:06:00.000000Z`.
  * A server older than `as_of` ignores the parameter and sends no such header. So when a request
  * sends `as_of` and its answer has no such header, the answer is not an answer as of that time.
+ *
+ * An answer of a `/api/v2` list that answers `as_of` (a route of kind answers whose query declares
+ * `offset`) names, at the present, the instant its read stood at: the database's
+ * `statement_timestamp()` of the read that built it, in the same form, so a read of that route and
+ * query with that instant as `as_of` answers the rows the answer holds, where no write ran between
+ * the two reads (R6 of dispatch://INFRA-4771/spec). Such an answer is no answer as of a past time,
+ * and names no `Dispatch-As-Of-Absent`. An answer of the present of any other route, and of every
+ * `/api/v1` route, names no such header.
  */
 export const DISPATCH_AS_OF_HEADER = "Dispatch-As-Of";
 

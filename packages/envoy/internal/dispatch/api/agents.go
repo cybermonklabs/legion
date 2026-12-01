@@ -117,9 +117,37 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, rows)
 }
 
-// agentRows is the list both versions of the agents route answer (listAgents says how it is
-// read), newest heartbeat first, then by session id, or the refusal it writes and false.
+// agentRows is the list GET /api/v1/agents answers (listAgents says how it is read): every session,
+// newest heartbeat first, then by session id, or the refusal it writes and false.
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
+	roster, ok := s.agentSessions(w, r)
+	if !ok {
+		return nil, false
+	}
+	if len(roster) == 0 {
+		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
+		return []agentResponse{}, true
+	}
+	// The roster's list is every read's, so the sort orders a copy of it.
+	sessions := slices.Clone(roster)
+	sort.SliceStable(sessions, func(left, right int) bool {
+		if sessions[left].LastSeen != sessions[right].LastSeen {
+			return sessions[left].LastSeen > sessions[right].LastSeen
+		}
+		return sessions[left].SessionID < sessions[right].SessionID
+	})
+	rows, err := s.agentRowsOf(r.Context(), sessions)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return rows, true
+}
+
+// agentSessions is the sessions of the listener's list that both versions of the agents route
+// answer, in the order the shared copy holds them (a list that is every read's: a caller that
+// orders it orders a copy), or the refusal it writes and false.
+func (s *server) agentSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
@@ -153,31 +181,27 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeEnvoyError(w, r, roster.err)
 		return nil, false
 	}
-	if len(roster.sessions) == 0 {
+	return roster.sessions, true
+}
+
+// agentRowsOf is each of sessions as the agents list answers it, in their order: the session as the
+// listener describes it, the open asks it asked and the time of its newest event.
+func (s *server) agentRowsOf(ctx context.Context, sessions []envoy.Session) ([]agentResponse, error) {
+	if len(sessions) == 0 {
 		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
-		return []agentResponse{}, true
+		return []agentResponse{}, nil
 	}
-	// The roster's list is every read's, so the sort orders a copy of it.
-	sessions := slices.Clone(roster.sessions)
-	sort.SliceStable(sessions, func(left, right int) bool {
-		if sessions[left].LastSeen != sessions[right].LastSeen {
-			return sessions[left].LastSeen > sessions[right].LastSeen
-		}
-		return sessions[left].SessionID < sessions[right].SessionID
-	})
 	sessionIDs := make([]string, len(sessions))
 	for index, session := range sessions {
 		sessionIDs[index] = session.SessionID
 	}
-	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
+	openAsks, err := s.agentOpenAskCounts(ctx, sessionIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
-	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
+	activity, err := s.agentLastActivity(ctx, sessionIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 
 	rows := make([]agentResponse, 0, len(sessions))
@@ -196,5 +220,5 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 			LastActivity: lastActivity,
 		})
 	}
-	return rows, true
+	return rows, nil
 }

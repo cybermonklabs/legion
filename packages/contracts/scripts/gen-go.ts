@@ -903,7 +903,10 @@ const DispatchAsOfSearchNotFilled = ${JSON.stringify(DISPATCH_AS_OF_SEARCH_NOT_F
 // DispatchAsOfHeader is the response header on every answer that Dispatch gives as of a past time
 // (the cut), for an as_of in the request or for a token that carries a cut. The value is the cut
 // in RFC 3339, with six fractional digits, in UTC. Generated from DISPATCH_AS_OF_HEADER in
-// packages/contracts so the server and every client name the header once.
+// packages/contracts so the server and every client name the header once. An answer of a /api/v2
+// list that answers as_of names, at the present, the instant its read stood at, in the same form:
+// a read of that route and query with that instant as its as_of answers the rows the answer
+// holds, where no write ran between the two reads.
 const DispatchAsOfHeader = ${JSON.stringify(DISPATCH_AS_OF_HEADER)}
 
 // DispatchAsOfAbsentHeader is the response header that names each member that a past-time answer

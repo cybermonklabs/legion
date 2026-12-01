@@ -823,7 +823,7 @@
     },
     "/api/v2/agents": {
       "get": {
-        "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session as the listener describes it (its state, live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session id. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
+        "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session as the listener describes it (its state, live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and last_activity, the time of its newest event, null for none. A log on the session id: the sessions in the order of their session id, in byte order, which is the route's one order (no heartbeat orders it). Position: after=\u003csession id\u003e keeps the sessions whose id sorts after it, and total counts the sessions that position selects. An after names no session in particular: an id that has left the list, or that never was in it, is a position all the same, and an empty after keeps every session. A reader that pages the whole list sends after with the last session id it holds and offset=0 until a page comes back short: a session that joins or leaves the list before the position moves no session of the next page, which a read by offset alone cannot promise. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
         "operationId": "getApiV2Agents",
         "parameters": [
           {
@@ -843,6 +843,13 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -1014,6 +1021,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1146,6 +1163,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2209,6 +2236,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2701,6 +2738,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3178,6 +3225,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4742,6 +4799,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6614,6 +6681,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9123,6 +9200,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9759,6 +9846,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10494,6 +10591,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10996,6 +11103,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -11279,6 +11396,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -11948,6 +12075,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -12649,6 +12786,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -13297,6 +13444,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -18084,6 +18241,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -20406,6 +20573,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -22720,6 +22897,16 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Dispatch-As-Of": {
+                "style": "simple",
+                "description": "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: a read of the same route and query with that instant as its as_of answers the rows this answer holds, where no write ran between the two reads. An answer at a cut, from as_of or from a read-only token's cut, names the cut.",
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

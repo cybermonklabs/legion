@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `GET /api/v2/agents` answers its sessions in the order of their session id, the route's one
+  order, where it answered the newest heartbeat first: it is a log on the session id, so a reader
+  that pages the whole list with `after` set to the last session id it holds and `offset=0` reads
+  each session that stood through the read once, whatever joins or leaves the list before the
+  position between two pages. `limit` and `offset` keep their bounds. `GET /api/v1/agents` still
+  answers the newest heartbeat first, then by session id.
+time: 2026-12-01T06:18:00Z
+custom:
+    Issue: INFRA-4771

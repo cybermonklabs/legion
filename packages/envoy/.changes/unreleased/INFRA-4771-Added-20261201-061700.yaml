@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Each `/api/v2` list that answers `as_of` (the 18 routes whose query takes `offset` and `as_of`)
+  names, in `Dispatch-As-Of`, the instant its read stood at when it answers the present: the
+  database's `statement_timestamp()` of the read that built the answer, in the form `as_of` takes
+  back (UTC, six fractional digits). A read of the same route and query with that instant as its
+  `as_of` answers the same rows, where no write ran between the two reads, so a reader that pages
+  a list reads page 1 at the present and sends that instant as the `as_of` of every later page. An
+  answer at a cut names its cut there, as it did. A `304` names the instant of its own read, and a
+  refusal names none. A route that answers no cut, and the reads of one record, name none, and no
+  `/api/v1` answer changes. The document declares the header on the `200` of each such list and
+  describes it for an answer at the present and at a cut.
+
+  `GET /api/v2/agents` takes `after`, a session id: it keeps the sessions whose id sorts after it,
+  and `total` counts them.
+time: 2026-12-01T06:17:00Z
+custom:
+    Issue: INFRA-4771

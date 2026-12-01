@@ -1135,7 +1135,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// Just outside the handler, so the instant of the read of a /api/v2 list that answers as_of is
+	// taken after every gate and every refusal ahead of the handler, and no refused request pays
+	// the statement (nameReadInstant, R6 of dispatch://INFRA-4771/spec).
+	handler := s.nameReadInstant(route, route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file

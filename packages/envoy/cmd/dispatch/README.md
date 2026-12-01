@@ -5513,7 +5513,7 @@ Where the answer's status already went out, the server sends no more of the body
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
 A `/api/v2` route of kind answers names the members of the `/api/v1` rows of kind answers that name it as their successor, or as the route that answers for their deletion, each at its pointer into the `/api/v2` answer: a list's rows are its `items`, the one row of a single read is the answer itself, the reach of an issue's route and its holder's liveness are its read's `reach`, and an ask's thread is its `thread`.
-Two members of those rows have no `/api/v2` member at a cut: the pull request of an issue read, which `GET /api/v2/issues/{key}` does not answer, and the snooze of an Inbox row, which is the caller's mark (`include=mark`), a form a cut refuses.
+One member of those rows has no `/api/v2` member at a cut: the snooze of an Inbox row, which is the caller's mark (`include=mark`), a form a cut refuses.
 Each member that a `/api/v2` route can leave out is optional in `dispatch-openapi-v2.json`, and is in each present answer that holds it now.
 
 - `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
@@ -5556,7 +5556,7 @@ Each member that a `/api/v2` route can leave out is optional in `dispatch-openap
 
 - `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
 
-- `GET /api/v2/issues/{key}`, whose `include=reach` gives the route's reach: `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/artifacts/*/approval/documents`, `/components/ids`, `/components/unknown`, `/design_gates`, `/open_asks/*/anchor/block_id`, `/open_asks/*/answer/id`, `/open_asks/*/approval/documents`, `/open_asks/*/multiple`, `/open_asks/*/options`, `/open_asks/*/options/*/id`, `/open_asks/*/question`, `/open_asks/*/question_tree`, `/open_asks/*/referenced_by_count`, `/open_asks/*/revision`, `/open_asks/*/urgency`, `/open_asks/*/waiting_on_person`, `/reach/holder_state`, `/reach/last_seen`, `/reach/route_holder`, `/reach/route_status`, `/reach/route_status_reason`, `/reach/takeable_at`, `/referenced_by_count`.
+- `GET /api/v2/issues/{key}`, whose `include=reach` gives the route's reach: `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/artifacts/*/approval/documents`, `/components/ids`, `/components/unknown`, `/design_gates`, `/open_asks/*/anchor/block_id`, `/open_asks/*/answer/id`, `/open_asks/*/approval/documents`, `/open_asks/*/multiple`, `/open_asks/*/options`, `/open_asks/*/options/*/id`, `/open_asks/*/question`, `/open_asks/*/question_tree`, `/open_asks/*/referenced_by_count`, `/open_asks/*/revision`, `/open_asks/*/urgency`, `/open_asks/*/waiting_on_person`, `/pull_request`, `/reach/holder_state`, `/reach/last_seen`, `/reach/route_holder`, `/reach/route_status`, `/reach/route_status_reason`, `/reach/takeable_at`, `/referenced_by_count`.
 
 - `GET /api/v2/issues`: `/items/*/components/ids`, `/items/*/components/unknown`, `/items/*/route_holder`, `/items/*/route_status`, `/items/*/route_status_reason`.
 
@@ -5720,7 +5720,17 @@ At a cut, `GET /api/v2/agents/{session_id}/answers` counts its window from the c
 `GET /api/v2/asks` answers `as_of` too, and at a cut that member is the cut.
 `GET /api/v1/me/replies` answers `as_of`, the time of the snapshot that Mark all read passes back, and that route keeps no history and refuses the parameter `as_of`.
 None of them tells a client that Dispatch read at a cut, because a build before this change sends them too.
-Only `Dispatch-As-Of` does.
+Only `Dispatch-As-Of` does, on an answer to a request that sent `as_of` or whose token carries a cut (a `/api/v2` list also names it at the present, below).
+
+**The instant of a read at the present (R6 of dispatch://INFRA-4771/spec).**
+Each `/api/v2` list that answers `as_of` (a row of kind answers whose query takes `offset`) names, on an answer at the present (a `2xx` or a `304`), the instant its read stood at in `Dispatch-As-Of`, in the form `as_of` takes back: UTC, six fractional digits (`nameReadInstant`, `read_instant.go`).
+It is the database's `statement_timestamp()`, never a time the server's process read, because the gate refuses a cut later than the database's `now()` and the process's clock can stand ahead of the database's.
+A read of the same route and query with that instant as its `as_of` answers the rows the answer holds, where no write ran between the two reads, so a reader that pages such a list reads page 1 at the present and sends that instant as the `as_of` of every later page.
+The layer takes the instant with one statement of its own just before the handler runs, after every gate and refusal ahead of it, so each row the handler reads is one the database held at or after the instant.
+`GET /api/v2/asks` reads in one repeatable-read transaction and names the `statement_timestamp()` of its first statement, the snapshot its rows are read at, which is also the `as_of` member it answers (`readStoodAt`).
+A refusal names no instant, an answer at a cut names its cut, and a route that answers no cut names none, nor do the reads of one record (an issue, an ask, a comment, a message, a document or a version of one), which page nothing.
+No `/api/v1` answer names one, so the header at the present is no sign that Dispatch read at a cut: a request that sent no `as_of`, under a token with no cut, was answered at the present.
+`packages/envoy-client` sends `/api/v1` alone and never reads such an answer.
 
 **The error of a cut.**
 Nothing records when a transaction committed.

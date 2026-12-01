@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -78,19 +79,47 @@ const sessionGroupText = "The Delivery page " +
 
 func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
-// agentsV2Query is GET /api/v2/agents's query: one page.
+// agentsV2Query is GET /api/v2/agents's query: one page of a log on the session id.
 type agentsV2Query struct {
 	pageQuery
+	// After keeps the sessions whose id sorts after it, in byte order. It is a position in the
+	// log, not a session the list must hold: an id that has left the list, or that never was in
+	// it, is a position all the same, and an empty one is the position before every id.
+	After *string `query:"after"`
 }
 
-// listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
-// (agentRows).
+// listAgentsV2 answers GET /api/v2/agents: one page of a log on the session id (R7 of
+// dispatch://INFRA-4771/spec). The sessions are the list GET /api/v1/agents answers (agentSessions),
+// in the order of their session id and no other, so that a session that joins or leaves before a
+// position moves no session of the page after it. after keeps those whose id sorts after it, total
+// counts them, and the page's sessions are the only ones whose open asks and last activity are read.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	query := v2Query[agentsV2Query](r)
+	roster, ok := s.agentSessions(w, r)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	// The roster's list is every read's, so the log orders a copy of it.
+	sessions := slices.Clone(roster)
+	slices.SortFunc(sessions, func(left, right envoy.Session) int { return strings.Compare(left.SessionID, right.SessionID) })
+	if query.After != nil {
+		first, _ := slices.BinarySearchFunc(sessions, *query.After, func(session envoy.Session, after string) int {
+			if session.SessionID <= after {
+				return -1
+			}
+			return 1
+		})
+		sessions = sessions[first:]
+	}
+	total := len(sessions)
+	start := min(query.Offset, total)
+	end := start + min(query.Limit, total-start)
+	rows, err := s.agentRowsOf(r.Context(), sessions[start:end])
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(rows, total, query.pageQuery))
 }
 
 // sessionAnswersV2Query is GET /api/v2/agents/{session_id}/answers's query: the window on at, the

@@ -1698,6 +1698,9 @@ type openAPIAnswer struct {
 	description string
 	opaque      []string
 	anyOf       bool
+	// headers are the response headers the status declares: the instant of the read, on the
+	// success of a list that names it (readInstantHeaders).
+	headers map[string]openapi31.HeaderOrReference
 }
 
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
@@ -1732,6 +1735,9 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	}
 
 	success := answer(shape.Status)
+	if route.namesReadInstant() {
+		success.headers = readInstantHeaders()
+	}
 	if shape.Response != nil {
 		schema, err := e.advisedAnswer(shape.Response, shape.Advice, shape.OtherAdvice)
 		if err != nil {
@@ -1872,7 +1878,7 @@ func (a *openAPIAnswer) hold(schema map[string]any) error {
 // response renders one status: the shape it answers, or one of the shapes it answers, beside every
 // content type its bytes are served as.
 func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
-	response := &openapi31.Response{Description: http.StatusText(status)}
+	response := &openapi31.Response{Description: http.StatusText(status), Headers: a.headers}
 	if a.description != "" {
 		response.Description = a.description
 	}
