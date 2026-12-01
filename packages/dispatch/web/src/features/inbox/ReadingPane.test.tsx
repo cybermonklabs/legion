@@ -1043,6 +1043,10 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
 test("an approval of two documents answers the ask at the revision shown", async () => {
   await warmMarkdownRenderer();
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
   const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
   const invalidateQueries = spyOn(client, "invalidateQueries");
@@ -1059,6 +1063,8 @@ test("an approval of two documents answers the ask at the revision shown", async
       selected: ["Approve"],
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
+    // The refresh's reads land before the stubs go, so none reaches the network.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       ["inbox"],
@@ -1075,6 +1081,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
     invalidateQueries.mockRestore();
     view.unmount();
   }
@@ -1082,6 +1089,10 @@ test("an approval of two documents answers the ask at the revision shown", async
 
 test("an Inbox approval refreshes the project document list and reference card", async () => {
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const spec = document({
     approval: { latest_version: 4, state: "approved", version: 4 },
     issue_key: null,
@@ -1117,6 +1128,8 @@ test("an Inbox approval refreshes the project document list and reference card",
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answered).toEqual([ask.id]));
+    // The refresh's reads land before the stubs go, so none reaches the network.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     expect({
       projectList: client.getQueryState(projectList)?.isInvalidated,
       referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
@@ -1138,6 +1151,7 @@ test("an Inbox approval refreshes the project document list and reference card",
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
     invalidateQueries.mockRestore();
   }
 });
