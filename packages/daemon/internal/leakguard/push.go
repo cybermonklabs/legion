@@ -189,8 +189,11 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // one for the message, one for each added or renamed path and one for each added line. not is
 // what the destination holds, as rev-list's exclusions (Guard.advertised). A commit reached by two
 // of the push's refs is read once. A deletion adds no commit, and a push of deletions alone reads
-// nothing of the repository. An error of emit stops the read and is the answer.
-func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, emit func(Record) error) error {
+// nothing of the repository. An error of emit stops the read and is the answer. One check-attr
+// answers for the whole push whether a path sets diff (diffAttrs), ended with the read.
+func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, emit func(Record) error) (err error) {
+	attrs := &diffAttrs{g: g, ctx: ctx, dir: req.Dir}
+	defer func() { err = attrs.close(err) }()
 	read := map[string]bool{}
 	for _, update := range req.Updates {
 		if ref := update.ref(); ref != "" {
@@ -210,7 +213,7 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, em
 				continue
 			}
 			read[commit] = true
-			if err := g.commitRecords(ctx, req.Dir, commit, emit); err != nil {
+			if err := g.commitRecords(ctx, req.Dir, commit, attrs, emit); err != nil {
 				return err
 			}
 		}
@@ -320,13 +323,13 @@ func zeroSHA(sha string) bool {
 // commitRecords hands emit one commit as records. The identities and the message come from the
 // commit itself, and the added and renamed paths from diff-tree's listing of its files, in the
 // shape its number of parents calls for (diffTree). The added lines of a commit of at most one
-// parent come from its blobs (Guard.fileLines), and a merge's from its combined diff
-// (Guard.addedLines).
+// parent come from its blobs (Guard.fileLines), attrs answering whether diff makes a file with a
+// zero byte text, and a merge's from its combined diff (Guard.addedLines).
 //
 // A record about a file carries that file's path as its label and as its Path, which is what the
 // engine's path rules and a rule file's path-scoped allowlist read, and the path or the line as its
 // text; an added line carries the line of the file it is added at as its FirstLine.
-func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func(Record) error) error {
+func (g *Guard) commitRecords(ctx context.Context, dir, commit string, attrs *diffAttrs, emit func(Record) error) error {
 	// git writes the separator for itself, as %x00 in the format: an argument of this process's
 	// own holding a zero byte is a child that cannot be started at all. %P comes before the
 	// body, which is the one field that can hold a newline, so the parents are read without a
@@ -357,7 +360,7 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 	if parents > 1 {
 		return g.addedLines(ctx, dir, commit, parents, emit)
 	}
-	return g.fileLines(ctx, dir, commit, parents, emit)
+	return g.fileLines(ctx, dir, commit, parents, attrs, emit)
 }
 
 // diffTree is a diff-tree of one commit, in the shape its parents call for: --root for a root
@@ -435,18 +438,16 @@ func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int,
 // any of them begins with that many characters, one of which is a "+" ("++text" for a line of
 // the resolution's own, in a merge of two). The whole prefix comes off, and a line added against
 // one parent alone is read as added: the destination gains it from this commit whatever a parent
-// holds. The "+++ b/<path>" that names the file (with a tab after the path where it holds a
-// space, which diffPath takes off) is read only where a header stands, between a "diff --" line
-// and the hunk that follows it, so a line of content that reads like one is not mistaken for the
-// name of a file.
+// holds. The "+++ b/<path>" that names the file is read only where a header stands, between a
+// "diff --" line and the hunk that follows it, so a line of content that reads like one is not
+// mistaken for the name of a file.
 //
 // A line's place is counted from its hunk's header (hunkStart), one up for each line of the hunk
-// that the new file holds: in a diff of one parent a "+" line, and in a combined diff a line none
-// of whose columns is a "-", since a "-" in a column is a line of that parent the result does not
-// hold. A context line would count too, though no context is asked for, and "\ No newline at end
-// of file" is no line of the file at all.
+// that the new file holds: a line none of whose columns is a "-", since a "-" in a column is a
+// line of that parent the result does not hold. A context line would count too, though no context
+// is asked for, and "\ No newline at end of file" is no line of the file at all.
 func (g *Guard) addedLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
-	width := max(parents, 1)
+	width := parents
 	path, header := "", false
 	// next is the line of the new file the hunk's next line of that file stands at.
 	next := 0
@@ -519,10 +520,9 @@ func eachField(r io.Reader, delim byte, fn func(field []byte) error) error {
 }
 
 // hunkStart is the line of the new file a hunk header says its first line of that file stands
-// at: the c of "@@ -a,b +c,d @@", and in a merge's combined diff the last range of
-// "@@@ -a,b -c,d +e,f @@@", which follows one range for each of the width parents. A count of 1
-// is left out of a range (git writes "+c" for "+c,1"), and a header that names no such line is
-// refused rather than counted from a guess.
+// at: in a merge's combined diff the last range of "@@@ -a,b -c,d +e,f @@@", which follows one
+// range for each of the width parents. A count of 1 is left out of a range (git writes "+e" for
+// "+e,1"), and a header that names no such line is refused rather than counted from a guess.
 func hunkStart(header string, width int) (int, error) {
 	fields := strings.Fields(header)
 	if len(fields) > width+1 {
@@ -538,16 +538,7 @@ func hunkStart(header string, width int) (int, error) {
 
 // diffPath is the path a patch's "+++" line names, with the b/ prefix off and the C quoting a
 // path with a byte git will not print raw undone. A deletion's /dev/null names no file.
-//
-// git writes a tab after the name where the path holds a space (diff.c; measured with git 2.47.3:
-// `+++ b/docs/a b.md<tab>`, and `+++ "b/docs/a \"b\" c.md"<tab>` where it quotes the name too),
-// and one trailing tab comes off before the name is unquoted: kept, it would end the record's
-// label and Path, leave a quoted name quoted, and keep a path-scoped allowlist anchored on the
-// path from clearing the file. A raw tab there is always git's and never the path's, since git
-// C-quotes a tab in a path as `\t`, under core.quotePath=false too. A merge's combined diff writes
-// no tab after the name (combine-diff.c, dump_quoted_path), and the trim leaves its name as it is.
 func diffPath(field string) string {
-	field = strings.TrimSuffix(field, "\t")
 	if field == "/dev/null" {
 		return ""
 	}
@@ -580,13 +571,18 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 }
 
 // gitFed runs git with the given child settings. It sets the child's command and captures
-// standard error separately. Like gitWith, it passes standard output to stdout if set and
+// standard error separately, and writes it to c.stderr too where the caller set that, which reads
+// it once git has ended (gitBatch). Like gitWith, it passes standard output to stdout if set and
 // returns it whole otherwise; where the caller sets c.stdout instead, standard output goes to
 // c.stdout as git writes it, and gitFed then answers none of it (blobBatch).
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	c.argv = gitArgv(args...)
-	c.stderr = &stderr
+	if c.stderr == nil {
+		c.stderr = &stderr
+	} else {
+		c.stderr = io.MultiWriter(&stderr, c.stderr)
+	}
 	var status int
 	var out string
 	var err error

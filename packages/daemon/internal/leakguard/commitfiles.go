@@ -29,10 +29,11 @@ import (
 //
 // The files are read as blobs, through one cat-file --batch (blobBatch), which applies no
 // attribute, so a file .gitattributes marks -diff or binary is read as any other is, the pushed
-// commit's own .gitattributes included. A file is binary as git's own diff tells one where no
-// attribute says otherwise: a zero byte in its first 8000 bytes (xdiff-interface.c's
-// buffer_is_binary, binary). A binary file of the commit's adds no line, and a binary file it is
-// compared with holds none; either is passed over unkept, whatever its size.
+// commit's own .gitattributes included, but for one attribute: a file is binary as git's own diff
+// tells one, a zero byte in its first 8000 bytes (xdiff-interface.c's buffer_is_binary), unless
+// its path sets the diff attribute, as attrs answers (blobBatch.head). A binary file of the
+// commit's adds no line, and a binary file it is compared with holds none; either is passed over
+// unkept, whatever its size. A file diff makes text is read as any text file is, bound included.
 //
 // The read is bounded, since an issue pod's roles share one memory limit. A text file it takes,
 // the commit's own or the one it is compared with, is read only where it is at most blobBound
@@ -45,7 +46,7 @@ import (
 // partial clone's fetch of fails, refuses nothing. The batch starts at the first entry that has a
 // blob to read, so a commit with none starts no cat-file, and a listing that holds an entry of a
 // shape diff-tree does not write fails the read (rawShape).
-func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
+func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, attrs *diffAttrs, emit func(Record) error) error {
 	var batch *blobBatch
 	// entry is the listing's entry being read, and paths how many of its paths are still to come.
 	var entry rawEntry
@@ -78,13 +79,13 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 				entry.from = entry.path
 			}
 			if batch == nil {
-				started, err := g.readBlobs(ctx, dir)
+				started, err := g.startGit(ctx, dir, nil, "cat-file", "--batch")
 				if err != nil {
 					return err
 				}
-				batch = started
+				batch = &blobBatch{gitBatch: started}
 			}
-			return g.entryLines(batch, commit, entry, emit)
+			return g.entryLines(batch, attrs, commit, entry, emit)
 		})
 		if err == nil && paths > 0 {
 			err = rawShape(commit)
@@ -165,21 +166,22 @@ func rawShape(commit string) error {
 }
 
 // entryLines hands emit the lines the commit's file of entry adds (Guard.fileLines), its blob and
-// the parent's it is compared with read through batch. While the parent's file is read, own holds
-// the commit's lines that file has not shown yet, and once none is left the rest of the file is
-// passed over uncompared.
-func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, emit func(Record) error) error {
-	// above is the failure of a text file above the bound: the file at path, whose owner whose
-	// names, of size bytes.
-	above := func(whose, path string, size int64) error {
+// the parent's it is compared with read through batch, each asking attrs of its own path. A file
+// that could not be read fails naming the commit and the file's path, as a file above the bound
+// does. While the parent's file is read, own holds the commit's lines that file has not shown yet,
+// and once none is left the rest of the file is passed over uncompared.
+func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, entry rawEntry, emit func(Record) error) error {
+	// unread is the failure of the read of the file at path, whose owner whose names: err, and
+	// where err is nil the file's size, size bytes, above the bound.
+	unread := func(whose, path string, size int64, err error) error {
+		if err != nil {
+			return fmt.Errorf("%s file %s could not be read: %w", whose, shownText(path), err)
+		}
 		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a commit's file is read up to", whose, shownText(path), size, g.blobBound)
 	}
-	file, over, err := batch.text(entry.ours, g.blobBound)
-	if err != nil {
-		return err
-	}
-	if over > 0 {
-		return above("commit "+short(commit)+"'s", entry.path, over)
+	file, over, err := batch.text(entry.ours, g.blobBound, func() (bool, error) { return attrs.set(entry.path) })
+	if err != nil || over > 0 {
+		return unread("commit "+short(commit)+"'s", entry.path, over, err)
 	}
 	// own is nil where the commit's file is compared with no file.
 	var own map[string]bool
@@ -192,21 +194,16 @@ func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, emit
 		}
 	}
 	if len(own) > 0 {
-		over, err := batch.eachLine(entry.theirs, g.blobBound, func(line []byte) bool {
+		over, err := batch.eachLine(entry.theirs, g.blobBound, func() (bool, error) { return attrs.set(entry.from) }, func(line []byte) bool {
 			// The lookup reads the line without a copy of it, which delete makes.
 			if own[string(line)] {
 				delete(own, string(line))
 			}
 			return len(own) > 0
 		})
-		if err != nil {
-			return err
+		if err != nil || over > 0 {
+			return unread("the parent of commit "+short(commit)+"'s", entry.from, over, err)
 		}
-		if over > 0 {
-			return above("the parent of commit "+short(commit)+"'s", entry.from, over)
-		}
-		// The parent's file holds every line of the commit's file, so the commit adds none and
-		// its file is not walked again.
 		if len(own) == 0 {
 			return nil
 		}

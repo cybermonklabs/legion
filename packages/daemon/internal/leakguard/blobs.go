@@ -16,25 +16,14 @@ import (
 // (xdiff-interface.c's FIRST_FEW_BYTES), and so how much of a blob blobBatch.head reads first.
 const binaryHead = 8000
 
-// binary is whether a file is binary as git's diff tells one with no attribute to say, from head,
-// the file's first binaryHead bytes (blobBatch.head): a zero byte among them.
-func binary(head []byte) bool {
-	return bytes.IndexByte(head, 0) >= 0
-}
-
-// blobBatch is one git cat-file --batch over the blobs its reader names, read a blob at a time as
-// git writes them, so that what is held is the blob being read and never the batch: one git
-// answers a commit's hundreds of files, where a git apiece would be hundreds of processes. The
-// reader names each blob as it reads it, its first binaryHead bytes first (head): its id is written
-// to git's standard input just before its answer is read, so a blob the reader does not name is
-// never asked for, and git neither writes it nor, in a partial clone, fetches it. cat-file --batch
-// flushes its answer to each id before it reads the next unless --buffer is given, which is git's
-// documented interactive use. A blob cat-file does not answer whole is an error, never a file read
-// as empty, and the batch ends with close, which stops git where the reader stopped early.
-type blobBatch struct {
-	// in is git's standard input, which head writes each id to, and asks the reading end of it,
-	// which this process holds until git has ended (close): a write to in then never fails for a
-	// git that ended first, and the read of git's answer that follows meets git's own failure.
+// gitBatch is one git that answers its reader one question at a time on its standard input, each
+// answer read as git writes it: cat-file --batch (blobBatch) and check-attr --stdin (diffAttrs). A
+// question is written just before its answer is read, so git answers nothing the reader does not
+// ask, and the batch ends with close, which stops git where the reader stopped early.
+type gitBatch struct {
+	// in is git's standard input, which each question is written to, and asks the reading end of
+	// it, which this process holds until git has ended (close): a write to in then never fails for
+	// a git that ended first, and the read of git's answer that follows meets git's own failure.
 	in, asks *os.File
 	// out is git's standard output, through pipe, whose reading end close shuts.
 	out  *bufio.Reader
@@ -42,25 +31,23 @@ type blobBatch struct {
 	// stop ends the context git runs under, and ran answers how git ended.
 	stop context.CancelFunc
 	ran  chan error
-	// id is the blob being read, the one head asked for, which a blob cut short is named by (cut).
-	id string
-	// first holds the first bytes of the blob being read (head), one buffer for every blob: each
-	// reader is done with one blob's head before it reads the next.
-	first [binaryHead]byte
+	// stderr is git's standard error (Guard.gitFed), which exec's copy writes while git runs and
+	// close reads only once ran has answered, when git and that copy have ended.
+	stderr bytes.Buffer
 }
 
-// readBlobs starts the batch, read in dir. git runs in a goroutine of its own, its standard output
-// written into the batch's pipe as git writes it (child.stdout).
-func (g *Guard) readBlobs(ctx context.Context, dir string) (*blobBatch, error) {
+// startGit starts git args in dir as a batch, with env beyond the guard's environment, in a
+// goroutine of its own, its standard output written into the batch's pipe (child.stdout).
+func (g *Guard) startGit(ctx context.Context, dir string, env []string, args ...string) (*gitBatch, error) {
 	asks, in, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("git cat-file's standard input could not be made: %w", err)
+		return nil, fmt.Errorf("git %s's standard input could not be made: %w", args[0], err)
 	}
 	ctx, stop := context.WithCancel(ctx)
 	pipe, into := io.Pipe()
-	batch := &blobBatch{in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
+	batch := &gitBatch{in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
 	go func() {
-		_, err := g.gitFed(ctx, child{dir: dir, stdin: asks, stdout: into}, nil, "cat-file", "--batch")
+		_, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
 		// A read past the last thing git wrote meets git's own failure, where it failed.
 		_ = into.CloseWithError(err)
 		batch.ran <- err
@@ -68,45 +55,97 @@ func (g *Guard) readBlobs(ctx context.Context, dir string) (*blobBatch, error) {
 	return batch, nil
 }
 
+// close ends the batch and answers how it ended: with failed, the error the reader stopped at,
+// where it stopped at one, after it stops git, and what git wrote on its standard error on a line
+// after it (gitSaid) where git wrote any and failed is not git's own failure, which quotes it
+// already; and else with git's own failure, where git failed, once git, its standard input closed,
+// has ended and what it wrote after the last answer read is passed over. A batch never started,
+// nil, answers failed.
+func (b *gitBatch) close(failed error) error {
+	if b == nil {
+		return failed
+	}
+	defer b.stop()
+	_ = b.in.Close()
+	if failed == nil {
+		_, failed = io.Copy(io.Discard, b.out)
+	} else {
+		b.stop()
+		_ = b.pipe.CloseWithError(failed)
+	}
+	ran := <-b.ran
+	_ = b.asks.Close()
+	if failed == nil {
+		return ran
+	}
+	if said := gitSaid(b.stderr.String()); said != "" && !errors.Is(failed, ran) {
+		return fmt.Errorf("%w\n%s", failed, said)
+	}
+	return failed
+}
+
+// blobBatch is one git cat-file --batch (gitBatch), read a blob at a time as git writes it, so that
+// what is held is the blob being read: one git answers a commit's hundreds of files, where a git
+// apiece would be hundreds of processes. A blob the reader does not name (head) is never asked
+// for, so git neither writes it nor, in a partial clone, fetches it; cat-file --batch flushes each
+// answer before it reads the next id unless --buffer is given. A blob cat-file does not answer
+// whole is an error, never a file read as empty.
+type blobBatch struct {
+	*gitBatch
+	// id is the blob being read, the one head asked for, which a blob cut short is named by (cut).
+	id string
+	// first holds the first bytes of the blob being read (head), one buffer for every blob: each
+	// reader is done with one blob's head before it reads the next.
+	first [binaryHead]byte
+}
+
 // head asks for blob id and reads its header and its first binaryHead bytes, or all of it where it
-// is shorter, which say whether it is binary (binary), and answers how many bytes of it are left.
-// The bytes are the batch's own, good until the next head.
-func (b *blobBatch) head(id string) (rest int64, head []byte, err error) {
+// is shorter, and answers how many bytes of it are left and whether it is binary as git's diff
+// tells one: a zero byte among those bytes, unless textual, asked only then, answers that
+// gitattributes(5)'s diff is set on the file's path (diffAttrs.set), which git's diff reads as
+// text; diff=<driver>, -diff and binary leave it binary. The bytes are the batch's own, good until
+// the next head. A header of no blob fails quoting what cat-file answered.
+func (b *blobBatch) head(id string, textual func() (bool, error)) (rest int64, head []byte, binary bool, err error) {
 	b.id = id
 	if _, err := io.WriteString(b.in, id+"\n"); err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	// "<id> blob <size>", and "<id> missing" for no such object.
 	header, err := b.out.ReadSlice('\n')
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	fields := strings.Fields(string(header))
-	if len(fields) != 3 || fields[0] != id || fields[1] != "blob" {
-		return 0, nil, fmt.Errorf("git cat-file read no blob %s", id)
+	size := int64(-1)
+	if len(fields) == 3 && fields[0] == id && fields[1] == "blob" {
+		size, err = strconv.ParseInt(fields[2], 10, 64)
 	}
-	size, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil || size < 0 {
-		return 0, nil, fmt.Errorf("git cat-file read no blob %s", id)
+		return 0, nil, false, fmt.Errorf("git cat-file answered %q for blob %s", strings.TrimSpace(string(header)), id)
 	}
 	head = b.first[:min(size, binaryHead)]
 	if _, err := io.ReadFull(b.out, head); err != nil {
-		return 0, nil, b.cut(err)
+		return 0, nil, false, b.cut(err)
 	}
-	return size - int64(len(head)), head, nil
+	rest = size - int64(len(head))
+	if bytes.IndexByte(head, 0) < 0 {
+		return rest, head, false, nil
+	}
+	text, err := textual()
+	return rest, head, !text, err
 }
 
 // text reads blob id as a text file of at most bound bytes and answers its content. A binary blob
-// (binary) it passes over, answering no content, as of a file that holds no line. A text blob above
-// bound it leaves unread and answers its size, over, which the caller refuses the read with, naming
-// the file in its own words; over is 0 for every other blob. The batch reads nothing after a blob
-// left unread, and the caller ends it there (close).
-func (b *blobBatch) text(id string, bound int64) (file string, over int64, err error) {
-	rest, head, err := b.head(id)
+// (head, which asks textual) it passes over, answering no content, as of a file that holds no
+// line. A text blob above bound it leaves unread and answers its size, over, which the caller
+// refuses the read with, naming the file in its own words; over is 0 for every other blob. The
+// batch reads nothing after a blob left unread, and the caller ends it there (close).
+func (b *blobBatch) text(id string, bound int64, textual func() (bool, error)) (file string, over int64, err error) {
+	rest, head, binary, err := b.head(id, textual)
 	if err != nil {
 		return "", 0, err
 	}
-	if binary(head) {
+	if binary {
 		return "", 0, b.skip(rest)
 	}
 	if size := int64(len(head)) + rest; size > bound {
@@ -127,15 +166,15 @@ var errEnough = errors.New("no more of the blob's lines are wanted")
 // eachLine reads blob id as text does, a text file of at most bound bytes, without holding it
 // whole: it hands fn each line of it as git writes it, one line held at a time (eachField), with
 // its line ending off (lineText), until fn answers false, and passes over the rest of the blob
-// unread. The line is the batch's own, good until fn returns. A binary blob it passes over, handing
-// fn no line, and a text blob above bound it leaves unread and answers its size, over, as text
-// does.
-func (b *blobBatch) eachLine(id string, bound int64, fn func(line []byte) bool) (over int64, err error) {
-	rest, head, err := b.head(id)
+// unread. The line is the batch's own, good until fn returns. A binary blob (head, which asks
+// textual) it passes over, handing fn no line, and a text blob above bound it leaves unread and
+// answers its size, over, as text does.
+func (b *blobBatch) eachLine(id string, bound int64, textual func() (bool, error), fn func(line []byte) bool) (over int64, err error) {
+	rest, head, binary, err := b.head(id, textual)
 	if err != nil {
 		return 0, err
 	}
-	if binary(head) {
+	if binary {
 		return 0, b.skip(rest)
 	}
 	if size := int64(len(head)) + rest; size > bound {
@@ -186,23 +225,43 @@ func (b *blobBatch) cut(err error) error {
 	return err
 }
 
-// close ends the batch and answers how it ended: with failed, the error the reader stopped at,
-// where it stopped at one, after it stops git; and else with git's own failure, where git failed,
-// once git, its standard input closed, has ended and what it wrote after the last blob read is
-// passed over.
-func (b *blobBatch) close(failed error) error {
-	defer b.stop()
-	_ = b.in.Close()
-	if failed == nil {
-		_, failed = io.Copy(io.Discard, b.out)
-	} else {
-		b.stop()
-		_ = b.pipe.CloseWithError(failed)
+// diffAttrs answers for one push whether gitattributes(5)'s diff is set on a path (set), through
+// one git check-attr --stdin -z diff (gitBatch) in the push's repository, dir, started at the
+// first path asked and ended with the push's read (gitBatch.close). With no --source it reads the
+// work tree's .gitattributes, the index's and git's other attribute files, as git's own diff does.
+// GIT_FLUSH=1 has git answer each path as it reads it, as "<path>\0diff\0<value>\0".
+type diffAttrs struct {
+	// gitBatch is the check-attr, nil until the first path is asked.
+	*gitBatch
+	g   *Guard
+	ctx context.Context
+	dir string
+}
+
+// set is whether diff is set on path: a value of set, where unset, unspecified and a driver's
+// name are not. An answer of another path or attribute, or one cut short, fails naming path.
+func (a *diffAttrs) set(path string) (bool, error) {
+	if a.gitBatch == nil {
+		var err error
+		if a.gitBatch, err = a.g.startGit(a.ctx, a.dir, []string{"GIT_FLUSH=1"}, "check-attr", "--stdin", "-z", "diff"); err != nil {
+			return false, err
+		}
 	}
-	ran := <-b.ran
-	_ = b.asks.Close()
-	if failed == nil {
-		return ran
+	asked := path + "\x00"
+	if _, err := io.WriteString(a.in, asked); err != nil {
+		return false, err
 	}
-	return failed
+	// Each field keeps the zero byte that ends it, which one cut short lacks.
+	var answer [3]string
+	for i := range answer {
+		field, err := a.out.ReadString(0)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		answer[i] = field
+	}
+	if answer[0] != asked || answer[1] != "diff\x00" || !strings.HasSuffix(answer[2], "\x00") {
+		return false, fmt.Errorf("git check-attr answered %q for the diff attribute of %s", strings.Join(answer[:], ""), shownText(path))
+	}
+	return answer[2] == "set\x00", nil
 }

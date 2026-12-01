@@ -122,7 +122,9 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 		}
 		return nil
 	}
-	if err := guard.fileLines(bound(t), repo, "HEAD", 1, emit); err != nil {
+	ctx := bound(t)
+	attrs := &diffAttrs{g: guard, ctx: ctx, dir: repo}
+	if err := attrs.close(guard.fileLines(ctx, repo, "HEAD", 1, attrs, emit)); err != nil {
 		t.Fatalf("the read of the commit's files: %v", err)
 	}
 	want := []string{leakguardtest.ReportLine("f.md", leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, "the runner answers at "+leakguardtest.RulesHost)}
