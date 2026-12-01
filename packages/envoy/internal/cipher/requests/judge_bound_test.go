@@ -14,14 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowAccess answers each question takes later, or gives up when its context ends first, as a
-// Dispatch that is slow to answer does. asked, when set, counts the questions it was asked. clock,
-// when set, is the fake that time passes on: each question moves it takes forward and is answered
+// slowAccess answers each question takes later on clock, the fake that time passes on, as a
+// Dispatch that is slow to answer does: each question moves clock takes forward and is answered
 // its context's error where that move ended the context, and inner's answer otherwise, so the
-// questions take no time of the wall clock. With no clock each question waits takes on the wall
-// clock.
+// questions take no time of the wall clock. asked, when set, counts the questions it was asked.
 type slowAccess struct {
 	inner projectaccess.Access
 	takes time.Duration
@@ -33,16 +32,8 @@ func (s slowAccess) wait(ctx context.Context) error {
 	if s.asked != nil {
 		s.asked.Add(1)
 	}
-	if s.clock != nil {
-		s.clock.Advance(s.takes)
-		return ctx.Err()
-	}
-	select {
-	case <-time.After(s.takes):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	s.clock.Advance(s.takes)
+	return ctx.Err()
 }
 
 func (s slowAccess) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -66,26 +57,35 @@ func (s slowAccess) States(ctx context.Context, projects []string) (map[string]p
 	return s.inner.States(ctx, projects)
 }
 
+// withJudgeRunEnd is ctx carrying end as the end of the judge's run it belongs to (judgeRunEnd),
+// for a run that ends on a clocktest.Fake: such a context reports its parent's deadline, never its
+// own, so the bounds that leave the run's row its time read the run's end here.
+func withJudgeRunEnd(ctx context.Context, end time.Time) context.Context {
+	return context.WithValue(ctx, judgeRunEndKey{}, end)
+}
+
 // TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow: the judge's approval asks Dispatch
 // again before its transaction, and the judge writes its request.judged row on what is left of its
-// run when that approval fails. With 2 seconds of the run left and a Dispatch that takes 3 to
-// answer, the approval's reads end JudgeRowReserve before the run does (JudgeDispatch), so the
-// approval fails while there is still time to write the row, and the row is written on the same
-// context. The approval's first read is the session's person's member kind (restrictedOperator,
-// asked before the project facts so they stay the last read before the transaction), so the read
-// cut short is that one: a *projectaccess.MemberKindUncheckable whose failure is the bound's
-// deadline. The control is a Dispatch that answers at once: the approval is granted, writing its
-// own row, and the second row is the one written after it.
+// run when that approval fails. The run is 2 seconds on the machine's clock, a clocktest.Fake,
+// with its end stored for the bounds that read it (withJudgeRunEnd). The approval's first read is
+// the session's person's member kind (restrictedOperator, asked before the project facts so they
+// stay the last read before the transaction), and Dispatch never answers it: the approval's bound
+// on Dispatch (judgeDispatch) is armed at exactly JudgeRowReserve before the run's end, the move
+// to that moment ends the read, and the approval answers a *projectaccess.MemberKindUncheckable
+// whose failure is the bound's deadline. The run's context is still live then, and LogJudged
+// writes the row on it. The control is a Dispatch that answers at once, on the same run: the
+// approval is granted, writing its own row, and the second row is the one written after it.
 func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
-	// Not parallel: it holds the judge's row to JudgeRowReserve, the one second of a run no read of Dispatch may spend, a product latency the load of the package's parallel tests could push past (LogJudged on the run's two-second context); the bound is a context's deadline, not a measured time.
+	t.Parallel()
+	const run = 2 * time.Second
 	for _, c := range []struct {
 		name    string
-		takes   time.Duration
+		stalled bool
 		granted bool
 		rows    int
 	}{
-		{"a Dispatch slower than the run", 3 * time.Second, false, 1},
-		{"a Dispatch that answers at once", 0, true, 2},
+		{"a Dispatch slower than the run", true, false, 1},
+		{"a Dispatch that answers at once", false, true, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,14 +93,32 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			answerFrom(t, m, judgeRows(publicTeam))
 			const reason = "TEAM-7: rotate the deploy key"
 			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
+			start := time.Now()
+			fake := clocktest.New(start)
+			m.Clock = fake
 			if private, err := m.JudgeProject(t.Context(), enr, "DEEL_API_KEY", reason); err != nil || private {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
-			m.Projects = slowAccess{inner: m.Projects, takes: c.takes}
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			// The run's parent reports no deadline (t.Context()), since a fake's context reports
+			// its parent's.
+			runCtx, cancel := fake.WithTimeout(t.Context(), run)
 			defer cancel()
+			ctx := withJudgeRunEnd(runCtx, start.Add(run))
+			approve := func() (Decision, error) {
+				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			}
 
-			dec, err := m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			var approval callAnswer[Decision]
+			if c.stalled {
+				stalled := &stalledKind{projects: m.Projects, arrived: make(chan struct{}, 1)}
+				m.Projects = stalled
+				answered := onItsOwn(approve)
+				testwait.Receive(t, "the approval's member-kind read to reach Dispatch", stalled.arrived)
+				approval = passBound(t, fake, "the approval's bound on Dispatch (JudgeRowReserve before the run's end)", start.Add(run-JudgeRowReserve), answered)
+			} else {
+				approval = testwait.Receive(t, "the judge's approval", onItsOwn(approve))
+			}
+			dec, err := approval.value, approval.err
 			if granted := err == nil && dec.State == "granted"; granted != c.granted {
 				t.Fatalf("the judge's approval = %+v, %v; want granted %v", dec, err, c.granted)
 			}
@@ -108,15 +126,22 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			if !c.granted && (!errors.As(err, &uncheckable) || !errors.Is(err, context.DeadlineExceeded)) {
 				t.Errorf("the judge's approval failed with %v; want a *projectaccess.MemberKindUncheckable cut short by the bound's deadline: its first Dispatch read was cut short", err)
 			}
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("the run's context once the approval answered = %v; want it live: the approval's reads end JudgeRowReserve before the run does", err)
+			}
 			// The slow case writes the costliest row LogJudged writes, one whose applied is
-			// unknown, so the time the approval left covers the read that resolves it too. The
-			// fast case writes a referral's row, beside the approval's own.
+			// unknown, so the row is written through the read that resolves it too, on what the
+			// approval left of the run. The fast case writes a referral's row, beside the
+			// approval's own.
 			row := map[string]any{"verdict": "approve"}
 			if !c.granted {
 				row = map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()}
 			}
-			if _, err := m.LogJudged(ctx, *req.RecordID, judgeModel, row); err != nil {
-				t.Errorf("LogJudged on the run's context = %v; want the row written in the time the approval left it", err)
+			logged := testwait.Receive(t, "LogJudged's answer on the run's context", onItsOwn(func() (JudgedLog, error) {
+				return m.LogJudged(ctx, *req.RecordID, judgeModel, row)
+			}))
+			if logged.err != nil {
+				t.Errorf("LogJudged on the run's context = %v; want the row written in the time the approval left it", logged.err)
 			}
 			if judged := readJudged(t, m, *req.RecordID); len(judged) != c.rows {
 				t.Errorf("request.judged rows = %+v; want %d", judged, c.rows)

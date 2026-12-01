@@ -331,11 +331,12 @@ type Machine struct {
 	// Clock is the clock these bounds run on: NarrowingCheckBudget and NarrowingCheckMint, a
 	// list's two clocks (listOwnRowsBound, for the reads of its reader's own rows, and
 	// listFallbackBound, for the pending list's rows that name another person as responsible),
-	// the relayed member-kind read (projectaccess.RelayedReadBound, approvesSecrets) and the read
-	// of a Legion pod's issue's assignee (assigneeBound); and it is what Create stamps a pending
-	// request's deadline from, PendingTTL past its present. nil is the wall clock (clock.Real),
-	// and a test hands it a clocktest.Fake it moves past a bound, or one it sets so as to read
-	// that deadline exactly.
+	// the relayed member-kind read (projectaccess.RelayedReadBound, approvesSecrets), the read
+	// of a Legion pod's issue's assignee (assigneeBound), the judge's bound on Dispatch
+	// (judgeDispatch) and LogJudged's wait for an approval still committing (landedWait); and it
+	// is what Create stamps a pending request's deadline from, PendingTTL past its present. nil
+	// is the wall clock (clock.Real), and a test hands it a clocktest.Fake it moves past a bound,
+	// or one it sets so as to read that deadline exactly.
 	Clock clock.Clock
 	// Log is the logger every line this machine writes goes to, the grant-log line
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
@@ -2267,8 +2268,9 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 // It reads inside tx, in a savepoint of its own: first the request's row for share, which waits
 // for an approval whose transaction holds that row for update (applyDecisionAttempt) to commit or
 // abort, so the read after it sees the state that settled; then the read itself. The wait is
-// bounded by lock_timeout at half of what is left of ctx (landedWait), so the other half is left
-// to write the row; a wait it ends is an error, and the savepoint's rollback leaves tx to write.
+// bounded by lock_timeout at half of what is left of the run on the machine's clock (landedWait),
+// so the other half is left to write the row; a wait it ends is an error, and the savepoint's
+// rollback leaves tx to write.
 func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string) (bool, error) {
 	if m.testLandedRead != nil {
 		if err := m.testLandedRead(tx.Conn().PgConn().PID()); err != nil {
@@ -2280,7 +2282,7 @@ func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string
 		return false, err
 	}
 	defer sp.Rollback(ctx)
-	if _, err := sp.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", landedWait(ctx).Milliseconds())); err != nil {
+	if _, err := sp.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", m.landedWait(ctx).Milliseconds())); err != nil {
 		return false, err
 	}
 	var one int
@@ -2297,12 +2299,14 @@ func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string
 }
 
 // landedWait is how long approvalLanded waits for an approval's transaction to end: half of what
-// is left of ctx, or JudgeRowReserve where ctx has no deadline, and never less than a
-// millisecond, since a lock_timeout of zero waits for ever.
-func landedWait(ctx context.Context) time.Duration {
+// is left of the run (judgeRunEnd) on the machine's clock, end.Sub(m.clock().Now())/2, or
+// JudgeRowReserve where the run has no end, and never less than a millisecond, since a
+// lock_timeout of zero waits for ever. With a nil Clock that is half of what is left of ctx's
+// deadline on the wall clock, time.Until(end)/2.
+func (m *Machine) landedWait(ctx context.Context) time.Duration {
 	wait := JudgeRowReserve
-	if end, ok := ctx.Deadline(); ok {
-		wait = time.Until(end) / 2
+	if end, ok := judgeRunEnd(ctx); ok {
+		wait = end.Sub(m.clock().Now()) / 2
 	}
 	return max(wait, time.Millisecond)
 }
@@ -2551,7 +2555,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	set := m.Policy.Get()
 	// What Dispatch holds, read on the pool before the transaction takes its locks, and whether
 	// the one deciding may decide this record at all (decisionFacts: the person rule for a person;
-	// for the model judge's grant its project rule, asked again afresh and under JudgeDispatch).
+	// for the model judge's grant its project rule, asked again afresh and under judgeDispatch).
 	// The transaction checks that the request still hangs off the enrollment read here, and makes
 	// another attempt when it moved. The judge's refusal reads none of it: a refusal grants
 	// nothing, its reason reaches only the agent that asked, and the transaction reads the facts
@@ -2568,7 +2572,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// written for a release to refuse. A denial asks nothing, since it releases nothing. The
 	// transaction decides by this answer only while the request still hangs off that enrollment,
 	// and makes another attempt when it moved. It is asked first, on the same reads as
-	// decisionFacts (decisionReads: one JudgeDispatch bound for the judge, afresh), so the
+	// decisionFacts (decisionReads: one judgeDispatch bound for the judge, afresh), so the
 	// project facts' atDecision read is the last read of Dispatch before the transaction and the
 	// facts the decision rests on are under projectaccess.CacheTTL old when it is made. The
 	// judge's refusal reads neither, so it builds no reads at all.
@@ -2585,7 +2589,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var deciderRestricted bool
 	var deciderUnread error
 	if approve || !who.isJudge() {
-		reads, cancel := decisionReads(ctx, who)
+		reads, cancel := m.decisionReads(ctx, who)
 		defer cancel()
 		if approve {
 			if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {

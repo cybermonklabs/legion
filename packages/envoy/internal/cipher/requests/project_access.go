@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrProjectAccessUnavailable is a request, release, decision or airlock connection that holds a
@@ -493,10 +494,11 @@ func (m *Machine) secretProjects(ctx context.Context, names []string) ([]SecretP
 // project, and deciding such a request would grant in the name of an approver a private project's
 // rule may hide it from. The decision checks the same rule again (applyDecisionAttempt).
 //
-// Its reads of Dispatch run under JudgeDispatch, whatever ctx the caller passed: the judge's own
-// Dispatch phase when the judge asks. A request a broker with this check creates names no more
-// projects than record.CheckReasonProjects allows, so the judge, which runs as the request is
-// created, meets no reason past that bound.
+// Its reads of Dispatch run under the judge's bound on Dispatch on the machine's clock
+// (judgeDispatch), whatever ctx the caller passed: the judge's own Dispatch phase when the judge
+// asks. A request a broker with this check creates names no more projects than
+// record.CheckReasonProjects allows, so the judge, which runs as the request is created, meets no
+// reason past that bound.
 //
 // A broker with no project-access client answers false for an untagged secret: such a broker
 // loads no tagged secret (project-unchecked) and cannot know any project is private, so referring
@@ -505,7 +507,7 @@ func (m *Machine) secretProjects(ctx context.Context, names []string) ([]SecretP
 // credential names no project and whose reason names no issue key answers false and asks Dispatch
 // nothing (judge.Requests).
 func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason string) (bool, error) {
-	ctx, cancel := JudgeDispatch(ctx)
+	ctx, cancel := m.judgeDispatch(ctx)
 	defer cancel()
 	set := m.Policy.Get()
 	// The secret's projects, the enrollment and the person rule's reads are one decision, held to
@@ -549,11 +551,11 @@ func privateProjects(secrets []SecretProject) []string {
 const JudgeDispatchBound = 5 * time.Second
 
 // JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatch
-// ends that long before its context does, so a read Dispatch is slow to answer fails while there
-// is still time to write the run's request.judged row (judge.Runner.write).
+// ends that long before the run does, so a read Dispatch is slow to answer fails while there is
+// still time to write the run's request.judged row (judge.Runner.write).
 const JudgeRowReserve = time.Second
 
-// judgeDispatchKey marks a context JudgeDispatch made.
+// judgeDispatchKey marks a context the judge's bound on Dispatch made (judgeDispatchOn).
 type judgeDispatchKey struct{}
 
 // JudgeDispatch is the one bound every read of Dispatch on the model judge's path runs under: ctx,
@@ -561,19 +563,57 @@ type judgeDispatchKey struct{}
 // and marked so a test can tell each read of a run made under it (UnderJudgeDispatch) from one that
 // bypassed it. A context it already made is answered as it is, so a read inside the judge's phase
 // shares the phase's bound rather than starting one of its own.
+//
+// It runs on the wall clock (judgeDispatchOn on clock.Real()). The machine's own reads for the
+// judge run the same bound on Machine.Clock (Machine.judgeDispatch), which with a nil Clock is
+// this one.
 func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
+	return judgeDispatchOn(clock.Real(), ctx)
+}
+
+// judgeDispatch is JudgeDispatch on the machine's clock (Machine.Clock): JudgePolicy, JudgeProject
+// and a judge's decision (decisionReads) read Dispatch under it, so a test that hands the machine a
+// clocktest.Fake moves the fake past the bound. With a nil Clock it is JudgeDispatch, on the wall
+// clock.
+func (m *Machine) judgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
+	return judgeDispatchOn(m.clock(), ctx)
+}
+
+// judgeDispatchOn is JudgeDispatch's bound on c: ctx as it is where it is already under the bound
+// (UnderJudgeDispatch), and otherwise ctx under a deadline of c's (c.WithDeadline) at
+// JudgeDispatchBound past c's present, or JudgeRowReserve before the run's end (judgeRunEnd) where
+// that comes first, marked with judgeDispatchKey.
+func judgeDispatchOn(c clock.Clock, ctx context.Context) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
 	}
-	deadline := time.Now().Add(JudgeDispatchBound)
-	if end, ok := ctx.Deadline(); ok && end.Add(-JudgeRowReserve).Before(deadline) {
+	deadline := c.Now().Add(JudgeDispatchBound)
+	if end, ok := judgeRunEnd(ctx); ok && end.Add(-JudgeRowReserve).Before(deadline) {
 		deadline = end.Add(-JudgeRowReserve)
 	}
-	bounded, cancel := context.WithDeadline(ctx, deadline)
+	bounded, cancel := c.WithDeadline(ctx, deadline)
 	return context.WithValue(bounded, judgeDispatchKey{}, true), cancel
 }
 
-// UnderJudgeDispatch reports whether ctx is one JudgeDispatch made, or derived from one.
+// judgeRunEndKey is the context key a judge run's end is stored under, a moment on the machine's
+// clock. No production code stores one: a run's context there is the wall clock's, whose Deadline
+// reports its end. A context a clocktest.Fake ends reports its parent's deadline, never its own
+// (clocktest's "Deadline contexts"), so a test whose run ends on a fake stores the run's end here
+// (withJudgeRunEnd, in this package's tests) for the bounds that read it.
+type judgeRunEndKey struct{}
+
+// judgeRunEnd is the end of the judge's run ctx belongs to: the end stored under judgeRunEndKey,
+// and otherwise ctx's deadline. The bounds that leave the run's row its time read it: the judge's
+// bound on Dispatch (judgeDispatchOn) and the wait for an approval still committing (landedWait).
+func judgeRunEnd(ctx context.Context) (time.Time, bool) {
+	if end, ok := ctx.Value(judgeRunEndKey{}).(time.Time); ok {
+		return end, true
+	}
+	return ctx.Deadline()
+}
+
+// UnderJudgeDispatch reports whether ctx is one JudgeDispatch, or the machine's judgeDispatch,
+// made, or derived from one.
 func UnderJudgeDispatch(ctx context.Context) bool {
 	marked, _ := ctx.Value(judgeDispatchKey{}).(bool)
 	return marked
@@ -988,17 +1028,18 @@ func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFact
 // credentials: the one the request hangs off now, which an adoption rewrites, and the one that
 // asked, which the append-only record names and the pending lists and the approval page read, so a
 // request either of them would hide from a reader is one that reader does not decide. For the
-// judge every read is under JudgeDispatch, so a slow Dispatch leaves the run the time its row
-// needs, and asked of Dispatch afresh (projectaccess.Fresh): the run's own check filled the cache
-// well inside projectaccess.CacheTTL, and an answer read back from it could not show a change made
-// since. The facts and the rule's own reads are one decision, held to atDecision's bound together.
+// judge every read is under the judge's bound on Dispatch (judgeDispatch), so a slow Dispatch
+// leaves the run the time its row needs, and asked of Dispatch afresh (projectaccess.Fresh): the
+// run's own check filled the cache well inside projectaccess.CacheTTL, and an answer read back
+// from it could not show a change made since. The facts and the rule's own reads are one
+// decision, held to atDecision's bound together.
 // A refusal of the judge is record.ErrNotApprover. A person's, for a record they may not see, is
 // pgx.ErrNoRows alone, the answer every read of the record gives them (HideUnseen) and an id no
 // record has gives anyone: so the page that decides tells them "no such record"
 // (approval.Page.decide) whatever order its checks are in, and adds no refusal code to the address
 // it sends them to, which would say the record exists.
 func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decider, pre rowFacts, set *policy.Set) (projectFacts, error) {
-	ctx, cancel := decisionReads(ctx, who)
+	ctx, cancel := m.decisionReads(ctx, who)
 	defer cancel()
 	type decided struct {
 		facts projectFacts
@@ -1035,15 +1076,15 @@ func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decide
 }
 
 // decisionReads is the context a decision reads Dispatch on before its transaction: for the model
-// judge, under JudgeDispatch's one bound and asked afresh (projectaccess.Fresh), since its run's
-// own check filled the cache well inside projectaccess.CacheTTL; for a person, ctx itself. A
-// context already under JudgeDispatch keeps its bound (JudgeDispatch), so applyDecisionAttempt's
-// reads and decisionFacts' share one.
-func decisionReads(ctx context.Context, who decider) (context.Context, context.CancelFunc) {
+// judge, under the judge's one bound on Dispatch on the machine's clock (judgeDispatch) and asked
+// afresh (projectaccess.Fresh), since its run's own check filled the cache well inside
+// projectaccess.CacheTTL; for a person, ctx itself. A context already under that bound keeps it
+// (UnderJudgeDispatch), so applyDecisionAttempt's reads and decisionFacts' share one.
+func (m *Machine) decisionReads(ctx context.Context, who decider) (context.Context, context.CancelFunc) {
 	if !who.isJudge() {
 		return ctx, func() {}
 	}
-	bounded, cancel := JudgeDispatch(ctx)
+	bounded, cancel := m.judgeDispatch(ctx)
 	return projectaccess.Fresh(bounded), cancel
 }
 

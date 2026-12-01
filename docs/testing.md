@@ -758,7 +758,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
-`t.Setenv`, `` `took >= time.Second` ``, `JudgeRowReserve`'s one second), never a line of a file
+`t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
 (`logtest.go:36`, `logtest.go#L36`, `:85`, `line 85`), which the next edit above that line makes
 false; an address goes in with its host (`127.0.0.1:8080`), since a bare `:8080` reads as a line.
 A test that says it is not parallel and then calls `t.Parallel()` in its own code breaks the rule
@@ -875,8 +875,10 @@ stays serial when it, or a helper it calls, changes or reads back something the 
 shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
 `policytest.CaptureLog`'s `log.SetFlags`), the environment (`t.Setenv`), or a package variable. It
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
-could push past, or to a product latency carried by a context's deadline, as the judge's
-`JudgeRowReserve` and the half of what is left that `LogJudged`'s read of a landed approval spends.
+could push past, or to a product latency carried by a context's deadline on the wall clock. A
+bound that runs on the machine's `Clock`, as the judge's `JudgeRowReserve` and the half of what
+is left that `LogJudged`'s read of a landed approval spends (`landedWait`) do, is held on a
+`clocktest.Fake` instead, and its test runs beside the others.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
