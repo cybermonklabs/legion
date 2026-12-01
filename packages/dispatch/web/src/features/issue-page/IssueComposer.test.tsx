@@ -29,18 +29,19 @@ import type {
 } from "../../api/types";
 import {
   pageFailedText,
-  pageMutedText,
   pagePathRing,
   pagePathRingFolded,
   pagePointRing,
 } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
+import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
-import { composerNameOf } from "../conversation/useKeptDrafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
-import { relativeTimeLabel } from "../refs/Timestamp";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEY_HOURS } from "../writes/write-words";
@@ -1300,7 +1301,8 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   expect(targets).toHaveClass("sr-only");
   expect(targets.textContent).toBe("Planner");
 
-  await user.keyboard("#relay");
+  // user-event reads `[[` as one `[`, so `[[[[` types the `[[` door, which lists comments.
+  await user.keyboard("[[[[relay");
   const list = await within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
   const row = await within(list).findByRole("option", { name: /The relay drops a reply/ });
   const route = nodeRouteFromHref(hit.href);
@@ -1311,11 +1313,12 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   // Nor does a row's kind icon draw an svg `<title>`, which a browser shows as a tooltip.
   expect(list.querySelectorAll("svg title")).toHaveLength(0);
 
-  // The space closes the `#` door, and an `@` query lists the planner's session row.
+  // A space and an `@` open a door after the `[[` one, and its query lists the planner's session
+  // row. The `@` door searches nothing, but the picker's search timers still run on its words:
+  // they run out inside act before the rows are read, so neither lands outside a wait.
   await user.keyboard(" @Plan");
-  // The rows are read once the picker has searched the query the typing rested on, as in the
-  // next case: read earlier, the settle and the search outlive the body.
-  await waitFor(() => expect(searchRead).toHaveBeenCalledWith("Plan", expect.anything()));
+  await settleRefPickerSearch();
+  expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
   const parties = await within(composerBox()).findByRole("listbox", {
     name: BOX_PICKER_NAMES.label,
   });
@@ -1346,11 +1349,11 @@ test("two sessions that share a title draw words on screen in the box's picker t
   act(() => client.setQueryData(["agents"], twins));
   await user.click(writeField());
   await user.keyboard("@Plan");
-  // The picker searches the query once the typing has rested (`useRefPicker`'s settle of it), and
-  // lists what that search answers among its rows: the rows are read once it has searched. Read
-  // earlier, the row ends with the settle's timer still set and the search still to answer, and
-  // either one landing outside a wait updates the box outside act, which fails the row.
-  await waitFor(() => expect(searchRead).toHaveBeenCalledWith("Plan", expect.anything()));
+  // The `@` door searches nothing (`useRefPicker`): its rows are the registry's. The picker's
+  // search timers still run on its words, so they run out inside act before the rows are read:
+  // one landing outside a wait would update the box outside act, which fails the row.
+  await settleRefPickerSearch();
+  expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
   const parties = await within(composerBox()).findByRole("listbox", {
     name: BOX_PICKER_NAMES.label,
   });
@@ -1399,7 +1402,8 @@ test("the box's list of who a comment is delivered to reads a stopped session by
 // the words the row draws for that agent (`sessionShown`). The row of a stopped role whose last
 // session nobody titled draws the page's word for an agent nothing names, and names its image so
 // too - never by the session's short form, an address that names nobody - while its detail still
-// draws that word and then the role's own words after it.
+// draws that word and then the role's own words after it, and the row ends with the page's word
+// for its kind, which a screen reader reads in place of a heading.
 test("the box's picker names the image of a session nobody titled by the page's word, never its short form", async () => {
   const user = userEvent.setup();
   (
@@ -1423,7 +1427,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
   }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`,
+    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
     named: CONTROL_LABELS.unnamed_author,
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
@@ -2529,7 +2533,7 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   title: null,
 };
 
-/** A comment the search answers the `#` door's query with, whose row opens its parts. */
+/** A comment the search answers the `[[` door's query with, whose row opens its parts. */
 const RELAY_HIT: SearchResult = {
   href: "/issues/CORE-2/comments/comment-7",
   id: "comment-7",
@@ -2539,8 +2543,8 @@ const RELAY_HIT: SearchResult = {
   snippet: "The relay drops a reply",
 };
 
-/** A question the search answers the same query with, whose row the picker heads with the page's
- *  word for a question. */
+/** A question the search answers the same query with, whose row the picker names to a screen
+ *  reader by the page's word for a question. */
 const QUESTION_HIT: SearchResult = {
   href: "/issues/CORE-2/asks/ask-7",
   id: "ask-7",
@@ -2548,6 +2552,19 @@ const QUESTION_HIT: SearchResult = {
   owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
   rank: 0.2,
   snippet: "Should the relay retry",
+};
+
+/** The title of the issue the search answers the `#` door's query with (`RELAY_ISSUE_HIT`). */
+const RELAY_TITLE = "Relay drops a reply";
+
+/** The issue the search answers the `#` door's query with: the one kind that door lists. */
+const RELAY_ISSUE_HIT: SearchResult = {
+  href: "/issues/CORE-2",
+  id: "CORE-2",
+  kind: "issue",
+  owner: { key: "CORE-2", kind: "issue", status: "open", title: RELAY_TITLE },
+  rank: 0.1,
+  snippet: RELAY_TITLE,
 };
 
 /** The words the page never names a kind by (decision 527, root R1): a question is never an ask,
@@ -2739,9 +2756,10 @@ const JUST_NOW = "just now";
 // draws words - a comment a reload ended; at rest, Send pressed there, writing a question, aimed
 // at a reply with a draft kept on the issue; aimed at a running agent's comment and at one of an
 // agent that is not running, each named with its state mark; the picker at each of its doors
-// (`@`, `#` with and without a query, `[[` with and without a match), with a role whose session
-// nobody titled among its rows, a row's parts opened with none, the agent list refilling and
-// unreachable; drafts kept for a comment, a message and a statement, and those drafts once their
+// (`@`, `#` with and without a query, and `[[` with none, with a match and with no match), with
+// a role whose session nobody titled among its rows, a row's parts opened with none, the agent
+// list refilling and unreachable; drafts kept for a comment, a message and a statement, and those
+// drafts once their
 // targets are gone; a reply whose post is deleted while it is open; a mention of one session and
 // of two that takes the plain mode, that does not take the mode the draft asks for with another
 // to take instead and, for one, with none, and that takes no mode at all because its list holds
@@ -2842,10 +2860,10 @@ test("every string the box draws, in each of its states, is a word or sentence o
   cleanup();
   reads.comments = ownComments;
 
-  // The picker at each door, with the planner's session and role, the reviewer's role and the
-  // tester's, which no running session holds, the tester's session titled by nobody, and the
-  // comment the search finds; a row's parts opened with none; and the agent list refilling, then
-  // unreachable.
+  // The picker at each door: at `@` the planner's session and role, the reviewer's role and the
+  // tester's, which no running session holds, and the tester's session titled by nobody; at `#`
+  // the issue the search finds; at `[[` the comment and the question it finds; a row's parts
+  // opened with none; and the agent list refilling, then unreachable.
   const listAgents = api.listAgents as unknown as Mock<typeof api.listAgents>;
   const collaborators = api.getIssueCollaborators as unknown as Mock<
     typeof api.getIssueCollaborators
@@ -2858,7 +2876,10 @@ test("every string the box draws, in each of its states, is a word or sentence o
   stub(spyOn(api, "listAgentArtifacts").mockResolvedValue([]));
   const relay = nodeRouteFromHref(RELAY_HIT.href);
   const asked = nodeRouteFromHref(QUESTION_HIT.href);
-  if (relay === undefined || asked === undefined) throw new Error("a hit names no address");
+  const relayIssue = nodeRouteFromHref(RELAY_ISSUE_HIT.href);
+  if (relay === undefined || asked === undefined || relayIssue === undefined) {
+    throw new Error("a hit names no address");
+  }
   const listed = [
     planner.dir,
     new Date(PLANNER_SEEN).toLocaleString(),
@@ -2874,6 +2895,8 @@ test("every string the box draws, in each of its states, is a word or sentence o
     shortForm(relay),
     QUESTION_HIT.snippet,
     shortForm(asked),
+    RELAY_TITLE,
+    shortForm(relayIssue),
   ];
   page = renderPage();
   act(() => page.client.setQueryData(["agents"], [planner]));
@@ -2887,7 +2910,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await user.click(writeField());
   await opened("@");
   await drawn(BOX_PICKER_LINES.stopped_role);
-  await drawn(BOX_PICKER_LINES.instruction);
+  // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
+  // searches.
+  expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);
   found.push(...unlisted("the picker at @", listed));
   await user.click(
     within(await picker()).getByRole("button", { name: BOX_PICKER_NAMES.parts.documents })
@@ -2908,17 +2933,22 @@ test("every string the box draws, in each of its states, is a word or sentence o
   found.push(...unlisted("the picker while the agent list cannot be read", listed));
   listAgents.mockResolvedValue([planner]);
   await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  // `#` lists issues alone: with nothing typed it says what typing searches.
   await opened("#");
-  await drawn(BOX_PICKER_LINES.stopped_role);
+  await drawn(BOX_PICKER_LINES.instruction);
   found.push(...unlisted("the picker at #", listed));
-  searchRead.mockResolvedValue(searchResponse([RELAY_HIT, QUESTION_HIT]));
+  searchRead.mockResolvedValue(searchResponse([RELAY_ISSUE_HIT]));
   await opened("#relay");
-  await drawn(RELAY_HIT.snippet);
-  await drawn(QUESTION_HIT.snippet);
+  await drawn(RELAY_TITLE);
   found.push(...unlisted("the picker at # with a query", listed));
   await opened("[[");
   await drawn(BOX_PICKER_LINES.instruction);
   found.push(...unlisted("the picker at [[", listed));
+  searchRead.mockResolvedValue(searchResponse([RELAY_HIT, QUESTION_HIT]));
+  await opened("[[relay");
+  await drawn(RELAY_HIT.snippet);
+  await drawn(QUESTION_HIT.snippet);
+  found.push(...unlisted("the picker at [[ with a match", listed));
   searchRead.mockResolvedValue(searchResponse([]));
   await opened("[[zzqq");
   await drawn(BOX_PICKER_LINES.empty);

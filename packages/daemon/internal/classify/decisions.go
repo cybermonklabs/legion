@@ -1526,6 +1526,19 @@ func ConflictDefersForRound(issue record.Issue) bool {
 	return at == phase.Testing || at == phase.Reviewing
 }
 
+// MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
+// of reads (daemon's mergeStateLadder). It holds when the issue stands in merging or is held
+// from it: the head sits in GitHub's merge queue, where GitHub answers `unknown`. A single read
+// still gets an answer when GitHub has computed the state. The workflow applies it like any
+// other answer, and `unknown` moves nothing.
+//
+// A push to the base queues the one read in its batch (workflow's basePush). At daemon start,
+// the start read itself counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch
+// takes its place (startReadFailed).
+func MergeStateReadOnce(issue record.Issue) bool {
+	return record.StandsIn(issue, phase.Merging)
+}
+
 // ConflictNeedsMerge gives the reason to merge a confirmed conflict forward now, or an empty
 // reason to leave it on record. line is the phases the issue's task walks (the workflow's
 // Walk.Line), reviewer is the reviewer's phase row (nil reads as no technical handoff), and green

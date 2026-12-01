@@ -91,10 +91,13 @@ export PUBLIC_LEAK_CHECK="$work/public-leak-check.sh"
 unset LEGION_LEAK_CHECKER_MANIFEST_SHA256
 printf '#!/usr/bin/env bash\nexit 0\n' > "$PUBLIC_LEAK_CHECK"
 chmod +x "$PUBLIC_LEAK_CHECK"
-# A local path as the push's URL names no GitHub repository, so the guard reads the destination as
-# public (its fail-closed answer) and scans, without a gh call.
+# The push door's URL: a bare repository of the suite's own, which the guard reads what it already
+# holds from (leakguard's Guard.advertised). A local path names no GitHub repository, so the guard
+# reads the destination as public (its fail-closed answer) and scans, without a gh call. `legion
+# leak-check pre-push`, the command the pod's pre-push hook runs, clears a push that can only write
+# to a local path, so every repository the door pushes from also has a remote at a host
+# (push_fixture), which keeps the push guarded.
 remote_url="$work/remote.git"
-# The guard reads what the destination already holds.
 git init --quiet --bare "$remote_url"
 # The engine's private-name rules: the rule file this suite compares against, named as a
 # deployment names its own (the header says why every run needs it). The path is absolute, since
@@ -522,7 +525,8 @@ check "the engine passes it too, having never been handed it" "$(is "$(verdicts 
 # commit holds a file of its own, because git's diff of a root commit against no parent lists no
 # file at all and the guard's push records are that diff.
 
-# push_fixture <name>: a repository with a root commit, and the frozen script symlinked in.
+# push_fixture <name>: a repository with a root commit, the frozen script symlinked in, and a remote
+# at a host, so that the push door's push from it is one the hook's command guards (remote_url).
 push_fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -533,6 +537,7 @@ push_fixture() {
   git -C "$root" init -q
   git -C "$root" config user.email author@example.com
   git -C "$root" config user.name "A Author"
+  git -C "$root" remote add upstream https://example.invalid/o/n.git
   printf 'seed\n' > "$root/seed.txt"
   git -C "$root" add seed.txt
   git -C "$root" commit -q -m "chore: seed"
