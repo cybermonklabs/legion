@@ -1258,7 +1258,8 @@ test.describe("agents page", () => {
       await page.keyboard.type("Status please");
       await page.keyboard.press("Control+Enter");
       await expect.poll(send.posts, "the send never went out").toBe(1);
-      // The composer draws the send out, which begins its watch: the Issue toggle is held for it.
+      // The send's watch began at Ctrl+Enter, and the page draws the send out: the Issue toggle is
+      // held for it.
       await expect(planner.getByRole("button", { name: "Choose issue" })).toBeDisabled();
       await expect(composer, "Ctrl+Enter took the focus off the field").toBeFocused();
 

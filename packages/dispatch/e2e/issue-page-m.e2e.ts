@@ -2397,10 +2397,12 @@ test("the first new history entry keeps focus when its focused reference turns o
 // next page is held: the log's read the live update sends ends the one the press sent, and the
 // history sends it again. The reader's move scrolls nothing, as a move to a control in view does,
 // so Details' box stands where the press left it. The body is read again two frames later, so a
-// late move fails the row too.
+// late move fails the row too. `@webkit` for Safari's press, which the `webkit` project lists, as
+// the row below: the history takes the focus that press walks to, its own box, for the press's
+// own, and this row shows, in WebKit too, that it takes none a live update left on the body.
 // SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
 // that page held open across a write made in Dispatch, which the page reads through its live feed.
-test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
