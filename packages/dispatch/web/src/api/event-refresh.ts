@@ -1403,6 +1403,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // What the reader may see of each question map is read again by `questionMapTargets`.
     return [];
   }
+  if (event.type === "project.controller_changed") {
+    // No dashboard read includes the controller binding.
+    return [];
+  }
   if (event.type === "subscription.remove_requested") {
     return [];
   }

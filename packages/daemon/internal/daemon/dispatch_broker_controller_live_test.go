@@ -55,8 +55,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		return st, w
 	}
 	outboxOf := func(w *workflowRuntime) *outbox {
-		return &outbox{pool: w.pool, records: w.records, dispatch: w.dispatch, dispatchProject: w.dispatchProject,
-			putProjectController: w.putProjectController, now: time.Now, log: w.log}
+		return w.newOutbox(nil, nil, nil, w.gatedSteps, nil, false)
 	}
 	runOnce := func(runner *outbox) {
 		t.Helper()
@@ -90,10 +89,11 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("register %s at generation %d = %t, %v, want %t", session, generation, ok, err, want)
 		}
 	}
-	requireSession := func(want string) {
+	requireSession := func(want string) time.Time {
 		t.Helper()
 		var got struct {
-			Session *string `json:"session"`
+			Session   *string   `json:"session"`
+			WrittenAt time.Time `json:"written_at"`
 		}
 		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
 		if got.Session == nil {
@@ -103,6 +103,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		} else if want == "" || *got.Session != want {
 			t.Fatalf("GET controller returned %q, want %q (empty means null)", *got.Session, want)
 		}
+		return got.WrittenAt
 	}
 	tryP0 := func(role *rigRole, issue string, allowed bool) {
 		t.Helper()
@@ -148,7 +149,9 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Fatalf("register the other project's controller: %t, %v", ok, err)
 	}
 	queued(0)
-	requireSession("")
+	if at := requireSession(""); !at.IsZero() {
+		t.Fatalf("empty initial boot recorded a visible write at %s", at)
+	}
 	first, replacement := r.registeredRole("controller"), r.registeredRole("replacement-controller")
 	generation := mint(st)
 	queued(1)
@@ -183,21 +186,36 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	requireSession(first.session)
 	tryP0(first, r.pIssue, true)
 
+	type publication struct {
+		session  *string
+		revision int64
+	}
+	requireIgnored := func(old publication, session string) {
+		t.Helper()
+		before := requireSession(session)
+		if err := client.PutProjectController(ctx, rigP, old.session, old.revision); err != nil {
+			t.Fatalf("send the delayed controller publication: %v", err)
+		}
+		if after := requireSession(session); !after.Equal(before) {
+			t.Fatalf("delayed revision %d moved the controller write time from %s to %s", old.revision, before, after)
+		}
+	}
+
 	// Hold the read of the old session inside a leased attempt. A second runner must not send
 	// the new value ahead of that attempt, and completing it must not delete the pending change.
-	requeueDuringPublish := func(oldSession string, change func()) {
+	requeueDuringPublish := func(oldSession string, change func()) publication {
 		t.Helper()
 		register(st, generation, oldSession, true)
 		clock := microClock()
 		held, other := outboxOf(w), outboxOf(w)
 		held.now, held.clock, other.now = clock.Now, clock, clock.Now
-		entered := make(chan *string, 1)
+		entered := make(chan publication, 1)
 		release := make(chan struct{})
-		held.putProjectController = func(ctx context.Context, project string, session *string) error {
-			entered <- session
+		held.putProjectController = func(ctx context.Context, project string, session *string, revision int64) error {
+			entered <- publication{session: session, revision: revision}
 			select {
 			case <-release:
-				return w.putProjectController(ctx, project, session)
+				return w.putProjectController(ctx, project, session, revision)
 			case <-ctx.Done():
 				return ctx.Err()
 			}
@@ -214,7 +232,8 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			cancel()
 			<-done
 		})
-		if got := testwait.Receive(t, "the old controller publication to hold its lease", entered); got == nil || *got != oldSession {
+		old := testwait.Receive(t, "the old controller publication to hold its lease", entered)
+		if old.session == nil || *old.session != oldSession || old.revision <= 0 {
 			t.Fatalf("the leased attempt did not read controller %s", oldSession)
 		}
 		change()
@@ -230,15 +249,39 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		queued(1)
 		runOnce(runner)
 		queued(0)
+		return old
 	}
-	requeueDuringPublish(first.session, func() { register(st, generation, replacement.session, true) })
-	requireSession(replacement.session)
+	old := requeueDuringPublish(first.session, func() { register(st, generation, replacement.session, true) })
+	requireIgnored(old, replacement.session)
 	tryP0(first, r.pDaemon, false)
 	tryP0(replacement, r.pDaemon, true)
 
+	// Simulate a valid older binding arriving after a newer publication whose session did not
+	// change in Dispatch. The board lane must send the revision even for that same session.
+	replacedAt := requireSession(replacement.session)
+	register(st, generation, first.session, true)
+	delayed := outboxOf(w)
+	var pending publication
+	delayed.putProjectController = func(_ context.Context, _ string, session *string, revision int64) error {
+		pending = publication{session: session, revision: revision}
+		return nil
+	}
+	runOnce(delayed)
+	queued(0)
+	if pending.session == nil || *pending.session != first.session || pending.revision <= old.revision {
+		t.Fatalf("the delayed attempt did not read the newer registration of %s", first.session)
+	}
+	register(st, generation, replacement.session, true)
+	runOnce(runner)
+	queued(0)
+	if at := requireSession(replacement.session); !at.Equal(replacedAt) {
+		t.Fatalf("same-session publication moved its write time from %s to %s", replacedAt, at)
+	}
+	requireIgnored(pending, replacement.session)
+
 	stale := generation
-	requeueDuringPublish(replacement.session, func() { generation = mint(st) })
-	requireSession("")
+	old = requeueDuringPublish(replacement.session, func() { generation = mint(st) })
+	requireIgnored(old, "")
 	tryP0(replacement, r.createIssue(rigP, "Retired controller cannot set P0", ""), false)
 	register(st, stale, first.session, false)
 	queued(0)
@@ -247,9 +290,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	runOnce(runner)
 	queued(0)
 	requireSession(replacement.session)
-	if err := client.PutProjectController(ctx, rigP, nil); err != nil {
-		t.Fatalf("clear the Dispatch record before boot: %v", err)
-	}
+	r.call(http.MethodPut, path, true, map[string]any{"session": nil}, http.StatusOK, nil)
 	requireSession("")
 	w.stop()
 	st, w = boot(cfg, brokerTransport)

@@ -2023,6 +2023,10 @@ test("a project.access_changed refreshes none of this page's reads, which hold n
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 
+test("a project.controller_changed refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {

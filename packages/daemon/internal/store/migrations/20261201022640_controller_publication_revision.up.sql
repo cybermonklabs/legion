@@ -1,0 +1,17 @@
+-- One durable revision for both capability mints and registrations, including replacements
+-- within one capability generation. Existing rows start at 1. No row publishes null at 0.
+-- If upgrading from the prerelease route, upgrade every Dispatch replica that serves it
+-- before sending versioned publications. Older Dispatch replicas do not enforce the revision.
+-- Stop prerelease daemon processes for the project before enabling the new publisher.
+-- Their writes to the controller row do not increment the revision.
+--
+-- Do not start a publisher on a reset daemon database or an older checkpoint. Dispatch
+-- keeps its watermark and ignores older revisions. Repeated writes on a restored database
+-- could eventually reuse or overtake those revisions. Do not advance the counter to catch up.
+-- Stop publication, clear the Dispatch binding with an authorized human or shared credential
+-- if it is no longer trustworthy (a shared bearer must name its session actor).
+-- A clear does not reset the watermark. Recover offline from a controller record that preserves
+-- the revision history. Mint a fresh capability before resuming publication. If that history
+-- is unavailable, keep publication stopped until the operator can arrange authenticated
+-- recovery that excludes all earlier publishers and their in-flight requests.
+alter table controllers add column publication_revision bigint not null default 1;

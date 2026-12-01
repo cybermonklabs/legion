@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -47,6 +49,22 @@ func controllerAPIPath(project string) string { return "/api/v1/projects/" + pro
 func (rig *controllerAPIRig) publish(t *testing.T, project, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.send(t, "daemon-"+project, http.MethodPut, controllerAPIPath(project), map[string]any{"session": session})
+}
+
+func (rig *controllerAPIRig) controllerRequest(t *testing.T, project string, session *string, revisions ...string) *http.Request {
+	t.Helper()
+	r := rig.caller.presenting(t, http.MethodPut, controllerAPIPath(project), "daemon-"+project, map[string]any{"session": session})
+	for _, revision := range revisions {
+		r.Header.Add(projectControllerRevisionHeader, revision)
+	}
+	return r
+}
+
+func (rig *controllerAPIRig) publishRevision(t *testing.T, project string, session *string, revision int64) controllerAPIRecord {
+	t.Helper()
+	response := rig.serve(rig.controllerRequest(t, project, session, strconv.FormatInt(revision, 10)))
+	requireTaken(t, "publish a controller revision", response, http.StatusOK)
+	return decodeBody[controllerAPIRecord](t, response)
 }
 
 // These wire shapes are independent of the implementation so c1 can also run at the base.
@@ -120,15 +138,15 @@ func (c controllerP0Case) request() (method, path string) {
 func requireControllerP0Event(t *testing.T, rig *controllerAPIRig, issue model.Issue, eventType, session, role string) {
 	t.Helper()
 	var actor model.Actor
+	var payload controllerAPIPayload
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select actor from events where issue_key = $1 and type = $2 order by seq desc limit 1
-	`, issue.Key, eventType).Scan(&actor); err != nil {
-		t.Fatalf("read actor of %s on %s: %v", eventType, issue.Key, err)
+		select actor, payload from events where issue_key = $1 and type = $2 order by seq desc limit 1
+	`, issue.Key, eventType).Scan(&actor, &payload); err != nil {
+		t.Fatalf("read %s event for %s: %v", eventType, issue.Key, err)
 	}
 	if actor.Kind != "session" || actor.ID != session || !actor.Proven {
 		t.Errorf("%s actor = %+v, want proven session %s", eventType, actor, session)
 	}
-	payload := newestEventPayload[controllerAPIPayload](t, rig.database, eventType, issue.Key)
 	if payload.P0Role != role || payload.Key != issue.Key || payload.Project != issue.Project ||
 		!intPointersEqual(payload.Priority, issue.Priority) || !intPointersEqual(payload.ResolvedPriority, issue.ResolvedPriority) ||
 		!stringPointersEqual(payload.Parent, issue.Parent) {
@@ -232,37 +250,54 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	rig.saySession("without-legion-status", project, "legion-daemon:"+project)
 
 	requireControllerRecord(t, rig.readController(t, project), nil, nil)
-	published := rig.publish(t, project, brokerTestSession)
-	requireTaken(t, "publish from own proven daemon", published, http.StatusOK)
-	stored := decodeBody[controllerAPIRecord](t, published)
+	requireControllerRecord(t, rig.publishRevision(t, project, nil, 0), nil, nil)
+	stored := rig.publishRevision(t, project, new(brokerTestSession), 1)
 	if stored.WrittenAt == nil || stored.WrittenAt.IsZero() {
 		t.Fatal("publication did not record a write time")
 	}
 	requireTaken(t, "publish the controller of the other project",
 		rig.publish(t, otherControllerProject, "other-controller-session"), http.StatusOK)
+	// A prerelease row with a null session already has a write time. The first revisioned
+	// publication of null establishes the watermark but must keep that time.
+	otherPath := controllerAPIPath(otherControllerProject)
+	clearRequest := withPerson(brokerRequest(t, http.MethodPut, otherPath, map[string]any{"session": nil}, "", ""), brokerTestPerson)
+	clearRequest.Header.Set(projectControllerRevisionHeader, "9223372036854775807")
+	legacyClear := rig.serve(clearRequest)
+	requireTaken(t, "clear an unversioned controller", legacyClear, http.StatusOK)
+	legacy := decodeBody[controllerAPIRecord](t, legacyClear)
+	if legacy.Session != nil || legacy.WrittenAt == nil {
+		t.Fatalf("legacy clear returned %+v, want a null session and a write time", legacy)
+	}
+	requireControllerRecord(t, rig.publishRevision(t, otherControllerProject, nil, 0), nil, legacy.WrittenAt)
+	if restored := rig.publishRevision(t, otherControllerProject, new("other-controller-session"), 1); deref(restored.Session) != "other-controller-session" {
+		t.Fatalf("the person's header must not prevent the next daemon publication: %+v", restored)
+	}
 
 	projectEvents := func() int64 {
 		return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
 	}
-	republished := rig.publish(t, project, brokerTestSession)
-	requireTaken(t, "republish the same controller", republished, http.StatusOK)
-	requireControllerRecord(t, decodeBody[controllerAPIRecord](t, republished), new(brokerTestSession), stored.WrittenAt)
+	republished := rig.publishRevision(t, project, new(brokerTestSession), 1)
+	requireControllerRecord(t, republished, new(brokerTestSession), stored.WrittenAt)
 	if n := projectEvents(); n != 1 {
 		t.Fatalf("after a repeated publication, have %d controller change events, want 1", n)
 	}
 	var audit struct {
-		PreviousSession *string `json:"previous_session"`
-		Session         *string `json:"session"`
+		PreviousSession *string   `json:"previous_session"`
+		Session         *string   `json:"session"`
+		WrittenAt       time.Time `json:"written_at"`
 	}
-	var notify bool
+	var event model.Event
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select payload, notify from events
+		select type, issue_key, artifact_id, actor, payload, notify from events
 		where project_key = $1 and type = 'project.controller_changed'
-	`, project).Scan(&audit, &notify); err != nil {
+	`, project).Scan(&event.Type, &event.IssueKey, &event.ArtifactID, &event.Actor, &audit, &event.Notify); err != nil {
 		t.Fatalf("read the controller publication event: %v", err)
 	}
-	if notify || audit.PreviousSession != nil || deref(audit.Session) != brokerTestSession {
-		t.Fatalf("publication event = %+v with notify=%t, want a quiet change to %s", audit, notify, brokerTestSession)
+	event.Payload = audit
+	quiet := events.Quiet(event)
+	if !quiet || event.Notify || event.IssueKey != nil || event.ArtifactID != nil ||
+		audit.PreviousSession != nil || deref(audit.Session) != brokerTestSession || !audit.WrittenAt.Equal(*stored.WrittenAt) {
+		t.Fatalf("publication event = %+v, quiet=%t, want a quiet project change to %s", event, quiet, brokerTestSession)
 	}
 
 	for _, refused := range []struct {
@@ -288,6 +323,13 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	}
 	missing := rig.send(t, "daemon-"+project, http.MethodPut, path, map[string]any{})
 	requireRefused(t, missing, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), stored.WrittenAt)
+	for _, revisions := range [][]string{{""}, {"-1"}, {"1.0"}, {"9223372036854775808"}, {"1", "2"}} {
+		bad := rig.serve(rig.controllerRequest(t, project, nil, revisions...))
+		requireRefused(t, bad, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	}
+	bad := rig.serve(rig.controllerRequest(t, project, new(replacement), "0"))
+	requireRefused(t, bad, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), stored.WrittenAt)
 
 	parent := rig.issue(t, project, "Parent already at zero", map[string]any{"priority": 0})
@@ -332,10 +374,20 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		rig.requireRefusedP0Cases(t, []controllerP0Case{{name: "implicit-child", body: body}}, sendAs("controller"))
 	})
 
-	replaced := rig.publish(t, project, replacement)
-	requireTaken(t, "replace the controller", replaced, http.StatusOK)
-	afterReplace := decodeBody[controllerAPIRecord](t, replaced)
+	afterReplace := rig.publishRevision(t, project, new(replacement), 2)
+	requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 1), new(replacement), afterReplace.WrittenAt)
+	requireControllerRecord(t, rig.publishRevision(t, project, nil, 0), new(replacement), afterReplace.WrittenAt)
+	// Revision 3 carried an intermediate binding. The same-session publication at 4 must
+	// advance the watermark even though the visible record and event log stay unchanged.
+	requireControllerRecord(t, rig.publishRevision(t, project, new(replacement), 4), new(replacement), afterReplace.WrittenAt)
+	requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 3), new(replacement), afterReplace.WrittenAt)
+	legacyReplay := rig.publish(t, project, brokerTestSession)
+	requireTaken(t, "ignore a delayed prerelease publication", legacyReplay, http.StatusOK)
+	requireControllerRecord(t, decodeBody[controllerAPIRecord](t, legacyReplay), new(replacement), afterReplace.WrittenAt)
 	requireControllerRecord(t, rig.readController(t, project), new(replacement), afterReplace.WrittenAt)
+	if n := projectEvents(); n != 2 {
+		t.Fatalf("have %d controller change events, want publish and replace only", n)
+	}
 	t.Run("retired-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, cases, sendAs("controller")) })
 
 	t.Run("private-project", func(t *testing.T) {
@@ -404,4 +456,27 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		t.Errorf("have %d controller change events, want publish, replace and clear only", n)
 	}
 	t.Run("cleared-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, cases, sendAs("replacement")) })
+
+	t.Run("revision-survives-manual-clear-and-revocation", func(t *testing.T) {
+		clearedAt := rig.readController(t, project).WrittenAt
+		requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 3), nil, clearedAt)
+		// A boot resends the daemon's unchanged snapshot. An equal revision can restore it,
+		// but it cannot write a different session.
+		requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 4), nil, clearedAt)
+		restored := rig.publishRevision(t, project, new(replacement), 4)
+		if deref(restored.Session) != replacement || restored.WrittenAt == nil {
+			t.Fatalf("equal-revision restore returned %+v, want %s and a write time", restored, replacement)
+		}
+		revoked := rig.publishRevision(t, project, nil, 5)
+		if revoked.Session != nil || revoked.WrittenAt == nil {
+			t.Fatalf("daemon revocation returned %+v, want no session and a write time", revoked)
+		}
+		requireControllerRecord(t, rig.publishRevision(t, project, new(replacement), 4), nil, revoked.WrittenAt)
+		requireControllerRecord(t, rig.publishRevision(t, project, new(replacement), 5), nil, revoked.WrittenAt)
+		requireControllerRecord(t, rig.readController(t, project), nil, revoked.WrittenAt)
+		if n := projectEvents(); n != 5 {
+			t.Fatalf("have %d controller change events, want one more each for the restore and daemon revocation", n)
+		}
+		t.Run("revoked-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, cases, sendAs("replacement")) })
+	})
 }

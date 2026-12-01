@@ -94,12 +94,15 @@ It asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate, an
 `writeIssue` asks `refuseP0WithoutScope` and then `refuseResolvedP0WithoutScope` right after it loads the issue under the owner's lock, before every refusal that reads the loaded issue (`409 ISSUE_CHANGED` and `409 ISSUE_CLOSED` among them).
 For a close that names priority 0, clears the own priority or names a parent, it asks both first on the pool, before the close settles the issue's documents (`refuseP0BeforeSettlement`), so such a close refused there writes no document version and no ask.
 A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock, as a close `judgeSpecWriter` refuses can be.
-A credential without `p0` is refused `403 OAUTH_SCOPE_REQUIRED` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"` (`missingScopeError`), and the refused write's own transaction writes no field of the issue and no event of it.
+If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"` (`missingScopeError`).
+The refused write's transaction changes no issue field or event.
 The controller of the written issue's project can make work P0 without the `p0` scope.
 Dispatch checks that the broker credential proves the registered controller session, independent of `proven_sessions`.
-The `issue.created` or `issue.updated` event includes `p0_role: "controller"` only when the write used that authority.
+The primary issue event (`issue.created`, `issue.updated`, or `issue.closed`) includes `p0_role: "controller"` only when the write used that authority.
 The controller registration is separate from the issue's role holders.
 For `PUT /api/v1/projects/{key}/controller` to store a session, the project's daemon must prove its session and hold `legion-status`.
+Dispatch keeps the highest daemon publication revision under the project lock.
+A delayed publication below that revision changes neither the controller registration nor its audit record.
 A project writer can clear the session without a daemon credential.
 The paired `GET` returns the stored session or `null`.
 A browser sign-in holds `p0` with `person` and `approve` (`model.Scopes`), and a personal token holds it only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.

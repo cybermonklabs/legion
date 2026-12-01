@@ -103,7 +103,7 @@ type outbox struct {
 	tokens     appauth.Tokens
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
-	putProjectController func(context.Context, string, *string) error
+	putProjectController func(context.Context, string, *string, int64) error
 	project              string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
@@ -1643,8 +1643,9 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	return nil
 }
 
-// publishProjectController reads the current session on every attempt, including retries of a
-// publication that was queued before a later registration or mint.
+// publishProjectController reads the session and revision on every attempt, including retries of
+// a publication queued before a later registration or mint. Dispatch orders the effects by
+// revision even if this runner has lost the lease by the time the request arrives.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -1653,9 +1654,10 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 		return fmt.Errorf("project controller publication of %s: %w", project, claim.ErrKeyOfAnotherProject)
 	}
 	var session string
+	var revision int64
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		session, err = r.records.ControllerSession(ctx, tx, project)
+		session, revision, err = store.ControllerPublication(ctx, tx, r.project)
 		return err
 	}); err != nil {
 		return err
@@ -1664,7 +1666,7 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 	if session != "" {
 		controller = &session
 	}
-	if err := r.putProjectController(ctx, project, controller); err != nil {
+	if err := r.putProjectController(ctx, project, controller, revision); err != nil {
 		return fmt.Errorf("publish the controller of %s: %w", project, err)
 	}
 	return nil

@@ -246,13 +246,13 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
-// PutProjectController publishes or clears project's controller. Only a workflow with a broker
-// credential calls this method. A nil session is sent as JSON null.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string) error {
-	return c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
+// PutProjectController publishes the daemon's current binding and its durable revision. A nil
+// session revokes the binding. Only a workflow with a broker credential calls this method.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) error {
+	return c.requestWithHeader(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
 		Session *string `json:"session"`
 		Actor   actor   `json:"actor"`
-	}{Session: session, Actor: c.actor(project)}, nil)
+	}{Session: session, Actor: c.actor(project)}, nil, "Dispatch-Controller-Revision", strconv.FormatInt(revision, 10))
 }
 
 // PutDesignGates publishes the document each of the issue's design-gate steps records onto its
@@ -814,6 +814,10 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 }
 
 func (c *HTTPClient) request(ctx context.Context, method, path string, body, into any) error {
+	return c.requestWithHeader(ctx, method, path, body, into, "", "")
+}
+
+func (c *HTTPClient) requestWithHeader(ctx context.Context, method, path string, body, into any, header, value string) error {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -834,6 +838,9 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	request.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	if header != "" {
+		request.Header.Set(header, value)
 	}
 
 	// A request that got no answer is named through redact.RequestError, before transportFailure

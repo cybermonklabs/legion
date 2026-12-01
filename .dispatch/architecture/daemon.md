@@ -22,6 +22,8 @@ An experiment's `roles` (`readExperimentRoles`, onto `config.Experiment.Roles`) 
 The daemon's Dispatch client (`internal/dispatch`, `dispatch.New`) still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and it names itself in a `User-Agent` as `legion-daemon/<release>`: `cmd/legion`'s release, else its revision, else `(devel)`.
 When `dispatch_token_broker` is on, a controller registration, replacement capability mint, or daemon boot queues a project controller publication.
 The board lane reads the current controller record and sends the session or `null` to `PUT /api/v1/projects/{key}/controller`.
+It sends the revision from the same controller record.
+Registration and revocation increment that revision in the transaction that queues the publication.
 Dispatch authenticates the project's daemon before it stores a session.
 The board lane keeps the publication pending if it meets an earlier Dispatch release without the route.
 A daemon using `dispatch_token_file` does not publish a controller.
