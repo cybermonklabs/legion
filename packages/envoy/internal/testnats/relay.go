@@ -299,7 +299,9 @@ func (r *relay) shut(gate *chan struct{}) func() {
 // reaching the client. hold fails at once on a relay that is frozen or holds the server's replies,
 // whose PONGs barrier could not read, and on a connection the relay cannot read as NATS protocol,
 // and the func it returns must run all the same; a connection that stays part-way through an
-// operation is waited for until end (await), which fails t when it comes.
+// operation is waited for until end (await), which fails t when it comes. That failure ends the
+// calling goroutine inside hold, so hold never returns the func to its caller: hold then releases
+// its hold itself, as the goroutine ends, and the relay writes the clients' bytes again.
 func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 	t.Helper()
 	r.mu.Lock()
@@ -312,10 +314,19 @@ func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 		r.moved.Broadcast()
 		r.mu.Unlock()
 	})
+	// await fails t when end comes, which ends this goroutine (runtime.Goexit, as t.Fatalf does)
+	// before hold returns; the deferred call then releases the hold no caller can.
+	returned := false
+	defer func() {
+		if !returned {
+			release()
+		}
+	}()
 	if frozen {
+		returned = true
 		return release, errors.New("the relay is frozen or holds the server's replies, so the server's answer to the relay's PING could not reach it")
 	}
-	return release, r.await(t, end, "every client's bytes to the server to stop at the end of an operation", func() (string, bool, error) {
+	err := r.await(t, end, "every client's bytes to the server to stop at the end of an operation", func() (string, bool, error) {
 		var partway []string
 		for j := range r.joins {
 			if j.sent.broken != nil {
@@ -328,6 +339,8 @@ func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 		slices.Sort(partway)
 		return fmt.Sprintf("%d of %d connections part-way through an operation: %v", len(partway), len(r.joins), partway), len(partway) == 0, nil
 	})
+	returned = true
+	return release, err
 }
 
 // enter waits while a hold is in force and j's stream to the server is at the end of an operation,

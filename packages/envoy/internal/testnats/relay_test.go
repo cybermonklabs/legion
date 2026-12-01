@@ -3,8 +3,12 @@
 package testnats
 
 import (
+	"net"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // clientStream is a client's stream to the server with the operations the relay must see in it:
@@ -132,4 +136,72 @@ func TestTheRelayRefusesAStreamItCannotRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A hold whose wait for a connection part-way through an operation gives up fails its test and
+// leaves no hold in force. The give-up fails t inside hold (await, which ends the goroutine as
+// t.Fatalf does), so hold never hands its caller the func that releases it; a hold left in force
+// would stop every client of the server at the end of its next operation until the relay closed,
+// the connects of the failed test's own cleanups among them. The row builds a client port's relay
+// whose one connection is part-way through a PUB, and runs hold on a goroutine of its own, under a
+// recorder whose Fatalf ends that goroutine (fatalRecorder) and an end that has already come (the
+// zero moment). It requires hold to have failed at its wait's end without returning, and then the
+// relay to hold nothing: no hold in force, the rest of the PUB and the PING after it let through
+// whole by enter, not cut at the end of the PUB, and a write at the end of an operation let
+// through at once.
+//
+// The negative control is a hold that releases itself only once it returns: the relay is left
+// with one hold in force, and the row fails naming it.
+func TestAHoldWhoseWaitGivesUpReleasesItself(t *testing.T) {
+	t.Parallel()
+	r := &relay{clientPort: true, joins: map[*joined]struct{}{}}
+	r.moved = sync.NewCond(&r.mu)
+	j := &joined{upstream: addressedConn{}, drop: map[int64]bool{}}
+	j.sent.wrote([]byte("CONNECT {\"verbose\":false}\r\nPUB partway 2\r\na"))
+	r.joins[j] = struct{}{}
+
+	failed := &fatalRecorder{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = r.hold(failed, waitEnd{bounded: true})
+		returned = true
+	}()
+	receive(t, boundOf(t), "the hold whose wait's end has already come to end", done)
+	if want := "gave up waiting for every client's bytes to the server to stop at the end of an operation"; returned || !strings.Contains(failed.message, want) {
+		t.Fatalf("control: the hold returned (%t) and failed its test with %q, want no return and a failure saying %q", returned, failed.message, want)
+	}
+
+	r.mu.Lock()
+	holds := r.holds
+	r.mu.Unlock()
+	if holds != 0 {
+		t.Errorf("the relay has %d hold(s) in force once a hold whose wait gave up failed its test, want none", holds)
+	}
+	rest := []byte("b\r\nPING\r\n")
+	passed := r.enter(j, rest)
+	r.leave(j, rest[:passed])
+	if passed != len(rest) {
+		t.Errorf("enter let %d of the %d bytes that end the PUB and send a PING through, want all of them: a hold in force stops the write at the end of the PUB", passed, len(rest))
+	}
+	if t.Failed() {
+		// A hold in force would keep the write below, at the end of an operation, waiting until the
+		// shared wait gives up.
+		return
+	}
+	ping := []byte("PING\r\n")
+	testwait.Returns(t, "enter to let a write at the end of an operation through", func() { passed = r.enter(j, ping) })
+	r.leave(j, ping[:passed])
+	if passed != len(ping) {
+		t.Errorf("enter let %d of the %d bytes of a PING through at the end of an operation, want all of them", passed, len(ping))
+	}
+}
+
+// addressedConn stands in for the relay's connection to the server in a row that runs no server:
+// it names a TCP address, the one thing a hold reads of a connection it waits for (joined.port).
+type addressedConn struct{ net.Conn }
+
+func (addressedConn) LocalAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4222}
 }
