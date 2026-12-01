@@ -775,8 +775,8 @@ envoy's Go build, vet, format, generated-code and migration checks (envoy-go-bui
 format, generated-contract and pmdoc checks, the vet of the module as darwin compiles it,
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one
-run this is (envoy-go's unit step leaves them out), the architecture-note check over
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
+whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
 this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
@@ -1248,7 +1248,9 @@ dispatch-references and worker-image), which never runs there
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 ci-ok condenses every job's result into one check: it fails when a job `changes` selected did
 not succeed.
-Main's ruleset requires ci-ok and pr-title. ci-ok is the `ci-ok` job
+Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
+.github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
+alone (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
 at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
 and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
 verdict rides on that job's own check run — a job's check run is in its run's own check suite,
@@ -1264,7 +1266,7 @@ holds a failing verdict of such a group until the group is the front
 (.github/scripts/ci-ok-hold.sh), so the queue builds nothing on a failed entry; on every other
 run the ci-ok job's last step then
 sets every ci-ok check run on the head that is not its own to its own conclusion, so one
-verdict stands at the end of every attempt. pr-title, the other check that ruleset requires, is
+verdict stands at the end of every attempt. pr-title, another check that ruleset requires, is
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
 check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
@@ -1703,7 +1705,7 @@ only to stop a merge-group run the queue has already thrown away, so it runs onl
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
 and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but the exempt jobs. `pr-title` is the other check main's ruleset requires, carried by that
+file but the exempt jobs. `pr-title` is another check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -1718,10 +1720,26 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
+`private-names` runs on a merge group alone, for the check of that name: its result is the
+group's `private-names` check run, so it carries no report step, and the verdict waits for
+nothing of it (the next section says why the job exists).
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
 CI_OK_SELECTED_BY, a JSON object, is.
+
+## The private-names job on a merge group
+
+.github/workflows/private-names.yaml reports `private-names` on each same-repository pull
+request's head, from a `pull_request_target` run that checks the head and its text with the
+deployment's own list (.github/ci-notes/private-names.md). No `pull_request_target` run comes on
+a merge group, so once main's ruleset requires `private-names`, the queue needs that check from
+this job: it runs on the group's first attempt alone, holds no secret, since a pull request's own
+workflow files run it, and runs the rules check-private-names.sh spells over the group's tree
+(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression whose condition is its `if:`, so on
+every other run GitHub skips it and its check run carries the expression's text, never
+`private-names`: a skipped job's check run is a pass, and a pull request's head must get
+`private-names` from the list's run and nothing else.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
@@ -3280,10 +3298,11 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 two generated-code checks, the vet of the module as darwin compiles it, the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one run this is
-(envoy-go's unit step leaves them out), the architecture-note check over this repository's own
-.dispatch/architecture through the composite action .github/actions/architecture-check, and the
-spec-file check over its .dispatch/spec through the composite action .github/actions/spec-check,
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
+one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
+repository's own .dispatch/architecture through the composite action
+.github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
+composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
@@ -3315,6 +3334,12 @@ matrix and the integration suite, all against this job's Postgres. Its format, g
 build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
 step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
+
+## Why envoy-go leg 5 installs Quint
+
+Leg 5 runs `internal/modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+The install step runs only in leg 5 and does not install Java.
+If the package moves to another leg without the install step, the test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
 
@@ -3441,7 +3466,7 @@ The step "Test what the race build cannot run at all or at full size" of envoy-g
 measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
 keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
 runtime's own allocations would be counted into; the API's priorities read's four tests run over a
-corpus of production's counts (13,298 issues, 678,943 events), whose seed is heavy work, and the
+corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
 bound's test prints read times, which the detector stretches; and the documents package measures the
 heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
 race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
@@ -3450,15 +3475,16 @@ Postgres the job's step "Start a Postgres that preloads pg_stat_statements" star
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
 command line every Postgres service is held to, which preloads nothing. The four assert no time: the
-bound's test holds the answers of the reads it times and their shape under each plan (the
-statements, the round trips and the event probes) and prints their times, which c-both-forms' step,
-outside CI, holds to the bound, and the other three hold answers, walks and buffer ratios on clones
-of the corpus the first of them builds once per test binary (storetest.OpenFrom), so they run in its
-go test, on the same server. On a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
-(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 47.1 s for the corpus's build and its
-840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
-TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and
-TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 4.5 s, 54.4 s for the package's run. The documents
+bound's test holds the answers of the reads it times, their shape under each plan (the statements,
+the round trips and the event probes) and each form's buffers on the generic plan against the plan
+for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
+and the other three hold answers, walks and buffer ratios on clones of the corpus the first of them
+builds once per test binary (storetest.OpenFrom), so they run in its go test, on the same server. On
+a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
+(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
+840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
+TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. The documents
 package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as envoy-go-race-docs'
 run of the rest of it does, since it is the one package that registers a cleanup (ci_job_reads.py's
 CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left alive prints. The rows of
@@ -4084,12 +4110,15 @@ which a public repository is not billed for.
 
 ## The pr-title job: what it checks, and why it posts nothing
 
-pr-title, the other check main's ruleset requires of this router, and with `ci-ok` one of the
-two jobs of this file named for a required check. A pull request's title, body and commit
+pr-title, another check main's ruleset requires of this router, and with `ci-ok` and
+`private-names` one of the jobs of this file named for a required check. A pull request's title, body and commit
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
 conventional commit subject, at every push to a pull request that is not a draft, when a
-draft is marked ready, and on the merge queue's group.
+draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
+rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
+and the head's files with the deployment's own list, and reports `private-names` on each pull
+request's head (.github/ci-notes/private-names.md).
 
 It posts nothing: pr-title is this job's own check run, which GitHub puts in this run's own
 check suite, where a check run created with POST /repos/.../check-runs under GITHUB_TOKEN
@@ -4149,9 +4178,12 @@ check-private-names.sh that one runs, so the .github cone is the whole checkout 
 
 ## What the pr-title check step maps, and how it runs its scripts
 
-PRIVATE_NAME_TERMS is the deployment's own list, which check-private-names.sh's fifth rule
-reads and requires on a merge group (that script's header). Both scripts run by the
-checkout's own path, the form every job that holds the list runs the check by;
+The step maps no secret: a merge group and a pull request's own events run that pull request's
+workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
+rules that the script spells, on every event, and refuses a term list it is handed (that script's
+header). The deployment's own list is checked on each pull request's head and text by
+.github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
+`private-names` (.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
 check-pr-text.sh runs check-private-names.sh from its own directory.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
@@ -4226,9 +4258,9 @@ ladder, and a read still refused there ends its job red with nothing cancelled.
 The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
 merge-group-cancels.sh it runs, so the .github cone is the whole checkout it needs.
 
-## The verdict, and one of the two checks main's ruleset requires of
+## The verdict, one of the checks main's ruleset requires of this router
 
-The verdict, and one of the two checks main's ruleset requires of this router. It needs every
+The verdict, one of the checks main's ruleset requires of this router. It needs every
 job of this file but the jobs outside its accounting
 (.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
 skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
@@ -4266,8 +4298,11 @@ passing required check, so either term would leave the head a ci-ok nothing judg
 group would merge on it, and a draft would carry it as a pass. An `if:` can only take the job
 away, while what both cases must get is a verdict, so the job runs on both and a step of it
 concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
-attempt above the first. `pr-title`, the other job named for a check that ruleset requires,
-holds no attempt term for the same reason and refuses such an attempt in a step of its own too.
+attempt above the first. `pr-title`, another job named for a check that ruleset requires,
+holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
+`private-names` runs on a merge group's first attempt alone, under a name whose condition is its
+`if:`, so a skipped run of it posts no check of that name
+(#the-private-names-job-on-a-merge-group).
 
 On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
 carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests
@@ -4294,7 +4329,7 @@ it needs.
 A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
 each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
 judge it. The refusal is a step and not a term of this job's
-`if:`, as .github/ci-notes/ci.md#the-verdict-and-one-of-the-two-checks-mains-ruleset-requires-of
+`if:`, as .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
 says: the `if:` would skip the job, and a skipped
 job's check run is a passing required check, so the draft would carry a green ci-ok
 nothing judged.
