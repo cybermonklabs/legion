@@ -265,13 +265,14 @@ type Options struct {
 	// arms its own unit was drawn into (runtime.SpawnSpec.Variants) last in PI_CONFIG_FILES,
 	// after the operator's own and the role's own, so they outrank both (roleOperatorEnv); this
 	// list is every arm any role could be given, which is what the readers that hold a pod or the
-	// deployment and no tree take — the pod's own overlay drift (movedRoleOverlays), what a kept
-	// pod holds (heldRoleOverlays) and the image probe, which reads one value per role per arm
-	// (probeManifest). The files are the operator's mounts', as a role's own are. The daemon
-	// hands them over whatever each experiment's mode is, since a unit already drawn into an arm
-	// names its files under any mode. Every project declares the memory experiment, so the list
-	// always holds its two arms, and a project that writes no `memory` block and no experiment of
-	// its own names no file in any arm. Nil is none.
+	// deployment and no tree take — the pod's own overlay drift (movedRoleOverlays), the files of
+	// every arm a pod's settings overlays record holds (settingsOverlaysRecord), which a launch
+	// that keeps the pod tells where the pod's template cannot show the file, and the image probe,
+	// which reads one value per role per arm (probeManifest). The files are the operator's
+	// mounts', as a role's own are. The daemon hands them over whatever each experiment's mode
+	// is, since a unit already drawn into an arm names its files under any mode. Every project
+	// declares the memory experiment, so the list always holds its two arms, and a project that
+	// writes no `memory` block and no experiment of its own names no file in any arm. Nil is none.
 	// A variant's InstructionsPath is the daemon's to compose into the prompt
 	// (runtime.ComposePrompt) and is not read here.
 	ExperimentVariants []runtime.Variant
@@ -335,6 +336,18 @@ type Options struct {
 	// every process in it, so a server a role started would die with that generation and take
 	// every sibling role's test database with it.
 	TestPostgres bool
+	// TestPostgresDisk is runtime.kubernetes.test_postgres_disk: the size of the disk of its own
+	// that every issue pod serving TestPostgres keeps the cluster on, nil while the deployment
+	// sets none and the cluster stays in the testpg emptyDir. The disk is a generic ephemeral
+	// volume on the issue disk's StorageClass (claimSpec), which the kubelet's ephemeral-storage
+	// limit does not count, so a test database that fills it cannot get its pod evicted, and its
+	// launcher is told so (--test-postgres-disk, launcher.Config.TestPostgresDisk). It is read
+	// only where TestPostgres is set.
+	//
+	// It is no part of the pod shape a template records (podShapeRecord): a pod created after it
+	// is set gets the disk, and a running pod keeps its emptyDir until something else replaces it,
+	// so setting it opens no update round of every pod.
+	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
 	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
