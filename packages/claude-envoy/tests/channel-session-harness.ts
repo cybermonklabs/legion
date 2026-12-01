@@ -333,6 +333,13 @@ export class FakeNats implements ChannelConnection {
     })
   }
 
+  /** Hands `message` to the subscription `subject`, or queues it until that subscription pulls. */
+  private enqueue(subject: string, message: ChannelBrokerMessage): void {
+    const queue = this.subscriptions.get(subject)
+    if (queue === undefined) throw new Error(`no subscription for ${subject}`)
+    this.deliver(queue, message)
+  }
+
   /**
    * The owning listener relays a write of the task bucket's key `claim` to `sessionID`'s relay
    * subject: a put of task `task`, or, with none, a delete, at `revision` of the bucket's `epoch`,
@@ -380,13 +387,6 @@ export class FakeNats implements ChannelConnection {
       headers: { get: (name) => (name === RelayHeader.probe ? "1" : undefined) },
     })
     return true
-  }
-
-  /** Hands `message` to the subscription `subject`, or queues it until that subscription pulls. */
-  private enqueue(subject: string, message: ChannelBrokerMessage): void {
-    const queue = this.subscriptions.get(subject)
-    if (queue === undefined) throw new Error(`no subscription for ${subject}`)
-    this.deliver(queue, message)
   }
 
   /** Hands `message` to the iterator parked on `queue`, or queues it for the next pull. */
