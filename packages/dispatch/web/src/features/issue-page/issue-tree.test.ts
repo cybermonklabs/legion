@@ -683,7 +683,7 @@ test("the page publishes an ambiguous short reference as ambiguous, and a gone t
   expect([...naming.ambiguous]).toEqual([ambiguous]);
   expect([...naming.gone]).toEqual([gone]);
   expect([...namesOf(reads)]).toEqual([[named, title]]);
-  expect([...(naming.statuses ?? [])]).toEqual([[named, "in_progress"]]);
+  expect([...naming.statuses]).toEqual([[named, "in_progress"]]);
 });
 
 // R21: a typed block is a directive, and the reference read names a block by its stored excerpt,
@@ -1559,7 +1559,7 @@ test("a chip, a published name and a row's link name a child issue by its whole 
       [own, name],
       [cited, name],
     ]);
-    const statuses = targetNaming(reads).statuses ?? new Map<string, string>();
+    const statuses = targetNaming(reads).statuses;
     expect([...statuses], title).toEqual([
       [own, "in_progress"],
       [cited, "in_progress"],
@@ -2274,9 +2274,8 @@ test("a chip naming an edited comment, message or block of one carries its words
     // A row's link draws the published words, then the mark (`rowReferenceWords`).
     const [link] = rowReferences(`see ${ref}`, [], naming.ambiguous);
     if (link === undefined) throw new Error("the text holds one reference");
-    const statuses = naming.statuses ?? new Map<string, string>();
     expect(
-      rowReferenceWords(link, namesOf(reads), statuses, undefined, naming.edited).words,
+      rowReferenceWords(link, namesOf(reads), naming.statuses, undefined, naming.edited).words,
       kind
     ).toBe("Hold it. · edited");
   }

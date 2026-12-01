@@ -38,7 +38,7 @@ test("Dashboard publishes each issue it names with the status its batched read a
     await waitFor(() =>
       expect([...view.result.current.published.readings.keys()]).toEqual([cited])
     );
-    expect([...(view.result.current.published.statuses ?? [])]).toEqual([[cited, "in_progress"]]);
+    expect([...view.result.current.published.statuses]).toEqual([[cited, "in_progress"]]);
     view.unmount();
   } finally {
     read.mockRestore();

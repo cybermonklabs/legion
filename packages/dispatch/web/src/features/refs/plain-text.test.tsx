@@ -51,6 +51,7 @@ function publication({
     edited: new Set(),
     gone: new Set(),
     readings: new Map([...names].map(([reference, words]) => [reference, { words }])),
+    statuses: new Map(),
     unnamed: new Set(unnamed),
   };
 }
@@ -223,6 +224,7 @@ test("a name past a link's room reads the same from the page's batch, from its o
     edited: new Set(),
     gone: new Set(),
     readings: new Map([[LONG_ASK, { tree }]]),
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const view = render(

@@ -95,9 +95,8 @@ export interface PublishedReferences {
   /** How the read names each target that has a name, by its reference. */
   readonly readings: ReadonlyMap<string, ReferenceNameReading>;
   /** Each issue's status the read answered, by the issue's reference: what the mark beside a
-   *  reference to the issue draws (INFRA-4009 R2). A page whose read names no issue may leave it
-   *  out. */
-  readonly statuses?: ReadonlyMap<string, string>;
+   *  reference to the issue draws. Empty where the read names no issue. */
+  readonly statuses: ReadonlyMap<string, string>;
   /** The references the read answered with no words to name them by - another issue's block it
    *  sent no reading of - which is no answer that the target has no name: a surface reads each
    *  one itself, as a link to it does (`RefLink`, R8). */
@@ -220,13 +219,11 @@ function union(parts: readonly ReadonlySet<string>[], kept: ReadonlySet<string>)
  *  publishes again each time its read answers anew, so the last to publish holds the newest
  *  answer. The store joins the readings and the issues' statuses by this rule (`merged`). */
 function lastStanding<V>(
-  maps: readonly (ReadonlyMap<string, V> | undefined)[],
+  maps: readonly ReadonlyMap<string, V>[],
   kept: ReadonlyMap<string, V>,
   none: ReadonlyMap<string, V>
 ): ReadonlyMap<string, V> {
-  const held = maps.filter(
-    (map): map is ReadonlyMap<string, V> => map !== undefined && map.size > 0
-  );
+  const held = maps.filter((map) => map.size > 0);
   const joined = held.length > 1 ? new Map(held.flatMap((map) => [...map])) : (held[0] ?? none);
   const same =
     joined === kept ||
@@ -316,7 +313,7 @@ function merged(
     ),
     statuses: lastStanding(
       published.map((value) => value.statuses),
-      previous.statuses ?? NO_STATUSES,
+      previous.statuses,
       NO_STATUSES
     ),
     unnamed: union(
@@ -483,7 +480,7 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       names: names.size === 0 ? NO_NAMES : names,
     };
   }, [version]);
-  const { ambiguous, asked, deleted, edited, gone, statuses = NO_STATUSES, unnamed } = value;
+  const { ambiguous, asked, deleted, edited, gone, statuses, unnamed } = value;
   const known = useMemo<KnownReferences>(
     () => ({
       ambiguous,

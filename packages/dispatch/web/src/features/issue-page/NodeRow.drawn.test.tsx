@@ -2071,6 +2071,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     edited: new Set(),
     gone: new Set(),
     readings: new Map([[target, { tree: readingOf("1. Stand the harness up and read the rows") }]]),
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const queryClient = new QueryClient({
@@ -2133,6 +2134,7 @@ test("the read's names are named as chips once per answer, not once per row", as
     edited: new Set(),
     gone: new Set(),
     readings,
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const target = "dispatch://CORE-1/spec#b-r0";

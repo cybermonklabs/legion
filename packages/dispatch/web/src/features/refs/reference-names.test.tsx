@@ -26,7 +26,7 @@ function Publisher({ published }: { published: PublishedReferences }): ReactNode
 
 /** What a page publishes of its batched read: each issue named by `title` and answered with its
  *  status, made anew on every call, as the page's own read makes its parts anew each time it
- *  answers. A page whose read named no issue leaves `statuses` out. */
+ *  answers. A page whose read named no issue publishes no status. */
 function publication(statuses: Readonly<Record<string, string>> | undefined): PublishedReferences {
   const references = Object.keys(statuses ?? {});
   return {
@@ -36,7 +36,7 @@ function publication(statuses: Readonly<Record<string, string>> | undefined): Pu
     edited: new Set(),
     gone: new Set(),
     readings: new Map(references.map((reference) => [reference, { words: "title" }])),
-    ...(statuses === undefined ? {} : { statuses: new Map(Object.entries(statuses)) }),
+    statuses: new Map(Object.entries(statuses ?? {})),
     unnamed: new Set(),
   };
 }

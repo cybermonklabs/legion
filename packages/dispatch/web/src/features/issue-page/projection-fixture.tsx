@@ -89,6 +89,7 @@ export function publishedNames(
     edited,
     gone,
     readings: new Map([...names].map(([reference, words]) => [reference, { words }])),
+    statuses: new Map(),
     unnamed,
   };
 }
@@ -116,14 +117,10 @@ export function lineNamesOf(
 
 /** What the page publishes for `chips`: every chip the batched read answered for, named by the
  *  page's own rule (`target-naming.ts`'s `chipNaming`, as `targetNaming` names the read's
- *  targets) with no status answered, and every chip's reference as one the page asks for,
- *  answered or not yet. */
+ *  targets), and every chip's reference as one the page asks for, answered or not yet. */
 export function publishedChips(chips: readonly NodeChip[]): PublishedReferences {
   return {
-    ...chipNaming(
-      chips.filter((chip) => chip.answered),
-      new Map()
-    ),
+    ...chipNaming(chips.filter((chip) => chip.answered)),
     asked: new Set(chips.map((chip) => chip.ref)),
   };
 }
@@ -167,6 +164,7 @@ function projectedKnown(readings: ReadonlyMap<string, ReferenceNameReading>): Kn
     edited: new Set(),
     gone: new Set(),
     readings,
+    statuses: new Map(),
     unnamed: new Set(),
   };
   let known: KnownReferences | undefined;
