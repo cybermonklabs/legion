@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -8,6 +16,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -26,6 +35,7 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 
 /** What the selected question is, which is what the column shows. */
@@ -131,6 +141,81 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
   return marked;
 }
 
+/**
+ * The box under an approval's question, held to the tallest it has drawn, so nothing above a
+ * reader's place in the column moves while a read of what it draws is out (point 6 of "Layout",
+ * `web/src/AGENTS.md`). The box draws its loading skeleton, then the document's own loading line,
+ * then the document, and each is shorter than another on some document: a reader at the foot of
+ * a long question was pulled up at every step.
+ *
+ * The box holds one block, what it draws. The observer watches that block, whose height is what
+ * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
+ * the block draws changes no size, since the box already stands that tall, so it is written at
+ * once, inside the notification: nothing can lay out a shorter box, nor clamp the column's scroll
+ * to one, before it lands. A floor lowered - only after a width the reader set - shrinks the box,
+ * which can take the column's scrollbar away and widen the watched block; written inside the
+ * notification, that change can end the browser's observer loop with an error on the window, so
+ * it is written on the next frame, and a newer reading of the block replaces it. The floor is
+ * measured rather than named, so no height is written down twice. It holds at one width: a width
+ * the reader sets reflows the block freely, and the floor starts again from what the block draws
+ * there. It holds for one request (`per`), and the next request starts afresh: a later version of
+ * the same document that draws shorter than the one before it leaves blank space under it until
+ * the reader opens another request, which is the cost of never pulling a reader up while a read
+ * they cannot see is out.
+ *
+ * The observer starts when the box mounts and stops when it unmounts or `per` changes, through
+ * the box's own ref, so a box that mounts late - after a document read that failed is read again
+ * - is held as one that mounted first is.
+ */
+function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
+  const hold = useCallback(
+    (box: HTMLDivElement | null) => {
+      const drawn = box?.firstElementChild;
+      if (box === null || drawn === null || drawn === undefined) {
+        return;
+      }
+      /** The tallest the block has drawn at its present width. */
+      let held = 0;
+      /** The floor written on the box. */
+      let written = 0;
+      let width = 0;
+      let lowering = 0;
+      const write = (floor: number) => {
+        written = floor;
+        box.style.minHeight = `${floor}px`;
+      };
+      const watching = new ResizeObserver(() => {
+        const size = drawn.getBoundingClientRect();
+        if (size.width !== width) {
+          width = size.width;
+          held = 0;
+        }
+        held = Math.max(held, size.height);
+        cancelAnimationFrame(lowering);
+        if (held >= written) {
+          write(held);
+        } else {
+          const floor = held;
+          lowering = requestAnimationFrame(() => write(floor));
+        }
+      });
+      watching.observe(drawn);
+      return () => {
+        cancelAnimationFrame(lowering);
+        watching.disconnect();
+        box.style.minHeight = "";
+      };
+    },
+    [per]
+  );
+  return (
+    <div className="min-w-0" ref={hold}>
+      <div>{children}</div>
+    </div>
+  );
+}
+
 /** An approval request: the document's latest version - the version Approve approves - with
  *  every word changed since the last approval marked, and "Next change" stepping the marks. */
 function ApprovalBody({
@@ -157,6 +242,9 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
+  // A phone's reading view has a strip of one line and puts the head's controls under More, so
+  // the item draws the request's state itself, where it wraps.
+  const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
@@ -315,7 +403,9 @@ function ApprovalBody({
       </div>
     );
     /** Whether the document below the question is still opening: every read `VersionView` needs
-     *  has to have landed before the column can draw it. */
+     *  has to have landed before the column can draw it. The version's own text is not among
+     *  them: the view draws its own line while that read is out, and holding the skeleton for it
+     *  instead would tie the pane to the read's retries, which hung this pane's own unit rows. */
     const opening =
       !settled ||
       artifact === undefined ||
@@ -323,34 +413,45 @@ function ApprovalBody({
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads.
+    // on none of the document's reads. On a phone the request's state comes with the document,
+    // under the question. Below the question stands one box, `FloorHeld`: what it draws changes
+    // as the reads land, and it never grows shorter for that while the reader is on the request.
     return (
       <>
         {question}
-        {opening ? (
-          <LoadingSkeleton label={`Opening ${approval.name}`} />
-        ) : (
-          <VersionView
-            artifactId={artifact.id}
-            // The pane names no asker over a stored version, so it passes no ask rows. Each
-            // block's answer is the server's read of its ask (`servedAsk`).
-            asks={[]}
-            changeBaseline={changeBaseline}
-            createdAt={
-              (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                ?.created_at
-            }
-            highlight={undefined}
-            issueKey={artifact.issue_key}
-            owner={
-              artifact.issue_key === null
-                ? { project: artifact.project, slug: artifact.slug }
-                : undefined
-            }
-            servedAsk={servedAsk}
-            version={latestVersion}
-          />
-        )}
+        <FloorHeld per={ask.id}>
+          {opening ? (
+            <LoadingSkeleton label={`Opening ${approval.name}`} />
+          ) : (
+            <>
+              {onPhone ? (
+                <div className="mb-3 flex flex-wrap">
+                  <ApprovalChip artifact={artifact} size="compact" />
+                </div>
+              ) : null}
+              <VersionView
+                artifactId={artifact.id}
+                // The pane names no asker over a stored version, so it passes no ask rows. Each
+                // block's answer is the server's read of its ask (`servedAsk`).
+                asks={[]}
+                changeBaseline={changeBaseline}
+                createdAt={
+                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                    ?.created_at
+                }
+                highlight={undefined}
+                issueKey={artifact.issue_key}
+                owner={
+                  artifact.issue_key === null
+                    ? { project: artifact.project, slug: artifact.slug }
+                    : undefined
+                }
+                servedAsk={servedAsk}
+                version={latestVersion}
+              />
+            </>
+          )}
+        </FloorHeld>
       </>
     );
   };

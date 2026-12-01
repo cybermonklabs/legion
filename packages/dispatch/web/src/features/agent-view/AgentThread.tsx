@@ -815,7 +815,7 @@ export function AgentThread({
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDown={(event) => referenceKeys.current?.(event)}
+              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}

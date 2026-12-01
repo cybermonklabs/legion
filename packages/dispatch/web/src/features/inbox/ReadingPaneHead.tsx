@@ -181,13 +181,7 @@ export function ReadingPaneHead({
   const reviews = useContext(HeadReviewsContext);
 
   return (
-    <PaneHead
-      mark={
-        artifact === undefined || approval === undefined ? undefined : (
-          <ApprovalChip artifact={artifact} size="compact" />
-        )
-      }
-    >
+    <PaneHead>
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>

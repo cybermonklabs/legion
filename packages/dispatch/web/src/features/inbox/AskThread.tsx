@@ -4,7 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useContext, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
-import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CommentWithTrees,
+  CreateCommentInput,
+  OpenAskOwner,
+} from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -45,6 +52,7 @@ import {
 import { askArtifactId } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
+import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
 export type CreateReply = (
@@ -60,10 +68,12 @@ function AskReply({
   comment,
   current = false,
   markRef,
+  threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
+  threadOn?: OpenAskOwner | null;
 }): ReactNode {
   return (
     <li
@@ -82,7 +92,8 @@ function AskReply({
         />
       </div>
       <p className={`mt-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
+        <AgentName actor={comment.author} inline />
+        <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
         <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
       </p>
     </li>
@@ -364,6 +375,8 @@ export interface AskThreadProps {
   /** The ids of the replies the reader has not read (`unreadWrites` in
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
+  /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
+  threadOn?: OpenAskOwner | null;
 }
 
 /**
@@ -387,6 +400,7 @@ export function AskThread({
   currentReplyId,
   order,
   unread,
+  threadOn,
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
@@ -411,6 +425,7 @@ export function AskThread({
             current={comment.id === currentReplyId}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
+            threadOn={threadOn}
           />
         ))}
       </ul>
@@ -425,7 +440,12 @@ export function AskThread({
       replies={(id) => (
         <ul className="space-y-2" id={id}>
           {folded.map((comment) => (
-            <AskReply comment={comment} current={comment.id === currentReplyId} key={comment.id} />
+            <AskReply
+              comment={comment}
+              current={comment.id === currentReplyId}
+              key={comment.id}
+              threadOn={threadOn}
+            />
           ))}
         </ul>
       )}

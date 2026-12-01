@@ -5,7 +5,8 @@ import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxSearchBox } from "./inbox-filter";
-import { modKey, openIssue, searchPath } from "./keyboard-palette";
+import { modKey, openIssue } from "./keyboard-palette";
+import { searchPath } from "./search";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 

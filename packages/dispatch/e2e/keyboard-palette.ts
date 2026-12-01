@@ -1,7 +1,5 @@
-/** What the palette rows open before they press a key, shared by `keyboard-palette.e2e.ts` and
- *  the rows of that family which run against a recording (`keyboard-palette.stub.e2e.ts`), and the
- *  key a page's `$mod` is (`modKey`), which every row that opens the bar by `$mod+k` in a project
- *  whose user agent names a Mac presses. */
+/** Opens an issue and focuses the page before a keyboard test, and reads the key a page's `$mod`
+ *  is (`modKey`). */
 import { expect, type Page } from "@playwright/test";
 
 // The keymap is bound only once sign-in resolves (`AuthGate` renders a skeleton until
@@ -13,14 +11,6 @@ export async function openIssue(page: Page, issueKey: string, title: string): Pr
   ).toBeVisible();
   await page.locator("body").focus();
 }
-
-// Both paths the palette's searches take. The keystroke tier always carries `keywords_only`, and
-// a palette opened on a project or an issue page carries `number_project`, so either request goes
-// to `/api/v1/search/results` rather than `/api/v1/search` (`everyBuildReadsSearch`,
-// `@legion/contracts`). A route matching one path alone would let the other through, and a stub
-// or a hold in either file would miss the request it is about.
-export const searchPath = (url: URL): boolean =>
-  url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
 
 /** The key a page's `$mod` is, read from that page's own user agent as the app reads it (`IS_MAC`,
  *  `web/src/features/shell/keymap.ts`): `Meta` (Cmd) where it names a Mac, which the `webkit`

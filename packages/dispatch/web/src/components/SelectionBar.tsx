@@ -121,7 +121,6 @@ export interface MarkedList {
   /** The row the reader marked last, by id, else null: no row is marked, as after a select-all
    *  that marked none of the reader's own. */
   readonly lastMarked: () => string | null;
-  /** Whether the bar is drawn. Where the row marked last stands is read only then. */
   readonly shown: boolean;
   /** The control that takes the focus in row `id`, its mark, while the page draws that row; else
    *  null. */
@@ -322,8 +321,6 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   // and nothing was owed, else null: the bar's going owes the landing where that row has gone
   // with the focus before the going could read it there (Owed).
   const leavingFocus = useRef<Element | null>(null);
-  // What ends the watch that keeps `leavingFocus` from the focus events and the reader's acts,
-  // with the read of an act still to come, while it runs, else null.
   const leavingWatch = useRef<AbortController | null>(null);
   // The control remembered in a leaving row (`leavingFocus`) that the read of a host's commit
   // found gone from the page with the bar still drawn, with the list as the render of that commit
@@ -331,7 +328,6 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   // is the host's commit after it, which forgets that control where the bar is still drawn in it
   // (`forgetLeft`).
   const left = useRef<{ readonly control: Element; readonly list: MarkedList } | null>(null);
-  /** Forgets the control remembered in a leaving row and ends the watch that keeps it. */
   const forgetLeaving = useCallback(() => {
     leavingWatch.current?.abort();
     leavingWatch.current = null;
@@ -350,8 +346,6 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     left.current = null;
     if (leavingFocus.current === gone.control) leavingFocus.current = null;
   }, []);
-  /** Ends what is owed, its watch on the reader's acts, a read their act left to come, and what
-   *  the hand-off remembers of a focus in a leaving row (`forgetLeaving`). It moves no focus. */
   const settle = useCallback(() => {
     const was = owed.current;
     owed.current = null;
@@ -397,8 +391,6 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
         },
         options
       );
-      // What ends, unread, the read of where the reader's last act left the focus, while it is
-      // still to come, else null. A later act's read takes its place, and the watch's end ends it.
       let read: (() => void) | null = null;
       watch.signal.addEventListener("abort", () => read?.());
       const onAct = (event: Event) => {
@@ -425,7 +417,6 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     const remembered = leavingFocus.current;
     left.current = remembered?.isConnected === false ? { control: remembered, list: live } : null;
   }, []);
-  /** Owes `next` and watches the reader's own acts until it is settled. */
   const owe = useCallback(
     (next: OwedFor) => {
       settle();
@@ -592,7 +583,6 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     drawn.current = live.shown;
     const place = owed.current;
     if (place === null) {
-      // A control remembered in a row that went while the bar stayed owes nothing (`forgetLeft`).
       forgetLeft();
       // The bar gone with the focus in a row the list names as leaving, or with the control
       // remembered in such a row gone from the page (`goingOwes`): the landing is owed, and asked
@@ -714,16 +704,10 @@ function goingOwes(list: MarkedList, went: boolean, remembered: Element | null):
   );
 }
 
-/** Whether the focus stands in a row the list holds and names as leaving (`MarkedList`'s
- *  `leaving`): on its mark, or anywhere in the row around it. */
 function focusInLeavingRow(list: MarkedList): boolean {
   return leavingRowOf(list, document.activeElement) !== null;
 }
 
-/** Whether the focus stands somewhere other than `noted`, where it stood once the landing was
- *  owed or once the hand-off itself last moved it, on a control that stays: not on the page's
- *  body, not on the list's own stop, and in no row the list names as leaving
- *  (`useLastMarkedPlace`'s Handed on). */
 function focusMovedOn(list: MarkedList, noted: Element | null): boolean {
   const focused = document.activeElement;
   return (
@@ -731,24 +715,17 @@ function focusMovedOn(list: MarkedList, noted: Element | null): boolean {
   );
 }
 
-/** The row the list holds and names as leaving (`MarkedList`'s `leaving`) that contains `target`,
- *  on its mark or anywhere in the row around it, else null. */
 function leavingRowOf(list: MarkedList, target: EventTarget | null): Element | null {
   const { leaving } = list;
   return leaving === undefined ? null : listRowOf(list, target, leaving);
 }
 
-/** The element of the first drawn row of the list, in its order, that contains `target`, limited
- *  to rows `matches` accepts if given, else null: the element the list gives as that row
- *  (`MarkedList`'s `row`), else the row around the row's mark. */
 function listRowOf(
   list: MarkedList,
   target: EventTarget | null,
   matches?: (row: string) => boolean
 ): Element | null {
   if (!(target instanceof Node)) return null;
-  // A row around a mark is a `ROW_SELECTOR` element, so a target in none - the body, the bar's own
-  // buttons - is in no such row, and the list's rows need no walk.
   const at = target instanceof Element ? target : target.parentElement;
   if (list.row === undefined && (at === null || at.closest(ROW_SELECTOR) === null)) return null;
   for (const row of list.order()) {
@@ -781,8 +758,6 @@ export interface MarkedPlace {
  *  follows is their act (`readerActed`). */
 const READER_ACTS = ["pointerdown", "keydown", "wheel"] as const;
 
-/** Whether `event`, one of `READER_ACTS`, is the reader's act: no press the armed press counts as
- *  its own (`pressIsArmedOwn`), and no keydown of a modifier alone (`LONE_MODIFIERS`). */
 function readerActed(event: Event): boolean {
   if (event.type !== "wheel" && pressIsArmedOwn(event.target)) return false;
   return !(event instanceof globalThis.KeyboardEvent && LONE_MODIFIERS[event.key] === true);

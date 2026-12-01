@@ -20,7 +20,8 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
-import { modKey, openIssue, searchPath } from "./keyboard-palette";
+import { modKey, openIssue } from "./keyboard-palette";
+import { searchPath } from "./search";
 import { stubbed } from "./stub/stub-test";
 
 /** One issue per row, so each keeps the title it was written with, and the second project the
