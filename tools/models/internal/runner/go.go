@@ -288,11 +288,13 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 // writes for every tree it builds for a Go test, MODELS_DEPTH at the depth's name, the trace cache
 // under the session's work directory, the scratch paths of the depth's Go inputs, the Lean
 // executable where there is one, and the depth's seeds and cases in place of any the caller set.
-// Both the checks of run and the go test with which BuildGo fills the cache get it, so what they
-// share is the tree's workspace, the depth's name, its Go inputs, seeds and cases. The session's
-// own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR and a Quint run's
-// pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo starts from the
-// caller's environment and passes none.
+// Both the checks of run and the go test with which BuildGo fills the cache get it. BuildGo
+// always runs at deep, so with run --depth deep what they share is the tree's workspace, the
+// depth's name, its Go inputs, seeds and cases; a run at ci gets the ci depth's name, Go inputs,
+// seeds and cases instead, and its Go inputs leave out the deep-only ones (manifest.InputAt). The
+// session's own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR and a
+// Quint run's pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo
+// starts from the caller's environment and passes none.
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
 	env["GOWORK"] = filepath.Join(tree, "go.work")
