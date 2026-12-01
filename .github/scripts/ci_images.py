@@ -4,19 +4,21 @@ kind of row it is, the tag that kind and its digest give it, and, for a row this
 builds, the hash of the whole recipe its image is built from.
 
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
-and the `row` and `record` steps of .github/workflows/browser-image.yaml, import it from the
-repository they work on, running `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`
-from that repository's root. The `row` step reads which row is built from the Dockerfile and
-hashes the whole build recipe with recipe_sha256, the hash the gate's rule 10 reads back out of
-the published image's label; the `record` step takes that image's tag from row_tag. One
+and the `row` and `record` steps of .github/workflows/ci-image-build.yaml, run or import it from
+the repository they work on, from that repository's root (the importers with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`). The `row` step runs it with the
+Dockerfile the call builds: it reads which row is built from that Dockerfile and hashes the whole
+build recipe with recipe_sha256, the hash the gate's rule 10 reads back out of the published
+image's label; the `record` step takes that image's tag from row_tag. One
 module, because the gate and the copy must read a row the same way: a row the gate counts as the
 library/golang row and the copy did not would escape the copy's Go check, and a row one reader
 counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an
-upstream tag it has not got.
+upstream tag it has not got. The build and the gate read BUILT_IMAGES here for the same reason.
 """
 
 import hashlib
 import re
+import sys
 from pathlib import Path, PurePosixPath
 
 # ---------------------------------------------------------------- reference grammar
@@ -71,9 +73,16 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 # The two kinds of row, each saying where the row's bytes came from: a row carrying `upstream:`
 # is a copy .github/scripts/mirror-ci-images.sh makes with `crane copy`, and a row carrying
 # `built:` is an image this repository builds from the Dockerfile that key names, which
-# .github/workflows/browser-image.yaml builds and pushes. A row carries exactly one of them.
+# .github/workflows/ci-image-build.yaml builds and pushes. A row carries exactly one of them.
 UPSTREAM = "upstream"
 BUILT = "built"
+
+# Each registered Dockerfile and the image config label holding its recipe hash.
+BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
+BUILT_IMAGES = {
+    ".github/docker/browser.Dockerfile": "legion.browser-image.source-sha256",
+    ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": "legion.pgvector-textsearch-image.source-sha256",
+}
 
 
 def row_kind(row: object) -> tuple[str, str] | None:
@@ -108,7 +117,7 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     .Dockerfile suffix, then those same eight characters.
 
     The rule is here and not in its gate because the build writes the tag and the gate holds the
-    row to it: .github/workflows/browser-image.yaml tags what it pushed with what this returns,
+    row to it: .github/workflows/ci-image-build.yaml tags what it pushed with what this returns,
     and check-ci-images.sh refuses a row whose tag is not what this returns, so a second copy of
     the rule would be a tag the build writes and the gate refuses. The eight characters are what
     keep one tag on one digest."""
@@ -151,9 +160,9 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     that runs the build and the pin of the BuildKit image it runs in each decide what the push
     leaves in the package while no file of the context has moved.
 
-    One function, and three readers of it: .github/workflows/browser-image.yaml hashes the
+    One function, and three readers of it: .github/workflows/ci-image-build.yaml hashes the
     recipe to decide whether this head's image is the published one, stamps the hash it got
-    into the image it pushes as the legion.browser-image.source-sha256 label, and rule 10 of
+    into the image it pushes under the label registered for that Dockerfile, and rule 10 of
     .github/scripts/check-ci-images.sh reads that label back out of the published image and
     holds it equal to this same hash. Two copies of the rule would differ on the first change
     neither reader covered alike: the build would push an image its own gate then refuses, or
@@ -185,3 +194,34 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
         folded.update(b"\0")
     return folded.hexdigest()
+
+
+def build_outputs(dockerfile: str, context: str) -> None:
+    """Write the build's row and recipe metadata as GitHub Actions step outputs."""
+    import yaml
+
+    label = BUILT_IMAGES.get(dockerfile)
+    if label is None:
+        raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+    if context != Path(dockerfile).parent.as_posix():
+        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+    images = Path(".github/ci-images.yaml")
+    document = yaml.safe_load(images.read_text())
+    rows = [
+        row for row in document["images"]
+        if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
+    ]
+    if len(rows) > 1:
+        raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+    # The first push publishes without a row. A later push records the digest it printed.
+    print(f"registry={document['registry']}")
+    print(f"digest={rows[0]['digest'] if rows else ''}")
+    print(f"dockerfile={dockerfile}")
+    print(f"label={label}")
+    print(f"source={recipe_sha256(dockerfile, BUILT_WORKFLOW)}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: ci_images.py <dockerfile> <context>")
+    build_outputs(*sys.argv[1:])

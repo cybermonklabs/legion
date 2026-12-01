@@ -623,8 +623,9 @@
 # directory and under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
 # every go command with that toolchain's own binary under GOTOOLCHAIN=local.
 #
-# EXCLUDED leaves worker_image and browser_image to check-image-trigger-paths.sh, which proves
-# each covers every file its image build reads; each is a file of .github/ci-gates holding its
+# EXCLUDED leaves worker_image, browser_image and pgvector_textsearch_image to
+# check-image-trigger-paths.sh, which proves each covers every file its image build reads; each
+# is a file of .github/ci-gates holding its
 # patterns. It holds dispatch_references, a file of .github/ci-gates too, to no job's reads (rule
 # 24 holds it to the references lane's spec files alone): that filter gates ci.yaml's
 # dispatch-references job, a pull-request preview of the reference rows that ci-ok does not need

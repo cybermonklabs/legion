@@ -3,7 +3,7 @@
 # time, so that no CI job installs a browser host package from Ubuntu's apt mirror pool
 # (dispatch://INFRA-1443).
 #
-# .github/workflows/browser-image.yaml builds and publishes it, and .github/ci-images.yaml holds
+# .github/workflows/ci-image-build.yaml builds and publishes it, and .github/ci-images.yaml holds
 # its row: `built: .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
 # the digest the two `container:` jobs of .github/workflows/dispatch-browser.yaml pin, `shard`
 # and `alone`. They are named and not numbered: a line number in another file goes stale at the

@@ -16,10 +16,11 @@
 #             bytes whatever upstream did since. That script copies only a row the package does
 #             not hold, so this repository reads an upstream registry a few times a year.
 #   built     the Dockerfile this repository builds the image from, where a copied row names an
-#             upstream: .github/docker/browser.Dockerfile is one.
-#             .github/workflows/browser-image.yaml builds that file and pushes the image into
-#             the package, so mirror-ci-images.sh copies nothing for such a row. Whether the
-#             package holds it is read by the gate's package mode, as it is for every row.
+#             upstream: .github/docker/browser.Dockerfile is one. .github/scripts/ci_images.py
+#             registers the Dockerfiles and their recipe labels. .github/workflows/ci-image-build.yaml
+#             builds them and pushes the images into the package, so mirror-ci-images.sh copies
+#             nothing for such a row. Whether the package holds it is read by the gate's package
+#             mode, as it is for every row.
 #   tag       the image's tag in the package. A tag keeps the manifest from being a package
 #             version nothing names, which a retention policy may remove. For a copied row the
 #             rule is the upstream repository's last path element, then the upstream tag when
@@ -44,8 +45,8 @@
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first: the push that changes any part of the recipe (rule 10 of check-ci-images.sh says
-# what the recipe holds) builds the image and lands it in the package, and a later push moves the
-# row's `digest:` onto what that build pushed, for the reason the two commits below are two.
+# what the recipe holds) builds the image and lands it in the package, and a later push adds the
+# row, or moves its `digest:`, onto what that build pushed, for the reason the two commits below are two.
 #
 # To move an image to a new version, push two commits. The first adds the new version's row and
 # leaves every consumer on the row it has, so the ci-images job of that run copies the new
@@ -229,9 +230,9 @@ images:
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
-  # The browser image this repository builds from the row above, and the one row of this file
-  # with `built:` where every other has `upstream:`: .github/workflows/browser-image.yaml builds
-  # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
+  # The browser image this repository builds from the row above: ci.yaml's browser-image job
+  # calls .github/workflows/ci-image-build.yaml, which builds and pushes it, and nothing copies
+  # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
     tag: browser-398fb2e8

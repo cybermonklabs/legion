@@ -181,7 +181,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/browser-image.yaml pushes. The stand-in registry is given no tag and no
+# .github/workflows/ci-image-build.yaml pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -230,7 +230,7 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
+# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
 # and that workflow pushes it: this script copies nothing for it and asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
@@ -412,7 +412,7 @@ os.chdir(repository)
 with open(f"{state}/labels", "w") as labels:
     for row in rows:
         if "built" in row:
-            recipe = recipe_sha256(row["built"], ".github/workflows/browser-image.yaml")
+            recipe = recipe_sha256(row["built"], ".github/workflows/ci-image-build.yaml")
             labels.write(f"{row['digest']}\t{recipe}\n")
 print(held_back["tag"])
 PY

@@ -148,6 +148,61 @@ for input in docker/** .dockerignore .github/workflows/image.yaml; do
 done
 check "and names it" "$(contains "$out" 'does not cover .github/workflows/image.yaml')"
 
+echo "case: two callers pass different build paths to the same workflow"
+root=$(fixture called-build-paths)
+mkdir -p "$root/docker/one" "$root/docker/two"
+for image in one two; do
+  printf 'FROM scratch\nCOPY layer /layer\n' > "$root/docker/$image/Image.Dockerfile"
+  printf '%s\n' "$image" > "$root/docker/$image/layer"
+  cat > "$root/.github/workflows/$image.yaml" <<YAML
+name: Build $image
+on:
+  push:
+    paths:
+      - "docker/$image/**"
+      - ".github/workflows/$image.yaml"
+      - ".github/workflows/image.yaml"
+jobs:
+  publish:
+    uses: ./.github/workflows/image.yaml
+    with:
+      context: docker/$image
+      dockerfile: docker/$image/Image.Dockerfile
+YAML
+done
+cat > "$root/.github/workflows/image.yaml" <<'YAML'
+name: Shared image build
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+YAML
+run_check "$root"
+check "each caller only owes its own input set" "$(is "$status" 0)"
+sed -i 's|"docker/two/\*\*"|"docker/two/Image.Dockerfile"|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller missing a file from its own context fails" "$(is "$status" 1)"
+check "names the second caller's missed source" \
+  "$(contains "$out" '.github/workflows/two.yaml on.push.paths .* does not cover layer .* docker/two/layer is built')"
+sed -i 's|context: docker/two|context: ${{ inputs.context }}|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller cannot pass an expression in place of a path" "$(is "$status" 1)"
+check "names the caller and the unreadable input" \
+  "$(contains "$out" '.github/workflows/two.yaml jobs.publish must pass context as a plain repository path')"
+
 echo "case: a negated path filter that drops an input"
 root=$(fixture negated)
 sed -i 's|      - "packages/app/\*\*"|&\n      - "!packages/app/src/**"|' "$root/.github/workflows/image.yaml"
@@ -1346,7 +1401,7 @@ check "the filter beside an excused term still decides" "$(is "$status" 1)"
 check "  and names the input that filter drops" "$(contains "$out" 'does not cover package.json')"
 
 echo "case: a file computed into a build's inputs is data, and then read like the context"
-# The live shape: browser-image.yaml's build step writes a `labels:` whose value is the recipe
+# The live shape: ci-image-build.yaml's build step writes a `labels:` whose value is the recipe
 # hash its row step computes with .github/scripts/ci_images.py, so that file decides the bytes
 # the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.

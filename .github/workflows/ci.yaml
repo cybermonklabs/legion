@@ -94,6 +94,7 @@ env:
       "proof-sdk-offline": "proof_sdk_offline",
       "worker-image": "worker_image",
       "browser-image": "browser_image",
+      "pgvector-textsearch-image": "pgvector_textsearch_image",
       "merge-window-image": "merge_window_image"
     }
   CI_OK_PULL_REQUEST_ONLY: '["dispatch-browser-pr", "worker-image"]'
@@ -155,6 +156,8 @@ jobs:
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.worker_image }}
       # why: .github/ci-notes/ci.md#why-the-browser-images-build-carries-no-full-ci-term
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.browser_image }}
+      # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-has-its-own-filter
+      pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.pgvector_textsearch_image }}
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts }}
@@ -1004,7 +1007,7 @@ jobs:
   browser-image:
     needs: changes
     if: needs.changes.outputs.browser_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    uses: ./.github/workflows/browser-image.yaml
+    uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
@@ -1014,6 +1017,28 @@ jobs:
       id-token: write
       attestations: write
     with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      job: browser-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-has-its-own-filter
+  pgvector-textsearch-image:
+    needs: changes
+    if: needs.changes.outputs.pgvector_textsearch_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-image-build.yaml
+    # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-job-grants-every-scope
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      checks: write
+      id-token: write
+      attestations: write
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch
+      job: pgvector-textsearch-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
@@ -1186,6 +1211,7 @@ jobs:
       - proof-sdk-offline
       - worker-image
       - browser-image
+      - pgvector-textsearch-image
       - merge-window-image
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
