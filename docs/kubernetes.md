@@ -7297,9 +7297,10 @@ reviewer, merger):
      A lock file is not a loose ref, and a pass with nothing to pack starts no git.
 
    - The command.
-     It is `git --git-dir=<clone>/.git -c core.hooksPath=/dev/null -c core.fsmonitor=false pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_LAZY_FETCH=1`, run in the clone (`workspace.PackRefsCommand`).
+     It is `git --git-dir=<clone>/.git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_LAZY_FETCH=1`, run in the clone (`workspace.PackRefsCommand`).
      So no hook runs, git reads no global or system configuration, and the layout check of the sweep holds the clone again right before each start.
      With `GIT_NO_LAZY_FETCH=1` git fetches no object the clone lacks, because the clone's own configuration is every role's to write, and a lazy fetch through a promisor remote it names would run a program it names in the launcher.
+     With `--no-pager` git starts no pager, whatever the clone's configuration names (`pager.pack-refs`, or `core.pager` where `pager.pack-refs` is true), even where a caller gives git a terminal for its standard output.
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
      The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
 

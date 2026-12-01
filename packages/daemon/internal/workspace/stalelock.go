@@ -16,11 +16,13 @@ import (
 // replace and rename over it once it is written, and the clone's own packed-refs.new, the file
 // git writes a new packed-refs to while it holds packed-refs.lock and renames over packed-refs
 // once it is written. A process killed or interrupted mid-write leaves its lock, and every later
-// write of that file fails on it until someone deletes it; a git killed by a signal it cannot
-// catch while it writes packed-refs leaves packed-refs.new, and every later write of packed-refs
-// fails on that (`unable to create file …/packed-refs.new: File exists`) the same way, while
-// packed-refs.lock is gone with its holder. Only <clone>/.git/packed-refs.new counts, when it is
-// there and no directory: a ref named refs/heads/packed-refs.new is a ref, and is never answered.
+// write of that file fails on it until someone deletes it; a git that a signal it runs no handler
+// for ends while it writes packed-refs (any but SIGHUP, SIGINT, SIGQUIT, SIGPIPE and SIGTERM, the
+// five its lock-file cleanup is set for) leaves packed-refs.new beside its packed-refs.lock, and
+// every later write of packed-refs fails on packed-refs.new the same way
+// (`unable to create file …/packed-refs.new: File exists`). Only <clone>/.git/packed-refs.new
+// counts, when it is there and no directory: a ref named refs/heads/packed-refs.new is a ref, and
+// is never answered.
 // It walks the clone's git directory, apart from its worktrees subtree, and then each worktree
 // entry under .git/worktrees whose gitdir names workspace.Dir, in the order gitWorktreeEntries
 // lists them, and answers packed-refs.new last; another workspace's entry keeps its locks, and
@@ -84,12 +86,12 @@ func GitLocksOf(workspace Workspace) (locks []string, unswept error, err error) 
 	}
 	// The packed-refs.new a git killed mid-write left: that one path, and no directory, so a ref
 	// named refs/heads/packed-refs.new, which the walk above never answers either, stays a ref.
-	left := filepath.Join(gitDir, "packed-refs.new")
-	switch info, err := os.Lstat(left); {
-	case err == nil && !info.IsDir():
+	left, err := leftAtTop(gitDir, "packed-refs.new")
+	if err != nil {
+		return nil, nil, err
+	}
+	if left != "" {
 		locks = append(locks, left)
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return nil, nil, fmt.Errorf("look for a left packed-refs.new in %s: %w", gitDir, err)
 	}
 	return locks, unswept, nil
 }
@@ -147,10 +149,14 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 //
 // The arguments pin what the leak guard pins for its own git (internal/leakguard's gitPins):
 // core.hooksPath=/dev/null, since pack-refs runs the reference-transaction hook, which a role
-// can write, and core.fsmonitor=false. --include refs/jj/* is git's own pattern, one argument for
-// no shell to read, and it keeps every tag and every other ref loose as well: an --include
-// precludes the tags pack-refs packs by default, and the refs outside refs/jj are few and the ones
-// the roles move, each move a write of packed-refs.lock a pack would wait beside. env is
+// can write, and core.fsmonitor=false. They hold --no-pager too, one of git's global options and
+// so before pack-refs: git starts the pager the clone's configuration names (pager.pack-refs, or
+// core.pager where pager.pack-refs is true) whenever its standard output is a terminal, and a role
+// can write either, so with it no pager runs whatever that configuration says, even where a caller
+// gives git a terminal. --include refs/jj/* is git's own pattern, one argument for no shell to
+// read, and it keeps every tag and every other ref loose as well: an --include precludes the tags
+// pack-refs packs by default, and the refs outside refs/jj are few and the ones the roles move,
+// each move a write of packed-refs.lock a pack would wait beside. env is
 // isolatedGitConfig, so neither the launcher's global configuration nor the system's is read, and
 // GIT_NO_LAZY_FETCH=1, so git fetches no object the clone lacks: the clone's own configuration is
 // on the issue's volume, which every role writes, and a lazy fetch through a promisor remote it
@@ -183,7 +189,7 @@ func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err e
 	case !info.IsDir():
 		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
 	}
-	args = []string{"--git-dir=" + gitDir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+	args = []string{"--git-dir=" + gitDir, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
 	return args, slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"}), workspace.Clone, nil
 }
 
@@ -229,12 +235,12 @@ func PackLeftoversOf(workspace Workspace) ([]string, error) {
 	}
 	var left []string
 	for _, name := range []string{"packed-refs.lock", "packed-refs.new"} {
-		path := filepath.Join(gitDir, name)
-		switch info, err := os.Lstat(path); {
-		case err == nil && !info.IsDir():
+		path, err := leftAtTop(gitDir, name)
+		if err != nil {
+			return nil, err
+		}
+		if path != "" {
 			left = append(left, path)
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			return nil, fmt.Errorf("look for a left %s in %s: %w", name, gitDir, err)
 		}
 	}
 	err := walkLocks(jjRefs, "", func(path string, _ fs.DirEntry) error {
@@ -320,8 +326,11 @@ func walkLocks(dir, skip string, visit func(path string, entry fs.DirEntry) erro
 // a git killed while it wrote packed-refs leaves and which blocks every later write of packed-refs,
 // a fetch's prune of a packed ref among them, as a lock does. It logs each removal with its age and
 // why no process can hold the file. Only dir's top-level packed-refs.new counts, when it is there
-// and no directory: a ref named refs/heads/packed-refs.new is a ref, and stays. It removes inside
-// the walk, so a walk that ends on a later error leaves removed what it had already removed.
+// and no directory: a ref named refs/heads/packed-refs.new is a ref, and stays. A dir that is a
+// symlink, or no directory at all, has nothing removed under it: the walk descends into no link,
+// and the read of packed-refs.new through dir follows the walk's rule, so neither removes a file
+// of the directory a link names. It removes inside the walk, so a walk that ends on a later error
+// leaves removed what it had already removed.
 func removeLocksUnder(dir string, now time.Time, log func(string), why string) error {
 	err := walkLocks(dir, "", func(path string, _ fs.DirEntry) error {
 		return removeStaleLock(path, now, log, why)
@@ -329,14 +338,32 @@ func removeLocksUnder(dir string, now time.Time, log func(string), why string) e
 	if err != nil {
 		return err
 	}
-	left := filepath.Join(dir, "packed-refs.new")
-	switch info, err := os.Lstat(left); {
-	case err == nil && !info.IsDir():
-		return removeStaleLock(left, now, log, why)
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
+	switch info, err := os.Lstat(dir); {
+	case errors.Is(err, fs.ErrNotExist), err == nil && !info.IsDir():
+		return nil
+	case err != nil:
 		return fmt.Errorf("look for a left packed-refs.new in %s: %w", dir, err)
 	}
-	return nil
+	left, err := leftAtTop(dir, "packed-refs.new")
+	if err != nil || left == "" {
+		return err
+	}
+	return removeStaleLock(left, now, log, why)
+}
+
+// leftAtTop is the file name at the top of gitDir where it is there and no directory, and ""
+// where it is not: the packed-refs.lock or packed-refs.new a git that a signal ended can leave
+// there. Only that one path counts, so a ref of the same name under refs is never answered. A read
+// that fails for another reason than a missing file is an error naming name and gitDir.
+func leftAtTop(gitDir, name string) (string, error) {
+	path := filepath.Join(gitDir, name)
+	switch info, err := os.Lstat(path); {
+	case err == nil && !info.IsDir():
+		return path, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("look for a left %s in %s: %w", name, gitDir, err)
+	}
+	return "", nil
 }
 
 // removeStaleLock removes one stale lock file and writes its line: the path, how long before now

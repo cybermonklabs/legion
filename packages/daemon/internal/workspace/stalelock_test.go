@@ -326,6 +326,40 @@ func TestRemoveStaleCacheLocksRemovesALeftPackedRefsNew(t *testing.T) {
 			t.Fatalf("a packed-refs.new the cache's sweep could not remove answered %v, want an error naming it", err)
 		}
 	})
+
+	// The walk descends into no link, and the read of packed-refs.new follows the walk's rule: a
+	// gitDir that is itself a symlink has nothing removed through it, neither a lock nor the
+	// packed-refs.new of the directory the link names, and that is no error.
+	t.Run("a gitDir that is a symlink has nothing removed through it", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		named := filepath.Join(root, "elsewhere")
+		if err := os.Mkdir(named, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		kept := []string{filepath.Join(named, "HEAD.lock"), filepath.Join(named, "packed-refs.new")}
+		for _, path := range kept {
+			if err := os.WriteFile(path, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		link := filepath.Join(root, "widgets.git")
+		if err := os.Symlink(named, link); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		if err := RemoveStaleCacheLocks(link, time.Now(), func(line string) { lines = append(lines, line) }); err != nil {
+			t.Fatalf("the cache's sweep of %s, a symlink, failed: %v", link, err)
+		}
+		for _, path := range kept {
+			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+				t.Errorf("the cache's sweep of %s, a symlink, did not leave %s in place (%v); its lines:\n%s", link, path, err, strings.Join(lines, "\n"))
+			}
+		}
+		if len(lines) != 0 {
+			t.Errorf("the cache's sweep of %s, a symlink, wrote:\n%s\nwant no line", link, strings.Join(lines, "\n"))
+		}
+	})
 }
 
 // packLayout is a workspace and its clone where Location puts them, each a directory, with the
@@ -374,7 +408,7 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantArgs := []string{"--git-dir=" + filepath.Join(ws.Clone, ".git"), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+		wantArgs := []string{"--git-dir=" + filepath.Join(ws.Clone, ".git"), "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
 		wantEnv := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}
 		if !slices.Equal(args, wantArgs) || !slices.Equal(env, wantEnv) || dir != ws.Clone {
 			t.Fatalf("PackRefsCommand = %q, %q, %q; want %q, %q, %q", args, env, dir, wantArgs, wantEnv, ws.Clone)
