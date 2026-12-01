@@ -92,11 +92,15 @@ func init() {
 	asks.volatile = []volatileMember{{"as_of", readTime}}
 	readRowDrives["GET /api/v2/asks"] = asks
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
+	read("/issues/{key}/ask-threads", "/issues/$issue/ask-threads", `\bfrom\s+asks\s+a\s+left\s+join\s+comments\s+c\s+on\s+c\.ask_id\s*=\s*a\.id\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	// Even when the first reader populated the response cache, the handler reads its watermark.
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
+	// The thread page is kept as the list is, so the statement every reader runs is the same read of the watermark.
+	read("/issues/{key}/comment-threads", "/issues/$issue/comment-threads", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
+	read("/issues/{key}/message-threads", "/issues/$issue/message-threads", `\bwith\s+recursive\s+roots\s+as\b`)
 	read("/issues/{key}/subscribers", "/issues/$issue/subscribers", `\bfrom\s+issues\s+where\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)

@@ -803,7 +803,7 @@ func (field queryField) decode(values []string, present bool, into reflect.Value
 		if values[0] == queryNone {
 			*none = true
 		} else if err := field.parse(values[0], value); err != nil {
-			return nil, err
+			return nil, field.filterRefusal(err)
 		}
 	default:
 		if err := field.parse(values[0], into); err != nil {
@@ -811,6 +811,19 @@ func (field queryField) decode(values []string, present bool, into reflect.Value
 		}
 	}
 	return values, nil
+}
+
+// filterRefusal is err, the refusal of a value a filter (queryFilter) read, worded to name every value
+// the filter takes: the values of its field, and none, the unset value (R1.6). A bool's refusal names
+// true, false and none, and an enum's its values and none; a field of another kind keeps its own.
+func (field queryField) filterRefusal(err error) error {
+	switch {
+	case field.scalar.Kind() == reflect.Bool:
+		return errorf(apicode.InvalidQuery, "%s takes true, false or none", field.key)
+	case field.scalar.Kind() == reflect.String && field.enum != nil:
+		return errorf(apicode.InvalidQuery, "%s takes %s or none", field.key, strings.Join(field.enum, ", "))
+	}
+	return err
 }
 
 // decodeLimit reads a list's limit against the row's bounds (R1.4).

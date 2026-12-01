@@ -5651,7 +5651,7 @@ Each item below names a rule, then what a caller meets.
 
   Every list answers `{items, total, limit, offset}`, with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
   The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting the global log costs about ten times its page and counting the dismissed threads counts every thread the caller has ever dismissed.
-  A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
+  A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections, and `<last_activity_at>,<id>` for an issue's comment, message and ask threads); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
 
 - Refusals
 
@@ -6737,6 +6737,18 @@ Each item below names a path with its method and identity, then its purpose.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
 
+  Its `/api/v2` successor is `GET /api/v2/issues/{key}/ask-threads`, the next item.
+
+- `/api/v2/issues/{key}/ask-threads?state=&include=&limit=&offset=&before=&after=&author=` (GET; cookie, trusted header, or bearer)
+
+  The `order=activity` page of `/api/v1/issues/{key}/asks` as a log by `last_activity_at,id` (each bound `<last_activity_at>,<id>`, the two members of an item a page answered, the id in lower case), newest first.
+  `before` keeps the threads strictly older than a position and `after` those strictly newer, both together a window.
+  `limit` is 1 to 100 (20 without it), `offset` skips threads once the filters and the positions have kept theirs, and `total` is the exact count they keep.
+  It takes `author`, `state` (`all` by default, `open` or `answered`) and `include=thread`, which is `thread=1` there, and no `person`.
+  Each item is the ask as `GET /api/v2/issues/{key}/asks` answers it, with `last_activity_at`.
+  A position that is none of these, and an `after` above the newest thread of the issue whatever the filters keep, are `400 POSITION_INVALID`, and a missing issue is `404 ISSUE_NOT_FOUND`.
+  Its `ETag` hashes the page's bytes and every parameter of the request, `If-None-Match` answering `304`, and it answers no `as_of`.
+
 - `/api/v1/asks/{id}` (GET; cookie, trusted header, or bearer)
 
   Read an ask with its reply thread, edits, followers and `answers`, every user-authored answer oldest first.
@@ -6830,6 +6842,18 @@ Each item below names a path with its method and identity, then its purpose.
   Without `order` the route answers its list.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
+
+  Its `/api/v2` successor is `GET /api/v2/issues/{key}/comment-threads`, the next item.
+
+- `/api/v2/issues/{key}/comment-threads?artifact=&with_person=&limit=&offset=&before=&after=&author=` (GET; cookie, trusted header, or bearer)
+
+  The `order=activity` page of `/api/v1/issues/{key}/comments` as a log by `last_activity_at,id` (each bound `<last_activity_at>,<id>`, the two members of an item a page answered, the id in lower case), newest first.
+  `before` keeps the threads strictly older than a position and `after` those strictly newer, both together a window.
+  `limit` is 1 to 100 (20 without it), `offset` skips threads once the filters and the positions have kept theirs, and `total` is the exact count they keep.
+  It takes `author`, `artifact` and `with_person`, which is `true` where `person=in` keeps the thread and `false` for each other thread, and takes no `person`.
+  Each item is the thread's first comment at top level, as `GET /api/v2/comments/{id}` answers it, with its `replies`, `last_activity_at` and `with_person`.
+  A position that is none of these, and an `after` above the newest thread of the issue whatever the filters keep, are `400 POSITION_INVALID`, a `with_person` that is neither `true` nor `false` is `400 INVALID_QUERY`, and a missing issue is `404 ISSUE_NOT_FOUND`.
+  Its `ETag` hashes the comment list's watermark and every parameter of the request, `If-None-Match` answering `304`, and it answers no `as_of`.
 
 - `/api/v1/issues/{key}/comments` (POST; cookie, trusted header, or bearer)
 
@@ -6953,6 +6977,18 @@ Each item below names a path with its method and identity, then its purpose.
   Without `order` the route answers its list.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
+
+  Its `/api/v2` successor is `GET /api/v2/issues/{key}/message-threads`, the next item.
+
+- `/api/v2/issues/{key}/message-threads?with_person=&limit=&offset=&before=&after=&author=` (GET; cookie, trusted header, or bearer)
+
+  The `order=activity` page of `/api/v1/issues/{key}/messages` as a log by `last_activity_at,id` (each bound `<last_activity_at>,<id>`, the two members of an item a page answered, the id in lower case), newest first.
+  `before` keeps the threads strictly older than a position and `after` those strictly newer, both together a window.
+  `limit` is 1 to 100 (20 without it), `offset` skips threads once the filters and the positions have kept theirs, and `total` is the exact count they keep.
+  It takes `author` and `with_person`, which is `true` where `person=in` keeps the thread, `false` where `person=none` keeps it and `none` for a thread whose root the Legion daemon of the issue's project wrote, and takes no `person`.
+  Each item is the thread as `GET /api/v2/messages/{id}` answers it, with `last_activity_at` and `with_person`, which is `null` where the filter's value is `none`.
+  A position that is none of these, and an `after` above the newest thread of the issue whatever the filters keep, are `400 POSITION_INVALID`, a `with_person` that is none of `true`, `false` and `none` is `400 INVALID_QUERY`, and a missing issue is `404 ISSUE_NOT_FOUND`.
+  Its `ETag` hashes the page's bytes and every parameter of the request, `If-None-Match` answering `304`, and it answers no `as_of`.
 
 - `/api/v1/messages/{id}/blocks` (GET; cookie, trusted header, or bearer)
 

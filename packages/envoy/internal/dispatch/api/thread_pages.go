@@ -23,12 +23,34 @@ import (
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
 
 // threadPage is the position, size and filters of an issue's activity page, as parsed by
-// parseThreadPage. An absent position means the first page, and empty filters narrow nothing.
+// parseThreadPage for /api/v1 and as the /api/v2 thread routes read theirs (thread_pages_v2.go).
+// An absent position means the first page, and empty filters narrow nothing.
 type threadPage struct {
 	limit  int
 	before *threadPosition
 	author string
+	// person is /api/v1's filter, in or none. A /api/v2 page names withPerson instead.
 	person string
+	// after, offset and withPerson are /api/v2's, which parseThreadPage leaves at their zero
+	// values: an /api/v1 page keeps no thread out for lying at or below an after, and skips none.
+	after      *threadPosition
+	offset     int
+	withPerson string
+}
+
+// personFilter is the with_person value the page keeps: true, false or none as a thread's with_person
+// says it, and empty for every thread. /api/v1's in keeps the threads that say true and its none
+// those that say false.
+func (p threadPage) personFilter() string {
+	switch {
+	case p.withPerson != "":
+		return p.withPerson
+	case p.person == "in":
+		return "true"
+	case p.person == "none":
+		return "false"
+	}
+	return ""
 }
 
 // threadPosition is the sort key of one thread: its newest entry's time and its root's UUID.
@@ -44,6 +66,23 @@ func (p threadPosition) activity() string { return p.at.UTC().Format(threadActiv
 // cursor writes before in the canonical form parseThreadPage accepts. The comment validator
 // hashes this same form so a cached answer belongs to the position it was read from.
 func (p threadPosition) cursor() string { return p.activity() + "," + p.id }
+
+// newerThan reports whether p stands above other: its time is later, or the same and its UUID is
+// larger. A UUID in lower case orders as PostgreSQL orders it.
+func (p threadPosition) newerThan(other threadPosition) bool {
+	return p.at.After(other.at) || (p.at.Equal(other.at) && p.id > other.id)
+}
+
+// parseThreadPosition reads a position in the one form the pages write (cursor): the time of a
+// thread's newest entry, a comma and its lower-case UUID. Any other text, a time in another
+// precision or zone and an upper-case UUID included, names no position a page wrote.
+func parseThreadPosition(raw string) (threadPosition, bool) {
+	at, id, _ := strings.Cut(raw, ",")
+	stamp, timeErr := time.Parse(threadActivityTime, at)
+	parsed, idErr := uuid.Parse(id)
+	position := threadPosition{at: stamp, id: parsed.String()}
+	return position, timeErr == nil && idErr == nil && position.cursor() == raw
+}
 
 // parseThreadPage reads the query shared by the three issue thread lists. Without order or
 // any page parameter, nil leaves the existing list unchanged. Page parameters require
@@ -86,15 +125,11 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 		p.limit = limit
 	}
 	if query.Has("before") {
-		before := query.Get("before")
-		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(threadActivityTime, at)
-		parsed, idErr := uuid.Parse(id)
-		pos := threadPosition{at: stamp, id: parsed.String()}
-		if timeErr != nil || idErr != nil || pos.cursor() != before {
+		position, ok := parseThreadPosition(query.Get("before"))
+		if !ok {
 			return nil, invalid("before")
 		}
-		p.before = &pos
+		p.before = &position
 	}
 	if query.Has("author") && p.author == "" {
 		return nil, invalid("author")
@@ -126,33 +161,51 @@ func threadPageValues(key string, people []string) string {
 	return "one value: " + strings.Join(people, " or ")
 }
 
-// selectThreadPage is the final select shared by the three page statements. It seeks below
-// before, then sorts by newest activity and largest UUID first. The window counts the
-// filtered threads after that position before the limit, so selectThreads computes remaining
-// without a second read that could see a different set.
+// selectThreadPage is the final select shared by the three page statements. It keeps the threads
+// strictly below before and strictly above after, then answers the page those leave, newest
+// activity and largest UUID first, from offset: each with its with_person, which a route that has
+// none answers null, and the count of every thread the filters and the two positions keep. A page
+// that holds no thread still answers one row, of that count alone, so total is exact for an offset
+// past the last thread and a before below the first.
 const selectThreadPage = `
- select id::text, last_activity_at, count(*) over ()
- from threads
- where $3::timestamptz is null or (last_activity_at, id) < ($3, $4::uuid)
- order by last_activity_at desc, id desc
- limit $5`
+ , bounded as (
+  select id, last_activity_at, with_person from threads
+  where ($3::timestamptz is null or (last_activity_at, id) < ($3, $4::uuid))
+   and ($6::timestamptz is null or (last_activity_at, id) > ($6, $7::uuid))
+ )
+ select page.id::text, page.last_activity_at, page.with_person, kept.total
+ from (select count(*) as total from bounded) kept
+ left join lateral (
+  select id, last_activity_at, with_person from bounded
+  order by last_activity_at desc, id desc
+  limit $5 offset $8
+ ) page on true`
 
-// args binds the common parameters in the order the page statements expect. Both cursor
-// parameters are null on the first page, which disables the position filter.
+// args binds the common parameters in the order the page statements expect, which each statement's
+// own begin after: $9. A null position disables its filter.
 func (p threadPage) args(key string) []any {
-	var at, id any
+	var before, beforeID, after, afterID any
 	if p.before != nil {
-		at, id = p.before.at, p.before.id
+		before, beforeID = p.before.at, p.before.id
 	}
-	return []any{key, p.author, at, id, p.limit}
+	if p.after != nil {
+		after, afterID = p.after.at, p.after.id
+	}
+	return []any{key, p.author, before, beforeID, p.limit, after, afterID, p.offset}
 }
 
 // selectedThreads is the ordered result of one page statement. The three page readers use
 // ids to batch their follow-up reads and positions to keep the selected activity times.
 type selectedThreads struct {
 	positions []threadPosition
-	before    *string
+	// people is the with_person of each position, in the same order: true, false or none, and empty
+	// on a route that has none.
+	people []string
+	before *string
+	// remaining is what follows the page, and total the count of the threads the filters and the
+	// positions select, whatever the page's limit and offset.
 	remaining int
+	total     int
 }
 
 // ids are the selected threads' ids in page order, read from positions.
@@ -164,9 +217,9 @@ func (s selectedThreads) ids() []string {
 	return ids
 }
 
-// selectThreads reads the page's positions and subtracts the selected rows from the window
-// count. It gives the last row's cursor only when another row follows. A full page can still
-// be the last one, so its length alone does not determine whether it has a cursor.
+// selectThreads reads the page's positions and subtracts the selected rows from the count of the
+// threads the statement keeps. It gives the last row's cursor only when another row follows. A full
+// page can still be the last one, so its length alone does not determine whether it has a cursor.
 func selectThreads(ctx context.Context, q queryer, statement string, args ...any) (selectedThreads, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -174,19 +227,25 @@ func selectThreads(ctx context.Context, q queryer, statement string, args ...any
 	}
 	defer rows.Close()
 	var result selectedThreads
-	var total int
 	for rows.Next() {
-		var pos threadPosition
-		if err := rows.Scan(&pos.id, &pos.at, &total); err != nil {
+		var id, with *string
+		var at *time.Time
+		if err := rows.Scan(&id, &at, &with, &result.total); err != nil {
 			return selectedThreads{}, err
 		}
-		result.positions = append(result.positions, pos)
+		// The row of a page with no thread names none.
+		if id == nil {
+			continue
+		}
+		result.positions = append(result.positions, threadPosition{at: *at, id: *id})
+		result.people = append(result.people, deref(with))
 	}
 	if err := rows.Err(); err != nil {
 		return selectedThreads{}, err
 	}
-	result.remaining = total - len(result.positions)
-	if result.remaining > 0 {
+	result.remaining = result.total - len(result.positions)
+	// A page of an offset past the last thread holds no thread to take a cursor from.
+	if result.remaining > 0 && len(result.positions) > 0 {
 		result.before = new(result.positions[len(result.positions)-1].cursor())
 	}
 	return result, nil
@@ -218,59 +277,83 @@ type commentThreadPage struct {
 	Remaining int                `json:"remaining"`
 }
 
+// commentPersonTerms is what puts a person in a comment thread, read over the thread's comments: a
+// user's entry, an anchored root or a stored reply quote. The stored quote keeps the thread on text
+// even when the reply's read hides the deleted parent's words.
+const commentPersonTerms = `author->>'kind' = 'user' or (reply_to is null and anchor is not null) or replies_to_quote is not null`
+
 // commentThreadPageQuery selects a page of root IDs for readCommentThreadPage. Writers
 // flatten reply_to to the root, so grouping needs no walk. Ask comments belong to their ask,
 // and a group without its own root is not a comment thread.
 //
 // Creation times decide activity, including deleted entries but not edits. The author filter
 // can match any entry, but artifact matches the root's anchor so replies stay in the thread.
-// The person filter admits a user entry, an anchored root or a stored reply quote. The stored
-// quote keeps the thread on text even when the reply's read hides the deleted parent's words.
+// A thread's with_person is true where a comment meets commentPersonTerms, and false otherwise;
+// $10 is the value the page keeps, or empty for every thread, so /api/v1's person=in and a
+// /api/v2 with_person=true select by one definition. $9 is the artifact, and $1 to $8 are
+// threadPage.args.
 var commentThreadPageQuery = `
- with threads as (
-  select coalesce(reply_to, id) as id, max(created_at) as last_activity_at
+ with grouped as (
+  select coalesce(reply_to, id) as id, max(created_at) as last_activity_at,
+   case when bool_or(` + commentPersonTerms + `) then 'true' else 'false' end as with_person
   from comments
   where issue_key = $1 and ask_id is null
   group by coalesce(reply_to, id)
   having bool_or(reply_to is null)
    and ($2 = '' or bool_or(` + threadAuthorMatches("author") + `))
-   and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
-   and ($7 = '' or bool_or(author->>'kind' = 'user' or
-    (reply_to is null and anchor is not null) or replies_to_quote is not null))
+   and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
+ ), threads as (
+  select id, last_activity_at, with_person from grouped
+  where $10 = '' or with_person = $10
  )` + selectThreadPage
+
+// selectCommentThreads reads the positions of the page commentThreadPageQuery selects.
+func (s *server) selectCommentThreads(ctx context.Context, key, artifact string, page threadPage) (selectedThreads, error) {
+	return selectThreads(ctx, s.deps.Store.Pool, commentThreadPageQuery, append(page.args(key), artifact, page.personFilter())...)
+}
 
 // readCommentThreadPage builds only the threads selected by commentThreadPageQuery. Like the
 // kept list in answerCommentList, it reads as everyReader so a cached answer cannot expose
 // a reply block reserved for one caller.
 func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
-	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
+	selected, err := s.selectCommentThreads(ctx, key, artifact, page)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
-	result := commentThreadPage{Threads: make([]commentThreadRow, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
+	threads, err := s.commentThreadRows(ctx, key, selected, trees)
+	if err != nil {
+		return commentThreadPage{}, err
+	}
+	return commentThreadPage{Threads: threads, Before: selected.before, Remaining: selected.remaining}, nil
+}
+
+// commentThreadRows are the threads of selected, in its order, each as readCommentThreadPage
+// shapes it.
+func (s *server) commentThreadRows(ctx context.Context, key string, selected selectedThreads, trees bool) ([]commentThreadRow, error) {
+	pool := s.deps.Store.Pool
+	threads := make([]commentThreadRow, len(selected.positions))
 	if len(selected.positions) == 0 {
-		return result, nil
+		return threads, nil
 	}
 	rows, err := pool.Query(ctx, `select `+commentColumns+`
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
    and issue_key = $2 and ask_id is null
   order by created_at, id`, selected.ids(), key)
 	if err != nil {
-		return commentThreadPage{}, err
+		return nil, err
 	}
 	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
 	if err != nil {
-		return commentThreadPage{}, err
+		return nil, err
 	}
 	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
 	if err != nil {
-		return commentThreadPage{}, err
+		return nil, err
 	}
 	indexes := make(map[string]int, len(selected.positions))
 	for i, pos := range selected.positions {
 		indexes[pos.id] = i
-		result.Threads[i] = commentThreadRow{commentRead: commentRead{Replies: []shapedComment{}}, LastActivityAt: pos.activity()}
+		threads[i] = commentThreadRow{commentRead: commentRead{Replies: []shapedComment{}}, LastActivityAt: pos.activity()}
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
@@ -278,13 +361,13 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	reader.resolve()
 	for _, read := range reads {
 		if read.ReplyTo == nil {
-			result.Threads[indexes[read.ID]].Comment = read
+			threads[indexes[read.ID]].Comment = read
 		} else {
-			thread := &result.Threads[indexes[*read.ReplyTo]]
+			thread := &threads[indexes[*read.ReplyTo]]
 			thread.Replies = append(thread.Replies, read)
 		}
 	}
-	return result, nil
+	return threads, nil
 }
 
 // messageThreadRow is the existing issue message list row with last_activity_at added.
@@ -305,16 +388,21 @@ type messageThreadPage struct {
 // thread includes replies at every depth. Any entry can match author or supply a person's
 // participation. Creation times decide activity, including deleted entries but not edits.
 //
-// Under person=in, a user entry or an untargeted root qualifies. Under person=none, the root
-// must target a role or session and no entry may be by a user. Both filters exclude roots by
-// the issue project's daemon from the walk's seed, so even a person's reply cannot bring
-// them back. Without person, the daemon is an ordinary author.
+// A thread's with_person is none where the issue project's daemon wrote its root, even when a
+// person wrote the rest. Of every other thread it is true where a user wrote an entry or the root
+// names no target, and false where the root targets a role or session and no entry is by a user.
+// $9 is the value the page keeps, or empty for every thread, so /api/v1's person=in and
+// person=none and a /api/v2 with_person select by one definition: the daemon's roots are kept out
+// of the walk's seed under true and false, so even a person's reply cannot bring them back, and
+// they alone are in it under none. Without a value, the daemon is an ordinary author. $10 is the
+// daemon's session, and $1 to $8 are threadPage.args.
 var messageThreadPageQuery = `
  with recursive roots as (
-  select id, author, created_at, target
+  select id, author, created_at, target,
+   author->>'kind' = 'session' and author->>'id' = $10 as daemon
   from messages
   where issue_key = $1 and in_reply_to is null
-   and ($6 = '' or not (author->>'kind' = 'session' and author->>'id' = $7))
+   and ($9 = '' or ($9 = 'none') = (author->>'kind' = 'session' and author->>'id' = $10))
  ), entries as (
   select id as root_id, id, author, created_at from roots
   union all
@@ -324,43 +412,61 @@ var messageThreadPageQuery = `
   select root_id as id, max(created_at) as last_activity_at, bool_or(author->>'kind' = 'user') as has_person
   from entries group by root_id
   having $2 = '' or bool_or(` + threadAuthorMatches("author") + `)
+ ), people as (
+  select a.id, a.last_activity_at,
+   case when r.daemon then 'none'
+    when a.has_person or r.target is null then 'true'
+    else 'false' end as with_person
+  from activity a join roots r on r.id = a.id
  ), threads as (
-  select a.id, a.last_activity_at from activity a join roots r on r.id = a.id
-  where $6 = ''
-   or ($6 = 'in' and (a.has_person or r.target is null))
-   or ($6 = 'none' and not a.has_person and r.target is not null)
+  select id, last_activity_at, with_person from people
+  where $9 = '' or with_person = $9
  )` + selectThreadPage
+
+// selectMessageThreads reads the positions of the page messageThreadPageQuery selects.
+func (s *server) selectMessageThreads(ctx context.Context, key string, page threadPage) (selectedThreads, error) {
+	return selectThreads(ctx, s.deps.Store.Pool, messageThreadPageQuery, append(page.args(key), page.personFilter(), legionDaemonSessionOf(key))...)
+}
 
 // readMessageThreadPage selects roots first, then uses hydrateMessageThreads as the list
 // does. This limits body and display tree work to the chosen threads.
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
-	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
+	selected, err := s.selectMessageThreads(ctx, key, page)
 	if err != nil {
 		return messageThreadPage{}, err
 	}
-	result := messageThreadPage{Threads: make([]messageThreadRow, 0, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
-	if len(selected.positions) == 0 {
-		return result, nil
+	threads, err := s.messageThreadRows(ctx, who, selected, trees)
+	if err != nil {
+		return messageThreadPage{}, err
 	}
-	rows, err := pool.Query(ctx, `select `+messageColumns+`
+	return messageThreadPage{Threads: threads, Before: selected.before, Remaining: selected.remaining}, nil
+}
+
+// messageThreadRows are the threads of selected, in its order, each as readMessageThreadPage
+// shapes it for who.
+func (s *server) messageThreadRows(ctx context.Context, who model.Actor, selected selectedThreads, trees bool) ([]messageThreadRow, error) {
+	threads := make([]messageThreadRow, 0, len(selected.positions))
+	if len(selected.positions) == 0 {
+		return threads, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select `+messageColumns+`
   from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
   join messages on id = picked.thread_id order by picked.pos`, selected.ids())
 	if err != nil {
-		return messageThreadPage{}, err
+		return nil, err
 	}
 	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return scanMessage(row) })
 	if err != nil {
-		return messageThreadPage{}, err
+		return nil, err
 	}
 	reads, err := s.hydrateMessageThreads(ctx, who, roots, trees)
 	if err != nil {
-		return messageThreadPage{}, err
+		return nil, err
 	}
 	for i, read := range reads {
-		result.Threads = append(result.Threads, messageThreadRow{messageRead: read, LastActivityAt: selected.positions[i].activity()})
+		threads = append(threads, messageThreadRow{messageRead: read, LastActivityAt: selected.positions[i].activity()})
 	}
-	return result, nil
+	return threads, nil
 }
 
 // askThreadRow is the existing issue ask list row, including thread when requested, with
@@ -406,7 +512,7 @@ func askThreadPageStatement(stateFilter string) string {
   select a.id, greatest(a.created_at, max(c.created_at),
    regexp_replace(a.answer->>'at', '(\.\d{6})\d+', '\1')::timestamptz,
    regexp_replace(a.resolution->>'at', '(\.\d{6})\d+', '\1')::timestamptz
-  ) as last_activity_at
+  ) as last_activity_at, null::text as with_person
   from asks a left join comments c on c.ask_id = a.id
   where a.issue_key = $1` + stateFilter + `
   group by a.id
@@ -417,9 +523,9 @@ func askThreadPageStatement(stateFilter string) string {
  )` + selectThreadPage
 }
 
-// readAskThreadPage selects the asks before loading their details and uses the list's row
-// builder, so thread=1 costs one set of batched reads over the page, not a fetch per ask.
-func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
+// selectAskThreads reads the positions of the page the statement of state selects: $1 to $8 are
+// threadPage.args, since no ask page has a person.
+func (s *server) selectAskThreads(ctx context.Context, key, state string, page threadPage) (selectedThreads, error) {
 	var statement string
 	switch state {
 	case "open":
@@ -429,8 +535,13 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	default:
 		statement = askThreadPageQueryAll
 	}
-	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
+	return selectThreads(ctx, s.deps.Store.Pool, statement, page.args(key)...)
+}
+
+// readAskThreadPage selects the asks before loading their details and uses the list's row
+// builder, so thread=1 costs one set of batched reads over the page, not a fetch per ask.
+func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
+	selected, err := s.selectAskThreads(ctx, key, state, page)
 	if err != nil {
 		return askThreadPage{}, err
 	}
@@ -438,7 +549,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
+	asks, lastReplies, err := queryAskReads(ctx, s.deps.Store.Pool, who, askThreadRowsQuery, selected.ids())
 	if err != nil {
 		return askThreadPage{}, err
 	}

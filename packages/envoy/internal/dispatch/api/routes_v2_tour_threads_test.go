@@ -294,6 +294,69 @@ func threadsTourSteps() []tourStep {
 			Setup:   on("key", issueKey, nil, map[string]any{"actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, recipient),
 			Missing: issueMissing,
 		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/comment-threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.comment(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/comment-threads", Name: "one document's person threads, a page of one", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.suggestion(t, issue, true)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key}, As: alice,
+					Query: url.Values{"artifact": {issue.Document}, "with_person": {"true"}, "author": {"alice"}, "limit": {"1"}},
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/message-threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.targetedMessage(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/message-threads", Name: "the threads no person is in, a page of one", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.targetedMessage(t, issue)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key}, As: alice,
+					Query: url.Values{"with_person": {"false"}, "limit": {"1"}},
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/ask-threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/ask-threads", Name: "the open ones, with their threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key}, As: alice,
+					Query: url.Values{"state": {"open"}, "include": {"thread"}, "limit": {"1"}},
+				}
+			},
+			Missing: issueMissing,
+		},
 	}
 }
 
