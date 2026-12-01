@@ -111,8 +111,23 @@ func TestIndependentSearchChecksOverlapAndReportInPropertyOrder(t *testing.T) {
 				t.Fatalf("timings=%+v, want %d runs and %s", s.results.Timings[m.ID], wantRuns, wantTime)
 			}
 			output := fmt.Sprint(s.Stdout)
-			if strings.Index(output, "first exhaustive") > strings.Index(output, "second exhaustive") {
-				t.Fatal(output)
+			lines := strings.Split(output, "\n")
+			previous := -1
+			for _, expected := range []string{"PASS fixture first exhaustive:", "PASS fixture second exhaustive:"} {
+				count, index := 0, -1
+				for i, line := range lines {
+					if strings.HasPrefix(line, expected) {
+						count++
+						index = i
+					}
+				}
+				if count != 1 {
+					t.Fatalf("expected one result line starting %q, got %d:\n%s", expected, count, output)
+				}
+				if index <= previous {
+					t.Fatalf("result line %q is out of order:\n%s", expected, output)
+				}
+				previous = index
 			}
 		})
 	}

@@ -199,6 +199,7 @@ For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
 `--jobs N` limits concurrent independent search checks, Quint test files and faults, and defaults to the machine's CPU count.
 A TLC search uses `max(1, jobs / workers)` concurrent checks; Rust simulation and Quint test files use up to `jobs`. Neither pool starts more checks than it has tasks.
+Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
 A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
 Set `--jobs 1` to run each batch in sequence. Result rows, reports and summaries keep property, test-file or fault declaration order; timings are collected in task order, never completion order.
 Lean build and axioms faults use `none` for their bounds.
