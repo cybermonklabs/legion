@@ -815,8 +815,13 @@ const (
 	growthBound = 48
 )
 
-// growthSamples is how many times cputest.Growth times each window of a timed row.
-const growthSamples = 3
+// growthSamples is how many times cputest.Growth times each window of a timed row, the two sizes in
+// turn, keeping the least time of each: a load on the runner only adds to a window's time, so a
+// spike that lands on the larger size raises the ratio only if it lands on all growthSamples of its
+// windows. At three, a loaded envoy-go leg grew linear rows past growthBound: `p <?` 49.3 times in
+// run 46526770984 (job 142237115093), where it grew 16 to 20 times in 40 runs on a development
+// machine, half of them beside four cache thrashers and four memory writers on its CPUs.
+const growthSamples = 5
 
 const (
 	// linearRowEnv hands TestLinearRowHelper what to do (linearBuilt, linearCall or linearTimed),
