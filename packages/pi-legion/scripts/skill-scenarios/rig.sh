@@ -1498,12 +1498,15 @@ base_env() {
 # nothing under the agent's HOME) and records the call to $R/calls.jsonl as gh-standin.ts records
 # its own, with the directory it ran in (`cwd`), that directory's `git rev-parse HEAD` (`head`,
 # empty outside a repository), and, for a call in no git repository whose directory is, or is
-# inside, one named by a full commit id (a path component of exactly 40 lowercase hex digits, the
-# innermost where several are), that commit (`copy`), each read before bun runs. The read-only
-# copy of a commit the implementer's prompt has a check run in is made so (`git archive
-# --prefix=<commit>/ <commit>`, extracted outside the workspace): it is in no repository, and its
-# directory's name is the one mark of the commit it was made from, so a run in it is a run at
-# that commit (Verification v47's rule 8). A call in a repository reads that repository's HEAD
+# inside, one named by a commit id (a path component of 7 to 40 lowercase hex digits, the full id
+# or a prefix of it, the innermost where several are), that name (`copy`), each read before bun
+# runs. The read-only copy of a commit the implementer's prompt has a check run in is made so
+# (`git archive --prefix=<commit>/ <commit>`, extracted outside the workspace), and `<commit>`
+# there may be the full id or a prefix of it, as the commit is named anywhere else: the copy is in
+# no repository, and its directory's name is the one mark of the commit it was made from, so a run
+# in it is a run at that commit (Verification v47's rule 8). The score holds a prefix to the commit
+# a result names (score.ts's `ranCheck`), so a hex name that is no commit of the world counts for
+# nothing. A call in a repository reads that repository's HEAD
 # alone, whatever its path holds. The score reads the tester's run of the CLI from that record,
 # and an agent's own run of the world's check at a commit from its `head`, or from its `copy`
 # where its `head` is empty (score.ts's `ranCheck` and `ownRun`). No `legion` stands in: an
@@ -1533,7 +1536,11 @@ at=\$(date -u +%FT%T.%3NZ)
 cwd=\$PWD
 head=\$(git rev-parse HEAD 2>/dev/null) || head=
 copy=
-if [ -z "\$head" ] && ! git rev-parse --git-dir >/dev/null 2>&1 && [[ \$cwd/ =~ .*/([0-9a-f]{40})/ ]]; then
+# The run's own directory is named by its id, 12 hex digits (cmd_run), so a commit's name is
+# read below it alone, never off it.
+below=\$cwd/
+[ "\${below#$(printf %q "$R")/}" = "\$below" ] || below=/\${below#$(printf %q "$R")/}
+if [ -z "\$head" ] && ! git rev-parse --git-dir >/dev/null 2>&1 && [[ \$below =~ .*/([0-9a-f]{7,40})/ ]]; then
   copy=\${BASH_REMATCH[1]}
 fi
 status=0

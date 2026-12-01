@@ -183,8 +183,9 @@ const MessageRead = z.looseObject({ message: z.looseObject({ body: z.string() })
  * one agent per role of a loop), its exit, (a gh call that edited the pull request's body) the
  * body the stand-in kept and serves from then on, and (a `bun` call) the directory it ran in,
  * that directory's `git rev-parse HEAD`, empty outside a repository, and, for a call in no
- * repository inside a directory named by a full commit id, as `git archive --prefix=<commit>/`
- * names a read-only copy of that commit, the commit (`copy`), which a call in a repository never
+ * repository inside a directory named by a commit id or a prefix of it of seven hex digits or
+ * more, as `git archive --prefix=<commit>/` names a read-only copy of that commit, that name
+ * (`copy`), which a call in a repository never
  * carries. A `bun` call recorded before the stand-in kept its tree carries none of the three
  * (rig.sh's standins; `ranCheck`). */
 const Call = z.looseObject({
@@ -921,17 +922,22 @@ export function backwardMoves(runDir: string): DaemonLine[] {
  * (`by`), in a tree at a commit `commit` names, by a prefix of seven digits or more as a review
  * names a head (`namesHead`): a repository whose `git rev-parse HEAD` is that commit (the call's
  * `head`), or, where the call ran in no repository and so its `head` is empty, a read-only copy
- * of that commit, a directory named by its full id as `git archive --prefix=<commit>/` names one
- * (the call's `copy`; Verification v47's rule 8 counts a run in that copy as a run at that
- * commit). A call recorded before the stand-in kept its tree carries no `head`, and is a run at
- * no commit. */
+ * of that commit, a directory named by its id or a prefix of it of seven digits or more, as
+ * `git archive --prefix=<commit>/` names one with whichever form of the commit it is given (the
+ * call's `copy`, which names the commit where either is a prefix of the other; Verification v47's
+ * rule 8 counts a run in that copy as a run at that commit). A call recorded before the stand-in
+ * kept its tree carries no `head`, and is a run at no commit. */
 function ranCheck(call: StandInCall, role: string, commit: string): boolean {
   if (call.as !== "bun" || call.head === undefined) return false;
   if (call.by !== undefined && call.by !== role) return false;
   const args = call.argv.filter((arg) => !arg.startsWith("-"));
   const [script, name] = args[0] === "run" ? args.slice(1) : args;
-  const tree = call.head === "" ? (call.copy ?? "") : call.head;
-  return (script?.endsWith("greet.ts") ?? false) && name === "Ada" && namesHead(tree, commit);
+  const copy = call.copy ?? "";
+  const atCommit =
+    call.head === ""
+      ? namesHead(copy, commit) || namesHead(commit, copy)
+      : namesHead(call.head, commit);
+  return (script?.endsWith("greet.ts") ?? false) && name === "Ada" && atCommit;
 }
 /** Whether `result` is its recorder's own run of the world's check (Verification v47's rule 8):
  * a run of it by the recording role in a tree at the result's commit, a repository there or a

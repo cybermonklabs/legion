@@ -11422,11 +11422,13 @@ sleep() { open_gate; command sleep 0.05; }`;
 
   // Catches: a bun call in a read-only copy of a commit, made as the implementer's prompt makes one
   // (`git archive --prefix=<commit>/ <commit> | tar -x -C "$(mktemp -d)"`), recorded as a run at no
-  // commit, so score.ts's `ranCheck` counts no run there; a copy read off a directory whose name is
-  // 39 hex digits, or 40 characters not all hex; and a call in a repository whose path holds a full
-  // commit id recorded at that id rather than at the repository's own HEAD.
+  // commit, so score.ts's `ranCheck` counts no run there, whether `<commit>` is the full id or a
+  // prefix of it, as an implementer at crossing's 100f49395f0d gave it (`251fd76b`); a copy read
+  // off a directory whose name is 6 hex digits, too few to name a commit, or is not all hex; and a
+  // call in a repository whose path holds a full commit id recorded at that id rather than at the
+  // repository's own HEAD.
   test.skipIf(withoutNamespace)(
-    "the bun stand-in records a call in no repository, inside a directory named by a full commit, as a run in a copy of that commit",
+    "the bun stand-in records a call in no repository, inside a directory named by a commit id or a prefix of it, as a run in a copy of that commit",
     () => {
       const work = freshDir("launch-bun-copy");
       const name = "threads-closed-accept-head-2";
@@ -11446,15 +11448,20 @@ sleep() { open_gate; command sleep 0.05; }`;
       git("commit", "-q", "-m", "a");
       const commit = git("rev-parse", "HEAD");
       const short = commit.slice(0, 39);
-      for (const dir of [short, `${short}g`]) mkdirSync(path.join(start, dir));
+      const prefix = commit.slice(0, 8);
+      const tooShort = commit.slice(0, 6);
+      for (const dir of [short, `${short}g`, tooShort]) mkdirSync(path.join(start, dir));
       const { run, result, out } = launched(
         work,
         name,
         [
           'bun="$(dirname "$HOME")/bin/bun"',
           `d=$(mktemp -d) && git -C ${repo} archive --prefix=${commit}/ ${commit} | tar -x -C "$d"`,
+          `p=$(mktemp -d) && git -C ${repo} archive --prefix=${prefix}/ ${prefix} | tar -x -C "$p"`,
           `cd "$d/${commit}" && "$bun" -e 0 Ada && cd docs && "$bun" -e 0 Ada`,
+          `cd "$p/${prefix}" && "$bun" -e 0 Ada`,
           `cd ${start}/${short} && "$bun" -e 0 Ada && cd ${start}/${short}g && "$bun" -e 0 Ada`,
+          `cd ${start}/${tooShort} && "$bun" -e 0 Ada`,
           `cd ${repo} && "$bun" -e 0 Ada && echo ran`,
         ].join("\n"),
         [],
@@ -11472,8 +11479,10 @@ sleep() { open_gate; command sleep 0.05; }`;
       expect(bunCalls).toEqual([
         { cwd: expect.stringMatching(new RegExp(`^/.+/${commit}$`)), head: "", copy: commit },
         { cwd: expect.stringMatching(new RegExp(`^/.+/${commit}/docs$`)), head: "", copy: commit },
-        { cwd: path.join(start, short), head: "", copy: undefined },
+        { cwd: expect.stringMatching(new RegExp(`^/.+/${prefix}$`)), head: "", copy: prefix },
+        { cwd: path.join(start, short), head: "", copy: short },
         { cwd: path.join(start, `${short}g`), head: "", copy: undefined },
+        { cwd: path.join(start, tooShort), head: "", copy: undefined },
         { cwd: repo, head: commit, copy: undefined },
       ]);
     }

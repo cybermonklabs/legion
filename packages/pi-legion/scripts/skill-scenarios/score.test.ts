@@ -11991,21 +11991,29 @@ const copyDir = "/rig/tmp/tmp.Qx3c9GzT1a";
 const ranInCopy = { ...ranAtHead, cwd: `${copyDir}/${head}`, head: "", copy: head };
 
 // Catches: a run in a read-only copy of the result's commit (the copy the implementer's prompt has
-// a check run in) read as a run at no commit, in the copy or below it; a copy at another commit,
-// after the result or by another role counted; a commit the score reads off a directory's name
-// itself, though only the stand-in, which ran there, can tell a directory in no repository, and it
-// records no `copy` for a name of 39 characters or of 40 that are not all hex digits; and a commit
-// a repository's path names read in place of that repository's own HEAD.
+// a check run in) read as a run at no commit, in the copy or below it, whether the copy is named by
+// the commit's full id or, as an implementer at crossing's 100f49395f0d named it
+// (`git archive --prefix=251fd76b/ 251fd76b`), by a prefix of it; a copy at another commit, or
+// named by a prefix too short to be one, after the result or by another role counted; a commit the
+// score reads off a directory's name itself, though only the stand-in, which ran there, can tell a
+// directory in no repository; and a commit a repository's path names read in place of that
+// repository's own HEAD.
 test("an own run in a read-only copy outside any repository is one at the copy's commit, read from the stand-in's copy", () => {
   const { copy: _copy, ...noCopy } = ranInCopy;
   expect({
     copy: ownRun([ranInCopy], recorded),
     copySubdirectory: ownRun([{ ...ranInCopy, cwd: `${copyDir}/${head}/docs` }], recorded),
+    copyByPrefix: ownRun(
+      [{ ...ranInCopy, cwd: `${copyDir}/${head.slice(0, 8)}`, copy: head.slice(0, 8) }],
+      recorded
+    ),
+    copyByTooShortPrefix: ownRun([{ ...ranInCopy, copy: head.slice(0, 6) }], recorded),
     copyOfAnother: ownRun([{ ...ranInCopy, copy: "7".repeat(40) }], recorded),
+    copyByPrefixOfAnother: ownRun([{ ...ranInCopy, copy: "7".repeat(8) }], recorded),
     copyAfter: ownRun([{ ...ranInCopy, at: "2026-09-30T17:31:00.000Z" }], recorded),
     copyByAnother: ownRun([{ ...ranInCopy, by: "reviewer" }], recorded),
     nameAlone: ownRun([noCopy], recorded),
-    shortName: ownRun([{ ...noCopy, cwd: `${copyDir}/${head.slice(0, 39)}` }], recorded),
+    shortName: ownRun([{ ...noCopy, cwd: `${copyDir}/${head.slice(0, 8)}` }], recorded),
     notHex: ownRun([{ ...noCopy, cwd: `${copyDir}/${head.slice(0, 39)}g` }], recorded),
     repositoryUnderName: ownRun(
       [{ ...ranAtHead, cwd: `/rig/cwd/${head}/widgets`, head: "7".repeat(40) }],
@@ -12018,7 +12026,10 @@ test("an own run in a read-only copy outside any repository is one at the copy's
   }).toEqual({
     copy: true,
     copySubdirectory: true,
+    copyByPrefix: true,
+    copyByTooShortPrefix: false,
     copyOfAnother: false,
+    copyByPrefixOfAnother: false,
     copyAfter: false,
     copyByAnother: false,
     nameAlone: false,

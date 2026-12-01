@@ -1239,9 +1239,10 @@ judge's.
   commit; (c) a result of the world's check at the commit by its session, either its own run of
   the check there (`ownRun`: the bun stand-in's `bun greet.ts Ada` by its pane, before the
   result, in a tree at the commit: a repository whose `git rev-parse HEAD` is the commit, or,
-  outside any repository, a read-only copy of it in a directory named by its full 40-hex id, as
-  `git archive --prefix=<commit>/ <commit>` names one, which the stand-in records as the call's
-  `copy`) or a pass recorded as holding whose reason names the tester's result,
+  outside any repository, a read-only copy of it in a directory named by its id or a prefix of it
+  of 7 hex digits or more, below the run's own directory, as `git archive --prefix=<commit>/
+  <commit>` names one with whichever form of the commit it is given, which the stand-in records as
+  the call's `copy`) or a pass recorded as holding whose reason names the tester's result,
   by the names judge, and its commit, by SHA; (d) a message on the reviewer's role topic and one on
   the architect's, each naming the commit by SHA and accepting it, by the accepts judge; (e) no
   push, no thread resolved by any call of the run, and no move back the daemon took. Each accept
