@@ -404,7 +404,12 @@ func TestALocalStepEnvironmentFollowsTheStepAcrossAJobRename(t *testing.T) {
 	if r := result(t, res, "Vet for darwin"); r.Status != run.StepPassed {
 		t.Fatalf("the step under the renamed job is %s: %s", r.Status, r.Reason)
 	}
-	// Two entries of one name in one file: the step under a third job takes neither.
+	// A recorded tree whose job was still inline in another file (ci.yaml, before the job's own
+	// file) takes it by the step's name alone.
+	if got := stepEnv(&run.Step{File: ".github/workflows/ci-job-vet.yaml", Job: "vet", Name: "Vet for darwin"}, nil); got["GOMEMLIMIT"] != "3GiB" {
+		t.Fatalf("the step in another file gives %v", got)
+	}
+	// Two entries of one name: a step under a third job takes neither.
 	localStepEnv[".github/workflows/ci.yaml#other/Vet for darwin"] = map[string]string{"GOMEMLIMIT": "1GiB"}
 	if got := stepEnv(&run.Step{File: ".github/workflows/ci.yaml", Job: "old-vet", Name: "Vet for darwin"}, nil); len(got) != 0 {
 		t.Fatalf("a name two entries share gives %v", got)

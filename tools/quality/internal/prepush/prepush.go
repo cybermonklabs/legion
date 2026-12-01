@@ -388,15 +388,15 @@ var localStepEnv = map[string]map[string]string{
 }
 
 // stepEnv is run.ExecOptions.StepEnv over localStepEnv: the entry of the step's identity, else
-// the one entry of its file and name under another job (a job renamed since, as a recorded tree's
-// is), and none when two entries share that file and name.
+// the one entry of its name under another file or job (a job renamed or moved to a file of its
+// own since, as a recorded tree's is), and none when two entries share that name.
 func stepEnv(s *run.Step, env map[string]string) map[string]string {
 	add, ok := localStepEnv[s.File+"#"+s.Job+"/"+s.Name]
 	if !ok {
 		var found []map[string]string
 		for key, v := range localStepEnv {
-			file, rest, _ := strings.Cut(key, "#")
-			if _, name, _ := strings.Cut(rest, "/"); file == s.File && name == s.Name {
+			_, jobAndName, _ := strings.Cut(key, "#")
+			if _, name, _ := strings.Cut(jobAndName, "/"); name == s.Name {
 				found = append(found, v)
 			}
 		}
