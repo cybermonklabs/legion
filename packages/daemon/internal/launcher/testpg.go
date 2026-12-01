@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
 
@@ -341,7 +342,8 @@ func resetRun(free, size uint64, bound time.Duration) testPGRun {
 func killGroupAtBound(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if f := fault.ProcKillError(err); f == nil || f.Class != fault.Gone {
 			return err
 		}
 		return os.ErrProcessDone
