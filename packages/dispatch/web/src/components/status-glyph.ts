@@ -63,7 +63,7 @@ const RING: GlyphShape = {
 };
 
 /** Each mark's shapes, in the 16 by 16 box `GLYPH_VIEW_BOX` names, drawn in the mark's colour. */
-export const GLYPH_SHAPES: Readonly<Record<StatusGlyphText, readonly GlyphShape[]>> = {
+const GLYPH_SHAPES: Readonly<Record<StatusGlyphText, readonly GlyphShape[]>> = {
   "✓": [
     {
       tag: "path",
