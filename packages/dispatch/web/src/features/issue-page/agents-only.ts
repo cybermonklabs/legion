@@ -1,7 +1,21 @@
 import type { Ask, Comment, MessageRead } from "../../api/types";
 
-/** What the rule reads of a comment. */
-type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">;
+/** What the rule reads of a comment. A reply whose words a read left out
+ *  (`threads/thread-records.ts`'s `ReplyHead`, dispatch://INFRA-6679 K7b) carries no `anchor`:
+ *  the rule reads the anchor of a thread's head alone, and a head comes whole from every read,
+ *  so a comment with none is a reply, which is tied to no text of its own. */
+type CommentTurn = Pick<Comment, "ask_id" | "author" | "id" | "reply_to"> & {
+  readonly anchor?: Comment["anchor"];
+};
+
+/** What the rule reads of one message of a thread, which a reply held as its head carries. */
+type MessageTurn = Pick<MessageRead["message"], "author" | "id">;
+
+/** What the rule reads of a message thread: its root and its replies (`MessageTurn`). */
+interface MessageTurns {
+  readonly message: MessageTurn;
+  readonly replies: readonly MessageTurn[] | null;
+}
 
 /** How the session id of the Legion daemon begins: the daemon of a project writes as the session
  *  `legion-daemon:<PROJECT>`, which `shortSessionId` of `@legion/contracts` reads by the same
@@ -10,7 +24,7 @@ const DAEMON_SESSION = "legion-daemon:";
 
 /** Whether the Legion daemon wrote the root message of `thread`: its author is the session
  *  `legion-daemon:<PROJECT>`. */
-function daemonBegan({ message }: MessageRead): boolean {
+function daemonBegan({ message }: MessageTurns): boolean {
   return message.author.kind === "session" && message.author.id.startsWith(DAEMON_SESSION);
 }
 
@@ -51,7 +65,7 @@ function daemonBegan({ message }: MessageRead): boolean {
  */
 export function historyIds(
   comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
+  messages: readonly MessageTurns[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): ReadonlySet<string> {
   const questions =
@@ -106,7 +120,7 @@ export function historyIds(
  * in Threads), and so does the outline, which draws no node for its root or any reply
  * (`issue-tree.ts`'s `buildIssueTree`). The history's rule is `historyIds` beside it.
  */
-export function isThreadsOnly(thread: MessageRead): boolean {
+export function isThreadsOnly(thread: MessageTurns): boolean {
   if (daemonBegan(thread)) return false;
   return [thread.message, ...(thread.replies ?? [])].every((one) => one.author.kind !== "user");
 }
@@ -134,7 +148,7 @@ const PERSON = { id: "", kind: "user" } as const;
 export function historyHoldsReply(
   under: { readonly id: string; readonly kind: string },
   comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
+  messages: readonly MessageTurns[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): boolean {
   const answered =

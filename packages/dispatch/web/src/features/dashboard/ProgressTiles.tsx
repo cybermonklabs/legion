@@ -19,6 +19,7 @@ import type { PageIssue } from "../issue-page/slot-props";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
+import { useActNames } from "./useDashboardNames";
 
 /** One of the four tiles, by its name in `DASHBOARD_WORDS.tiles`. */
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
@@ -152,8 +153,21 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
  *  layout a link is `inline-flex` (styles.css's touch floor), where a cut would draw no ellipsis.
  *  So the link is held to its column, and a child's key keeps its gap from the title there,
  *  where the key is a flex item of its own whose trailing space is dropped. */
-function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
-  const [pages, setPages] = useState(1);
+function TileList({
+  id,
+  name,
+  onNext,
+  pages,
+  tile,
+}: {
+  id: string;
+  name: string;
+  /** Draws the next `TILE_LIST_STEP` entries, whose names the page reads then. */
+  onNext: () => void;
+  /** How many steps of the list the tile draws (`tileList`). */
+  pages: number;
+  tile: TileView;
+}): ReactNode {
   const { names } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
   return (
@@ -186,7 +200,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
       {left > 0 ? (
         <button
           className={`rounded-lg border px-3 py-1 text-xs font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={() => setPages((count) => count + 1)}
+          onClick={onNext}
           type="button"
           {...pageChrome}
         >
@@ -199,17 +213,27 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
   );
 }
 
-function Tile({ tile }: { tile: TileView }): ReactNode {
-  const [open, setOpen] = useState(false);
+function Tile({
+  onToggle,
+  open,
+  tile,
+}: {
+  /** Opens the tile's list, or shuts it; its first press draws the first entries, whose names
+   *  the page reads then (`Tiles`). */
+  readonly onToggle: (pages: number | undefined) => void;
+  /** How many steps of its list the tile draws, and undefined while it is shut. */
+  readonly open: number | undefined;
+  readonly tile: TileView;
+}): ReactNode {
   const listId = useId();
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
     <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
       <button
-        aria-controls={open ? listId : undefined}
-        aria-expanded={open}
+        aria-controls={open === undefined ? undefined : listId}
+        aria-expanded={open !== undefined}
         className="flex w-full flex-col items-start gap-2 text-left"
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => onToggle(open === undefined ? 1 : undefined)}
         type="button"
       >
         <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
@@ -229,23 +253,54 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         </span>
         <Bar name={name} tile={tile} />
       </button>
-      {open ? <TileList id={listId} name={name} tile={tile} /> : null}
+      {open === undefined ? null : (
+        <TileList
+          id={listId}
+          name={name}
+          onNext={() => onToggle(open + 1)}
+          pages={open}
+          tile={tile}
+        />
+      )}
     </div>
   );
 }
+
+/** Nothing drawn under any tile: what the page reads names for while every tile is shut, and
+ *  what it reads them for where the page names every entry on its first load (`names`). */
+const NOTHING_DRAWN: readonly string[] = [];
 
 /**
  * Dashboard's third part (dispatch://INFRA-5702/spec#b-r-tiles): four tiles, each a number with a
  * bar of that number against its whole - the statements met, the checks passed, the children
  * done and the open questions whose turn is not the reader's - and a press opens under a tile the
  * list of what its number counts.
+ *
+ * How many steps of its list each open tile draws is held here, so the page knows what the
+ * tiles draw and can name it: under `names="drawn"` the entries a tile draws as it opens, and
+ * its next twenty at the press under it, are read then and no sooner (`useActNames`,
+ * dispatch://INFRA-6679 K5).
  */
-export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
+export function Tiles({
+  names = "page",
+  ...reads
+}: Parameters<typeof tileViews>[0] & {
+  /** Where the names of the tiles' entries come from: `page`, the page's own batched read,
+   *  which names every entry of every tile on its first load, and `drawn`, the names of the
+   *  entries a tile draws, read as the tile draws them. */
+  readonly names?: "drawn" | "page";
+}): ReactNode {
   const { asks, coverage, issue, results, viewer } = reads;
   const tiles = useMemo(
     () => tileViews({ asks, coverage, issue, results, viewer }),
     [asks, coverage, issue, results, viewer]
   );
+  const [open, setOpen] = useState<Readonly<Partial<Record<TileKey, number>>>>({});
+  const drawn = tiles.flatMap((tile) => {
+    const pages = open[tile.key];
+    return pages === undefined ? [] : tileList(tile.entries, pages).shown.map((one) => one.ref);
+  });
+  useActNames(issue, names === "drawn" ? drawn : NOTHING_DRAWN);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
       <h2
@@ -256,7 +311,12 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
       </h2>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map((tile) => (
-          <Tile key={tile.key} tile={tile} />
+          <Tile
+            key={tile.key}
+            onToggle={(pages) => setOpen((held) => ({ ...held, [tile.key]: pages }))}
+            open={open[tile.key]}
+            tile={tile}
+          />
         ))}
       </div>
     </section>

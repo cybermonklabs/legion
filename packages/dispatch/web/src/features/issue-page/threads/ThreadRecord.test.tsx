@@ -1,7 +1,12 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  CommentThreadHeadsPage,
+  CommentThreadPage,
+  MessageThreadPage,
+} from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
@@ -11,6 +16,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { answerRequests } from "../../../__tests__/network";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
@@ -35,7 +41,7 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
-import { commentThreadsQuery } from "./thread-reads";
+import { commentThreadHeadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
@@ -73,6 +79,30 @@ function newestOf(thread: (typeof COMMENTS)[number]): string {
   return [thread.comment, ...(thread.replies ?? [])]
     .map((post) => post.created_at)
     .reduce((newest, at) => (compareTimestamps(at, newest) > 0 ? at : newest));
+}
+
+/** `page` as the server answers it under `replies=heads` (dispatch://INFRA-6679 K7b, the shape
+ *  of `testdata/first_load/comments-threads.replies-heads.json`): every reply of these threads
+ *  joins its parent's record - none quotes a parent on no text - so each comes as its head, its
+ *  words left out, and each record of the page is held in part. */
+function pageWithHeads(page: CommentThreadPage): CommentThreadHeadsPage {
+  return {
+    ...page,
+    threads: (page.threads ?? []).map((row) => ({
+      ...row,
+      replies: (row.replies ?? []).map((reply) => ({
+        answers: reply.answers,
+        ask_id: reply.ask_id,
+        author: reply.author,
+        created_at: reply.created_at,
+        deleted_at: reply.deleted_at,
+        id: reply.id,
+        issue_key: reply.issue_key,
+        reply_to: reply.reply_to,
+        words_omitted: true,
+      })),
+    })),
+  };
 }
 
 const opened = () => document.querySelector("[data-thread-record]");
@@ -245,7 +275,9 @@ describe("the read mark (R9)", () => {
         id: "new-reply",
       };
       act(() => {
-        drawn.client.setQueryData(commentThreadsQuery(KEY).queryKey, (data) =>
+        // The key Threads reads its comment pages under (`replies=heads`,
+        // dispatch://INFRA-6679 K7b), where a live write lands with the reply whole.
+        drawn.client.setQueryData(commentThreadHeadsQuery(KEY).queryKey, (data) =>
           data === undefined
             ? data
             : {
@@ -603,6 +635,64 @@ describe("the boxes and the send (R9, R11)", () => {
         }
       }
     } finally {
+      window.restore();
+    }
+  });
+
+  // dispatch://INFRA-6679 K7b and its act table: a record a page holds in part - its replies'
+  // words left out under `replies=heads` - opens with its root and the busy mark, sends its
+  // thread's whole read then, and draws its replies' words from that answer. The Reply under a
+  // reply so read opens its box with the post it holds and sends nothing more.
+  test("a record held in part reads its thread whole as it opens, and Reply then sends no read", async () => {
+    const window = stubWindow(1440);
+    const user = userEvent.setup();
+    const [planner] = REMARK.replies ?? [];
+    const post = planner?.id ?? "";
+    const whole = Promise.withResolvers<void>();
+    let threadReads = 0;
+    const sent = answerThreads({ comments: () => pageWithHeads(commentsInBody as never) });
+    answerRequests(
+      http.get("/api/v1/comments/:id", async ({ params }) => {
+        if (params.id !== REMARK.comment.id) return new Response(null, { status: 404 });
+        threadReads += 1;
+        await whole.promise;
+        return Response.json({ comment: REMARK.comment, replies: REMARK.replies ?? [] });
+      })
+    );
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      // The record opens with its root alone, busy, and its thread is read whole then.
+      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      expect(opened(), "the record held in part draws no busy mark").toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
+      expect(entry(post), "a reply whose words the page left out was drawn").toBeUndefined();
+      await waitFor(() => expect(threadReads, "the thread's whole read was not sent").toBe(1));
+      await act(async () => whole.resolve());
+      // The words arrive with that answer, and the record is busy no more.
+      await waitFor(() => expect(entry(post)).toBeDefined());
+      expect(entry(post)?.textContent).toContain(planner?.body ?? "");
+      expect(opened()).not.toHaveAttribute("aria-busy");
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      const before = { ...sent };
+      const request = spyOn(globalThis, "fetch");
+      try {
+        await user.click(
+          within(entry(post) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+        );
+        expect(box(post), "the Reply of a reply read whole opened no box under it").toBeDefined();
+        expect(replyField(post)).toBeDefined();
+        await act(async () => Bun.sleep(20));
+        expect(request, "the Reply sent a request").not.toHaveBeenCalled();
+        expect(threadReads, "the Reply read the thread again").toBe(1);
+        expect(sent, "the Reply read a thread page again").toEqual(before);
+      } finally {
+        request.mockRestore();
+      }
+    } finally {
+      whole.resolve();
+      drawn.done();
       window.restore();
     }
   });

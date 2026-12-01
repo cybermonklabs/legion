@@ -1,7 +1,8 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
+import type { ReferenceTarget } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
 import type { PageIssue } from "../issue-page/slot-props";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
@@ -69,8 +70,48 @@ export function useDashboardNames(
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   }).data?.targets;
-  // Each answered target named by its chip, as the page names it (`targetNaming`), from the one
-  // context the excerpts are read from too.
+  return usePublishedNames(issue, cited, targets);
+}
+
+/**
+ * The names of what an act of the reader drew (dispatch://INFRA-6679 K5): `drawn` is every
+ * address the page draws that its first load did not name - the entries of a tile as it opens,
+ * and its next twenty at the press under it (`ProgressTiles.tsx`). Each draw that brings
+ * addresses no earlier one asked for reads them in a batch of its own, under that batch's key
+ * (`referenceTargetsQuery`), so an act reads the names of its own rows and never those a read
+ * before it holds; a batch read once is kept, so a list closed and opened again draws its names
+ * from the cache and reads nothing. The names are published beside the page's own
+ * (`useDashboardNames`), which every surface under the store draws them from
+ * (`useKnownReferences`).
+ */
+export function useActNames(issue: PageIssue | undefined, drawn: readonly string[]): void {
+  const [batches, setBatches] = useState<readonly (readonly string[])[]>([]);
+  // In an effect, after the draw that brings them: a set written while this renders would tell
+  // the components that read it to render again, which React refuses.
+  useEffect(() => {
+    setBatches((held) => {
+      const asked = new Set(held.flat());
+      const fresh = [...new Set(drawn)].filter((reference) => !asked.has(reference)).sort();
+      return fresh.length === 0 ? held : [...held, fresh];
+    });
+  });
+  const targets = useQueries({
+    combine: (answers) => answers.flatMap((answer) => answer.data?.targets ?? []),
+    queries: batches.map((refs) => ({ ...referenceTargetsQuery(refs), ...EVENT_FRESH })),
+  });
+  const cited = useMemo(() => [...new Set(batches.flat())].sort(), [batches]);
+  usePublishedNames(issue, cited, batches.length === 0 ? undefined : targets);
+}
+
+/** `targets`, the answers of the reads that named `cited`, as Dashboard publishes them: each
+ *  target named by its chip, as the page names it (`targetNaming`), from the one context the
+ *  excerpts are read from too, and every reference asked for published from the first render
+ *  that holds it, answered or not. */
+function usePublishedNames(
+  issue: PageIssue | undefined,
+  cited: readonly string[],
+  targets: readonly ReferenceTarget[] | undefined
+): DashboardNames {
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
     const context = treeContext({ issue, targets });

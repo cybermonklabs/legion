@@ -10,10 +10,15 @@
  * draws that node (`node`), and `nodeLink` makes that the link the opened record draws (R8).
  */
 import type {
+  AskThreadHeadsRow,
   AskThreadRow,
+  CommentHead,
   CommentRead,
+  CommentThreadHeadsRow,
   CommentThreadRow,
+  MessageHead,
   MessageRead,
+  MessageThreadHeadsRow,
   MessageThreadRow,
 } from "@legion/contracts";
 
@@ -29,14 +34,24 @@ import { buildIssuePath } from "../../refs/routes";
 import { historyIds, isThreadsOnly } from "../agents-only";
 
 /** One thread as a route answers it. A row of a page carries the thread's `last_activity_at`,
- *  and the read of one thread by its id carries none. */
+ *  and the read of one thread by its id carries none. A page read under `replies=heads`
+ *  (dispatch://INFRA-6679 K7b) answers each reply that joins its parent's record as its head,
+ *  with its words left out. */
 export type ThreadSource =
   | AskRead
+  | AskThreadHeadsRow
   | AskThreadRow
   | CommentRead
+  | CommentThreadHeadsRow
   | CommentThreadRow
   | MessageRead
+  | MessageThreadHeadsRow
   | MessageThreadRow;
+
+/** A reply whose words the read left out (`replies=heads`, dispatch://INFRA-6679 K7b): its id,
+ *  its author and its time, which the record's writes, its people and its last activity are
+ *  counted from, and no words for a surface to draw. */
+export type ReplyHead = CommentHead | MessageHead;
 
 /** One write of a record (R7): an entry, or the answer or the resolution an ask holds. */
 export interface RecordWrite {
@@ -91,6 +106,13 @@ interface RecordFields {
   /** The person an open ask waits on (`waiting_on_person`), on each record of that ask's thread,
    *  and undefined for every other thread (R7). */
   readonly waitsOn: string | undefined;
+  /** The replies of the record whose words the read left out, oldest first (`ReplyHead`,
+   *  dispatch://INFRA-6679 K7b): none where the read gave the thread whole. A record that holds
+   *  one is held in part (`heldInPart`), and its thread is read whole as it opens
+   *  (`thread-lookup.ts`'s `wholeThreadRead`); until that read answers no surface draws these
+   *  replies, whose words nothing holds, and the record counts them as it counts any other
+   *  (`writes`, `threadWriters`, `lastActivity`). */
+  readonly omitted: readonly ReplyHead[];
 }
 
 /** One record of R8: a whole thread, or the part of one that a reply with a quote begins. */
@@ -114,12 +136,13 @@ export type ThreadRecord =
       readonly replies: readonly MessageWithTrees[];
     });
 
-/** A comment or a message, as the rule below reads one. */
+/** A comment or a message, as the rule below reads one: a reply whose words the read left out
+ *  carries no `reply_block` (`ReplyHead`), and quotes nothing the rule reads. */
 interface Post {
   readonly id: string;
   readonly author: Actor;
   readonly created_at: string;
-  readonly reply_block: { readonly quote?: string } | null;
+  readonly reply_block?: { readonly quote?: string } | null;
 }
 
 /** The posts of one record while the rule below gathers them. */
@@ -134,12 +157,20 @@ interface Part<P extends Post> {
   readonly answers: string | undefined;
 }
 
-/** The words a reply quotes of the block it answers, or undefined where it quotes none. */
+/** The words a reply quotes of the block it answers, or undefined where it quotes none, a reply
+ *  whose words the read left out among them (`ReplyHead`, which carries no `reply_block`). */
 export function quoteOf(post: {
-  readonly reply_block: { readonly quote?: string } | null;
+  readonly reply_block?: { readonly quote?: string } | null;
 }): string | undefined {
   const quote = post.reply_block?.quote ?? "";
   return quote === "" ? undefined : quote;
+}
+
+/** Whether a page holds `record` in part: a reply of it came as its head, with its words left
+ *  out (`RecordFields.omitted`, dispatch://INFRA-6679 K7b). Such a record reads its thread whole
+ *  as it opens; one held whole reads nothing. */
+export function heldInPart(record: Pick<ThreadRecord, "omitted">): boolean {
+  return record.omitted.length > 0;
 }
 
 /**
@@ -246,10 +277,14 @@ function fieldsOf<P extends Post>(
     (latest, write) => (compareTimestamps(write.at, latest) > 0 ? write.at : latest),
     writes[0]?.at ?? ""
   );
+  // A reply whose words the read left out is one of the part's posts, of whichever kind the
+  // thread holds: the mark it carries tells it from a post read whole (`ReplyHead`).
+  const posts: readonly Post[] = part.posts;
   return {
     id: part.id,
     lastActivity: shared.whole && shared.lastActivity !== undefined ? shared.lastActivity : newest,
     node: nodeOf(part, shared.entry),
+    omitted: posts.filter((post): post is ReplyHead => "words_omitted" in post),
     onText: part.onText,
     quote: part.quote,
     thread: shared.thread,
@@ -259,28 +294,39 @@ function fieldsOf<P extends Post>(
   };
 }
 
+/** A comment of a thread as a read gives it: whole, or its head alone where the read left its
+ *  words out (`replies=heads`, dispatch://INFRA-6679 K7b). */
+type CommentPost = CommentWithTrees | CommentHead;
+
+/** A message of a thread as a read gives it, whole or its head alone (`CommentPost`). */
+type MessagePost = MessageWithTrees | MessageHead;
+
 function commentRecord(
-  part: Part<CommentWithTrees>,
+  part: Part<CommentPost>,
   shared: ThreadFields
 ): ThreadRecord & { readonly kind: "comment" } {
-  const [root, ...replies] = part.posts;
-  if (root === undefined) throw new Error(`The record ${part.id} holds no comment.`);
+  const [root, ...rest] = part.posts;
+  // A record's root is always whole: a thread's head is read whole, and so is the reply with a
+  // quote that begins a record of its own (`replies=heads` keeps it).
+  if (root === undefined || "words_omitted" in root) {
+    throw new Error(`The record ${part.id} holds no comment.`);
+  }
   return {
     ...fieldsOf(part, part.posts.map(postWrite), shared),
     kind: "comment",
-    replies,
+    replies: rest.filter((post): post is CommentWithTrees => !("words_omitted" in post)),
     root,
   };
 }
 
 function askRecords(
   ask: AskWithTrees,
-  comments: readonly CommentWithTrees[],
+  comments: readonly CommentPost[],
   lastActivity: string | undefined
 ): ThreadRecord[] {
   const answerer: Actor | undefined =
     ask.answer === null ? undefined : { id: ask.answer.user, kind: "user" };
-  const head: Part<CommentWithTrees> = {
+  const head: Part<CommentPost> = {
     answers: undefined,
     id: ask.id,
     onText: ask.anchor !== null,
@@ -321,7 +367,7 @@ function askRecords(
   const record: ThreadRecord = {
     ...fieldsOf(head, writes, shared),
     kind: "ask",
-    replies: head.posts,
+    replies: head.posts.filter((post): post is CommentWithTrees => !("words_omitted" in post)),
     root: ask,
   };
   return [record, ...quoted.map((part) => commentRecord(part, shared))];
@@ -329,11 +375,11 @@ function askRecords(
 
 function commentRecords(
   head: CommentWithTrees,
-  replies: readonly CommentWithTrees[],
+  replies: readonly CommentPost[],
   lastActivity: string | undefined
 ): ThreadRecord[] {
   const headQuote = quoteOf(head);
-  const root: Part<CommentWithTrees> = {
+  const root: Part<CommentPost> = {
     answers: undefined,
     id: head.id,
     onText: head.anchor !== null || headQuote !== undefined,
@@ -363,10 +409,10 @@ function commentRecords(
  */
 function messageRecords(
   first: MessageWithTrees,
-  replies: readonly MessageWithTrees[],
+  replies: readonly MessagePost[],
   lastActivity: string | undefined
 ): ThreadRecord[] {
-  const root: Part<MessageWithTrees> = {
+  const root: Part<MessagePost> = {
     answers: undefined,
     id: first.id,
     onText: false,
@@ -386,11 +432,14 @@ function messageRecords(
   };
   return parts.map((part) => {
     const [own, ...rest] = part.posts;
-    if (own === undefined) throw new Error(`The record ${part.id} holds no message.`);
+    // A record's root is always whole, as a comment record's is (`commentRecord`).
+    if (own === undefined || "words_omitted" in own) {
+      throw new Error(`The record ${part.id} holds no message.`);
+    }
     return {
       ...fieldsOf(part, part.posts.map(postWrite), shared),
       kind: "message",
-      replies: rest,
+      replies: rest.filter((post): post is MessageWithTrees => !("words_omitted" in post)),
       root: own,
     };
   });

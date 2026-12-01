@@ -8,16 +8,34 @@
  * It makes no request and holds no state: the view hands in the pages its reads hold and how
  * many rows the reader has shown, and draws what it answers.
  */
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type {
+  AskThreadHeadsRow,
+  AskThreadRow,
+  CommentThreadHeadsRow,
+  CommentThreadRow,
+  MessageThreadHeadsRow,
+  MessageThreadRow,
+} from "@legion/contracts";
 
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
 import { THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
-/** One page of a route, as INFRA-5703's page reads answer it. */
+/** One page of a route, as INFRA-5703's page reads answer it, and as Threads reads it under
+ *  `replies=heads` (dispatch://INFRA-6679 K7b), where each reply that joins its parent's record
+ *  comes as its head. */
 export interface ThreadPage {
-  readonly threads: readonly (AskThreadRow | CommentThreadRow | MessageThreadRow)[] | null;
+  readonly threads:
+    | readonly (
+        | AskThreadHeadsRow
+        | AskThreadRow
+        | CommentThreadHeadsRow
+        | CommentThreadRow
+        | MessageThreadHeadsRow
+        | MessageThreadRow
+      )[]
+    | null;
   readonly before: string | null;
   readonly remaining: number;
 }

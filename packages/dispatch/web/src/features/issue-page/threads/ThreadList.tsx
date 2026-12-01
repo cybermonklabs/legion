@@ -34,12 +34,12 @@ import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
-  askThreadsQuery,
-  commentThreadsQuery,
+  askThreadHeadsQuery,
+  commentThreadHeadsQuery,
   isOlderBuild,
-  messageThreadsQuery,
+  messageThreadHeadsQuery,
   THREADS_PAGE,
-  threadEventsQuery,
+  threadEventMarksQuery,
 } from "./thread-reads";
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
@@ -370,6 +370,12 @@ export interface ThreadLists {
  * Every choice draws its rows only once R7's reads have answered as well - the reader's login,
  * the reader's unread threads, the reader's state and the issue's events - so each row is drawn
  * with its mark, and none gains one later as a read lands.
+ *
+ * Each page is read with the words of the replies that join their parent's record left out
+ * (`replies=heads`, dispatch://INFRA-6679 K7b), and the events with their marks alone
+ * (`fields=marks`, K7a): the rows, their marks and the record a reply with a quote begins draw
+ * from these, and a record a page holds in part reads its thread whole as it opens
+ * (`thread-lookup.ts`).
  */
 export function useThreadLists(issue: PageIssue): ThreadLists {
   const { key, project } = issue;
@@ -381,12 +387,12 @@ export function useThreadLists(issue: PageIssue): ThreadLists {
   const login = viewer.data?.login;
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
-  const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
+  const events = useInfiniteQuery({ ...threadEventMarksQuery(key), ...EVENT_FRESH });
 
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+    routeRead("comments", useInfiniteQuery(commentThreadHeadsQuery(key))),
+    routeRead("messages", useInfiniteQuery(messageThreadHeadsQuery(key, "in"))),
+    routeRead("asks", useInfiniteQuery(askThreadHeadsQuery(key))),
   ];
   // Mine's keys name the reader's login, and with none they would be All's own, so its reads
   // stand off until the login has answered.
@@ -394,19 +400,22 @@ export function useThreadLists(issue: PageIssue): ThreadLists {
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
+      useInfiniteQuery({ ...commentThreadHeadsQuery(key, login), enabled: mineOn })
     ),
     routeRead(
       "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      useInfiniteQuery({ ...messageThreadHeadsQuery(key, "in", login), enabled: mineOn })
     ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+    routeRead(
+      "mine-asks",
+      useInfiniteQuery({ ...askThreadHeadsQuery(key, login), enabled: mineOn })
+    ),
   ];
   const agentsOn = opened.has("agents");
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      useInfiniteQuery({ ...messageThreadHeadsQuery(key, "none"), enabled: agentsOn })
     ),
   ];
 

@@ -1,10 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, EventFeedMark } from "@legion/contracts";
 
 import type { EventPages } from "../../../api/event-feed";
 import type {
   CommentWithTrees,
-  DispatchEvent,
   MessageWithTrees,
   MyRepliesResponse,
   UserState,
@@ -22,13 +21,16 @@ import { threadRecords } from "./thread-records";
 // The answers the server gave the reader, alice, at the stack base (fixtures/README.md).
 const KEY = "PDFD720CB-1";
 const SECOND_KEY = "PDFD720CB-2";
-const EVENTS = eventsBody as unknown as DispatchEvent[];
-const EVENTS_PAST_200 = eventsPast200Body as unknown as DispatchEvent[];
+// The events as Threads reads them, with their marks alone (`fields=marks`,
+// dispatch://INFRA-6679 K7a): the captured answers hold every field a mark carries, and the
+// count reads no other.
+const EVENTS = eventsBody as unknown as EventFeedMark[];
+const EVENTS_PAST_200 = eventsPast200Body as unknown as EventFeedMark[];
 const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
 const STATE = meStateBody as unknown as UserState;
 const FRESH_STATE = meStateFreshBody as unknown as UserState;
 
-function page(events: readonly DispatchEvent[]): EventPages {
+function page(events: readonly EventFeedMark[]): EventPages<EventFeedMark> {
   return { pageParams: [null], pages: [[...events]] };
 }
 
@@ -201,15 +203,15 @@ describe("each event type the events answers hold, and those the seed writes non
     replies: { ...REPLIES, rows: [], total: 0 },
     state: FRESH_STATE,
   };
-  const of = (type: DispatchEvent["type"], seq: number): DispatchEvent => {
+  const of = (type: string, seq: number): EventFeedMark => {
     const event = EVENTS.find((one) => one.type === type && one.seq === seq);
     if (event === undefined) throw new Error(`The events hold no ${type} at seq ${seq}.`);
     return event;
   };
   /** A copy of `event` under `type`, for a type the seed writes none of: the README's table says
    *  each names the same entry as the type it is copied from. */
-  const as = (event: DispatchEvent, type: string) => ({ ...event, type }) as DispatchEvent;
-  const cases: readonly [string, DispatchEvent, string, string | undefined][] = [
+  const as = (event: EventFeedMark, type: string): EventFeedMark => ({ ...event, type });
+  const cases: readonly [string, EventFeedMark, string, string | undefined][] = [
     ["issue.created", of("issue.created", 1), "b5979723", undefined],
     ["comment.created", of("comment.created", 112), "b5979723", "1"],
     ["comment.deleted", of("comment.deleted", 8), "c36ac28f", undefined],
@@ -230,7 +232,7 @@ describe("each event type the events answers hold, and those the seed writes non
     ["ask.resolved", as(of("ask.answered", 111), "ask.resolved"), "267776fd", "1"],
   ];
   const titled = cases.map(
-    ([type, event, id, mark]): readonly [string, DispatchEvent, string, string | undefined] => [
+    ([type, event, id, mark]): readonly [string, EventFeedMark, string, string | undefined] => [
       mark === undefined
         ? `${type} counts no write`
         : `${type} counts one write of the entry it names`,

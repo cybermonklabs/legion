@@ -14,7 +14,11 @@ import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
+import {
+  commentThreadHeadsQuery,
+  messageThreadHeadsQuery,
+  threadEventMarksQuery,
+} from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
@@ -134,11 +138,14 @@ describe("load, failure, an older build and empty", () => {
     const drawn = drawThreads(listPath);
     try {
       const { client } = drawn;
+      // The keys Threads reads its pages and its events under: each reply that joins its
+      // parent's record as its head, and each event with its marks alone (dispatch://INFRA-6679
+      // K7a, K7b), which are the only keys the view holds an answer under.
       await waitFor(() => {
         for (const queryKey of [
-          commentThreadsQuery(KEY).queryKey,
-          messageThreadsQuery(KEY, "in").queryKey,
-          threadEventsQuery(KEY).queryKey,
+          commentThreadHeadsQuery(KEY).queryKey,
+          messageThreadHeadsQuery(KEY, "in").queryKey,
+          threadEventMarksQuery(KEY).queryKey,
           dashboardRepliesQuery(KEY).queryKey,
           ["user-state"],
         ]) {

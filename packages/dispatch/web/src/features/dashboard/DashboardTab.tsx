@@ -93,16 +93,38 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     setDrawn,
     step: WAITING_STEP,
   });
-  const shownThreads = items
-    .slice(0, drawn)
-    .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
+  // The items the list draws, one value for as long as it draws the same, so what the page
+  // reads of them is asked for once and not again at every render.
+  const shown = useMemo(() => items.slice(0, drawn), [drawn, items]);
+  const shownThreads = shown.flatMap((item) => (item.kind === "thread" ? [item.row] : []));
   const threads = useQueries({
     queries: shownThreads.map((row) => threadQuery(issueKey, row)),
     combine: threadReads,
   });
+  // What the page's one batched names read asks for (dispatch://INFRA-6679 K5). On the new page
+  // it is what the list draws: the items drawn, whose next five are named at the press that
+  // draws them, and the tiles name the entries they draw as each opens (`names="drawn"`).
+  // Today's page asks for every item and for every entry of every tile at once, as `main` does.
+  const named = page === "new" ? shown : items;
+  const tileEntries = useMemo(
+    () =>
+      page === "new"
+        ? []
+        : [
+            ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
+            ...(results.data?.checks ?? []).map((check) => check.ref),
+            ...(issue.data?.children ?? []).map((child) =>
+              buildDispatchReference({ key: child.key, kind: "issue" })
+            ),
+            ...(asks.data ?? []).map((ask) =>
+              buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
+            ),
+          ],
+    [asks.data, coverage.data, issue.data, issueKey, page, results.data]
+  );
   const texts = useMemo(
     () => [
-      ...items.flatMap((item) => {
+      ...named.flatMap((item) => {
         switch (item.kind) {
           case "question":
           case "approval":
@@ -121,27 +143,20 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       }),
       ...threads.texts,
     ],
-    [items, threads.texts]
+    [named, threads.texts]
   );
   const references = useMemo(
     () => [
-      ...items.flatMap((item) =>
+      ...named.flatMap((item) =>
         item.kind === "decision"
           ? (item.decision.links ?? []).flatMap((link) =>
               link.to.ref === undefined ? [] : [link.to.ref]
             )
           : []
       ),
-      ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
-      ...(results.data?.checks ?? []).map((check) => check.ref),
-      ...(issue.data?.children ?? []).map((child) =>
-        buildDispatchReference({ key: child.key, kind: "issue" })
-      ),
-      ...(asks.data ?? []).map((ask) =>
-        buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
-      ),
+      ...tileEntries,
     ],
-    [asks.data, coverage.data, issue.data, issueKey, items, results.data]
+    [named, tileEntries]
   );
   const names = useDashboardNames(issue.data, {
     references,
@@ -171,6 +186,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               asks={asks.data}
               coverage={coverage.data}
               issue={issue.data}
+              names={page === "new" ? "drawn" : "page"}
               results={results.data}
               viewer={viewer.data?.login}
             />

@@ -115,24 +115,31 @@ interface Held {
 
 /** Threads at the address the router holds, as the stage draws it, with the router's navigation
  *  and address handed out in `held`. */
-function AtAddress({ held }: { held: Held }): ReactNode {
+function AtAddress({ held, issue }: { held: Held; issue: typeof ISSUE }): ReactNode {
   // The page's keys stand in its scope, which the page pushes (`useIssueKeymap`).
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   held.pathname = pathname;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
+  return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
 }
 
 /** Threads drawn at `path`, signed in as the reader the fixtures were read for, with `published`
- *  the names the page published of what the texts cite. */
+ *  the names the page published of what the texts cite. `issue` is the issue the view is drawn
+ *  for, the seeded one the captured fixtures came from unless a case names another, as the
+ *  cases over the first-load answers do (`ThreadsView.heads.test.tsx`). */
 export function drawThreads(
   path: string,
   {
     client = signedInAsReader(newQueryClient()),
+    issue = ISSUE,
     published,
-  }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
+  }: {
+    readonly client?: QueryClient;
+    readonly issue?: typeof ISSUE;
+    readonly published?: PublishedReferences;
+  } = {}
 ) {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -144,7 +151,7 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          <AtAddress held={held} issue={issue} />
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>

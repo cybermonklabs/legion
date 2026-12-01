@@ -97,6 +97,34 @@ export const messageThreadQuery = (key: string, id: string | undefined) =>
   });
 
 /**
+ * The read that gives the whole words of the thread of `record`, which a page holds in part
+ * (`heldInPart`, dispatch://INFRA-6679 K7b): a comment thread by its root's comment route, an
+ * ask by its ask route and a message thread by `getMessageThread`, each under the key every
+ * reader of that thread reads it by, so the record's opening costs one request and a reference
+ * to the same thread takes its answer. For no record it is the message read of no id, which
+ * nothing sends.
+ */
+export function wholeThreadRead(issueKey: string, record: ThreadRecord | undefined) {
+  switch (record?.kind) {
+    case "ask":
+      return queryOptions<ThreadSource>({
+        queryFn: () => api.getAsk(record.thread),
+        queryKey: askQuery(record.thread).queryKey,
+      });
+    case "comment":
+      return queryOptions<ThreadSource>({
+        queryFn: () => api.getComment(record.thread),
+        queryKey: commentQuery(record.thread).queryKey,
+      });
+    default:
+      return queryOptions<ThreadSource>({
+        queryFn: () => api.getMessageThread(record?.thread ?? ""),
+        queryKey: messageThreadQuery(issueKey, record?.thread).queryKey,
+      });
+  }
+}
+
+/**
  * The record `id` names on issue `issueKey`. `held` says whether a page the view holds has it:
  * true reads nothing, false sends the lookups, and undefined, while a page that may hold it is
  * still out, sends none of them and waits for that page, so a record the first pages hold is never
@@ -112,11 +140,20 @@ export const messageThreadQuery = (key: string, id: string | undefined) =>
  * whose read holds only the comments whose `reply_to` names it, its thread is read once more by
  * its `reply_to` (for a comment thread) or its `ask_id` (for an ask thread), whose records give
  * the reply's.
+ *
+ * `part` is the record a page holds in part, its replies' words left out (`heldInPart`,
+ * dispatch://INFRA-6679 K7b): its thread's whole read is sent as the record opens
+ * (`wholeThreadRead`), the record the page holds stands drawn with its busy mark while it is out
+ * (`ThreadRecord.tsx`), and the whole record takes its place as it answers. None of the three
+ * lookups is sent for it: a page has the record, and the kind of read its words come from is
+ * known. A record held whole (`part` undefined with `held` true) reads nothing, as it did before
+ * the pages left any words out.
  */
 export function useThreadLookup(
   issueKey: string,
   id: string | undefined,
-  held: boolean | undefined
+  held: boolean | undefined,
+  part?: ThreadRecord
 ): ThreadLookup {
   const named = id !== undefined && RECORD_ID.test(id) ? id.toLowerCase() : undefined;
   const asked = named !== undefined && held === false;
@@ -150,6 +187,10 @@ export function useThreadLookup(
     ...lookup,
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
+  // The whole words of a record a page holds in part, read as the record opens (K7b). It is no
+  // lookup: the record is known, and this read gives the words its entries draw.
+  const partRead = wholeThreadRead(issueKey, part);
+  const partThread = useQuery({ ...partRead, ...EVENT_FRESH, enabled: part !== undefined });
   const answers: readonly Answer[] = [
     answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
     // A reply's own read names it alone, so only a thread's head gives its records here.
@@ -193,6 +234,13 @@ export function useThreadLookup(
     }
   });
   if (named === undefined) return { kind: "missing" };
+  if (part !== undefined) {
+    // The record as its thread's whole read gives it. While that read is out the view keeps the
+    // record the page holds drawn, with its busy mark, and its words arrive with this answer.
+    const records = partThread.data === undefined ? [] : threadRecords(partThread.data);
+    const record = records.find((one) => one.id === named);
+    return record === undefined ? { kind: "held" } : { kind: "found", record, thread: records };
+  }
   if (held === true) return { kind: "held" };
 
   // A record found stays found while a page that may hold it is out again, from the answers the

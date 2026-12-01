@@ -15,15 +15,17 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesTypedText } from "../../shell/keymap";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import type { PageIssue } from "../slot-props";
+import { FailedReadLine } from "../slots/failed-read-line";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
-import { nodeLink, type ThreadRecord } from "./thread-records";
+import { wholeThreadRead } from "./thread-lookup";
+import { heldInPart, nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
 
 /** A comment or a message of a record. */
@@ -115,6 +117,12 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * stay (R12): the page's Escape that closes the record waits for the next press, with no caret in
  * a box (`ThreadsView`). A box that goes on Escape, one under an entry, goes as it does.
  *
+ * A record a page holds in part (`heldInPart`, dispatch://INFRA-6679 K7b) opens with its root
+ * and the busy mark, since the page holds no words of its replies; the view sends its thread's
+ * whole read as it opens (`thread-lookup.ts`), the whole record takes its place as that answers,
+ * and a read that failed draws the page's failed-read line with its Retry. Until then nothing
+ * marks the thread read: the reader has read no words the record does not draw.
+ *
  * `thread` is every record the view holds of the record's thread on the server, which a record a
  * reply with a quote begins reads its thread's target from. `focus` is the entry the address the
  * record opened at focuses, a message `/messages/<id>` named (R12), which the record focuses as it
@@ -142,6 +150,12 @@ export function OpenedRecord({
     focused.current?.focus();
   }, []);
   const closed = issue.closed_at !== null;
+  // The words of a record the pages hold in part, read by the view as the record opens (K7b),
+  // observed here under that read's own key and sent by nothing: the record is busy while the
+  // read is out, and draws the failed-read line where it failed.
+  const inPart = heldInPart(record);
+  const words = useQuery({ ...wholeThreadRead(issue.key, record), enabled: false });
+  const reading = inPart && !words.isError;
   // The record's newest write, which the read mark reads through (R9): an entry, or an ask's
   // answer or resolution, which the ask's own entry draws.
   const newest = record.writes.reduce(
@@ -149,7 +163,7 @@ export function OpenedRecord({
     record.writes[0] ?? { at: record.lastActivity, author: record.root.author, id: record.root.id }
   );
   const { ref: markRef } = useMarkThreadRead({
-    enabled: true,
+    enabled: !inPart,
     freshness: EVENT_FRESH,
     newestShownAt: newest.at,
     owner: { issue: issue.key },
@@ -252,6 +266,7 @@ export function OpenedRecord({
 
   return (
     <article
+      aria-busy={reading || undefined}
       className="min-w-0 space-y-3"
       data-thread-record={record.id}
       onKeyDown={(event) => {
@@ -331,6 +346,13 @@ export function OpenedRecord({
         ) : null}
         {entries}
       </ol>
+      {inPart && words.isError ? (
+        <FailedReadLine
+          message={ANSWER_LINES.threads_unreadable}
+          onRetry={() => void words.refetch()}
+          retrying={words.isFetching}
+        />
+      ) : null}
       {foot === null ? null : <div data-thread-box="foot">{foot}</div>}
     </article>
   );

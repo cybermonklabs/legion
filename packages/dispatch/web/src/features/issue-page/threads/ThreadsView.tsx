@@ -21,7 +21,7 @@ import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
 import { useThreadLookup } from "./thread-lookup";
-import { type ThreadRecord, threadRecords } from "./thread-records";
+import { heldInPart, type ThreadRecord, threadRecords } from "./thread-records";
 
 /** From this width up the list and the main column stand side by side (R2): 1024 px. */
 const SIDE_BY_SIDE_QUERY = "(min-width: 64rem)";
@@ -86,15 +86,22 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       ? undefined
       : (lists.records.get(record) ??
         (sent?.id === record ? threadRecords({ message: sent, replies: null })[0] : undefined));
+  // A record a page holds with its replies' words left out is held in part (`replies=heads`,
+  // dispatch://INFRA-6679 K7b): it is drawn from the page as it opens, its thread's whole read
+  // is sent then, and the record that answer gives takes its place with its words.
+  const part = held !== undefined && heldInPart(held) ? held : undefined;
   // While a route's pages are out, one of them may hold the record, so the lookups wait for it:
   // a write that moves the thread to another route leaves it on no page the view holds until
   // that route's read answers (R14).
   const lookup = useThreadLookup(
     issue.key,
     record,
-    held !== undefined ? true : lists.settled && !lists.reading ? false : undefined
+    held !== undefined ? true : lists.settled && !lists.reading ? false : undefined,
+    part
   );
-  const found = held ?? (lookup.kind === "found" ? lookup.record : undefined);
+  const answer = lookup.kind === "found" ? lookup : undefined;
+  const read = answer?.record;
+  const found = part === undefined ? (held ?? read) : (read ?? held);
   // The record as the main column drew it last. Through the moment such a move leaves it on no
   // page, the open record stays drawn as it was, with its boxes and the reader's caret, rather
   // than going and mounting anew once the route it joins answers.
@@ -108,8 +115,8 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     kept?.thread ??
     (opened === undefined
       ? []
-      : held === undefined && lookup.kind === "found"
-        ? lookup.thread
+      : answer !== undefined && found === answer.record
+        ? answer.thread
         : [...lists.records.values()].filter((one) => one.thread === opened.thread));
   useLayoutEffect(() => {
     lastDrawn.current = opened === undefined ? undefined : { record: opened, thread };

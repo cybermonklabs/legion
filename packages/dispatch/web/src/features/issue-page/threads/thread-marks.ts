@@ -8,8 +8,10 @@
  * thread the one read of what is new is the reader's last read of the issue, `last_read_seq`,
  * against the issue's newest 200 events (the spec's Design, "Which reads give the mark").
  */
+import type { EventFeedMark } from "@legion/contracts";
+
 import type { EventPages } from "../../../api/event-feed";
-import type { DispatchEvent, MyRepliesResponse, UserState } from "../../../api/types";
+import type { MyRepliesResponse, UserState } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { stateForIssue } from "../../issue/pins";
 import { isViewer } from "../../refs/actor";
@@ -31,14 +33,16 @@ export interface MarkReads {
   readonly replies: MyRepliesResponse;
   /** The reader's state of each issue (`userStateQuery`). */
   readonly state: UserState;
-  /** The events read (`threadEventsQuery`). */
-  readonly events: EventPages;
+  /** The events read with their marks alone (`threadEventMarksQuery`, dispatch://INFRA-6679
+   *  K7a): the id, the sequence, the type, the actor and the payload's id this count reads. */
+  readonly events: EventPages<EventFeedMark>;
 }
 
 /** The entry a write event names, by the id its payload gives: a comment's, a message's, or an
  *  ask's for the ask, its answer and its resolution. An edit, a delete, a delivery and an
- *  acceptance name the same ids and are no writes. No other event names an entry. */
-function writtenEntry(event: DispatchEvent): string | undefined {
+ *  acceptance name the same ids and are no writes. No other event names an entry, and the
+ *  events read carry the payload's id alone (`EventFeedMark`). */
+function writtenEntry(event: EventFeedMark): string | undefined {
   switch (event.type) {
     case "ask.answered":
     case "ask.opened":
@@ -47,7 +51,7 @@ function writtenEntry(event: DispatchEvent): string | undefined {
     case "comment.created":
     case "message.answered":
     case "message.created":
-      return event.payload.id;
+      return event.payload?.id;
     default:
       return undefined;
   }

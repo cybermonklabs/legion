@@ -138,8 +138,13 @@ export const coverage: readonly CoverageEntry[] = [
     oneRecord
   ),
   ...answers("ThreadsView | - | form | (opened === undefined) ? …", oneRecord),
+  // Which record the main column draws, the one a page holds whole or in part, or the whole
+  // read's answer (dispatch://INFRA-6679 K7b): the same record of the same thread either way, so
+  // its boxes stand as the one-record cells hold them.
+  ...answers("ThreadsView | - | form | (held !== undefined && heldInPart(held)) ? …", oneRecord),
+  ...answers("ThreadsView | - | form | (part === undefined) ? …", oneRecord),
   ...answers(
-    'ThreadsView | - | form | (held === undefined && lookup.kind === "found") ? …',
+    "ThreadsView | - | form | (answer !== undefined && found === answer.record) ? …",
     oneRecord
   ),
   ...answers(
