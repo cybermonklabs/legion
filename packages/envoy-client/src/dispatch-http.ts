@@ -2434,7 +2434,9 @@ export class DispatchClient {
 
   /** `POST /api/v1/projects`: create a project. It answers the project with the default assignee
    *  the create stored, which the project list leaves out. A key that already exists is 409
-   *  PROJECT_EXISTS, and a key that is not a project key or an empty name 400 INVALID_PROJECT. */
+   *  PROJECT_EXISTS, and a key that is not a project key or an empty name 400 INVALID_PROJECT.
+   *  A default assignee who has not signed in is 400 ASSIGNEE_NOT_ALLOWED. A limited default
+   *  assignee is 400 OWNER_NOT_ALLOWED. */
   async createProject(input: CreateProjectInput): Promise<CreatedProject> {
     return this.#write("POST", ["api", "v1", "projects"], WRITE_ROWS.createProject, input);
   }

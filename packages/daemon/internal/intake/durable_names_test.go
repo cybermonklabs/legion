@@ -14,9 +14,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -26,10 +27,10 @@ import (
 // the operator's cleanup on the selection record. The race regressions are in
 // durable_names_race_test.go and, on the hooked server, durable_names_forced_order_test.go.
 
-// On fixed names, the default and "fixed" alike, OpenConsumers is main's: it creates the three
-// fixed names, updates them at the next boot, and writes nothing to intake_consumers, whose
-// sentinel is all it reads (TestFixedNamesRefuseADatabaseTheCutoverConverted): with the table gone
-// it opens the same.
+// On fixed names, the default and "fixed" alike, OpenConsumers opens the table as it always has:
+// it creates the fixed names of the table's consumers, the private ones too, updates them in place
+// at the next boot, and writes nothing to intake_consumers, whose sentinel is all it reads
+// (TestFixedNamesRefuseADatabaseTheCutoverConverted): with the table gone it opens the same.
 func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -47,23 +48,24 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 					t.Fatalf("drop the selection table: %v", err)
 				}
 			}
-			js, stream := testJetStream(t)
+			js, stream, _ := freshJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
 			spec := consumerSpec(&lockedBuffer{})
 			spec.Names = tc.mode
-			fixed := fixedNames(spec.Project)
+			fixed := slices.Sorted(slices.Values(tableNames(spec.Project)))
 
 			openIntake(t, js, pool, spec)
-			if created := calls.created(t); !slices.Equal(created, fixed) {
-				t.Fatalf("the first boot created %v, want the fixed names %v", created, fixed)
+			// The private consumers' creates run at once (openPrivate), so the creates are compared
+			// in name order.
+			if created := slices.Sorted(slices.Values(calls.created(t))); !slices.Equal(created, fixed) {
+				t.Fatalf("the first boot created %v, want the fixed names of the table %v", created, fixed)
 			}
 			openIntake(t, js, pool, spec)
-			if created := calls.created(t); !slices.Equal(created, fixed) {
+			if created := slices.Sorted(slices.Values(calls.created(t))); !slices.Equal(created, fixed) {
 				t.Fatalf("after the second boot the creates are %v, want the first boot's alone, %v", created, fixed)
 			}
-			want := slices.Sorted(slices.Values(fixed))
-			if names := consumerNames(t, stream); !slices.Equal(names, want) {
-				t.Fatalf("the stream holds %v, want %v", names, want)
+			if names := consumerNames(t, stream); !slices.Equal(names, fixed) {
+				t.Fatalf("the stream holds %v, want %v", names, fixed)
 			}
 			if !tc.noTable {
 				if rows := selectionRows(t, pool); rows != 0 {
@@ -75,10 +77,10 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 }
 
 // On fresh names each durable's consumer is reached on a NATS connection of its own, named for its
-// generation, <logical>/<generation> (GenerationConnection), which a grant held to the daemon's
-// projects admits that one consumer on: the boot opens one for each current, a consumer made again
-// gets its own and the gone one's is closed, and Close closes them all. The control is the fixed
-// names, which open no connection beside the daemon's own.
+// generation, <logical>/<generation> (natsgrant.DaemonGenerationConnection), which a grant held to
+// the daemon's projects admits that one consumer on: the boot opens one for each current, a
+// consumer made again gets its own and the gone one's is closed, and Close closes them all. The
+// control is the fixed names, which open no connection beside the daemon's own.
 func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 	connections := func(t *testing.T, project string) []string {
 		t.Helper()
@@ -107,8 +109,8 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		spec := freshSpec(t, &lockedBuffer{}, js)
 		want := func() []string {
 			var names []string
-			for _, logical := range fixedNames(spec.Project) {
-				names = append(names, GenerationConnection(currentName(t, pool, logical)))
+			for _, logical := range tableNames(spec.Project) {
+				names = append(names, natsgrant.DaemonGenerationConnection(currentName(t, pool, logical)))
 			}
 			slices.Sort(names)
 			return names
@@ -121,13 +123,8 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		awaitConnections("one connection for each current, named for its generation", want())
 		wake := wakeConsumerName(spec.Project)
 		gone := currentName(t, pool, wake)
-		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
-			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
-		}
-		// The auth service's grant (natsgrant's DaemonGenerationConnection and its held scope)
-		// tests this very pair, so a change to either side's rule fails its own test.
-		if got, want := GenerationConnection("legion-go-PUB-github~RFuDfoOI3HLgXUdIZvZnZx"), "legion-go-PUB-github/RFuDfoOI3HLgXUdIZvZnZx"; got != want {
-			t.Fatalf("GenerationConnection = %s, want %s, the name the grant reads a generation from", got, want)
+		if got := natsgrant.DaemonGenerationConnection(gone); got != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
+			t.Fatalf("DaemonGenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, got)
 		}
 		first.Close()
 		awaitConnections("no connection once the consumers are closed", nil)
@@ -177,8 +174,11 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("OpenConsumers = %v, want the fixed names opened", err)
 				}
-				if created := calls.created(t); !slices.Equal(created, fixedNames(spec.Project)) {
-					t.Fatalf("the boot created %v, want the fixed names", created)
+				// The private consumers' creates run at once (openPrivate), and are sent though the
+				// stream holds no private filter.
+				want := slices.Sorted(slices.Values(tableNames(spec.Project)))
+				if created := slices.Sorted(slices.Values(calls.created(t))); !slices.Equal(created, want) {
+					t.Fatalf("the boot created %v, want the fixed names of the table %v", created, want)
 				}
 				return
 			}
@@ -197,25 +197,36 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 
 // On fixed names the daemon reads its cutover marker again at every reconnect of its NATS
 // connection, not only at its boot: a daemon whose connection comes back after the operator's
-// convert, with no restart, stops at that reconnect, naming consumer_names, and never creates the
-// fixed name the convert removed. The control is today's start-only build, which goes on and
-// creates legion-go-<P>-github again at its next repositories change.
+// convert, with no restart, stops at that reconnect, naming consumer_names, and never creates a
+// fixed name the convert removed. The open that comes after the reconnect is Run's next try of a
+// private consumer that did not open at the boot (retryPrivate, openPrivate): here the boot found
+// a consumer of its name that it could not update, one left with no acknowledgements, whose ack
+// policy the server does not change, and the convert deletes it with the rest. The control is a
+// start-only build, whose try goes on and creates legion-go-<P>-private-dispatch after the
+// cutover.
 func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Names = consumernames.ModeFixed
+	row := tableRow(spec.Project, "private-dispatch")
+	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter, AckPolicy: jetstream.AckNonePolicy}); err != nil {
+		t.Fatalf("create %s with no acknowledgements: %v", row.Name, err)
+	}
 	consumers := openIntake(t, js, pool, spec)
+	private := tableConsumerOf(t, consumers, row.Name)
+	if private.open() != nil {
+		t.Fatalf("%s opened at the boot over a consumer of its name it cannot update, so no later try would open it", private.Name)
+	}
 	ran := make(chan error, 1)
 	running, stopRun := context.WithCancel(context.Background())
 	defer stopRun()
 	go func() { ran <- consumers.Run(running, factMarks()) }()
-	github := githubConsumerName(spec.Project)
 
 	// The operator's convert: the marker done, the fixed names deleted.
 	cutover(t, pool, consumernames.CutoverDone)
-	for _, name := range fixedNames(spec.Project) {
-		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
+	for _, name := range tableNames(spec.Project) {
+		if err := stream.DeleteConsumer(context.Background(), name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("delete %s as the convert does: %v", name, err)
 		}
 	}
@@ -226,17 +237,19 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	testwait.Eventually(t, "the daemon's connection reconnected", func() bool {
 		return js.Conn().Stats().Reconnects > before && js.Conn().IsConnected()
 	})
-	// The repositories change that comes right after the reconnect: the start-only build creates
-	// the fixed GitHub name again here.
-	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(context.Background(), widgets); err == nil || !strings.Contains(err.Error(), "consumer_names") {
-		t.Errorf("SetRepositories after the reconnect = %v, want the refusal naming consumer_names", err)
+	// Run's next try of the private consumer, right after the reconnect: the start-only build
+	// creates the fixed private Dispatch name here.
+	if consumers.openPrivate(context.Background(), private) {
+		t.Errorf("the try of %s after the reconnect opened it, want the refusal naming consumer_names", private.Name)
 	}
-	if heldInfo(t, stream, github) != nil {
-		t.Errorf("the stream holds %s again after the cutover", github)
+	if _, refused := private.state(); refused == nil || !strings.Contains(refused.Error(), "consumer_names") {
+		t.Errorf("the try of %s after the reconnect was refused with %v, want the refusal naming consumer_names", private.Name, refused)
 	}
-	// Run ends: on the refusal, or on its consumers the convert deleted, whichever it meets first;
-	// either way the daemon restarts, and its boot refuses the converted store.
+	if heldInfo(t, stream, private.Name) != nil {
+		t.Errorf("the stream holds %s after the cutover", private.Name)
+	}
+	// Run ends on the refusal its watch reads after the reconnect; the daemon restarts, and its
+	// boot refuses the converted store.
 	select {
 	case err := <-ran:
 		if err == nil {
@@ -248,9 +261,9 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 }
 
 // The watch beside Run alone ends a fixed daemon at a reconnect past the cutover: the marker reads
-// done, the fixed consumers stay on the stream (so no consumer of Run's ends), no repositories
-// change comes, and Run still ends with the refusal naming consumer_names. The control is Run with
-// no watch, which goes on consuming.
+// done, the fixed consumers stay on the stream (so no consumer of Run's ends), no open comes, and
+// Run still ends with the refusal naming consumer_names. The control is Run with no watch, which
+// goes on consuming.
 func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
@@ -285,8 +298,9 @@ func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
 	}
 }
 
-// A fresh daemon creates each durable under a fresh name of its logical one, carrying the logical
-// name in its metadata, at the native policy a new project has today (DeliverNew) even under the
+// A fresh daemon creates each durable of its table under a fresh name of its logical one, carrying
+// the logical name in its metadata, at the native policy the fixed names give a consumer with no
+// stored position (DeliverNew for a public one, DeliverAll for a private one) even under the
 // sentinel's boundary, with the record's start the created consumer's own delivered sequence + 1
 // and its last floor written, tagged with the sentinel's stream identity; no fixed name is made.
 // The next boot keeps each consumer and writes its floor again. The daemon's checkpoint stays keyed
@@ -301,9 +315,14 @@ func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *test
 	before := publishWakes(t, js, 2)
 
 	stop := startConsume(t, js, spec, pool, factMarks())
-	logicals := fixedNames(spec.Project)
+	rows, err := natsgrant.DaemonConsumers(spec.Project)
+	if err != nil {
+		t.Fatalf("the table of %s: %v", spec.Project, err)
+	}
+	logicals := tableNames(spec.Project)
 	currents := map[string]string{}
-	for _, logical := range logicals {
+	for _, row := range rows {
+		logical := row.Name
 		rec := selectionOf(t, pool, logical)
 		if !isFresh(logical, rec.Current) || rec.Op != nil {
 			t.Fatalf("the record of %s = %+v, want a fresh name of it selected and no operation open", logical, rec)
@@ -312,11 +331,16 @@ func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *test
 		if info == nil {
 			t.Fatalf("the stream does not hold %s, the current of %s", rec.Current, logical)
 		}
-		if info.Config.Metadata[consumernames.LogicalMetadataKey] != logical || info.Config.DeliverPolicy != jetstream.DeliverNewPolicy {
-			t.Fatalf("%s is %v with metadata %v, want DeliverNew and %s=%s", rec.Current, info.Config.DeliverPolicy, info.Config.Metadata, consumernames.LogicalMetadataKey, logical)
+		native := jetstream.DeliverNewPolicy
+		if row.Private {
+			native = jetstream.DeliverAllPolicy
 		}
-		if rec.Start != info.Delivered.Stream+1 || rec.Start != before[1]+1 {
-			t.Fatalf("the record of %s saves start %d, want the created consumer's own delivered sequence + 1, %d (the stream's end at its create, %d)", logical, rec.Start, info.Delivered.Stream+1, before[1]+1)
+		if info.Config.Metadata[consumernames.LogicalMetadataKey] != logical || info.Config.DeliverPolicy != native || info.Config.FilterSubject != row.Filter {
+			t.Fatalf("%s is %v on %q with metadata %v, want %v on %q and %s=%s", rec.Current, info.Config.DeliverPolicy, info.Config.FilterSubject, info.Config.Metadata,
+				native, row.Filter, consumernames.LogicalMetadataKey, logical)
+		}
+		if rec.Start != info.Delivered.Stream+1 || (!row.Private && rec.Start != before[1]+1) {
+			t.Fatalf("the record of %s saves start %d, want the created consumer's own delivered sequence + 1, %d (for a public one the stream's end at its create, %d)", logical, rec.Start, info.Delivered.Stream+1, before[1]+1)
 		}
 		if lf := rec.LastFloor; lf == nil || lf.Name != rec.Current || lf.StreamID != sentinelStreamID || lf.Floor != info.AckFloor.Stream {
 			t.Fatalf("the record of %s holds the last floor %+v, want %s's floor %d tagged %s", logical, rec.LastFloor, rec.Current, info.AckFloor.Stream, sentinelStreamID)
@@ -397,8 +421,8 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 	}
 	dialMu.Lock()
 	defer dialMu.Unlock()
-	if slices.Contains(dialled, GenerationConnection(retired)) {
-		t.Fatalf("the daemon dialled %v, %s among them, the connection of a name it retired", dialled, GenerationConnection(retired))
+	if slices.Contains(dialled, natsgrant.DaemonGenerationConnection(retired)) {
+		t.Fatalf("the daemon dialled %v, %s among them, the connection of a name it retired", dialled, natsgrant.DaemonGenerationConnection(retired))
 	}
 	if heldInfo(t, stream, retired) == nil {
 		t.Fatalf("%s is gone: the daemon deleted a retired name", retired)
@@ -407,16 +431,16 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 
 // A create refused at the stream's consumer cap leaves no connection open. Each try reserves a
 // fresh candidate and dials its connection (consumernames.Config.Reserved), the refusal leaves
-// that candidate open for Step 0, and the next try retires it and reserves another. A
-// repositories change retries the open of the durable it serves (SetRepositories), so a daemon
-// at the cap would otherwise hold one connection more per try. After each refused try the daemon
-// holds no connection of the logical name. The control is the code before this row, which closed
-// none on a failed Ensure: one connection more per try.
+// that candidate open for Step 0, and the next try retires it and reserves another. Run tries a
+// private consumer's open again until one goes through (retryPrivate), so a daemon at the cap
+// would otherwise hold one connection more per try. After each refused try the daemon holds no
+// connection of the logical name. The control is the code before this row, which closed none on a
+// failed Ensure: one connection more per try.
 func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js := testnats.JetStream(t)
-	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxConsumers: 1})
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: privateFamilies, MaxConsumers: 1})
 	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: "a-consumer-of-someone-else", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create a consumer to fill the cap: %v", err)
 	}
@@ -426,11 +450,11 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
 	defer d.close()
-	github := githubConsumerConfig(spec, spec.Repositories)
+	private := tableRow(spec.Project, "private-wake")
 	const tries = 4
 	for try := 1; try <= tries; try++ {
-		if _, err := d.open(context.Background(), github); !errors.Is(err, consumernames.ErrConsumerLimit) {
-			t.Fatalf("try %d: open %s at the cap = %v, want the cap's refusal", try, github.Durable, err)
+		if _, err := d.open(context.Background(), private); !errors.Is(err, consumernames.ErrConsumerLimit) {
+			t.Fatalf("try %d: open %s at the cap = %v, want the cap's refusal", try, private.Name, err)
 		}
 		d.mu.Lock()
 		held := slices.Collect(maps.Keys(d.generations))
@@ -445,8 +469,9 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 // read a record through info, whose Step 0 abandons a create another boot left open: it reads the
 // candidate on the candidate's own connection, finds it gone, and retires it. The daemon then
 // closes the connections of the names the record retired, never the current's nor an open
-// candidate's, which a repositories change settling beside it may still create. The control is the
-// code before this row, under which the abandoned candidate's connection stayed open.
+// candidate's, which an open of a private consumer settling beside it may still create. The
+// control is the code before this row, under which the abandoned candidate's connection stayed
+// open.
 func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
@@ -502,7 +527,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 				t.Fatalf("the daemon's creator: %v", err)
 			}
 			fresh := consumernames.FreshName(dispatch)
-			created := d.physicalConfig(jetstream.ConsumerConfig{Durable: dispatch, FilterSubjects: []string{"notifications.dispatch.issue.>"}, AckPolicy: jetstream.AckExplicitPolicy}, fresh)
+			created := d.physicalConfig(consumerConfig(tableRow(spec.Project, "dispatch"), spec.AckWait), fresh)
 			if _, err := stream.CreateConsumer(context.Background(), created); err != nil {
 				t.Fatalf("create the convert's candidate %s: %v", fresh, err)
 			}
@@ -561,8 +586,8 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	if line["physical"] != current {
 		t.Fatalf("the ERROR line names %v, want the current %s whose dial failed", line["physical"], current)
 	}
-	if names := consumerNames(t, stream); len(names) != 3 {
-		t.Fatalf("the stream holds %v, want the first boot's three consumers and nothing created", names)
+	if names := consumerNames(t, stream); len(names) != len(tableNames(spec.Project)) {
+		t.Fatalf("the stream holds %v, want the first boot's consumers, one for each of %v, and nothing created", names, tableNames(spec.Project))
 	}
 }
 
@@ -598,35 +623,188 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	testwait.Eventually(t, "the late connection closed", func() bool { return conn != nil && conn.IsClosed() })
 }
 
-// The fixed-name spy (`TestNoConsumerNameIsCreatedTwice`): across a project's first boot, a second
-// boot, a repositories change, a consumer deleted outside the daemon and the boot that makes it
-// again, and two daemons booting at once on one database and stream, the server is sent no create
-// of one name twice, no fixed name at all, and no delete from the daemon.
+// On fresh names each probe's create is a name never made before, <probe>~<generation>, sent on a
+// connection of its own, <probe>/<generation> (natsgrant.DaemonGenerationConnection), dialled for
+// that one create when the reading asks for it, never before, and closed once the create is
+// answered. A dial that does not connect within the probe's bound is an unconfirmed reading, and
+// the connection it makes late is closed. The control is the fixed names, whose probes are named
+// the table's Probe and sent on the daemon's own connection: they dial nothing.
+func TestEachFreshProbeDialsAConnectionOfItsOwnAndClosesIt(t *testing.T) {
+	// recordDials wraps spec's Connect, or a dial of js's servers where it has none, so each
+	// connection it makes is kept with the name it was dialled for.
+	type dialled struct {
+		name string
+		conn *nats.Conn
+	}
+	recordDials := func(t *testing.T, spec *ConsumerSpec, js jetstream.JetStream) func() []dialled {
+		connect := spec.Connect
+		if connect == nil {
+			connect = freshSpec(t, &lockedBuffer{}, js).Connect
+		}
+		var mu sync.Mutex
+		var dials []dialled
+		spec.Connect = func(ctx context.Context, name string) (*nats.Conn, error) {
+			conn, err := connect(ctx, name)
+			mu.Lock()
+			dials = append(dials, dialled{name, conn})
+			mu.Unlock()
+			return conn, err
+		}
+		return func() []dialled {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(dials)
+		}
+	}
+	probeDials := func(dials []dialled, project string) []dialled {
+		return slices.DeleteFunc(dials, func(d dialled) bool {
+			return !slices.ContainsFunc(fixedProbeNames(project), func(probe string) bool { return strings.HasPrefix(d.name, probe+"/") })
+		})
+	}
+	t.Run("control: fixed probes dial nothing", func(t *testing.T) {
+		pool := migratedPool(t)
+		js, _, _ := freshJetStream(t)
+		spec := consumerSpec(&lockedBuffer{})
+		dials := recordDials(t, &spec, js)
+		calls := watchConsumerCalls(t, js.Conn())
+		consumers := openIntake(t, js, pool, spec)
+		defer consumers.Close()
+		if _, err := consumers.DispatchTarget(context.Background()); err != nil {
+			t.Fatalf("DispatchTarget: %v", err)
+		}
+		if got := dials(); len(got) != 0 {
+			t.Fatalf("the fixed names dialled %v, want nothing", got)
+		}
+		for _, probe := range fixedProbeNames(spec.Project) {
+			if !slices.Contains(calls.created(t), probe) {
+				t.Fatalf("the fixed names' reading created %v, want the probe %s among them", calls.created(t), probe)
+			}
+		}
+	})
+	t.Run("fresh probes", func(t *testing.T) {
+		pool := migratedPool(t)
+		cutover(t, pool, consumernames.CutoverDone)
+		js, _, _ := freshJetStream(t)
+		spec := freshSpec(t, &lockedBuffer{}, js)
+		dials := recordDials(t, &spec, js)
+		calls := watchConsumerCalls(t, js.Conn())
+		consumers := openIntake(t, js, pool, spec)
+		defer consumers.Close()
+		if got := probeDials(dials(), spec.Project); len(got) != 0 {
+			t.Fatalf("the boot dialled the probe connections %v before any reading asked for one", got)
+		}
+		const readings = 2
+		for range readings {
+			if _, err := consumers.DispatchTarget(context.Background()); err != nil {
+				t.Fatalf("DispatchTarget: %v", err)
+			}
+		}
+		got := probeDials(dials(), spec.Project)
+		if want := readings * len(fixedProbeNames(spec.Project)); len(got) != want {
+			t.Fatalf("%d readings dialled the probe connections %v, want %d, one for each probe's create", readings, got, want)
+		}
+		created := calls.created(t)
+		for _, d := range got {
+			probe, generation, _ := strings.Cut(d.name, "/")
+			if !isFresh(probe, probe+"~"+generation) {
+				t.Fatalf("a probe's connection is named %s, want <probe>/<generation>", d.name)
+			}
+			if !slices.Contains(created, probe+"~"+generation) {
+				t.Fatalf("the server was sent the creates %v, want %s~%s, the probe of the connection %s", created, probe, generation, d.name)
+			}
+			if d.conn == nil || !d.conn.IsClosed() {
+				t.Fatalf("the connection %s is open after its probe's create was answered", d.name)
+			}
+		}
+		calls.noNameCreatedTwice(t, spec.Project)
+	})
+	t.Run("a dial that passes the bound", func(t *testing.T) {
+		js, _, _ := freshJetStream(t)
+		connect := freshSpec(t, &lockedBuffer{}, js).Connect
+		late := make(chan *nats.Conn, 1)
+		d := &durableNames{connect: func(_ context.Context, name string) (*nats.Conn, error) {
+			time.Sleep(probeBound + time.Second)
+			conn, err := connect(context.Background(), name)
+			late <- conn
+			return conn, err
+		}}
+		began := time.Now()
+		if last, err := (&probes{dial: d.dial}).last(context.Background(), tableRow("CAPTURE", "dispatch")); err == nil {
+			t.Fatalf("the probe whose dial passed its bound read %+v, want it unconfirmed", last)
+		}
+		if waited := time.Since(began); waited > probeBound+500*time.Millisecond {
+			t.Fatalf("the probe whose dial passed its bound answered after %s, want it at the bound, %s", waited, probeBound)
+		}
+		conn := <-late
+		testwait.Eventually(t, "the late connection closed", func() bool { return conn != nil && conn.IsClosed() })
+	})
+}
+
+// The fresh-name spy (`TestNoConsumerNameIsCreatedTwice`): across a project's first boot, a second
+// boot, the probes of the reconcile's target and position, a private consumer's try after its
+// current was deleted outside the daemon, a public consumer deleted outside the daemon and the
+// boot that makes it again, and two daemons booting at once on one database and stream, the server
+// is sent a create of a fresh name of each of the table's durables and of each probe, no create of
+// one name twice, no call on a fixed name at all, a probe's among them, and no delete from the
+// daemon.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	t.Run("boots, a repositories change and a missing current", func(t *testing.T) {
+	t.Run("boots, the probes, a private consumer's try and a missing current", func(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
 		calls := watchConsumerCalls(t, js.Conn())
 		spec := freshSpec(t, &lockedBuffer{}, js)
 		github := githubConsumerName(spec.Project)
+		ctx := context.Background()
 
-		openIntake(t, js, pool, spec)
+		openIntake(t, js, pool, spec).Close()
 		consumers := openIntake(t, js, pool, spec)
-		if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("sjawhar/other")}); err != nil {
-			t.Fatalf("SetRepositories: %v", err)
+		defer consumers.Close()
+		const readings = 2
+		for range readings {
+			if _, err := consumers.DispatchTarget(ctx); err != nil {
+				t.Fatalf("DispatchTarget: %v", err)
+			}
+			if _, err := consumers.ReconcilePosition(ctx); err != nil {
+				t.Fatalf("ReconcilePosition: %v", err)
+			}
+		}
+		private := tableConsumerOf(t, consumers, tableRow(spec.Project, "private-wake").Name)
+		privateGone := currentName(t, pool, private.Name)
+		if err := stream.DeleteConsumer(ctx, privateGone); err != nil {
+			t.Fatalf("delete %s outside the daemon: %v", privateGone, err)
+		}
+		if !consumers.openPrivate(ctx, private) {
+			t.Fatalf("the try of %s after its current went did not go through", private.Name)
+		}
+		if again := currentName(t, pool, private.Name); again == privateGone || !isFresh(private.Name, again) {
+			t.Fatalf("the try after %s went selected %s, want another fresh name", privateGone, again)
 		}
 		gone := currentName(t, pool, github)
-		if err := stream.DeleteConsumer(context.Background(), gone); err != nil {
+		if err := stream.DeleteConsumer(ctx, gone); err != nil {
 			t.Fatalf("delete %s outside the daemon: %v", gone, err)
 		}
-		openIntake(t, js, pool, spec)
+		openIntake(t, js, pool, spec).Close()
 		if again := currentName(t, pool, github); again == gone || !isFresh(github, again) {
 			t.Fatalf("the boot after %s went selected %s, want another fresh name", gone, again)
 		}
+
 		calls.noNameCreatedTwice(t, spec.Project)
-		if deleted := calls.deleted(t); !slices.Equal(deleted, []string{gone}) {
-			t.Fatalf("the server was sent deletes of %v, want only the test's own of %s", deleted, gone)
+		created := calls.created(t)
+		for _, logical := range tableNames(spec.Project) {
+			if !slices.ContainsFunc(created, func(name string) bool { return isFresh(logical, name) }) {
+				t.Errorf("the server was sent no create of a fresh name of %s: %v", logical, created)
+			}
+		}
+		for _, probe := range fixedProbeNames(spec.Project) {
+			// Each reading of the target and each of the position probes each Dispatch filter once.
+			if fresh := slices.DeleteFunc(slices.Clone(created), func(name string) bool { return !isFresh(probe, name) }); len(fresh) < 2*readings {
+				t.Errorf("the server was sent the creates %v of fresh names of the probe %s, want one for each of the %d readings", fresh, probe, 2*readings)
+			}
+		}
+		want := slices.Sorted(slices.Values([]string{privateGone, gone}))
+		if deleted := slices.Sorted(slices.Values(calls.deleted(t, spec.Project))); !slices.Equal(deleted, want) {
+			t.Fatalf("the server was sent deletes of %v, want only the test's own of %v", deleted, want)
 		}
 	})
 	t.Run("two daemons booting at once", func(t *testing.T) {
@@ -648,31 +826,32 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			}
 		}
 		var currents []string
-		for _, logical := range fixedNames(spec.Project) {
+		for _, logical := range tableNames(spec.Project) {
 			currents = append(currents, currentName(t, pool, logical))
 		}
 		slices.Sort(currents)
 		if names := consumerNames(t, stream); !slices.Equal(names, currents) {
-			t.Fatalf("the stream holds %v, want the three currents %v and nothing else", names, currents)
+			t.Fatalf("the stream holds %v, want the table's currents %v and nothing else", names, currents)
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
-		if deleted := calls.deleted(t); len(deleted) != 0 {
+		if deleted := calls.deleted(t, spec.Project); len(deleted) != 0 {
 			t.Fatalf("the daemons sent deletes of %v, want none: the daemon's grant has no consumer delete", deleted)
 		}
 	})
 }
 
-// On fresh names, as on fixed ones (TestAFailedSetRepositoriesChangesNothing), a repositories
-// change that fails at its first read of the selection store changes nothing and stops nothing: the
-// GitHub consumer Run reads from keeps its connection, and an event published after the failure is
-// still applied, so the caller retries the change on a running daemon.
-func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
+// On fresh names a private consumer's try that fails (openPrivate, here at its first read of the
+// selection store, on a cancelled context) stops nothing: the consumers Run reads keep their
+// connections, and an event published after the failure is still applied, so Run's next try
+// (retryPrivate) finds a running daemon.
+func TestAFailedFreshPrivateTryKeepsTheConsumersRunReads(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
 	consumers := openIntake(t, js, pool, spec)
+	defer consumers.Close()
 	stop := runConsumers(t, consumers, factMarks())
 	defer stop()
 	github := githubConsumerName(spec.Project)
@@ -680,48 +859,57 @@ func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(canceled, widgets); err == nil {
-		t.Fatal("SetRepositories on a cancelled context reported no failure")
-	}
-	if got := consumers.repositories(); !slices.Equal(got, capturedRepositories) {
-		t.Fatalf("the decoder's set after a failed change = %v, want it unchanged, %v", got, capturedRepositories)
+	private := tableConsumerOf(t, consumers, privateDispatchConsumerName(spec.Project))
+	if consumers.openPrivate(canceled, private) {
+		t.Fatalf("a try of %s on a cancelled context went through", private.Name)
 	}
 	event := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	assertAcknowledgedThrough(t, stream, current, event)
-	testwait.Eventually(t, "the event published after the failed change applied", func() bool {
+	testwait.Eventually(t, "the event published after the failed try applied", func() bool {
 		return slices.Equal(writeHandlers(t, pool), []string{"pr-1"})
 	})
 }
 
 // Every reader of a daemon durable finds it through the record (`TestEveryReaderFindsTheCurrentName`),
-// with every fixed name gone from the stream: the boot's reconcile reads DispatchPosition, the state
-// route reads Lag, a mapping refresh updates the GitHub consumer's filters, and Run consumes. Lag
-// keeps the logical names for display.
+// with every fixed name of the table gone from the stream: the reconcile reads its target and the
+// Dispatch consumers' position through their probes (DispatchTarget, ReconcilePosition,
+// DispatchPosition), the state route reads Lag, the failure sweep reads each consumer's ack floor
+// (failureSweep.sweepConsumer), and Run consumes. None of them sends the server a call on a fixed
+// name, a probe's among them, and none makes one again. Lag keeps the logical names for display.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream, _ := freshJetStream(t)
 	fixedSpec := consumerSpec(&lockedBuffer{})
 	openIntake(t, js, pool, fixedSpec)
-	for _, name := range fixedNames(fixedSpec.Project) {
+	for _, name := range tableNames(fixedSpec.Project) {
 		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
 			t.Fatalf("delete the fixed name %s, as the cutover's convert does: %v", name, err)
 		}
 	}
 	cutover(t, pool, consumernames.CutoverDone)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	calls := watchConsumerCalls(t, js.Conn())
+	logs := &lockedBuffer{}
+	spec := freshSpec(t, logs, js)
 	consumers := openIntake(t, js, pool, spec)
+	defer consumers.Close()
 	github := githubConsumerName(spec.Project)
 	ctx := context.Background()
 
 	waiting := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	position, err := consumers.DispatchPosition(ctx)
-	if err != nil {
-		t.Fatalf("DispatchPosition: %v", err)
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 0 {
+		t.Fatalf("DispatchTarget = %d, %v; want 0: nothing was published on a Dispatch filter", target, err)
 	}
-	if !position.Idle {
-		t.Fatalf("DispatchPosition = %+v, want the Dispatch consumer idle: nothing was published on its filter", position)
+	for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
+		"ReconcilePosition": consumers.ReconcilePosition, "DispatchPosition": consumers.DispatchPosition,
+	} {
+		position, err := read(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !position.Idle {
+			t.Fatalf("%s = %+v, want the Dispatch consumers idle: nothing was published on their filters", name, position)
+		}
 	}
 	lags := consumers.Lag(ctx)
 	var names []string
@@ -731,26 +919,26 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 			t.Fatalf("Lag of %s is unavailable: %s", lag.Name, lag.Unavailable)
 		}
 	}
-	if want := fixedNames(spec.Project); !slices.Equal(names, want) {
+	if want := tableNames(spec.Project); !slices.Equal(names, want) {
 		t.Fatalf("Lag names %v, want the logical names %v", names, want)
 	}
 	if lags[1].Waiting != 1 {
 		t.Fatalf("Lag of %s waits %d, want the one message published", github, lags[1].Waiting)
 	}
 
-	repositories := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("sjawhar/other")}
-	if err := consumers.SetRepositories(ctx, repositories); err != nil {
-		t.Fatalf("SetRepositories: %v", err)
-	}
 	current := currentName(t, pool, github)
-	if info := heldInfo(t, stream, current); info == nil || !slices.Equal(info.Config.FilterSubjects, githubFilters(repositories)) {
-		t.Fatalf("%s, the GitHub current, filters on %v after the repositories change, want %v", current, info, githubFilters(repositories))
-	}
 	stop := runConsumers(t, consumers, factMarks())
 	defer stop()
 	assertAcknowledgedThrough(t, stream, current, waiting)
 	testwait.Eventually(t, "the event applied through the current", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"pr-1"}) })
-	for _, name := range fixedNames(spec.Project) {
+	sweep := &failureSweep{consumers: consumers}
+	for _, name := range tableNames(spec.Project) {
+		if _, ok := sweep.sweepConsumer(store.ForConcurrentWorker(ctx), name); !ok {
+			t.Fatalf("the failure sweep could not read the ack floor of %s:\n%s", name, logs)
+		}
+	}
+	calls.noNameCreatedTwice(t, spec.Project)
+	for _, name := range tableNames(spec.Project) {
 		if heldInfo(t, stream, name) != nil {
 			t.Fatalf("the fixed name %s exists again: a reader made it", name)
 		}
@@ -911,7 +1099,7 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 		Metadata: map[string]string{consumernames.LogicalMetadataKey: wake}}); err != nil {
 		t.Fatalf("land the unanswered create: %v", err)
 	}
-	if deleted := calls.deleted(t); len(deleted) != 0 {
+	if deleted := calls.deleted(t, spec.Project); len(deleted) != 0 {
 		t.Fatalf("the daemon sent deletes of %v, want none", deleted)
 	}
 

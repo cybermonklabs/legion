@@ -125,19 +125,21 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 // node and then its row (createAskBlock), appends the ask.opened with the settlement's other
 // events, and then the facts the node write stated, under that event (appendEvents). Each run
 // uploads a document holding a block of its own and settles it in settler, a document service of
-// its own on the rig's one connection, so the settlement's transaction runs on the backend the
-// test watches; the rig's own service settles an hour on, never inside the test. A settlement
-// runs on the service's own goroutine, so a run's write ends once the block's ask is there, which
-// the settlement's commit puts there.
+// its own on the rig's one system connection (callSystem), the store a document service runs on,
+// so the settlement's transaction runs on the backend the test watches (onSystem); the rig's own
+// service settles an hour on, never inside the test. A settlement runs on the service's own
+// goroutine, so a run's write ends once the block's ask is there, which the settlement's commit
+// puts there.
 func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
-	settler := docs.New(docs.Deps{Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Settle: time.Hour})
+	settler := docs.New(docs.Deps{Store: r.callSystem, Events: r.direct.deps.Events, Origins: testOrigins, Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := settler.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the settling document service: %v", err)
 		}
 	})
 	return storeWriter{
-		name: "createAskBlock",
+		name:     "createAskBlock",
+		onSystem: true,
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
 			objectNodeSteps("the ask", "asks", "insert into asks (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -176,8 +178,9 @@ func (r *storeWriterRig) askBlockOpened(ctx context.Context, document, block str
 // broadcastCopy is a broadcast's copy to one session (writeBroadcast), called as the broadcast
 // route calls it once its recipients are resolved: it writes the broadcast's row, which owns its
 // copies, then the copy's node, the copy's row, its message.created and the facts the node write
-// stated. It is called on the rig's direct server, so no delivery runs on the rig's one connection
-// behind it; the attempt it opens stays pending, and nothing here sweeps it.
+// stated. It is called on the rig's direct server, under the viewer of alice, who sends the
+// broadcast, so no delivery runs on the rig's one connection behind it; the attempt it opens stays
+// pending, and nothing here sweeps it.
 func (r *storeWriterRig) broadcastCopy() storeWriter {
 	return storeWriter{
 		name: "writeBroadcast",
@@ -188,8 +191,9 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
+			sender := store.WithViewer(ctx, personViewer(t, r.database, "alice"))
 			return storeWriterRun{write: func() error {
-				_, _, err := r.direct.writeBroadcast(ctx, actor, "A broadcast the lock steps hold.", "btw",
+				_, _, err := r.direct.writeBroadcast(sender, actor, "A broadcast the lock steps hold.", "btw",
 					[]broadcastTarget{{sessionID: "s1", title: "planner"}}, []broadcastExclusion{})
 				return err
 			}}

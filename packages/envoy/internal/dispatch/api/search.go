@@ -124,6 +124,17 @@ const (
 // (searchRowFilters) in the arm itself, so a filtered search reads its own matches as deep as
 // any other search reads, rather than a page of unfiltered ones with the rest struck out.
 //
+// Each arm takes its matches from an owner-run candidate function of its kind (migration
+// 20261129015910, plan D6's form F3): dispatch_issue_matches, dispatch_document_matches,
+// dispatch_comment_matches, dispatch_ask_matches and dispatch_issue_message_matches. Under row
+// security PostgreSQL uses no index for a condition that is not leakproof, and `@@` is none, so an
+// arm testing `search @@ q.tsq` on its table as the request role would read the whole table. The
+// function reads the kind's GIN index as its owner, narrows by the project its scope hands it
+// (searchProjectScope.matchesProject), applies the viewer rule of its table's policy itself,
+// and answers the keys of the rows it found; the arm reads each row by that key under row
+// security, and ranks, filters and shows it from the row the policy let through. So an arm holds
+// the rows it held before for a viewer who sees them all, and none the viewer cannot read.
+//
 // The issue arm is two arms, not one: the issues q.tsq finds, and the issues the query names by
 // key (q.own_keys, searchOwnIssueKeys). A key is indexed with its project ('infra' <-> '-1042'),
 // so the number alone, or a space where the hyphen is, matches no issue's vector, and the issue
@@ -133,9 +144,9 @@ const (
 // of a BitmapOr that re-tests the vector of every candidate row on the heap. Either way the arm
 // pays for the whole row, which an issue's own spec in issues.search made expensive (migration
 // 20261105145242_issues_search_spec): 8.5 kB a row against 190 bytes, 36 MB of out-of-line
-// values the planner prices at nothing (INFRA-1042). Split, the vector match is
-// `i.search @@ q.tsq` alone, the shape the comment, ask, message and document arms already take,
-// and the planner reads issues_search for it. Measured on a fixture of production's size with
+// values the planner prices at nothing (INFRA-1042). Split, the vector match is the candidate
+// function's `search @@` alone, the shape the comment, ask, message and document arms' functions
+// take, and the planner reads issues_search for it. Measured on a fixture of production's size with
 // the parameters bound as the route binds them (explain (analyze, buffers) of a generic plan):
 // the OR takes a BitmapOr of issues_search and issues_pkey whose recheck is the OR itself, 2.4
 // and 6.0 ms over 32 and 147 buffers for two queries; the two arms take one bitmap index scan
@@ -148,8 +159,10 @@ const (
 // rank it had when one arm carried both. own is therefore a constant per arm - false on the
 // vector arm, true on the key arm - rather than a test. The key arm reads the keys themselves
 // (unnest) and joins issues on its primary key, so a search naming no issue walks no row of
-// issues at all and one naming an issue reads that issue by key. Both arms carry q's project
-// narrowing and q's three filters, as the one arm did.
+// issues at all and one naming an issue reads that issue by key. The vector arm's project
+// narrowing is its candidate function's (and, of several projects, its own over the keys the
+// function answers) and the key arm's its own, and both carry q's three filters, as the one arm
+// did.
 //
 // Neither arm reads q.own_keys as anything but an array: it is never null (searchOwnIssueKeys
 // answers '{}', relatedQOpener binds '{}'), which `not (... = any(...))` and unnest both need.
@@ -161,7 +174,10 @@ const (
 // and the blocks its vector covers; a keyword arm matched no window and carries null for both,
 // as it carries 'keyword' as list, so the two unions have one column shape. The ask arm's anchor
 // cast is store.CastableUUID's, which answers the document every spelling of an artifact_id
-// Postgres casts names.
+// Postgres casts names. The ask arms, this one and meaning_ask_candidates, join an ask's document
+// on askDocumentID, a case over a null test, rather than coalesce of the two columns: PostgreSQL
+// proves no coalesce leakproof, so under row security that join condition read artifacts whole,
+// where the case, which it does prove, keeps artifacts_pkey.
 //
 // The document arm is a named piece of its own (searchDocumentKeywordLeg), so that it can be
 // ranked, read and measured apart from the four arms beside it.
@@ -194,6 +210,28 @@ func (scope searchProjectScope) of(column string) string {
 	return "($2 = '' or " + column + " = $2)"
 }
 
+// matchesProject is the project argument of a keyword arm's candidate function
+// (dispatch_issue_matches and its kin, migration 20261129015910), which keeps the matches of the
+// one project it names, or of every project where it is empty: $2 where the scope names one
+// project or none, and the empty text where it names several, whose arm narrows the keys the
+// function answers by matchesFilter.
+func (scope searchProjectScope) matchesProject() string {
+	if scope == searchSeveralProjects {
+		return "''"
+	}
+	return "$2"
+}
+
+// matchesFilter is the predicate an arm adds, after its candidate function, to keep a row whose
+// project column holds a project the scope names: none where the function narrowed by $2, and of
+// where the scope names several projects.
+func (scope searchProjectScope) matchesFilter(column string) string {
+	if scope == searchSeveralProjects {
+		return " and " + scope.of(column)
+	}
+	return ""
+}
+
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
 // from its start to its end (searchUntil).
 // searchQOpenerIn binds the end, and searchRowFilters reads it, in that form alone.
@@ -213,8 +251,9 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
-    from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.of("i.project_key") +
+    from q cross join lateral dispatch_issue_matches(q.tsq, ` + projects.matchesProject() + `) found
+    join issues i on i.key = found.key
+   where not (i.key = any(q.own_keys))` + projects.matchesFilter("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
@@ -232,11 +271,12 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
          false, ` + rank("c.search") + `
-    from comments c
+    from q cross join lateral dispatch_comment_matches(q.tsq, ` + projects.matchesProject() + `) found
+    join comments c on c.id = found.id
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ` + projects.of("coalesce(i.project_key, p.key)") +
+    left join projects p on p.key = a.project_key
+   where true` + projects.matchesFilter("coalesce(i.project_key, p.key)") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
   union all
   select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
@@ -244,19 +284,22 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, ` + rank("k.search") + `
-    from asks k
+    from q cross join lateral dispatch_ask_matches(q.tsq, ` + projects.matchesProject() + `) found
+    join asks k on k.id = found.id
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ` + projects.of("coalesce(i.project_key, p.key)") +
+    left join artifacts a on a.id = ` + askDocumentID + `
+    left join projects p on p.key = a.project_key
+   where true` + projects.matchesFilter("coalesce(i.project_key, p.key)") +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window) + `
   union all
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + projects.of("i.project_key") +
+    from q cross join lateral dispatch_issue_message_matches(q.tsq, ` + projects.matchesProject() + `) found
+    join messages m on m.id = found.id
+    join issues i on i.key = m.issue_key
+   where true` + projects.matchesFilter("i.project_key") +
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)
 }
 
@@ -303,7 +346,9 @@ func searchRowFilters(status, author, written string, window searchWindow) strin
 // the pre-deploy census lets a migration touch), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue.
+// decides the arm's kind and issue. Its matches come from dispatch_document_matches, the arm's
+// candidate function (searchKeywordLegs), which reads document_search_vector as its owner and
+// narrows by the document's project.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -320,11 +365,12 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + rank("v.search") + `
-    from document_search v
+    from q cross join lateral dispatch_document_matches(q.tsq, ` + projects.matchesProject() + `) found
+    join document_search v on v.artifact_id = found.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + projects.of("p.key") +
+    join projects p on p.key = a.project_key
+   where a.kind = 'doc'` + projects.matchesFilter("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -396,9 +442,19 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 // reading the whole table to compare a text it computes per row. The cast is guarded
 // (store.CanonicalUUID) so a window id in any other shape resolves to no item instead of
 // answering SQLSTATE 22P02 for the whole search.
+//
+// windowOwnerRow and windowItemRow are each of those as the column uuid of a lateral subquery
+// of the window e, which `offset 0` keeps the planner from folding back into the join. Under row
+// security PostgreSQL uses no index for a condition that calls a function that is not leakproof,
+// and split_part, ~ and the cast to uuid are none of them, so an arm that joined its item on the
+// expression read the item's whole table as the request role. Joined on the column, the condition
+// is uuid_eq over a value already computed, which is leakproof, and the item's primary key serves
+// it.
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
 	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
+	windowOwnerRow  = `cross join lateral (select ` + windowOwnerUUID + ` as uuid offset 0) window_owner`
+	windowItemRow   = `cross join lateral (select ` + windowItemUUID + ` as uuid offset 0) window_item`
 )
 
 // searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
@@ -444,6 +500,14 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 
 // searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
 // from (txt.text): the item's present text.
+//
+// Each item is read by its primary key compared with `(select r.id::uuid)`, the cast taken once
+// in a subquery of its own, not with `r.id::uuid`: under row security PostgreSQL uses no index
+// for a condition that calls a function that is not leakproof, and the cast to uuid is none, so
+// the condition with the cast in it read the item's whole table as the request role; the
+// subquery's value is a parameter of the read, which uuid_eq, leakproof, compares through the key.
+// searchPageAndTailReading reads the covered blocks' texts and nodes the same way, the block
+// node's kind and id each a subquery of its own, since `||` is not leakproof either.
 const searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
@@ -453,9 +517,9 @@ const searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/doc
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-      when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
-      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
+      when 'comment' then (select c.body from comments c where c.id = (select r.id::uuid))
+      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k where k.id = (select r.id::uuid))
+      when 'message' then (select m.body from messages m where m.id = (select r.id::uuid))
     end as text
   ) txt on true
 `
@@ -469,8 +533,8 @@ const searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/doc
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
 // read for the page's own rows. An empty shown leaves the text as it was before the hook existed.
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
-	visibleBlock := refs.VisibleEnd(`case r.kind when 'document' then 'block' else r.kind || '_block' end`,
-		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
+	visibleBlock := refs.VisibleEnd(`(select case r.kind when 'document' then 'block' else r.kind || '_block' end)`,
+		`(select case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id)`,
 		true, searchParam(seen))
 	page := "page"
 	if shown != "" {
@@ -513,13 +577,13 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
           when 'comment' then (select x.text from comment_block_texts x
-                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
+                                 where x.comment_id = (select r.id::uuid) and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
           when 'ask' then (select x.text from ask_block_texts x
-                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
+                                 where x.ask_id = (select r.id::uuid) and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
           when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
+                                 where x.message_id = (select r.id::uuid) and x.block_id = covered.block_id)
         end as text
       ) block
      where %[3]s
@@ -1188,7 +1252,8 @@ func searchQueryMeaningBodyIn(keywordLegs, fused, exclude string, seen int, scop
          coalesce(i.updated_at, ds.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join artifacts a on a.id = ` + windowOwnerUUID + `
+    ` + windowOwnerRow + `
+    join artifacts a on a.id = window_owner.uuid
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
@@ -1205,9 +1270,10 @@ meaning_ask_candidates as (
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join asks k on k.id = ` + windowItemUUID + `
+    ` + windowItemRow + `
+    join asks k on k.id = window_item.uuid
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = ` + askDocumentID + `
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11` + scope.candidateProject("coalesce(i.project_key, p.key)") + `
      and ` + refs.VisibleKind("ask", "k.id::text", searchParam(seen)) +
@@ -1219,7 +1285,8 @@ meaning_ask_candidates as (
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join messages m on m.id = ` + windowItemUUID + `
+    ` + windowItemRow + `
+    join messages m on m.id = window_item.uuid
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + refs.VisibleKind("message", "m.id::text", searchParam(seen)) +
@@ -1436,7 +1503,8 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join comments c on c.id = ` + windowItemUUID + `
+    ` + windowItemRow + `
+    join comments c on c.id = window_item.uuid
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
@@ -1605,12 +1673,16 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who}
 	// At a cut the search reads the keyword table at the cut, which the fill must have reached
 	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
-	// transactions decide whether the cut can be answered, and are no content of it. A search at a
-	// cut does not broaden, so the answer leaves query.broadened out (D2). Only this version's
-	// route reads at a cut: GET /api/v2/search-results holds no history (its row's Read), so no cut
+	// transactions decide whether the cut can be answered, and are no content of it. It is the
+	// deployment's machinery, not the caller's content, so it is read on the system store: under
+	// the request role the computation would read events and pg_stat_activity under the caller's
+	// viewer, and compute no reach while the newest event is one the caller does not see, or while
+	// another backend's transaction start is hidden from that role (INFRA-6168). A search at a cut
+	// does not broaden, so the answer leaves query.broadened out (D2). Only this version's route
+	// reads at a cut: GET /api/v2/search-results holds no history (its row's Read), so no cut
 	// reaches its handler.
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.deps.System.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):

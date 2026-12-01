@@ -462,13 +462,16 @@ func planChains(events []*batchEvent) []*chain {
 // order the chains were planned, and each chain's next send as soon as the answer to the one before
 // it came back as reached or refused, so the chains proceed side by side and each one in order. A
 // role route is forwarded to its holder with a Request (roleForward.send), or answered at once with
-// why it stays pending. A failed send holds back the rest of its chain. A send that waits for an
-// earlier event's topic send of its owner (chainSend.after) is made only once that send reached the
-// topic family or was refused for good (a refused topic send is never made again, so nothing is
-// left for the session to see first), its chain parked until then, and when the topic send failed
-// or was held back itself, the waiting send and the rest of its chain are held back by the same
-// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
-// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
+// why it stays pending. Every send goes out in the form of its event's project, the private form
+// of a closing or private one (pendingEvent.private, publishInForm, roleForward.private), and the
+// chains and what the batch records name S. A failed send holds back the rest of its chain. A send
+// that waits for an earlier event's topic send of its owner (chainSend.after) is made only once
+// that send reached the topic family or was refused for good (a refused topic send is never made
+// again, so nothing is left for the session to see first), its chain parked until then, and when
+// the topic send failed or was held back itself, the waiting send and the rest of its chain are
+// held back by the same event, as a failed send holds back the rest of its own chain. A topic send
+// waits for no other chain, so every such wait ends at an answer on the owner's topic chain, or
+// when the batch stops.
 // A send that meets a lost connection or a passed deadline (bus.ErrUnavailable;
 // bus.ErrWindowDeadline, the window refusing a send past the publisher hold's deadline) stops the
 // batch: no further send of any chain is made. So does ctx ending; the answers already in are
@@ -538,7 +541,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer = publishInForm(sender, routed, send.event.private)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -711,6 +714,22 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 // drift apart.
 func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
+}
+
+// publishInForm sends item to its topic through sender in the form of private's project
+// (contracts.InProjectForm): a public project's event as a window publishes any envelope
+// (bus.Sender.PublishAsync), and a closing or private one's on the private form of its topic,
+// with the envelope's own topic left S, as a role forward and a kept copy keep theirs. The private
+// copy goes under the id a publish of it on that subject carries, bus.ForwardMsgID of its dedupe
+// key and the private subject (every outbox envelope is Dispatch's, so its key names its event:
+// contracts.DedupeKeyNamesTheUpstreamEvent), so a retry of the copy keeps its id and the stream
+// stores it once.
+func publishInForm(sender bus.Sender, item contracts.Envelope, private string) <-chan error {
+	if private == "" {
+		return sender.PublishAsync(item)
+	}
+	subject := contracts.PrivateSubject(private, item.Topic)
+	return sender.PublishStoredAsync(subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
 }
 
 // firstAnswered returns the first chain of inflight whose current send's answer is in, and that

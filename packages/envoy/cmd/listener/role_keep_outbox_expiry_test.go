@@ -71,7 +71,7 @@ func (r *hourRig) waitReported(role, name string, n int) {
 // the attempt'th time, under bus.KeptAttemptMsgID, and returns the copy the stream holds.
 func (r *hourRig) keepAttempt(role string, item contracts.Envelope, attempt int) laneCopy {
 	r.t.Helper()
-	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, attempt)); err != nil {
+	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, bus.KeptRoleSubject(role), attempt)); err != nil {
 		r.t.Fatalf("write attempt %d of event %s to role %s's kept lane: %v", attempt, item.EventID, role, err)
 	}
 	return r.copyOf(role, item.EventID)

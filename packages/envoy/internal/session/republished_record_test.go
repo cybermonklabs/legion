@@ -449,7 +449,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 		raced = true
 	}}
 	useKV(t, r, seam)
-	if err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
+	if err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}, ""); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
 	if !raced {
@@ -508,7 +508,7 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 		return err == nil && cached.RepositoryGap == mark && cached.Epoch == "e2"
 	})
 	// The refresh's write, as roleSetHandler makes it under clearForged.
-	if err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
+	if err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}, ""); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
 	after, own, err := r.StoredByWriter(ctx, sessionID)
@@ -549,7 +549,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 	foreign := SessionEntry{SessionID: "ses_someone_else", MachineID: "edge-a", Projects: []string{"PRIV"},
 		Delivery: DeliveryConsumer, Epoch: "e9", ConsumerStart: 99, ClientInstanceID: "foreign", Capabilities: []string{"forged"}, RepositoryGap: "foreign-mark"}
 	restore := r.SetStoredByWriterSeamForTest(sessionID, foreign, true, nil)
-	err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}, "")
 	restore()
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -589,7 +589,7 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 		raced = true
 	}}
 	useKV(t, r, seam)
-	if err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
+	if err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}, ""); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
 	if !raced {

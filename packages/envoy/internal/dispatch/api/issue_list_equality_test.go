@@ -341,7 +341,9 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	ctx := context.Background()
+	// The delivery facts read on the server's request store, under the viewer of alice, who reads
+	// the timeline in production; the other reads here are handed the fixture's own pool.
+	ctx := store.WithViewer(context.Background(), personViewer(t, fixture.database, "alice"))
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {

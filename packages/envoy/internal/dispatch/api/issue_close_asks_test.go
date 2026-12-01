@@ -568,8 +568,10 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: time.Hour})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:       second,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -1023,9 +1025,12 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
+	// The sweep runs on a copy of the closing request's context (outlivingTheClient), which keeps
+	// the viewer its caller, alice, resolved to.
+	closer := asPerson(t, served, "alice")
 	swept := make(chan error, 1)
 	go func() {
-		swept <- served.sweepClosedIssueAsksTx(ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- served.sweepClosedIssueAsksTx(closer, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+

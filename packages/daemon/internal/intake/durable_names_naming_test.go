@@ -39,19 +39,20 @@ func namingDiffers(creator, table consumernames.Naming, logical string, keys []s
 	return differs
 }
 
-// The daemon's creator names as the families' table does. For each of its three logical names, the
-// Config its Names runs on (Names.Naming) gives the prefix, the fixed name, the metadata and the key
-// rule that consumernames.FamilyNaming gives that name in the project's family (daemon/<P>): the
-// rule takes the project's own legion-go-<P>-<kind> and refuses another project's durable, the
-// listener's and Dispatch's, so the creator's fence of a record is the one consumernames.CheckFamily
-// applies. Its owner check is consumernames.OwnsFamily's: alike on its own consumer as its create
-// makes it, on its fixed name, on another of the daemon's durables' consumer and on an unmarked
-// one. The control runs in the row: a Config built by hand with another prefix and no key rule,
-// which the same comparison reports for every logical name.
+// The daemon's creator names as the families' table does. For each logical name of its consumer
+// table (natsgrant.DaemonConsumers), the private ones among them, the Config its Names runs on
+// (Names.Naming) gives the prefix, the fixed name, the metadata and the key rule that
+// consumernames.FamilyNaming gives that name in the project's family (daemon/<P>): the rule takes
+// the project's own legion-go-<P>-<kind> and refuses another project's durable, the listener's and
+// Dispatch's, so the creator's fence of a record is the one consumernames.CheckFamily applies. Its
+// owner check is consumernames.OwnsFamily's: alike on its own consumer as its create makes it, on
+// its fixed name, on another of the daemon's durables' consumer and on an unmarked one. The control
+// runs in the row: a Config built by hand with another prefix and no key rule, which the same
+// comparison reports for every logical name.
 func TestTheDaemonCreatorNamesAsTheFamilyTable(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	family := familyOf(t, spec.Project)
-	d, err := newDurableNames(nil, nil, spec, &remadeFailures{})
+	d, err := newDurableNames(nil, nil, spec, nil)
 	if err != nil {
 		t.Fatalf("the daemon's creator for %s: %v", spec.Project, err)
 	}
@@ -66,7 +67,7 @@ func TestTheDaemonCreatorNamesAsTheFamilyTable(t *testing.T) {
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}
 	}
-	logicals := fixedNames(spec.Project)
+	logicals := tableNames(spec.Project)
 	keys := append(slices.Clone(logicals), "legion-go-"+spec.Project+"-ready", wakeConsumerName("OTHER"), "listener-m", consumernames.DispatchDeliveryDurable, "")
 	for i, logical := range logicals {
 		table, err := consumernames.FamilyNaming(family, logical)

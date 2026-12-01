@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { whoAmIDetailsQuery } from "../../api/queries";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
 import { GrantsSection } from "../credentials/GrantsSection";
 import { credentialPendingQuery } from "../credentials/pending";
@@ -12,7 +13,9 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
+import { GROUPS_HEADING_ID, GroupsSection } from "./GroupsSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
+import { MEMBERS_HEADING_ID, MembersSection } from "./MembersSection";
 import { ProjectsSection } from "./ProjectsSection";
 
 /** The id an address's `#` part names, or `undefined` for none and for a part that is no valid
@@ -33,12 +36,14 @@ function fragmentId(hash: string): string | undefined {
  * 1. Heading: the page's title and the one line that says what it holds.
  * 2. Projects (`ProjectsSection`).
  * 3. Agent tokens (`AgentTokensSection`).
- * 4. Live grants and Sign-ins (`GrantsSection`, `SignInsSection`), drawn only on a Dispatch with
+ * 4. Groups (`GroupsSection`), for full members.
+ * 5. Live grants and Sign-ins (`GrantsSection`, `SignInsSection`), drawn only on a Dispatch with
  *    a secrets broker; a Dispatch without one has nothing for them to list.
- * 5. Architecture sources (`ArchitectureSourcesSection`).
- * 6. Delivery timeline: its heading, its line, and its form (`DeliverySettingsForm`).
- * 7. The issue page (`IssuePagePreference`).
- * 8. Legion daemons (`LegionDaemonsSection`).
+ * 6. Architecture sources (`ArchitectureSourcesSection`).
+ * 7. Delivery timeline: its heading, its line, and its form (`DeliverySettingsForm`).
+ * 8. The issue page (`IssuePagePreference`).
+ * 9. Legion daemons (`LegionDaemonsSection`).
+ * 10. Members (`MembersSection`), for administrators.
  *
  * Each section lays out its own rows; none sits beside another. An address that names a section
  * by its `#` part (`/settings#architecture-sources-heading`, which an issue's Components line
@@ -48,18 +53,20 @@ export function SettingsPage(): ReactNode {
   useDocumentTitle("Settings · Dispatch");
   // `null` is a Dispatch with no secrets broker, where Live grants has nothing to list.
   const credentialsAvailable = useQuery(credentialPendingQuery());
+  const identity = useQuery(whoAmIDetailsQuery());
   // The app routes in the page, so the browser's own scroll to a `#` part never runs: the page
-  // scrolls to the section once the address names it. On a Dispatch with a broker, Live grants
-  // and Sign-ins are drawn above the later sections once the broker's read settles, which moves
-  // the section the address names, so the page scrolls to it once more then - unless the reader
-  // has scrolled since, by wheel, touch or keys or by the scroll position moving from where the
-  // first scroll left it: where the reader has gone is theirs.
+  // scrolls once the target exists. Groups and Members wait for the identity read before drawing.
+  // Membership and broker sections can move a target farther down once their reads settle.
+  // Correct the scroll then, unless the reader has already moved.
   const { hash } = useLocation();
-  const brokerSettled = !credentialsAvailable.isPending;
+  const id = fragmentId(hash);
+  const waitingForTarget =
+    identity.isPending && (id === GROUPS_HEADING_ID || id === MEMBERS_HEADING_ID);
+  const sectionsSettled = !credentialsAvailable.isPending && !identity.isPending;
   const correction = useRef<{ id: string; readerMoved: boolean; scrollY: number } | null>(null);
   useEffect(() => {
     correction.current = null;
-    const id = fragmentId(hash);
+    if (waitingForTarget) return;
     const target = id === undefined ? null : document.getElementById(id);
     if (id === undefined || target === null) return;
     target.scrollIntoView();
@@ -81,13 +88,13 @@ export function SettingsPage(): ReactNode {
       window.removeEventListener("keydown", moved);
       window.removeEventListener("scroll", scrolled);
     };
-  }, [hash]);
+  }, [id, waitingForTarget]);
   useEffect(() => {
     const pending = correction.current;
-    if (!brokerSettled || pending === null) return;
+    if (!sectionsSettled || pending === null) return;
     correction.current = null;
     if (!pending.readerMoved) document.getElementById(pending.id)?.scrollIntoView();
-  }, [brokerSettled]);
+  }, [sectionsSettled]);
 
   return (
     <section className="max-w-4xl">
@@ -100,6 +107,7 @@ export function SettingsPage(): ReactNode {
       <div className={settingsSectionGap}>
         <ProjectsSection />
         <AgentTokensSection />
+        <GroupsSection />
         {credentialsAvailable.isPending || credentialsAvailable.data === null ? null : (
           <>
             <GrantsSection />
@@ -122,6 +130,7 @@ export function SettingsPage(): ReactNode {
         </section>
         <IssuePagePreference />
         <LegionDaemonsSection />
+        <MembersSection />
       </div>
     </section>
   );

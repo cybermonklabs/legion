@@ -245,6 +245,41 @@ func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
 	}
 }
 
+// newKeyPair is a key pair that create makes, and its public key.
+func newKeyPair(t *testing.T, create func() (nkeys.KeyPair, error)) (nkeys.KeyPair, string) {
+	t.Helper()
+	pair, err := create()
+	require.NoError(t, err)
+	key, err := pair.PublicKey()
+	require.NoError(t, err)
+	return pair, key
+}
+
+// unboundAuthorizationRequest is an authorization request as nats-server sends it for a client
+// presenting token, signed by a server key of its own and sealed to the callout's xkey curveKey,
+// in a message bound to no subscription: a handler opens, decodes and answers it as a live one,
+// but nats.go's Msg.Respond refuses its answer with ErrMsgNotBound.
+func unboundAuthorizationRequest(t *testing.T, issuerKey, curveKey, token string) *natsgo.Msg {
+	t.Helper()
+	server, serverKey := newKeyPair(t, nkeys.CreateServer)
+	serverCurve, serverCurveKey := newKeyPair(t, nkeys.CreateCurveKeys)
+	_, userKey := newKeyPair(t, nkeys.CreateUser)
+	request := jwt.NewAuthorizationRequestClaims(issuerKey)
+	request.UserNkey = userKey
+	request.Server = jwt.ServerID{ID: serverKey, XKey: serverCurveKey}
+	request.ConnectOptions.Token = token
+	encoded, err := request.Encode(server)
+	require.NoError(t, err)
+	sealed, err := serverCurve.Seal([]byte(encoded), curveKey)
+	require.NoError(t, err)
+	return &natsgo.Msg{
+		Subject: "$SYS.REQ.USER.AUTH",
+		Reply:   "$SYS._INBOX.example",
+		Header:  natsgo.Header{"Nats-Server-Xkey": []string{serverCurveKey}},
+		Data:    sealed,
+	}
+}
+
 // The rendered callout block on the hub's image: the hub keeps its global account, so turning the
 // callout on needs no move, and the server sends to the auth service exactly the clients that are
 // not its static users.

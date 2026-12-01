@@ -122,6 +122,8 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
+	admins         []string
+	accessAccounts []string
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
 	// empty is the deployment that configured neither.
@@ -139,6 +141,11 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
+	// system is the server's system store (Deps.System), which its own work and each request's
+	// viewer resolution (access.Resolve) run on; nil is store. A test that counts a read's round
+	// trips on a traced store passes the untraced one here, so the resolution, the request
+	// layer's and not the read's, stays off the count.
+	system *store.Store
 	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
@@ -440,10 +447,17 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.agentSecretsURL != "" {
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
+	stores := testDeps(t, database)
+	if options.system != nil {
+		stores.System = options.system
+	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
+		Store:            stores.Store,
+		System:           stores.System,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		Admins:           options.admins,
+		AccessAccounts:   options.accessAccounts,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
@@ -536,12 +550,15 @@ func waitBackgroundOf(t testing.TB, served *server) {
 }
 
 // directServer is a server a test calls a handler or a delivery step on directly, without the
-// mux: it runs on the dependencies of the server under test - the same store, listener, broker
+// mux: it runs on the dependencies of the server under test - the same stores, listener, broker
 // and document service - so what it writes and what it reads are the rows that handler left. Its
-// lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
-// may retry its record on that lifetime, which nothing here cancels.
+// lifetime is context.Background() marked as the server's own work, as register marks a
+// server's (store.WithSystemWork): a related-item check it runs starts a statistics refresh and
+// may retry its record on that lifetime, which nothing here cancels. A handler it serves runs
+// under its caller's viewer only behind viewed, and a method that does request work takes a
+// context carrying its caller's viewer (store.WithViewer).
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: context.Background()}
+	return &server{deps: deps, lifetime: store.WithSystemWork(context.Background())}
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -734,7 +751,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 // bound is the test binary's deadline less testwait's margin.
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
+	rows, err := srv.deps.System.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list projects: %v", err)
 	}
@@ -986,8 +1003,10 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Events:      broker,
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:    database,
+		Store:    stores.Store,
+		System:   stores.System,
 		Identity: headerIdentity(database),
 		Docs:     documentService,
 		Events:   broker,
@@ -2332,8 +2351,9 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: stores.Store, System: stores.System, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
 	})
 	if err != nil {

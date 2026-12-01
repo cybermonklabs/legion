@@ -492,7 +492,7 @@ func (s *server) runRelatedCheck(
 		//
 		// One check held two marks; a question's makes three. One document edit runs up to
 		// decisionBlockCheckLimit (5) checks at once, so an edit moves from 10 to 15
-		// connections of a shared pool of 64 (store.sharedPoolSize). That is accepted.
+		// connections of a shared pool of 64 (store.systemPoolSize). That is accepted.
 		var crossRead context.Context
 		if input.question {
 			read, crossErr := store.ForConcurrentRead(meaningCtx)

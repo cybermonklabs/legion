@@ -17,18 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
-// readerCloseRig is a fresh daemon's creator on the hooked in-process server, with the record of
-// its GitHub durable as a row plants it.
-type readerCloseRig struct {
+// privateRetryRig is a fresh daemon's consumers on the hooked in-process server, booted on a
+// stream that holds the private filters, with its private wake consumer as the consumer a row
+// tries again (retryPrivate, openPrivate) and that consumer's record as the row plants it.
+type privateRetryRig struct {
 	server  *testnats.InProcessServer
 	hooks   *testnatsinprocess.Hooks
 	pool    *pgxpool.Pool
+	logs    *lockedBuffer
+	c       *Consumers
 	d       *durableNames
-	github  jetstream.ConsumerConfig
-	logical string
+	private *tableConsumer
 }
 
-func newReaderCloseRig(t *testing.T) readerCloseRig {
+func newPrivateRetryRig(t *testing.T) privateRetryRig {
 	t.Helper()
 	server, url := testnats.StartInProcess(t)
 	hooks := testnatsinprocess.Hook(t)
@@ -36,107 +38,124 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	identifiedStream(t, js)
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
-	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	logs := &lockedBuffer{}
+	spec := freshSpec(t, logs, js)
+	spec.PrivateRetry = 50 * time.Millisecond
+	c, err := OpenConsumers(context.Background(), js, pool, spec)
 	if err != nil {
-		t.Fatalf("the daemon's creator: %v", err)
+		t.Fatalf("OpenConsumers: %v", err)
 	}
-	t.Cleanup(d.close)
-	github := githubConsumerConfig(spec, spec.Repositories)
-	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable}
+	t.Cleanup(c.Close)
+	return privateRetryRig{server: server, hooks: hooks, pool: pool, logs: logs, c: c, d: c.names.(*durableNames),
+		private: tableConsumerOf(t, c, tableRow(spec.Project, "private-wake").Name)}
+}
+
+// retry runs Run's retry of the private consumer (retryPrivate) and answers the handle it ends
+// with: the handle of the try that went through, or nil once the row's minute is out.
+func (r privateRetryRig) retry(t *testing.T) <-chan jetstream.Consumer {
+	t.Helper()
+	retrying, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	retried := make(chan jetstream.Consumer, 1)
+	go func() { retried <- r.c.retryPrivate(retrying, r.private) }()
+	return retried
 }
 
 // requireOpenConnection fails t unless the daemon still holds candidate's connection, open: a
 // reader's close must not land while an open of the same logical name may still read on it.
-func (r readerCloseRig) requireOpenConnection(t *testing.T, candidate, after string) {
+func (r privateRetryRig) requireOpenConnection(t *testing.T, candidate, after string) {
 	t.Helper()
 	r.d.mu.Lock()
 	held, ok := r.d.generations[candidate]
 	r.d.mu.Unlock()
 	if !ok || held.Conn().IsClosed() {
-		t.Fatalf("after %s the daemon holds %s's connection = %t, closed = %t; want it held and open, since a repositories change still reads on it", after, candidate, ok, ok && held.Conn().IsClosed())
+		t.Fatalf("after %s the daemon holds %s's connection = %t, closed = %t; want it held and open, since the private consumer's retry still reads on it", after, candidate, ok, ok && held.Conn().IsClosed())
 	}
 }
 
-// requireSettled fails t unless the open ended with no error on a fresh name other than
-// abandoned, which the record retired.
-func (r readerCloseRig) requireSettled(t *testing.T, err error, abandoned string) {
+// requireSettled fails t unless the retry ended with a handle, at its first try, on a fresh name
+// other than abandoned, which the record retired.
+func (r privateRetryRig) requireSettled(t *testing.T, handle jetstream.Consumer, abandoned string) {
 	t.Helper()
-	if err != nil {
-		t.Fatalf("the repositories change's open of %s = %v, want it settled on a fresh name", r.logical, err)
+	logical := r.private.Name
+	if handle == nil {
+		t.Fatalf("the retry of %s ended with no consumer, want it settled on a fresh name:\n%s", logical, r.logs)
 	}
-	rec := selectionOf(t, r.pool, r.logical)
-	if rec.Current == abandoned || !isFresh(r.logical, rec.Current) || !slices.Contains(rec.Retired, abandoned) {
-		t.Fatalf("the record of %s is %+v, want a fresh current other than %s, which is retired", r.logical, rec, abandoned)
+	if strings.Contains(r.logs.String(), "a private consumer was not opened") {
+		t.Fatalf("a try of %s did not go through, want the first one settled:\n%s", logical, r.logs)
+	}
+	rec := selectionOf(t, r.pool, logical)
+	if rec.Current == abandoned || !isFresh(logical, rec.Current) || !slices.Contains(rec.Retired, abandoned) {
+		t.Fatalf("the record of %s is %+v, want a fresh current other than %s, which is retired", logical, rec, abandoned)
 	}
 }
 
-// One reader under a repositories change: the record of the GitHub durable holds a create another
-// boot left open, and a repositories change's open (SetRepositories) reads its candidate on the
-// candidate's connection, held at the server. A state read (Lag, info) beside it reads the same
+// One reader under a private consumer's retry: the record of the private wake durable holds a
+// create another boot left open, and Run's retry of the consumer (retryPrivate, openPrivate) reads
+// its candidate on the candidate's connection, held at the server. A reader beside it
+// (Consumers.consumerInfo, as the position, Lag and the failure sweep read) reads the same
 // candidate on the same connection, finds it gone, abandons the create and retires the candidate,
-// and must not close that connection: the change's read is still in flight on it, and a close
-// would end it on "nats: connection closed", which Ensure does not retry, so SetRepositories
-// would be refused. Once the hold is released, the change's read finds the candidate gone, its
-// abandon conflicts with the reader's, and Ensure settles on a fresh name. The control is the code
-// before this row, whose reader closed the connection under the change's read.
-func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
-	r := newReaderCloseRig(t)
-	abandoned := consumernames.FreshName(r.logical)
-	putRecord(t, r.pool, r.logical, consumernames.Record{Op: &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another boot", Candidate: abandoned, Native: consumernames.NativeNew, ReservedAt: time.Now().Add(-time.Hour)}})
+// and must not close that connection: the retry's read is still in flight on it, and a close would
+// end it on "nats: connection closed", which Ensure does not retry, so the try would not go
+// through. Once the hold is released, the retry's read finds the candidate gone, its abandon
+// conflicts with the reader's, and Ensure settles on a fresh name at that first try. The control is
+// the code before d6fa98f614, whose reader closed the connection under the retry's read.
+func TestForcedOrderAPrivateRetryOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
+	r := newPrivateRetryRig(t)
+	logical := r.private.Name
+	abandoned := consumernames.FreshName(logical)
+	putRecord(t, r.pool, logical, consumernames.Record{Op: &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another boot", Candidate: abandoned, Native: consumernames.NativeAll, ReservedAt: time.Now().Add(-time.Hour)}})
 	held := r.hooks.Hold(testnatsinprocess.APIWorker, testnatsinprocess.OnServer(r.server),
 		testnatsinprocess.Subject("$JS.API.CONSUMER.INFO."+notificationStream+"."+abandoned))
-	opened := make(chan error, 1)
-	go func() {
-		_, err := r.d.open(context.Background(), r.github)
-		opened <- err
-	}()
+	retried := r.retry(t)
 	held.Reached(t)
-	if _, err := r.d.info(context.Background(), r.logical); err == nil {
-		t.Fatalf("the reader's info of %s, whose record selects no consumer, answered", r.logical)
+	if _, err := r.c.consumerInfo(context.Background(), logical); err == nil {
+		t.Fatalf("the reader's info of %s, whose record selects no consumer, answered", logical)
 	}
-	if retired := selectionOf(t, r.pool, r.logical).Retired; !slices.Contains(retired, abandoned) {
+	if retired := selectionOf(t, r.pool, logical).Retired; !slices.Contains(retired, abandoned) {
 		t.Fatalf("the reader retired %v, want %s among them: the row abandoned nothing", retired, abandoned)
 	}
 	r.requireOpenConnection(t, abandoned, "the reader's abandon")
 	held.Release()
-	r.requireSettled(t, <-opened, abandoned)
+	r.requireSettled(t, <-retried, abandoned)
 }
 
-// Two readers under a repositories change's own create: the change's create of its candidate is
-// held at the server past the settle age (2 s). A first state read finds the candidate gone,
-// abandons the create and retires the candidate, and a second reads the record after it. Neither
-// may close the candidate's connection while the change's create, and launch's read of the
-// candidate after it, may still be in flight on it: a close would end the create, launch would
-// read the candidate again on a new connection, and the second reader would close that one under
-// the read, so launch would end on "nats: connection closed" rather than retry. Once the hold is
-// released, the change's publish conflicts with the abandon's write, and Ensure settles on a fresh
-// name. The control is the code before this row, whose first reader closed the connection under
-// the change's create.
-func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
-	r := newReaderCloseRig(t)
-	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + r.logical + "~"
+// Two readers under a private consumer's retry and its own create: the private wake durable's
+// record is gone, as a private consumer none of whose creates went through leaves it, and the
+// create of Run's retry (retryPrivate, openPrivate) is held at the server past the settle age
+// (2 s). A first reader finds the candidate gone, abandons the create and retires the candidate,
+// and a second reads the record after it. Neither may close the candidate's connection while the
+// retry's create, and launch's read of the candidate after it, may still be in flight on it: a
+// close would end the create, launch would read the candidate again on a new connection, and the
+// second reader would close that one under the read, so launch would end on "nats: connection
+// closed" rather than retry. Once the hold is released, the retry's publish conflicts with the
+// abandon's write, and Ensure settles on a fresh name at that first try, within its
+// privateCreateBound. The control is the code before d6fa98f614, whose first reader closed the
+// connection under the retry's create.
+func TestForcedOrderAPrivateRetryOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
+	r := newPrivateRetryRig(t)
+	logical := r.private.Name
+	if _, err := r.pool.Exec(context.Background(), `delete from intake_consumers where logical = $1`, consumernames.PGKey(rigFamily(), logical)); err != nil {
+		t.Fatalf("delete the record of %s: %v", logical, err)
+	}
+	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + logical + "~"
 	held := r.hooks.Hold(testnatsinprocess.APIWorker, testnatsinprocess.OnServer(r.server),
-		testnatsinprocess.Where("the create of a fresh name of "+r.logical, func(e testnatsinprocess.Event) bool { return strings.HasPrefix(e.Subject, createPrefix) }))
-	opened := make(chan error, 1)
-	go func() {
-		_, err := r.d.open(context.Background(), r.github)
-		opened <- err
-	}()
+		testnatsinprocess.Where("the create of a fresh name of "+logical, func(e testnatsinprocess.Event) bool { return strings.HasPrefix(e.Subject, createPrefix) }))
+	retried := r.retry(t)
 	parked := held.Reached(t)
 	candidate := strings.Split(strings.TrimPrefix(parked.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
 	time.Sleep(2500 * time.Millisecond)
-	if _, err := r.d.info(context.Background(), r.logical); err == nil {
-		t.Fatalf("the first reader's info of %s, whose record selects no consumer, answered", r.logical)
+	if _, err := r.c.consumerInfo(context.Background(), logical); err == nil {
+		t.Fatalf("the first reader's info of %s, whose record selects no consumer, answered", logical)
 	}
-	if retired := selectionOf(t, r.pool, r.logical).Retired; !slices.Contains(retired, candidate) {
-		t.Fatalf("the first reader retired %v, want the change's candidate %s among them: the row abandoned nothing", retired, candidate)
+	if retired := selectionOf(t, r.pool, logical).Retired; !slices.Contains(retired, candidate) {
+		t.Fatalf("the first reader retired %v, want the retry's candidate %s among them: the row abandoned nothing", retired, candidate)
 	}
 	r.requireOpenConnection(t, candidate, "the first reader's abandon")
-	if _, err := r.d.info(context.Background(), r.logical); err == nil {
-		t.Fatalf("the second reader's info of %s, whose record selects no consumer, answered", r.logical)
+	if _, err := r.c.consumerInfo(context.Background(), logical); err == nil {
+		t.Fatalf("the second reader's info of %s, whose record selects no consumer, answered", logical)
 	}
 	r.requireOpenConnection(t, candidate, "the second reader")
 	held.Release()
-	r.requireSettled(t, <-opened, candidate)
+	r.requireSettled(t, <-retried, candidate)
 }

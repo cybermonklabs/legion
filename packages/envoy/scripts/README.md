@@ -520,7 +520,7 @@ cd packages/envoy && LEGION_TEST_PG_DSN=... bash scripts/project-secrets-check.s
 | Caller | What passes |
 | --- | --- |
 | PRIV's pod (`legion-priv-worker`, mapped to PRIV for carol by its exchange entry) | its trade is `named` with `["PRIV"]`; after `agent-secrets enroll --pod --service legion-priv`, `PRIV_KEY` and `PUB_KEY` are granted |
-| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | avenue F's refusal (`machine_not_registered` at the trade, `MACHINE_NOT_REGISTERED` at enrollment); before F's check exists, only a `person`-scope token with `["PRIV"]`, and both secrets granted. The line says which branch ran |
+| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | Before F's check, the trade returns the developer-box refusal (`invalid_target` naming `PRIV`), and enrollment grants both secrets. With avenue F's check, the trade returns `machine_not_registered` and enrollment returns `MACHINE_NOT_REGISTERED`. |
 | alice's session listing PRIV | her trade is refused (her person cannot see PRIV) and her enrollment is refused `PROJECT_NOT_VISIBLE` |
 | carol's session naming nothing | `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
 | the machine's own session | its trade names no project, `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
@@ -1363,9 +1363,8 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   user sits in, the clients' own (`$G` on a hub with no private project). Every server
   `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself) and every
   `--hub-server` must answer every page, and no other server may. Each connection must end its
-  name with its build, or with its build and then `privacy-required`, which a listener in required
-  privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit`
-  with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
+  name with its build: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit` with
+  that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
   (`pi-envoy-v<version>`; `claude-envoy-v<version>` for claude-envoy and codex-envoy). A build
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
@@ -1387,20 +1386,18 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   (its controller has seen its generation, every replica is of that spec and available, and none
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
-  service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token; natscallout's
-  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
-  with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
-  of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
-  mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
-  user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
+  service gives its user (`<kind>/<machine id>`).
+  The list classifies every service kind and the session credential.
+  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` checks it against the auth service's answers.
+  `dispatch`, `listener` and `webhook-listener` can publish notifications.
+  The auth service refuses `edge-listener`, so its entries need no publisher mapping.
+  A static user that can publish still needs a mapping.
+  Map each publisher with `--publisher <identity>=<pin key>`.
+  Repeat the flag if more than one process uses that identity.
+  Use a key from `daemon-release-gate.sh --listeners`: `envoy`, `envoy-cluster`, `dispatch` or `dispatch-server`.
+  The fact is true when each publisher is mapped and each mapped key printed `PASS`.
+  A key that printed `GATE SHUT` makes it false.
+  An unmapped user, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,
   is rolling out or sets the variable through `valueFrom`, or whose auth service admits an entry
   of a kind the list does not classify, and no such user at all make it unknown, never a pass. The
@@ -2141,7 +2138,7 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISP
 
 At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
 the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
-The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
+The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_project_filled`, `search_coverage_project_counts`, `search_coverage_project_deltas` or `search_coverage_issues`:
 `done_at` is unset, as the first deploy of the counts finds production.
 On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
 autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,

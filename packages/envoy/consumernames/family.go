@@ -102,8 +102,9 @@ func LogicalNaming() Naming {
 }
 
 // daemonKinds are the kinds of durable a Legion daemon opens for its project,
-// legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+// legion-go-<project>-<kind>: its intake's dispatch, github, wake, private-dispatch and
+// private-wake consumers (natsgrant.DaemonConsumers' table), and its ready consumer.
+var daemonKinds = []string{"dispatch", "github", "wake", "private-dispatch", "private-wake", "ready"}
 
 // checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
 // Dispatch's durables.

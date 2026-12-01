@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -78,8 +79,8 @@ func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID 
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
+			Store: deps.System, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
+			Listen: deps.System.Pool.Listener,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -88,13 +89,13 @@ func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID 
 	}()
 	testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("the outbox to publish every event of %s (the events unpublished)", issueKey), func() (int, bool) {
 		var unpublished int
-		if err := deps.Store.Pool.QueryRow(context.Background(),
+		if err := deps.System.Pool.QueryRow(context.Background(),
 			`select count(*) from events where issue_key = $1 and published_at is null`, issueKey).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events of %s: %v", issueKey, err)
 		}
 		return unpublished, unpublished == 0
 	})
-	rows, err := deps.Store.Pool.Query(context.Background(), `
+	rows, err := deps.System.Pool.Query(context.Background(), `
 		select published_destinations from events
 		where issue_key = $1 and (payload->>'id' = $2 or payload->>'comment_id' = $2)
 	`, issueKey, commentID)
@@ -148,7 +149,7 @@ func TestAnAbandonedMentionIsDeliveredOnceByTheOutboxOrTheSweepNotBoth(t *testin
 	routeCopy := publishedToSession(t, deps, issue.Key, stranded.ID, "s1")
 
 	// Then the next process's delivery sweep runs.
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, stranded.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
@@ -213,7 +214,7 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 	landed.Body.Close()
 
 	routeCopy := publishedToSession(t, deps, issue.Key, inFlight.ID, "s1")
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, inFlight.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
@@ -281,8 +282,8 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
+			Store: deps.System, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
+			Listen: deps.System.Pool.Listener,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -299,7 +300,7 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		return published, published
 	})
 
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, claimed.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {

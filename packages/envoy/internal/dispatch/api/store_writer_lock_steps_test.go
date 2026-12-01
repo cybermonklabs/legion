@@ -81,8 +81,10 @@ const storeStepWait = 20 * time.Second
 // with no lock an event's project is taken with (projectKeyShare).
 func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	rig := newStoreWriterRig(t)
+	// alice's viewer, under which the delivery steps the rig calls directly run, as her request's
+	// detached sends run them.
+	ctx := asPerson(t, rig.direct, "alice")
 	for _, writer := range []storeWriter{
 		rig.commentCreate("createCommentFor on an issue", "/api/v1/issues/"+rig.issue+"/comments",
 			ownerLockStep(store.IssueOwner(rig.issue))),
@@ -180,6 +182,9 @@ type storeWriter struct {
 	// projectOwner says the path's owner is its project, whose row it writes: the issue's create,
 	// which numbers the issue on it.
 	projectOwner bool
+	// onSystem says the path runs on the rig's system store's one connection (callSystem), as a
+	// document service's settlement does, rather than on the request store's (callStore).
+	onSystem bool
 }
 
 // storeWriterRun is one run of a write path.
@@ -920,7 +925,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		run := writer.ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := rig.callBackend(t, ctx, writer)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
@@ -1021,14 +1026,17 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 type storeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
-	// call serves the routes, and direct calls the delivery steps, on callStore's one connection.
-	call      http.Handler
-	direct    *server
-	callStore *store.Store
-	project   string
-	issue     string
-	spec      string
-	document  string
+	// call serves the routes, and direct calls the delivery steps, on callStore's one connection:
+	// the request store over callSystem, a system store of one connection, which a document
+	// service the rig settles in runs on.
+	call       http.Handler
+	direct     *server
+	callStore  *store.Store
+	callSystem *store.Store
+	project    string
+	issue      string
+	spec       string
+	document   string
 	// mentioned is the comment whose mention attempt the comment delivery's settle settles, and
 	// message the message whose attempt the message delivery's settle settles.
 	mentioned string
@@ -1066,7 +1074,10 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
-	rig.callStore = storetest.SingleConnection(t, database)
+	// The routes' request store over one connection: storetest.Request opens it no larger than
+	// the pool beside it, so every statement of a write runs on that one backend.
+	rig.callSystem = storetest.SingleConnection(t, database)
+	rig.callStore = testDeps(t, rig.callSystem).Store
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()
@@ -1097,16 +1108,19 @@ func (r *storeWriterRig) fresh(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, r.named)
 }
 
-// callBackend is the backend of callStore's one connection, which the next write under test runs
-// on. It is read before each run, so a connection the pool replaced in between is never watched.
-func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
+// callBackend is the backend of the one connection writer's next run is on: the request store's
+// (callStore), or the system store's (callSystem) for a path that runs there (storeWriter.onSystem).
+// It is read before each run, so a connection the pool replaced in between is never watched.
+func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context, writer storeWriter) uint32 {
 	t.Helper()
-	conn, err := r.callStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
+	if !writer.onSystem {
+		return requestBackend(t, r.callStore)
 	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
+	var backend int32
+	if err := r.callSystem.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatalf("read the system store's backend: %v", err)
+	}
+	return uint32(backend)
 }
 
 // beginHolder opens a transaction to hold a step in, and the call that lets it go. The release

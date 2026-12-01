@@ -24,9 +24,8 @@ body: |-
   reads back that none is left. `daemon-release-gate.sh --listeners` judges the Dispatch server's
   `envoyImage` too, under the key `dispatch-server`. Every Envoy NATS connection now names its
   build after its name (`legion@<commit>` for an image build and for the release archive's
-  listener, each stamped with its commit), before a trailing ` privacy-required`, which stays last;
-  (a2) reads it there. The scripts README names the clients the facts do not see and what each
-  meets after the switch.
+  listener, each stamped with its commit); (a2) reads it there. The scripts README names the
+  clients the facts do not see and what each meets after the switch.
 time: 2026-11-22T02:59:25Z
 custom:
     Issue: legacy-subjects-gate

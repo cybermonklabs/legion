@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch's Legion state intake also reads the private form of the daemons' state lane,
+  `private.*.notifications.legion.*.state`, on a durable of its own, `legion-state-private-events`,
+  and records each message for the project its payload names, as it records the public lane's. A
+  NATS grant that refuses the new durable is logged at WARN at once and then at most once a minute,
+  and the durable is tried again a minute later, while `legion-state-events` delivers as before.
+  The durable brings Dispatch's lease pool to 32 connections, so a serving process opens at most
+  123 connections to Postgres, three more than before: size `max_connections` for that. A whole
+  read of a daemon whose snapshot is older than what the project's cursor already holds records
+  nothing and is taken as a read not made, logged at INFO.
+time: 2026-11-29T14:49:22Z
+custom:
+    Issue: pr6268

@@ -179,7 +179,7 @@ func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 			return false
 		}
 		item := frame.envelope()
-		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
+		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, stored.Subject)
 	})
 }
 

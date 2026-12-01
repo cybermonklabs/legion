@@ -19,20 +19,20 @@ import (
 // keeps no reconnect buffer (natsauth.Connect), so a request OpenConsumers makes while its
 // connection is cut fails at once with nats.ErrReconnectBufExceeded. The boot's probe retries what
 // natsauth.Unreachable calls transient and exits on anything else. The connection is cut after the
-// server's version is read, as OpenConsumers asks for the stream (cutOnStream). The cut's error is
-// transient, and the same OpenConsumers completes once the connection is back. The control is
-// natsauth.Unreachable before this row, which did not count the empty buffer's refusal, so the boot
-// exited on a cut.
+// server's version is read, as OpenConsumers reads its first consumer (cutOnConsumer). The cut's
+// error is transient, and the same OpenConsumers completes once the connection is back. The
+// control is natsauth.Unreachable before this row, which did not count the empty buffer's refusal,
+// so the boot exited on a cut.
 func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 	r := newCutRig(t)
-	cutting := &cutOnStream{JetStream: r.js, cut: r.cut}
+	cutting := &cutOnConsumer{JetStream: r.js, cut: r.cut}
 	if _, err := OpenConsumers(context.Background(), cutting, r.pool, r.spec); err == nil {
 		t.Fatal("OpenConsumers on a cut connection opened the consumers")
 	} else if !natsauth.Unreachable(err) {
 		t.Fatalf("OpenConsumers while cut = %v, which natsauth.Unreachable does not call transient: the boot would exit rather than wait", err)
 	}
 	if !cutting.done {
-		t.Fatal("OpenConsumers never asked for the stream, so the row cut nothing")
+		t.Fatal("OpenConsumers never read a consumer, so the row cut nothing")
 	}
 	r.restoreAndOpen(t)
 }
@@ -107,17 +107,18 @@ func (r *cutRig) restoreAndOpen(t *testing.T) {
 	consumers.Close()
 }
 
-// cutOnStream is js, which runs cut once, at the first stream lookup, before it asks the server.
-type cutOnStream struct {
+// cutOnConsumer is js, which runs cut once, at the first read of a consumer (CONSUMER.INFO),
+// before it asks the server.
+type cutOnConsumer struct {
 	jetstream.JetStream
 	cut  func()
 	done bool
 }
 
-func (c *cutOnStream) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+func (c *cutOnConsumer) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
 	if !c.done {
 		c.done = true
 		c.cut()
 	}
-	return c.JetStream.Stream(ctx, name)
+	return c.JetStream.Consumer(ctx, stream, name)
 }

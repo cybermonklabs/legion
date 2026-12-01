@@ -153,7 +153,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	// lookUpBucket is the one lookup this call makes, here and again while it waits a member out,
 	// so the two are the same request, and it names its own error rather than leave each caller
 	// to name it. The name wraps the server's answer with %w (namedRequest), so awaitBucketApplied
-	// still reads the member's "bucket not found" through it (bucketMissing) and the switch below
+	// still reads the member's "bucket not found" through it (BucketMissing) and the switch below
 	// still reads nats.ErrBucketNotFound.
 	lookUpBucket := func() (nats.KeyValue, error) {
 		kv, err := readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (nats.KeyValue, error) { return js.KeyValue(config.Bucket) })
@@ -201,7 +201,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 			// again until the member holds it, the second is sent again. A lost send here would
 			// end the start the create above has just carried through.
 			createdElsewhere = err != nil
-			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, bucketMissing, lookUpBucket)
+			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, BucketMissing, lookUpBucket)
 		case unanswered(err) || ctx.Err() != nil:
 			// No answer, or the wait ended: the server refused nothing, so no setting is named.
 			err = namedRequest(create, err)
@@ -322,10 +322,10 @@ func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket 
 	}
 }
 
-// bucketMissing reports whether err is a member's answer that the bucket's stream is not there,
-// however the legacy or the jetstream package names it: the answer a member that has not applied
-// a create of it gives (bucketAppliedInterval).
-func bucketMissing(err error) bool {
+// BucketMissing reports whether err is a server's answer that a bucket, or its stream, is not
+// there, however the legacy or the jetstream package names it: the answer a member that has not
+// applied a create of it gives (bucketAppliedInterval), and the one for a bucket nobody created.
+func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) ||
 		errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }

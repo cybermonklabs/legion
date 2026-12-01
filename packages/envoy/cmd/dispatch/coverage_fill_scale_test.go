@@ -95,7 +95,7 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	t.Cleanup(database.Pool.Close)
 	fillLengthLine("database %s", config.Database)
 	if filled(t, database) {
-		failFillLength(t, nil, "search_coverage_filled holds done_at before the first start, so %s is no first deploy's database", config.Database)
+		failFillLength(t, nil, "search_coverage_project_filled holds done_at before the first start, so %s is no first deploy's database", config.Database)
 	}
 	options := dispatchOptions{}
 	if timeout := os.Getenv(coverageFillTimeoutHook); timeout != "" {

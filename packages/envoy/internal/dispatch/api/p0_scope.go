@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -242,20 +243,30 @@ var issuePriorityStandingQuery = `
 	where i.key = $1`
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
-// key that no issue holds. It takes no lock: a check under a write's locks reads what those locks
+// key that no issue holds or whose project the request's viewer does not see (viewerSees), which
+// it answers as it answers a missing one (spec v7 R3). It reads as the owner (store.AsOwnerIn, in
+// q's transaction or in one of its own on a pool), since the walk is a write rule that must read
+// the chain whole (plan D5): under row security it would stop at an issue above key in a project
+// the writer does not see, and a new child under a public child of a private P0 root would pass
+// for work under no P0. It takes no lock: a check under a write's locks reads what those locks
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private, &standing.provenSessions,
-	)
+	err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+			&standing.own, &standing.parent, &standing.resolved, &standing.from,
+			&standing.project, &standing.private, &standing.provenSessions,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
 	}
 	if err != nil {
 		return issuePriorityStanding{}, false, fmt.Errorf("read the priority %s resolves to: %w", key, err)
+	}
+	if !viewerSees(ctx, standing.project, standing.private) {
+		return issuePriorityStanding{}, false, nil
 	}
 	return standing, true, nil
 }

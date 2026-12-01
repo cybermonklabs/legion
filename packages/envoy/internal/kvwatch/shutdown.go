@@ -47,13 +47,15 @@ func (w *Watcher) Stop() {
 // Left to the connection's drain, that delete races the drain and is refused as "connection
 // draining" (bus.Client.AddDrainHook says how). A consumer already gone (a NATS restart loses an
 // ordered consumer outright, and a disconnect past its inactive threshold lets the server delete
-// it) is what the delete was for, so it is logged at WARN, and so is a delete the connection was
-// lost before (lostConnection): the server deletes a consumer whose interest is gone on its own.
-// Any other failure, and a delete still unanswered when ctx's deadline passes, is an ERROR. A
-// watcher retire took out of service while a re-read waits has its stop under way already: End
-// waits for that stop the same way, logs how it ended and counts it. A watch that arms its watcher
-// after End has taken them stops that watcher itself (watch). End does its work once: a later End,
-// or one beside it, waits for the first to finish, within the first's ctx, and ends nothing more.
+// it) is what the delete was for, so it is logged at WARN, and so is a stream already gone (a
+// bucket deleted under the watcher took its stream and every consumer of it, bus.BucketMissing)
+// and a delete the connection was lost before (lostConnection): the server deletes a consumer
+// whose interest is gone on its own. Any other failure, and a delete still unanswered when ctx's
+// deadline passes, is an ERROR. A watcher retire took out of service while a re-read waits has
+// its stop under way already: End waits for that stop the same way, logs how it ended and counts
+// it. A watch that arms its watcher after End has taken them stops that watcher itself (watch).
+// End does its work once: a later End, or one beside it, waits for the first to finish, within
+// the first's ctx, and ends nothing more.
 //
 // Once every watcher it stopped has returned from its stop, whatever the deletes found, and no
 // watch was left starting, End logs `<name> watcher ended` at INFO, with the number it stopped.
@@ -186,6 +188,11 @@ func (w *Watcher) logEnd(err error) {
 		// Stopped, or its subscription had already ended.
 	case errors.Is(err, nats.ErrConsumerNotFound):
 		w.logger().Warn(w.name+" watcher's consumer was already gone at its end",
+			slog.String("bucket", w.bucket), slog.String("error", err.Error()))
+	case bus.BucketMissing(err):
+		// The bucket was deleted under the watcher: its stream, and every consumer of it, went with
+		// it, so the delete has nothing left to delete.
+		w.logger().Warn(w.name+" watcher's stream was already gone at its end",
 			slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 	case lostConnection(err):
 		// A delete refused while nats.go reconnects is logged by name (bus.Reconnecting), not as

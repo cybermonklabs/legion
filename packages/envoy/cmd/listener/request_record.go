@@ -79,10 +79,12 @@ const (
 	// message. It is not the 429 apiauth.go answers a broker token's check with, whose reason is
 	// rate_limited: this one is about how fast a session sends, not about its credential.
 	outcomeSenderRateLimited requestOutcome = "sender_rate_limited"
-	// outcomeNotInProject belongs to the publish route of an edge listener alone: a topic that is
-	// no role subject of the token's projects, refused 403 topic_not_published (project_scope.go,
-	// edgePublishRefusal). A send to a session of another project is outcomeNoLiveSession, since
-	// it is answered as one.
+	// outcomeNotInProject is the publish route's of an edge listener: a topic that is no role
+	// subject of the token's projects, refused 403 topic_not_published (project_scope.go,
+	// edgePublishRefusal). At the edge a send to a session of another project is
+	// outcomeNoLiveSession, since it is answered as one. On every listener it is also the send
+	// route's 403 session_not_in_project for a send in a closing or private project's form whose
+	// target does not see that project (sendHandler, entrySees).
 	outcomeNotInProject requestOutcome = "not_in_project"
 	// outcomeEarlierAttemptInProcess is a send, a topic publish or a role send whose request
 	// ended while the stream was still storing an earlier publish or forward under the same
@@ -96,6 +98,12 @@ const (
 	// outcomeBusUnavailable: the bus was never asked, so an operator reading the record looks at the
 	// stream's subjects, a hub move's quiesce or an edit of them, not for an outage.
 	outcomeSubjectNotDeployed requestOutcome = "subject_not_deployed"
+	// outcomePrivateProjectsUnconfirmed is a publish of a topic that names a project, or a send
+	// that names a project or comes from a token held to one, answered 503
+	// private_projects_unconfirmed while the listener's view of envoy_private_projects has failed
+	// closed (refuseUnconfirmed, private_projects.go). It is not outcomeBusUnavailable: nothing was
+	// asked of the bus, and an operator reading the record looks at the view's last confirmation.
+	outcomePrivateProjectsUnconfirmed requestOutcome = "private_projects_unconfirmed"
 )
 
 // requestRecord is this listener's record of one inbound send or publish, and the only way either

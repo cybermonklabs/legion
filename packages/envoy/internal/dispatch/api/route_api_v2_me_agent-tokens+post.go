@@ -14,7 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"it, and [] is a token that holds none. A blank name is 400 " +
 			"AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without " +
 			"person, or read with approve or p0 is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not " +
-			"hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. Answers 201 the " +
+			"hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. projects may name at most 16 distinct " +
+			"projects the caller can see, or the server answers 400 TOKEN_PROJECTS_INPUT. Answers 201 the " +
 			"token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the " +
 			"answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and " +
 			"approve scopes.",
@@ -26,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:             scopeSession,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, tokenScopesInvalidRefusal,
+			undeclaredKeyRefusal, tokenScopesInvalidRefusal, tokenProjectsInvalidRefusal,
 			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},
 		},
 	}

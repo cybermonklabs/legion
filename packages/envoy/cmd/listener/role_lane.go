@@ -37,6 +37,9 @@ type roleForward struct {
 	item       contracts.Envelope
 	sessionID  string
 	resolvedAt time.Time
+	// project is the project the subject the message arrived on names in its private form, ""
+	// for one that arrived public: the form its forward takes (copyForm).
+	project string
 }
 
 // roleForwarder runs the role lane's forwards off its NATS handler, so a forward the stream is slow
@@ -123,7 +126,10 @@ func (f *roleForwarder) enqueue(forward roleForward) {
 // (refreshStaleRoleForward) and goes to the holder that resolution finds, or is kept or refused as
 // the lane keeps or refuses a message on that resolution: a takeover's copy reads the previous
 // holder's subject for its record's life, and a forward started on a fresher resolution is stored
-// where that copy reads it.
+// where that copy reads it. Each forward is stored on the holder's agent subject in the form of
+// the message (copyForm, D8 of dispatch://INFRA-6179): the project its arrival named, and for a
+// message that arrived public its role's project, so a role message of a closing or private
+// project goes to private.<P>.notifications.agent.<holder>, with the role topic in its envelope.
 func (f *roleForwarder) publish(sessionID string) {
 	for {
 		f.mu.Lock()
@@ -146,7 +152,8 @@ func (f *roleForwarder) publish(sessionID string) {
 			}
 			forward = refreshed
 		}
-		subject := contracts.LegacyAgentSubject(forward.sessionID)
+		role, _ := roleOfLaneTopic(forward.item.Topic)
+		subject := f.cfg.copyForm(role, forward.project, contracts.LegacyAgentSubject(forward.sessionID))
 		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout)
 		if err != nil {
 			f.finish(forward, err)
@@ -189,7 +196,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.project)
 }
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to

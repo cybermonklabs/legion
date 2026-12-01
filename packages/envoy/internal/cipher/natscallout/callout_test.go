@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -25,13 +26,24 @@ import (
 )
 
 // startService runs the auth service against the server at url with keys' seeds, deps and decide,
-// stopped when the test ends, and returns once its subscription has reached the server.
+// admitting exampleServices, stopped when the test ends, and returns once its subscription has
+// reached the server.
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys), deps, decide)
 }
 
-// startServiceWith is startService with settings of the test's own.
+// startServiceOf is startService admitting services, deciding as Decide does.
+func startServiceOf(t *testing.T, url string, keys testnats.CalloutKeys, services []config.NATSService, deps Deps) *Service {
+	t.Helper()
+	settings := serviceSettings(t, url, keys)
+	settings.Services = services
+	return startServiceWith(t, settings, deps, Decide)
+}
+
+// startServiceWith is startService with settings of the test's own. It also waits for the
+// service's first read of Dispatch about its held daemons (HeldAnswersRead), so a held daemon the
+// test connects is decided on Dispatch's answers.
 func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideFunc) *Service {
 	t.Helper()
 	service, err := start(t.Context(), settings, deps, decide)
@@ -40,6 +52,7 @@ func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideF
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, service.Ready(ctx), "the auth service's subscription never reached the server")
+	require.NoError(t, service.HeldAnswersRead(ctx), "the auth service never read Dispatch's first answers about its held daemons")
 	return service
 }
 
@@ -64,7 +77,8 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 
 // connectSession connects to url as s, presenting its token and its proof over the nonce the
 // server sends this connection, and hands every asynchronous error the server sends it to errs.
-func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
+// extra are options after these, such as the connection's name.
+func connectSession(t *testing.T, url string, s *session, errs chan<- error, extra ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
@@ -84,11 +98,39 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*n
 			}
 		}))
 	}
-	nc, err := nats.Connect(url, options...)
+	nc, err := nats.Connect(url, append(options, extra...)...)
 	if err == nil {
 		t.Cleanup(nc.Close)
 	}
 	return nc, err
+}
+
+// The service reads the connection's name from the CONNECT (Request.Name, from the authorization
+// request's connect options), the name the held grant reads a daemon's generation from
+// (natsgrant.WithinProjects). A client that names its connection is decided with that name. The
+// control is the answerer without that read, under which the decision is asked with no name and
+// the row fails.
+func TestTheServiceDecidesWithTheConnectionsName(t *testing.T) {
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	a := newSession(t, "ses_a", 15*time.Minute)
+	names := make(chan string, 1)
+	startService(t, url, keys, Deps{Introspect: introspector(a)}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		select {
+		case names <- req.Name:
+		default:
+		}
+		return Decide(ctx, deps, services, req)
+	})
+	const name = "legion-go-PUB-github/RFuDfoOI3HLgXUdIZvZnZx"
+	_, err := connectSession(t, url, a, nil, nats.Name(name))
+	require.NoError(t, err)
+	select {
+	case got := <-names:
+		require.Equal(t, name, got, "the decision was asked with another name than the CONNECT's")
+	default:
+		t.Fatal("the service decided no request")
+	}
 }
 
 // publisher is a static user that may publish every notification topic, as a listener does.

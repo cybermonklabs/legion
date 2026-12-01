@@ -622,16 +622,18 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 // The answerer's own search (goingSearch) runs on a context of the going request's, which still
 // carries that request's line, and names no search on it: it holds no key, so it notes no
 // shape either, and the going line carries neither field. The search finds the issue, so a
-// statement ran and would have been noted.
+// statement ran and would have been noted. The going run reads under its asker's viewer, so the
+// search here carries the viewer alice, the asker, resolves to.
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const goingRoute = "/api/v1/going/requests"
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "GOING", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	asker := personViewer(t, served.deps.System, "alice")
 	logged := captureLog(t)
 	found := 0
 	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch("GOING", model.Actor{})(r.Context(), "lighthouse")
+		hits, err := served.goingSearch("GOING", model.Actor{})(store.WithViewer(r.Context(), asker), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}

@@ -3,7 +3,87 @@ title: Envoy
 parent: legion
 paths: [packages/envoy]
 ---
-The Go-based event transport: webhook ingress, NATS routing and delivery, the native Dispatch server, and the MCP bridge. Dispatch's database is PostgreSQL 18 with pgvector: `envoy-infra`'s `gcp:Dispatch` defaults a new instance to `POSTGRES_18`, and `internal/testpg`, `scripts/dev-postgres.sh` and `deploy/compose/dispatch.acceptance.compose.yml` pin one pgvector-on-18 image by digest. Dispatch packages no child component claims sit here directly, among them the embedding queue (`internal/dispatch/embedqueue`) that keeps meaning search's vectors current, an issue's from its title and its spec. Its NATS hub comes in two forms, both deployed by `envoy-infra` (`packages/envoy/infra`, a Go module of its own that builds a Pulumi plugin and the `envoy-infra` command, and compiles only `natsgrant`, `internal/bus` and what `internal/bus` imports from Envoy): `gcp:NatsHub`, one nats-server on a Google Cloud VM that joins the tailnet, and `gcp:ClusteredNatsHub`, three nats-server pods on a GKE cluster whose optional Tailscale Service hosts forward the tailnet's connections to NATS and to a session listener the component runs as a workload of its own. Both render their NATS users through the one function in `packages/envoy/infra/gcp/natshub.go`, from the permission sets `packages/envoy/infra/core` wraps from `packages/envoy/natsgrant`, the one grant table Envoy's NATS auth service also answers connections with. A clustered hub's session listener and a `gcp:Dispatch` given `natsAudience` render no NATS user and no seed: each pod presents a projected ServiceAccount token, which the auth service answers from the same table, as it answers the JetStream reader's `jsread` entry.
+Envoy handles webhook ingress, NATS routing and delivery, the Dispatch server, and the MCP bridge.
+Dispatch uses PostgreSQL 18 with pgvector.
+`gcp:Dispatch` defaults to `POSTGRES_18`.
+`internal/testpg`, `scripts/dev-postgres.sh` and `deploy/compose/dispatch.acceptance.compose.yml` pin the same pgvector image by digest.
+`internal/dispatch/embedqueue` keeps each issue's search vector current from its title and spec.
+
+The `packages/envoy/infra` Go module builds the Pulumi plugin and the `envoy-infra` command.
+It imports `natsgrant` and `internal/bus` from Envoy.
+`gcp:NatsHub` runs one NATS server on a Google Cloud VM that joins the tailnet.
+`gcp:ClusteredNatsHub` runs three NATS servers and a session listener on GKE.
+Its optional Tailscale Services forward connections to NATS and to the listener.
+Both hubs render static users from the sets in `natsgrant`, wrapped by `infra/core`.
+A clustered hub's listener and a `gcp:Dispatch` with `natsAudience` present projected ServiceAccount tokens instead of seeds.
+
+The auth service (`internal/cipher/natscallout`) grants permissions at each connection.
+No hub renders these answers for static users.
+
+| Connection | Answer |
+| --- | --- |
+| Session | Its own delivery channel, with no JetStream API or private subjects |
+| Dispatch | Private publications and role subscriptions, plus bucket creation, updates, reads, watches, writes and deletes |
+| Listener and webhook listener | Private publications, consumer reads, private role subscriptions in both queue groups, and read and watch access to the bucket |
+| Daemon with `*` scope | The seed's consumer and stream permissions, its own reply prefix and private role exceptions for every project, but no consumer delete |
+| Daemon with `-` scope | The consumer table, the delete of `legion-go-<P>-dispatch-server` and private role exceptions for each exchange project, its own reply prefix, and no stream calls |
+| Measurement job, JetStream reader and operator | Their usual grants with JetStream API calls on `KV_envoy_private_projects` denied in every operator phase |
+| Hold probe | Only its probe subject |
+| Edge listener | Refused (`edge_listener`), with no change to its broker HTTP routes |
+
+The private form of each Dispatch or GitHub publication deny matches the public form.
+For example, the webhook listener can publish GitHub events in either form but cannot publish Dispatch events in either form.
+The regular listener can publish neither.
+Only Dispatch and the listeners have grants on `envoy_private_projects`.
+The bucket records who can see each closing or private project and which projects limited members can see.
+
+A held daemon's `daemon/-/-` entry in `BROKER_NATS_SERVICES` takes its projects and person from the exchange list the broker uses for token trades (`exchange.Set.MappedForAccount`).
+The auth service checks the cached Dispatch answers at connect, without calling Dispatch in that decision.
+It refreshes them at startup and every 20 seconds.
+A failed read keeps the previous answer until that answer is one hour old (`projectaccess.KeptAnswerTTL`), the bound past which the token exchange serves no kept answer while Dispatch cannot be asked.
+An older answer counts as no answer, so through an outage a held connection is refused no later than its account's token.
+An answer's age runs from the moment the Dispatch client gives with it: a project answer's `AskedAt`, and the member kind's `projectaccess.Client.MemberKindAsOf`, which is when the client asked, or, for a full kind it serves from its kept answer while Dispatch cannot be asked, that kept answer's `as_of`.
+An answer that gives no time is aged from the start of its refresh less the Dispatch client's 30-second cache (`projectaccess.CacheTTL`).
+A refusal of the broker's token blocks admission until a fresh project answer confirms access.
+After token verification and service lookup, it refuses the held daemon at the first of these checks:
+
+1. The exchange or Dispatch readers are not configured (`held_to_projects`).
+
+2. The account has no exchange entry (`no_exchange_entry`).
+
+3. The entry lists no projects (`no_exchange_projects`).
+
+4. The entry names no person (`no_exchange_person`).
+
+5. Dispatch refused the broker's own token (`project_access_refused`).
+
+6. Dispatch has not supplied a known member kind, or its last answer is one hour old or more (`member_kind_unknown`).
+
+7. The person is a limited member (`limited_member`), because the public filters can deliver other public projects' events.
+
+8. Dispatch has not answered about a project, or its last answer about it is one hour old or more (`project_access_unknown`).
+
+9. A project does not exist (`project_not_found`).
+
+10. The person cannot see a project (`project_not_visible`).
+
+11. `natsgrant.WithinProjects` cannot narrow the grant (`grant_not_holdable`).
+
+For each allowed project, the grant names each consumer and the one filter its create can use.
+Only the table's durables get info, pull and acknowledgement permissions.
+The public and private Dispatch issue probes get create permissions only.
+The only delete permission is `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each allowed project.
+The grant uses no wildcard in place of a consumer name and makes no stream, direct-get or key-value call.
+It subscribes to public role exceptions and the private role exceptions of the listed projects.
+Token-connected daemons receive replies under `_INBOX.<account-token>.>`, where `natsgrant.InboxPrefix` encodes the account as one subject token.
+This prefix excludes the listener's bucket watch replies.
+
+The hold does not prevent a client with a grant for every project from changing a held consumer between opens.
+A push consumer can deliver messages that the grant can read to a subject the client chooses.
+Use NATS 2.15.3 or later for private projects to prevent older servers from processing replies as JetStream API requests.
+Remove static clients before using private projects, since rendered grants such as `Daemon` and `Host` still subscribe to `_INBOX.>`.
+The permissions do not prevent a server-generated reply from reaching a key of `envoy_private_projects`.
+The listener therefore accepts a bucket value only if it is an exact record for that key.
 
 `consumernames` (`packages/envoy/consumernames`, with a family's Postgres store in `consumernames/pgstore`) gives a JetStream consumer a fresh physical name at each creation, `<prefix>~<22 random characters>`, behind a selection record of its logical name, so a consumer is never deleted and created again under one name. It is public so that the Legion daemon can use it. Each creator reads `ENVOY_CONSUMER_NAMES` once at its start (`consumernames.ParseMode`): `fixed`, also when unset, runs the creator's code from before the package with its fixed names, and `fresh` runs the protocol, which refuses every consumer call until the store's sentinel says the cutover is done. The listener's session consumers and its own durable use it, with their records in the KV bucket `envoy_session_consumers`. `consumernames/README.md` states the names, the record and its lifetime, the two modes, the refusals over missing selection state and the recovery.
 
@@ -22,6 +102,8 @@ A job entry names an identity, its projects and, where it fixes one, a session, 
 Both broker clients take `AGENT_SECRETS_MACHINE_IDENTITY=github-actions`, a GitHub Actions run's identity (`internal/cipherclient`'s `GitHubActionsIdentity`, `packages/cipher-client`'s `github-actions-identity.ts`): it reads `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `AGENT_SECRETS_MACHINE_AUDIENCE`, which must equal the broker's `BROKER_EXCHANGE_GITHUB_AUDIENCE`, and asks GitHub for a new OIDC token at every trade, since the broker takes each GitHub token once. `internal/cipherclient/testdata/machine-identities.json` lists each identity kind's variables in the order the clients read them, and a Go test and a TypeScript test hold each client to it. `agent-secrets` (`cmd/cipher`, `machineSource`) refuses `github-actions` as it refuses `kubernetes`, since the broker mints no launcher credential for either; the helper, the Legion controller and `natsprobe` take it through `cipherclient.MachineIdentity`. `cmd/dev-oidc-issuer --actions-token` stands in for GitHub's token request in `scripts/dev-broker.sh`, which lists a job pod and a job workflow.
 
 An exchange account entry may name neither a person nor a project (`BROKER_EXCHANGE_ACCOUNTS`, `<service account>==`), and its token acts as the account itself: the project scope `named`, no person and no project, and the account as its service (`exchange.Set.Pod`). Every verifier admits such a token only when its service is a Kubernetes account, the one service the broker mints there, and it holds no OAuth scope, as the broker mints it (`ciphertoken.sessionCaller`), and Dispatch records its writes under that account. An account entry that names a project names its person, so no account entry's token that names a project is personless; a `BROKER_EXCHANGE_WORKFLOWS` entry names a person, a job entry names its projects and no person, and a read entry and a Google entry keep their own rules.
+
+A developer box gets no broker token that lists a project in its closing state or private. The exchange's one decision of what a minted token says, `oauth.Provider.decide`, marks every token traded from a machine login or a person's sign-in on a machine with the stored claim `developer_box` (`oauthwire.ClaimDeveloperBox`), from `exchange.Claims.DeveloperBox`, which `exchange.Set.Machine` and `exchange.Set.Person` set. This includes Dispatch sign-in trades and a limited member's `named` machine-login token. The mark depends on the trade, not the project scope, and is absent from an operator entry's `named` token. `oauth.Provider.projectAccess` checks the project list of every token that acts as its person, an operator entry's token aside, with `projectaccess.DeveloperBoxAsOf`. If a project the person can see has `closed_to_developer_boxes` in its membership answer, the broker refuses the trade with `invalid_target` naming that project. Dispatch sets that word while the project is closing or private. Renewal is another trade, so the same refusal applies. `exchangeGrant` stores a developer-box token only on answers younger than `projectaccess.CacheTTL` at its commit. When the oldest answer reaches that age first, it rolls the transaction back, asks Dispatch again with `projectaccess.Fresh` (no Dispatch read runs while the transaction is open), and runs the transaction once more if the new answers pass the same project checks. A project the person cannot see is refused with `invalid_request`. No token stored more than 30 seconds after a closing state began rests on an answer from before it. While no project is closed, a trade is answered as on the release before this one, also against an earlier Dispatch, which sends no `closed_to_developer_boxes` (read as false), except for two outcomes after that rollback. If the second read fails, the trade is refused as a failed first read is: `server_error` if Dispatch refuses the broker's account or the broker cannot read its token file, and `temporarily_unavailable` for other read failures. A second late commit also returns `temporarily_unavailable`. Neither refusal stores anything. `GET /v1/admin/machine-tokens?project=<KEY>` counts live marked tokens that list the project and returns their latest expiry (`store.Store.LiveDeveloperBoxTokens`). It counts rows in `oauth_access_tokens` and live rows under `oauthstore.NarrowedLive` in `oauth_narrowed_access_tokens`. Only the caller name `dispatch` holds the power it needs (`countsDeveloperBoxTokens`).
 
 `envoy-infra`'s `gcp:Dispatch` takes `apiV1End`, the instant Dispatch's `/api/v1`, deprecated from the release that first serves `/api/v2`, ends, which it renders as `DISPATCH_API_V1_END` on the `envoy-dispatch` container alone and refuses unless it is an RFC 3339 time, so a deployment arms the end with an `envoy-infra` release and no Dispatch release; Dispatch reads it from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`. The broker's judge, its project-access check and its project-repositories read name the broker in their Dispatch requests' `User-Agent`, `envoy-broker-judge/<commit>`, `envoy-broker-project-access/<commit>` and `envoy-broker-project-repositories/<commit>`: the commit `cmd/cipherd`'s `main.buildCommit` holds, which the image build stamps from `LEGION_COMMIT` as `cmd/dispatch`'s is, else the `vcs.revision` Go records, else `(devel)`.
 

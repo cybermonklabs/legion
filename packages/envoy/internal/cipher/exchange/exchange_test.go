@@ -380,7 +380,7 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 // TestAnAccountEntryWithNoProjectNamesNone: an account entry may name a person and no project,
 // which is the shared public-session account's entry. Its pods' tokens are named, act for the
 // entry's person, and name no project; a request naming one is refused as any entry's is; and
-// MappedProjects and ProjectsForAccount answer the same empty list. Only an account entry may do
+// MappedProjects and MappedForAccount answer the same empty list. Only an account entry may do
 // this: a workflow's and a person-naming Google entry's empty project is still refused (the
 // table above), and a blank project that is not empty is still refused too.
 func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
@@ -399,8 +399,8 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	if gotPerson, projects, ok := set.MappedProjects(workerPrincipal); gotPerson != person || len(projects) != 0 || !ok {
 		t.Fatalf("MappedProjects = %q, %v, %v; want %s, no project, true", gotPerson, projects, ok, person)
 	}
-	if projects, ok := set.ProjectsForAccount(workerAccount); len(projects) != 0 || !ok {
-		t.Fatalf("ProjectsForAccount = %v, %v; want no project, true", projects, ok)
+	if gotPerson, projects, ok := set.MappedForAccount(workerAccount); gotPerson != person || len(projects) != 0 || !ok {
+		t.Fatalf("MappedForAccount = %q, %v, %v; want %s, no project, true", gotPerson, projects, ok, person)
 	}
 	if _, err := exchange.NewSet([]exchange.AccountEntry{{Account: workerAccount, Project: "  ", Person: person}}, nil, nil, nil, nil, signInDomain); err == nil {
 		t.Fatal("NewSet with an account entry whose project is blank but not empty = nil error, want a refusal")
@@ -414,7 +414,7 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 // as the principal their session names belong to. An entry that fixes a session answers that
 // session and no pod uid, and its session is reserved for the account as any fixed one is. A
 // request naming a project is refused as under any entry naming none, and MappedProjects and
-// ProjectsForAccount answer neither a person nor a project.
+// MappedForAccount answer neither a person nor a project.
 func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	set, err := exchange.NewSet([]exchange.AccountEntry{
 		{Account: workerAccount},
@@ -442,8 +442,8 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	if gotPerson, projects, ok := set.MappedProjects(workerPrincipal); gotPerson != "" || projects != nil || !ok {
 		t.Fatalf("MappedProjects = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
-	if projects, ok := set.ProjectsForAccount(workerAccount); projects != nil || !ok {
-		t.Fatalf("ProjectsForAccount = %v, %v; want no project, true", projects, ok)
+	if gotPerson, projects, ok := set.MappedForAccount(workerAccount); gotPerson != "" || projects != nil || !ok {
+		t.Fatalf("MappedForAccount = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
 }
 
@@ -1289,7 +1289,7 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 	if err != nil {
 		t.Fatalf("Machine: %v", err)
 	}
-	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal}
+	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, DeveloperBox: true}
 	if !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Machine = %+v, want %+v: a machine credential that asked for no project names none and says which absence that is", claims, want)
 	}
@@ -1629,16 +1629,16 @@ func TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem(t *testing.T) 
 	}{
 		{name: "a person of the domain on a pinned machine",
 			token: personToken(person, true, signInDomain), actor: googleToken(pinnedAccount, true, cloudProject, instanceName), session: "example-box-1",
-			want: exchange.Claims{Session: "example-box-1", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: pinnedAccount, Fleet: pinnedService}},
+			want: exchange.Claims{Session: "example-box-1", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: pinnedAccount, Fleet: pinnedService, DeveloperBox: true}},
 		{name: "the same person on a second box of a fleet that names nobody",
 			token: personToken(person, true, signInDomain), actor: googleToken(poolAccount, true, "", ""), session: "example-box-2",
-			want: exchange.Claims{Session: "example-box-2", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
+			want: exchange.Claims{Session: "example-box-2", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
 		{name: "an address Google spells with capitals is the lowercase login",
 			token: personToken("Ada@example.com", true, signInDomain), actor: googleToken(poolAccount, true, "", ""), session: "example-box-3",
-			want: exchange.Claims{Session: "example-box-3", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
+			want: exchange.Claims{Session: "example-box-3", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
 		{name: "email_verified as the string Google writes on some of its tokens",
 			token: personToken(person, "true", signInDomain), actor: googleToken(poolAccount, "true", "", ""), session: "example-box-4",
-			want: exchange.Claims{Session: "example-box-4", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
+			want: exchange.Claims{Session: "example-box-4", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := set.Person(c.token, c.actor, c.session, nil)

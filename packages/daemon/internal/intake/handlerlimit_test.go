@@ -149,7 +149,7 @@ var otherFactBoundedReads = map[string]string{
 var consumerSpecNotReads = map[string]string{
 	"Now":        "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
 	"WakeOutbox": "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
-	"Connect":    "the dial of one fresh consumer name's own NATS connection, which the consumers make when they open, create or read a consumer (OpenConsumers, SetRepositories, Lag) on fresh names; no fact's handling calls it",
+	"Connect":    "the dial of one fresh consumer name's own NATS connection, which the consumers make when they open, create or read a consumer, and for each probe's create (OpenConsumers, Run's retry of a private consumer, Lag, DispatchTarget) on fresh names; no fact's handling calls it",
 }
 
 // recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot

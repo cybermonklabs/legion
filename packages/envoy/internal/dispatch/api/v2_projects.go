@@ -443,7 +443,7 @@ type architectureSyncV2Input struct {
 
 // syncArchitectureV2 answers POST /api/v2/projects/{key}/architecture-syncs, the route the
 // syncs of /api/v1 become (the route map's J15): every source of the project, as POST
-// /api/v1/projects/{key}/architecture-sources/sync imports them (syncProjectSources), or the ones
+// /api/v1/projects/{key}/architecture-sources/sync imports them (importProjectSources), or the ones
 // repos names, each as POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync imports
 // it (Importer.Sync). Every named source is held to exist before any is imported, and each is
 // imported whatever another's import did. A failure recorded on its row - an access failure
@@ -461,7 +461,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	repos := v2Body[architectureSyncV2Input](r).Repos
 	if len(repos) == 0 {
-		sources, ok := s.syncProjectSources(w, r)
+		sources, ok := s.importProjectSources(w, r, true)
 		if !ok {
 			return
 		}

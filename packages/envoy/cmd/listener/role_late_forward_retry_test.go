@@ -844,7 +844,8 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 	t.Parallel()
 	const role, sender, idempotencyKey = "lateretry-letter", "ses_lateretry_letter_sender", "a-key-the-sender-gave"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+	kept := bus.KeptRoleSubject(role)
+	stored := bus.StoredMessage{Sequence: 7, Subject: kept, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "a dropped message"},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
@@ -856,8 +857,8 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 		item  contracts.Envelope
 		msgID string
 	}{
-		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, role)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
+		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, kept)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, kept, frameSeq)},
 	} {
 		at := stored
 		at.MsgID = tc.msgID

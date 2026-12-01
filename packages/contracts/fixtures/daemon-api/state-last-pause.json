@@ -435,6 +435,22 @@
       "oldestAgeSeconds": null,
       "lastHandledAt": "2026-11-15T10:00:30Z",
       "stalled": false
+    },
+    {
+      "name": "legion-go-LEGION-private-dispatch",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
+    },
+    {
+      "name": "legion-go-LEGION-private-wake",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
     }
   ],
   "intakeGiveUps": {

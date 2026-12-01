@@ -3634,11 +3634,10 @@ func recordsOn(repos ...string) string {
 	return `{` + strings.Join(records, ",") + `}`
 }
 
-// An operator reading plain `legion state` is told, one line per durable consumer, how many
-// messages wait for it and how old the oldest is; when it is stalled, how long it has handled none
-// and since when — its last handled message, or the daemon's start before the first; and what NATS
-// did not answer, alone on the line when the consumer's info could not be read. With no consumers
-// the one line says so.
+// Plain legion state shows the waiting count and JetStream's last acknowledgement for each
+// durable consumer in table order. It reports a stall separately, using the last handled message
+// or the daemon's start. It names consumers that are not open or whose info could not be read.
+// With no consumers it prints one line saying so.
 func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -3649,25 +3648,27 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	}{
 		{name: "none", consumers: `[]`, want: []string{"durable consumers: none"}},
 		{
-			name: "caught up, waiting, stalled since the last, stalled since the start",
+			name: "caught up, waiting, stalled since the last, stalled since the start, not open",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
-				`{"name":"legion-go-LEGION-wake","waiting":2,"oldestAt":"2026-10-28T09:20:25Z","oldestAgeSeconds":5,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
 				`{"name":"legion-go-LEGION-github","waiting":412,"oldestAt":"2026-10-28T09:08:00Z","oldestAgeSeconds":750,"lastHandledAt":"2026-10-28T09:10:00Z","stalled":true},` +
-				`{"name":"legion-go-LEGION-other","waiting":3,"oldestAt":"2026-10-28T09:01:00Z","oldestAgeSeconds":1170,"lastHandledAt":null,"stalled":true}]`,
+				`{"name":"legion-go-LEGION-wake","waiting":3,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":true},` +
+				`{"name":"legion-go-LEGION-private-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"the consumer is not open: context deadline exceeded"},` +
+				`{"name":"legion-go-LEGION-private-wake","waiting":1,"oldestAt":"2026-10-28T09:01:00Z","oldestAgeSeconds":1170,"lastHandledAt":"2026-10-28T09:01:00Z","stalled":false}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: 0 waiting",
-				"consumer legion-go-LEGION-wake: 2 waiting, oldest 5s",
-				"consumer legion-go-LEGION-github: 412 waiting, oldest 12m30s; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
-				"consumer legion-go-LEGION-other: 3 waiting, oldest 19m30s; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
+				"consumer legion-go-LEGION-github: 412 waiting, last acknowledgement 12m30s ago; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
+				"consumer legion-go-LEGION-wake: 3 waiting, last acknowledgement unknown; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
+				"consumer legion-go-LEGION-private-dispatch: unavailable: the consumer is not open: context deadline exceeded",
+				"consumer legion-go-LEGION-private-wake: 1 waiting, last acknowledgement 19m30s ago",
 			},
 		},
 		{
 			name: "NATS did not answer",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"read the consumer's info: context deadline exceeded"},` +
-				`{"name":"legion-go-LEGION-github","waiting":7,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:19:00Z","stalled":true,"unavailable":"read the oldest waiting message: nats: permissions violation"}]`,
+				`{"name":"legion-go-LEGION-github","waiting":7,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:19:00Z","stalled":true}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: unavailable: read the consumer's info: context deadline exceeded",
-				"consumer legion-go-LEGION-github: 7 waiting, oldest unknown; STALLED: none handled for 1m30s, the last at 2026-10-28T09:19:00Z; unavailable: read the oldest waiting message: nats: permissions violation",
+				"consumer legion-go-LEGION-github: 7 waiting, last acknowledgement unknown; STALLED: none handled for 1m30s, the last at 2026-10-28T09:19:00Z",
 			},
 		},
 	} {

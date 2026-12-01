@@ -43,6 +43,13 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+/** The caller's membership and credential details (`GET /api/v1/whoami`). */
+export const whoAmIDetailsQuery = () =>
+  queryOptions({
+    queryKey: ["whoami-details"],
+    queryFn: () => api.whoAmIDetails(),
+  });
+
 /** Every ask the viewer can see, as the Inbox lists them. */
 export const inboxQuery = () =>
   queryOptions({
@@ -326,6 +333,34 @@ export const projectsQuery = () =>
   queryOptions({
     queryKey: ["projects"],
     queryFn: () => api.listProjects(),
+  });
+
+/** The owner, visibility, and access list of one project. */
+export const projectAccessQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["project-access", key],
+    queryFn: () => api.getProjectAccess(key),
+  });
+
+/** Every page of live personal tokens that list one project. Only the owner reads them. */
+export const projectAccessTokensQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["project-access-tokens", key],
+    queryFn: () => api.listProjectAccessTokens(key),
+  });
+
+/** Every page of access groups available to a full member. */
+export const accessGroupsQuery = () =>
+  queryOptions({
+    queryKey: ["access-groups"],
+    queryFn: () => api.listAccessGroups(),
+  });
+
+/** Every page of members, including those who have not signed in. Only administrators read this. */
+export const membersQuery = () =>
+  queryOptions({
+    queryKey: ["members"],
+    queryFn: () => api.listMembers(),
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the

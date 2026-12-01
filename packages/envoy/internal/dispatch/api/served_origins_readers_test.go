@@ -75,8 +75,9 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 		}
 	})
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: stores.Store, System: stores.System, Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: readersCanonical, ServedOrigins: served, FormerOrigins: former,
 		Docs: documents, Events: broker,
 	})

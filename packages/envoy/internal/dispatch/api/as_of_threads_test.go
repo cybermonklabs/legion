@@ -439,7 +439,7 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOH")
 	handler := world.handler
-	database := world.served.deps.Store
+	database := world.served.deps.System
 
 	// The comment an older build edited: its edit's history row goes, and the history begins
 	// after its edit's event.
@@ -586,7 +586,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOT")
-	database := world.served.deps.Store
+	database := world.served.deps.System
 	long := func(word string) string {
 		paragraph := strings.Repeat(word+" ", 2500)
 		return "A long comment.\n\n" + paragraph + "\n\n" + paragraph
@@ -652,7 +652,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOS")
-	database := world.served.deps.Store
+	database := world.served.deps.System
 	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
 		map[string]any{"question": "Was the mention sent?"})).ID
 	comment := world.comment(t, map[string]any{"body": "A mention sent before the receipts.", "ask_id": ask})
@@ -899,7 +899,7 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOX")
-	handler, database := world.handler, world.served.deps.Store
+	handler, database := world.handler, world.served.deps.System
 	ctx := context.Background()
 	target := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta."})
 	onTarget := world.comment(t, map[string]any{"body": "On beta.", "reply_to": target, "reply_to_block": "b2"})
@@ -1220,7 +1220,7 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOV")
-	database := world.served.deps.Store
+	database := world.served.deps.System
 	spec := asOfIssue(t, world.handler, map[string]any{
 		"project": "ASOV", "title": "An approval from before its documents", "spec": "# Spec\n\nApprove this.\n",
 	}).PrimaryArtifactID
@@ -1279,7 +1279,7 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOM")
-	database := world.served.deps.Store
+	database := world.served.deps.System
 	issue := asOfIssue(t, world.handler, map[string]any{
 		"project": "ASOM", "title": "An old approval moved before the cut", "spec": "# Spec\n\nApprove this.\n",
 	})

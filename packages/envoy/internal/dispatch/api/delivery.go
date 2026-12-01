@@ -387,7 +387,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	// the rest. The run jobs depend on the runs, so they follow the runs within the runs' own read.
 	//
 	// A timeline request therefore holds up to seven of the shared pool's connections
-	// (store.sharedPoolSize) for the length of its longest read, where it held one at a time (the
+	// (store.systemPoolSize) for the length of its longest read, where it held one at a time (the
 	// window's pull requests beside its runs, and its runs' two reads of jobs, run side by side
 	// within their own read). That is fine because none of them holds a lock or opens a
 	// transaction, so none waits on another caller or makes another caller wait on it: the
@@ -840,11 +840,7 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 	if _, warned := s.warnedUnmatchedRuns.LoadOrStore(key, struct{}{}); warned {
 		return false
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
-		on conflict do nothing
-		returning true
-	`, key.repo, key.runID, jobNames, key.applyStep).Scan(new(bool))
+	err := s.deps.Store.Pool.QueryRow(ctx, firstToWarnStatement, key.repo, key.runID, jobNames, key.applyStep).Scan(new(bool))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -854,6 +850,14 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 	}
 	return true
 }
+
+// firstToWarnStatement is firstToWarn's insert, arbitrated by delivery_run_warnings' primary key,
+// its one unique index, which ON CONFLICT keeps under row security as it stands. The insert names
+// the key's columns as its conflict target, so the plan names the index it arbitrates by.
+const firstToWarnStatement = `
+		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
+		on conflict (repo, run_id, job_names, apply_step) do nothing
+		returning true`
 
 // deliveryIssue is what the timeline reads of one issue a pull request names: its project, title,
 // the priority it resolves to and the issue that priority comes from (refs.IssuePriorityTerms:

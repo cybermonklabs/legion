@@ -628,6 +628,22 @@
       "oldestAgeSeconds": null,
       "lastHandledAt": "2126-10-06T18:03:01Z",
       "stalled": false
+    },
+    {
+      "name": "legion-go-LEGION-private-dispatch",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
+    },
+    {
+      "name": "legion-go-LEGION-private-wake",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
     }
   ],
   "lowestPluginContract": 46,

@@ -77,6 +77,18 @@ tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and 
 `DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
 trying it over plain HTTP on your own machine.
 
+## Configuring member administration and access answers
+
+Set `DISPATCH_ADMINS` to a comma-separated list of lowercase emails to enable the member API for those people.
+The credential must hold both `person` and `approve`.
+A database operator can run `envoy-dispatch member-kind <email> <full|limited>` even when `DISPATCH_ADMINS` is unset.
+Either interface can register an email before its first sign-in.
+The member list shows that email as not yet signed in, and the assignee picker omits it until it signs in.
+
+Set `DISPATCH_ACCESS_ACCOUNTS` to a comma-separated list of verified service-account subjects to let them ask whether a person can see a project or what kind of member they are.
+When the setting is unset, the two [access-answer routes](/legion/dispatch/reference/api/) admit no caller.
+Existing routes are unchanged by leaving it unset.
+
 ## Signing people in
 
 Dispatch signs people in with OpenID Connect's authorization code flow, in one of two ways, chosen
@@ -739,7 +751,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 30 for the work it runs once across the servers, the
+to 64 connections for requests, up to 33 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -753,7 +765,7 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 121
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs

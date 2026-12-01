@@ -471,7 +471,7 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{admins: []string{"alice"}})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
@@ -663,6 +663,8 @@ func threeBadRequests(t *testing.T) {
 // answer as the plain read answers - or, on a route the /api/v2 decoder reads, the refusal of an
 // undeclared key - but reads nothing.
 var routesNoSeedAnswers = map[string]string{
+	"GET /api/v1/access/projects/{key}":                                  "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
+	"GET /api/v1/access/person":                                          "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
 	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
 	"GET /api/v1/delivery/timeline":                                      "delivery settings",
 	"GET /api/v1/delivery/measures":                                      "delivery settings",
@@ -683,6 +685,8 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/artifacts/{id}/changes":                                 "two stored versions of one document",
 	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
 
+	"GET /api/v2/access-answers/{key}":                         "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
+	"GET /api/v2/access/person":                                "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
 	"GET /api/v2/delivery/measures":                            "delivery settings",
@@ -893,6 +897,8 @@ type crossProject struct {
 	// {owner}/{repo} the cross-project probe sends the source's removal and its sync
 	// (crossProjectPath).
 	architectureSource string
+	// projectToken is the id of a personal agent token that lists this project alone.
+	projectToken string
 	// nearCopyCheck is the id of the near-copy gate's record of one of the project's creates.
 	nearCopyCheck string
 	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
@@ -974,6 +980,15 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		values ('TEST', $1, 'main', 1, '{"kind":"system","id":"test"}')`, owned.architectureSource); err != nil {
 		t.Fatalf("seed an architecture source: %v", err)
 	}
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "A token of this project", "projects": []string{"TEST"}}, "alice")
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("seed a project token: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	owned.projectToken = decodeBody[model.AgentToken](t, minted).ID
+	if owned.projectToken == "" {
+		t.Fatal("seed a project token: mint returned no id")
+	}
 	// A priority is written through its own route, as a person writes one, because its history
 	// answers a row only for a priority the store holds: at a placeholder id it answers 404, and
 	// its traversal probe would read nothing.
@@ -1038,6 +1053,7 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //     key and the repository together. The source write (PUT) takes none and answers false: its
 //     {owner}/{repo} names the repository it adds as a source of the key's own project, an
 //     upsert on the key and the repository, and no object of another project.
+//   - {id} of /projects/{key}/access/tokens/{id}: a personal agent token that lists the project.
 //
 // A route under a key whose {slug}, {id} or {owner}/{repo} is of a kind no line above names fails
 // the test: an identifier of another kind is refused under every key alike, and would prove
@@ -1076,6 +1092,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		// The source's removal and its sync, whose path holds the removal's.
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
+		{"/projects/{key}/access/tokens/{id}", "{id}", owned.projectToken},
 	} {
 		if strings.Contains(route.Pattern, place.named) {
 			pattern = strings.ReplaceAll(pattern, place.wildcard, place.object)

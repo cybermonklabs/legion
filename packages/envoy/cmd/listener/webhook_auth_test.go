@@ -63,7 +63,7 @@ func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyP
 	}
 	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
 	refusals := metrics.New()
-	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"))
+	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), nil)
 	mux := http.NewServeMux()
 	for _, hook := range hooks {
 		mux.Handle(hook.path, gate)

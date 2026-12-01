@@ -661,7 +661,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if kind := bus.ClassifyKeptCopy(item); kind != bus.KeptCopyDispatchDelivery {
 				t.Fatalf("the copy is kind %d, want a copy of Dispatch's delivery of a post", kind)
 			}
-			kept, err := keepRoleMessage(harness.config, tc.role, item)
+			kept, err := keepRoleMessage(harness.config, tc.role, "", item)
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
@@ -714,9 +714,9 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				t.Error("a walk after the copy's hour forwarded it")
 				return nil
 			})
-			ending.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+			ending.publishExpiryNotice = func(ctx context.Context, subject string, notice bus.KeptCopyExpiry) error {
 				notices = append(notices, notice)
-				return harness.client.PublishKeptCopyExpiry(ctx, notice)
+				return harness.client.PublishKeptCopyExpiry(ctx, subject, notice)
 			}
 			if err := walk(ending, "", roleKeepWindow+time.Minute); err != nil {
 				t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())

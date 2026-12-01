@@ -133,12 +133,12 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Q's fixed daemon beside P's cutover = %v, want its fixed names opened", err)
 			}
-			for _, name := range fixedNames(q.Project) {
+			for _, name := range tableNames(q.Project) {
 				if heldInfo(t, stream, name) == nil {
 					t.Fatalf("Q's fixed name %s is not on the stream", name)
 				}
 			}
-			for _, logical := range fixedNames(p.Project) {
+			for _, logical := range tableNames(p.Project) {
 				if !isFresh(logical, currentName(t, pool, logical)) {
 					t.Fatalf("P's %s selects no fresh name", logical)
 				}

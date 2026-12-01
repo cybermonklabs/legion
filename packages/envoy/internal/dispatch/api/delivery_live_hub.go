@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -31,11 +32,18 @@ type deliveryLiveConn interface {
 }
 
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's.
+// its resume decoded as a delivery view's, with the viewer the socket's caller resolved to at the
+// upgrade. A view's recompute reads under the viewer of the subscription that opened it
+// (deliveryLiveSpec.viewer), so the delivery tables' policies decide what it holds (plan D11). A
+// subscription that names none, which only the hub's own callers make, opens a view the hub reads
+// as the server's own work. Views are shared by their view alone: with no private project and no
+// limited member every viewer sees every project, so every subscriber of a view reads it alike;
+// keying a view by its subscriber's sight is dispatch://INFRA-6668's (plan D11).
 type deliverySubscription struct {
 	Sub    string
 	View   DeliveryLiveView
 	Resume *DeliveryLiveResume
+	Viewer *model.Viewer
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -103,6 +111,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	}
 	view := g.views[spec.key]
 	if view == nil {
+		spec.viewer = frame.Viewer
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
@@ -383,7 +392,11 @@ type deliveryLiveSpec struct {
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
-	key   string
+	// viewer is the viewer the view's own read runs under (deliveryHub.read): that of the
+	// subscription that opened the view (deliverySubscription.Viewer), or nil for a view the hub
+	// reads as the server's own work. It is no part of key.
+	viewer *model.Viewer
+	key    string
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's
@@ -442,12 +455,13 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 // newDeliveryHub is the hub of s's open pages, on s's event stream relay. Nothing runs until the
-// first Subscribe, which starts a generation on lifetime.
+// first Subscribe, which starts a generation on lifetime. Its listening connection is the system
+// store's (plan D3).
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
+			return s.deps.System.Pool.Listener(ctx)
 		},
 	}
 }

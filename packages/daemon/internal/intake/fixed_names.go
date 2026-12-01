@@ -10,21 +10,21 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // fixedNaming is the daemon's durables on the fixed names (ConsumerSpec.Names "fixed", the default):
-// each durable is its own name, legion-go-<project>-<kind>, opened as the daemon has always opened
-// it (openConsumer), once the project's cutover marker says the operator's convert has not made the
-// store's durables fresh names (refuseConvertedStore). The marker is read at the boot
-// (OpenConsumers), again before each open after the daemon's connection reconnected (rereadMarker),
-// and from a watch beside Run (watch).
+// each durable of the table is its own name, legion-go-<project>-<kind>, opened as the daemon opens
+// it on fixed names (readConsumer, openConsumer, createConsumer), once the project's cutover marker
+// says the operator's convert has not made the store's durables fresh names
+// (refuseConvertedStore). The marker is read at the boot (OpenConsumers), again before each open
+// after the daemon's connection reconnected (rereadMarker), and from a watch beside Run (watch).
 type fixedNaming struct {
-	js     jetstream.JetStream
-	stream jetstream.Stream
-	pool   Pool
-	spec   ConsumerSpec
-	// remade is the open failures of the durables openConsumer made again at a stored position in
-	// this boot (remadeFailures), which the consumers' deliveries read.
+	js   jetstream.JetStream
+	pool Pool
+	spec ConsumerSpec
+	// remade is the open failures of the durables createConsumer made again at a stored position
+	// in this boot (remadeFailures), which the consumers' deliveries read.
 	remade *remadeFailures
 
 	// marker is what the fixed names know of the cutover marker (rereadMarker): the count of the
@@ -37,26 +37,33 @@ type fixedNaming struct {
 	}
 }
 
-// newFixedNaming is the fixed names of spec's project on stream, whose marker the boot has just
-// read at the connection's present count of reconnects.
-func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool Pool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
-	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec, remade: remade}
+// newFixedNaming is the fixed names of spec's project, whose marker the boot has just read at the
+// connection's present count of reconnects.
+func newFixedNaming(js jetstream.JetStream, pool Pool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
+	f := &fixedNaming{js: js, pool: pool, spec: spec, remade: remade}
 	f.marker.reconnects = js.Conn().Stats().Reconnects
 	return f
 }
 
-// open opens config's durable, whose Durable is its fixed name, as main always has (openConsumer),
-// once the cutover marker has been read since the connection's last reconnect (rereadMarker).
-func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+// open opens row's durable, named by its fixed name, as the fixed names always open it: a read of
+// the consumer (readConsumer), then an update in place of one the stream holds or the create of
+// one it does not (openConsumer), once the cutover marker has been read since the connection's
+// last reconnect (rereadMarker).
+func (f *fixedNaming) open(ctx context.Context, row natsgrant.DaemonConsumer) (jetstream.Consumer, error) {
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
+	existing, err := f.readConsumer(ctx, row.Name)
+	if err != nil {
+		return nil, err
+	}
+	return f.openConsumer(ctx, row, existing)
 }
 
-// info is the info of the durable named name, read fresh through a handle of its own.
+// info is the info of the durable named name, read fresh through a handle of its own: one
+// CONSUMER.INFO (js.Consumer), the handle's cached info that answer.
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := f.stream.Consumer(ctx, name)
+	consumer, err := f.js.Consumer(ctx, notificationStream, name)
 	if err != nil {
 		return nil, err
 	}

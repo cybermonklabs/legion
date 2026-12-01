@@ -207,8 +207,9 @@ var (
 // hook, whose successor is its own /api/v2/_test path (testHookRoutes), and a route a merge on
 // main added after /api/v2's freeze, which testdata/v1-awaiting-v2-routes.txt holds: it names
 // none until its /api/v2 route lands (Successor). Add a route as a routeRow in a row file
-// route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
-// hook, which is one) and never as a mux.HandleFunc line (routes()).
+// route_api_v2_<path>+<method>.go holding one declareRow, never as a mux.HandleFunc line
+// (routes()). Use a routeDecl for a test hook or to preserve a v1 path the v2 shape rules
+// refuse; in the latter case, name its v2 successor and list the exception in v1-only-routes.txt.
 type routeDecl struct {
 	Method      string
 	Pattern     string

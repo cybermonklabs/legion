@@ -228,7 +228,8 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		previousTwo = "Wait for the *rehearsal*"
 		answer      = "Shipping, as the event says."
 	)
-	directServer(deps).storeEventDisplayTrees(context.Background(), []model.Event{{
+	stored := directServer(deps)
+	stored.storeEventDisplayTrees(stored.lifetime, []model.Event{{
 		Type: "ask.edited",
 		Payload: map[string]any{
 			"question": question,

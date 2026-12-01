@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The events view is the Dispatch event feed on a page's live socket: every committed event, in id
@@ -134,12 +135,13 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		subscription, subscribed = next, true
 		// The log's newest id, and the row at the relay's cursor, as they stand now, after the
-		// relay subscription began. A cursor above the newest id, or one whose row is gone or
-		// carries another created_at, is a relay whose reset check has not yet run. The same
-		// statement counts what a resume is behind (eventSubscriptionCheck), so a resume reads
-		// the pool once before its replay rather than twice.
+		// relay subscription began, read as the server's own work: a cursor above the newest id, or
+		// one whose row is gone or carries another created_at, is a relay whose reset check has not
+		// yet run, and a cursor row the viewer may not read would read as gone. The same statement
+		// counts what a resume is behind (eventSubscriptionCheck), so a resume reads the pool once
+		// before its replay rather than twice.
 		var cursorAt *time.Time
-		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.Store.Pool, subscription.head, since); err != nil {
+		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.System.Pool, subscription.head, since); err != nil {
 			endEventsAfterFailure(ctx, stream, sub, "read the event log's head", err)
 			return
 		}
@@ -306,8 +308,13 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, published
 // and complete says so in the events_start. Past either bound nothing is replayed and the
 // subscription starts at published, not complete, so its page refreshes what it shows. behind is
 // how many events stand there, counted up to maxLiveReplay+1, or below zero when the caller has not
-// counted them, and it counts them itself.
+// counted them, and it counts them itself. Both reads run on the request store under the viewer
+// ctx carries, the socket's (plan D11), and a context that carries none is refused
+// (store.ErrNoViewer) rather than read as the server's own work (plan D3).
 func (s *server) replayThrough(ctx context.Context, from, published int64, complete bool, behind int) (eventReplay, error) {
+	if err := store.RequireViewer(ctx); err != nil {
+		return eventReplay{}, err
+	}
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
 			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
@@ -352,7 +359,7 @@ func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySub
 	if err != nil {
 		return relaySubscription{}, eventReplay{}, false
 	}
-	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.Store.Pool, next.head, &after)
+	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.System.Pool, next.head, &after)
 	if err != nil || events.EventLogWasReset(next.head, next.headAt, head, cursorAt) {
 		next.cancel()
 		return relaySubscription{}, eventReplay{}, false
@@ -371,7 +378,9 @@ func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySub
 // bound needs (replayThrough). behind is -1 when there is nothing to count: no since, or a since
 // above the cursor, which resolveEventReplay answers without a replay read. One statement, so a
 // resume waits for the shared pool once before its replay read rather than twice: on a restart
-// every page resumes at once, behind every request queued for a connection.
+// every page resumes at once, behind every request queued for a connection. Its callers read it on
+// the system store, as the server's own work: the newest id and the cursor's row are positions in
+// the whole log, which no viewer's sight may narrow (plan D11).
 func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since *int64) (maxID int64, cursorAt *time.Time, behind int, err error) {
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1),

@@ -50,9 +50,10 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	}
 	seq := ack.Sequence
 	// The read has roleForwardTimeout of its own, as the withdrawal's own steps do: the send's
-	// window may have ended while the stream stored the forward.
+	// window may have ended while the stream stored the forward. It reads the holder's agent
+	// subject in the form the forward was stored in (agentSubject).
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
-	frame, storedAt, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
+	frame, storedAt, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, s.agentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
 		// The read's error names the holder's agent subject, which the edge answers only for a
@@ -208,8 +209,9 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 //
 // For a late frame it publishes the frame's takeover copy (keepTakenRoleFrame) to the kept lane of
 // the frame's role, under the message id that the frame's mark, the session relay's copy and a
-// takeover pass's copy all take (takenFrameMsgID), and the stream decides by which it stored
-// first:
+// takeover pass's copy all take (takenFrameMsgID), in the form of that role's project as the view
+// reads it (roleForm), the form the frame's mark takes (withdrawLateForward), and the stream
+// decides by which it stored first:
 //   - It stores the copy: no mark can land after it, and the copy stands, which a handover of the
 //     lane hands the role's holder (startHandover). Not withdrawn.
 //   - It answers a duplicate: the message at the sequence it names (keptMarkAt) is the mark, which
@@ -244,7 +246,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, "", frame, seq)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
@@ -257,7 +259,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			err = faults.lateMarkRead(role, ack.Sequence)
 		}
 		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
+			withdrawn, err = keptMarkAt(readCtx, cfg, cfg.roleForm(role, bus.KeptRoleSubject(role)), ack.Sequence)
 		}
 		if err != nil {
 			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)

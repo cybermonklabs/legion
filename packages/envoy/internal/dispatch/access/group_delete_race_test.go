@@ -41,7 +41,7 @@ func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answ
 
 // listWrite is one write of a project's list as the routes run it: LockForAccessWrite, then the
 // write, in the one transaction tx.
-type listWrite func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
+type listWrite func(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
 
 // raceAgainstDelete opens a write of project's list naming group crew, takes its locks, starts a
 // delete of crew in another transaction, and only then writes and commits, so the delete reaches
@@ -71,14 +71,14 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 				return err
 			}
 			defer tx.Rollback(context.Background())
-			if _, err := DeleteGroup(context.Background(), tx, broker, "crew", by); err != nil {
+			if _, err := DeleteGroup(context.Background(), tx, noBucket(), broker, "crew", by); err != nil {
 				return err
 			}
 			return tx.Commit(context.Background())
 		}()
 	}()
 	awaitGroupLockWaiter(t, database, "the delete of crew", deleted)
-	if _, _, err := write(ctx, open, broker, project, PrincipalGroup, "crew", by); err != nil {
+	if _, _, err := write(ctx, open, noBucket(), broker, project, PrincipalGroup, "crew", by); err != nil {
 		t.Fatalf("write crew on %s's list while its delete waits: %v", project, err)
 	}
 	if err := open.Commit(ctx); err != nil {
@@ -154,7 +154,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		appended, err := DeleteGroup(context.Background(), tx, broker, "crew", by)
+		appended, err := DeleteGroup(context.Background(), tx, noBucket(), broker, "crew", by)
 		if err == nil {
 			err = tx.Commit(context.Background())
 		}
@@ -163,7 +163,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 	if got, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the delete of crew", deleted); answered {
 		t.Fatalf("the delete of crew finished (%v) while a write of OTHER's list held OTHER's lock; want it to wait", got.err)
 	}
-	if _, _, err := SetOwner(ctx, open, broker, "OTHER", carol, by); err != nil {
+	if _, _, err := SetOwner(ctx, open, noBucket(), broker, "OTHER", carol, by); err != nil {
 		t.Fatalf("make %s OTHER's owner while the delete of crew waits: %v", carol, err)
 	}
 	if err := open.Commit(ctx); err != nil {

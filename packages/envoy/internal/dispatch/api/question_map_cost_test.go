@@ -132,7 +132,11 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				statements := counter.take()
+				// The request layer's own statements (the viewer's resolution on the system
+				// store, and the request store's begin with the viewer's settings) are the same
+				// for every read and none of the read's, so they are left out, as the priorities
+				// harness leaves them out (requestLayerStatement).
+				statements := slices.DeleteFunc(counter.take(), requestLayerStatement)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}

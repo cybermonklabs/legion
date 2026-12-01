@@ -501,8 +501,10 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, func()) {
 	t.Helper()
 	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        service,

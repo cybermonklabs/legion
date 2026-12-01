@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -625,7 +625,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.RefuseOpenForeignChildren {
 		// An open child of another project refuses the acceptance with 409 FOREIGN_CHILD_OPEN,
 		// which writeHandlerError answers with the children it names that the caller sees.
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -796,7 +796,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// The close's second read of R24 (openChildrenOfAClose): a create under this issue whose
 		// share lock of its row came first made the update above wait for its commit, and this
 		// read sees that new child.
-		conflict, err := openChildrenOfAClose(ctx, tx, key, callerProject)
+		conflict, err := openChildrenOfAClose(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1004,8 +1004,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		appended = append(appended, released)
 	}
+	// The events of the child on its parent. child.status on the parent and child.removed on the
+	// old parent go through queueParentEvent: a parent the caller does not see takes its event as
+	// the owner, and the write neither answers nor publishes it. child.added on the new parent is
+	// queued as every other event is: validateIssueParent read that parent under the request's
+	// viewer and refused one the viewer does not see as a key no issue holds (400 PARENT_INPUT), so
+	// the new parent is one the caller sees.
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
+		childEvent, err := s.queueParentEvent(ctx, tx, ledger, *after.Parent, issueOwner(*after.Parent).event(
 			"child.status",
 			actor,
 			map[string]any{"child_key": after.Key, "from": before.Status, "to": after.Status},
@@ -1013,17 +1019,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		appended = append(appended, childEvent)
+		if childEvent != nil {
+			appended = append(appended, childEvent)
+		}
 	}
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueParentEvent(ctx, tx, ledger, *before.Parent, issueOwner(*before.Parent).event(
 				"child.removed", actor, map[string]any{"child_key": after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			appended = append(appended, removedEvent)
+			if removedEvent != nil {
+				appended = append(appended, removedEvent)
+			}
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
@@ -1249,6 +1259,17 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // write, rather than one walk per issue: a write over a large tree pays one descent, one read and
 // one batch however many issues are under it. It answers the events it queued, nearest first,
 // which the write's batch fills in as it runs.
+//
+// The descent reads every such issue, in any project, as the owner
+// (refs.IssueInheritingDescendantRows), and loadIssues reads them under the request's viewer, so
+// an issue it does not answer is one the viewer does not see. Each of those still takes its event
+// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990): it is read as the owner
+// (store.AsOwner) and its event appended as the owner in the request's own transaction, right
+// after the write phase's batch (docs.Ledger.AfterWrites), as queueParentEvent appends a hidden
+// parent's, since the request role may not append an event of an issue it does not see. Such an
+// event is the hidden issue's bookkeeping of the caller's own write: nothing of it is read back
+// into the request, and it is not among the events answered, so the write neither answers nor
+// publishes it, and its project's viewers read it from the log.
 func (s *server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
 	inheriting []refs.IssueDescendant, changed []string,
@@ -1273,22 +1294,65 @@ func (s *server) queueInheritedPriorityEvents(
 	if err != nil {
 		return nil, err
 	}
+	event := func(issue model.Issue) model.Event {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		payload.Changed = changed
+		payload.Ancestors = chains[issue.Key]
+		return issueOwner(issue.Key).event("issue.updated", actor, payload)
+	}
 	queued := make([]*model.Event, 0, len(keys))
+	var hidden []string
 	for _, key := range keys {
 		issue, stored := issues[key]
 		if !stored {
+			hidden = append(hidden, key)
 			continue
 		}
-		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
-		payload.Changed = changed
-		payload.Ancestors = chains[key]
-		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		appended, err := s.queueEvent(ledger, event(issue))
 		if err != nil {
 			return nil, err
 		}
-		queued = append(queued, event)
+		queued = append(queued, appended)
 	}
-	return queued, nil
+	if len(hidden) == 0 {
+		return queued, nil
+	}
+	var owned map[string]model.Issue
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		owned, err = s.loadIssues(ctx, tx, hidden)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	unseen := make([]model.Event, 0, len(hidden))
+	for _, key := range hidden {
+		if issue, stored := owned[key]; stored {
+			unseen = append(unseen, event(issue))
+		}
+	}
+	if len(unseen) == 0 {
+		return queued, nil
+	}
+	return queued, s.appendAsOwnerAfterWrites(ctx, tx, ledger, unseen...)
+}
+
+// appendAsOwnerAfterWrites appends events, each the event of an issue the request's viewer does not
+// see, as the owner (store.AsOwner) in the request's own transaction tx, right after the write
+// phase's batch (docs.Ledger.AfterWrites), since the request role may not append an event of an
+// issue it does not see: the hidden issue's bookkeeping of the caller's own write, which neither
+// the write's answer nor its publish names (queueParentEvent, queueInheritedPriorityEvents).
+func (s *server) appendAsOwnerAfterWrites(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, events ...model.Event) error {
+	return ledger.AfterWrites(func(*store.WriteBatch) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			for _, event := range events {
+				if _, err := s.appendEvent(ctx, tx, event); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
 }
 
 // askIDs is the ids of asks, in their order.
@@ -1313,6 +1377,30 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+// queueParentEvent queues event, an event that a write of a child appends on a parent the child
+// has or had (child.status on its parent, child.removed on its old parent), and answers it, the
+// appended event once the write phase has run. A parent the request's viewer does not see belongs
+// to a project the caller may not read, while the write of its child is the caller's to make: its
+// event is the hidden parent's bookkeeping, appended as the owner (store.AsOwner) in the request's
+// own transaction, right after the write phase's batch (docs.Ledger.AfterWrites), since the
+// request role may not append an event of an issue it does not see. Such an event holds only what
+// the caller's write puts there, nothing of the parent is read back from it, and queueParentEvent
+// answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
+// it from the log (plan D5).
+func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || viewer.ReadsEveryRow() {
+		return s.queueEvent(ledger, event)
+	}
+	var seen bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, parent).Scan(&seen); err != nil {
+		return nil, fmt.Errorf("read whether the caller sees the parent %s: %w", parent, err)
+	}
+	if seen {
+		return s.queueEvent(ledger, event)
+	}
+	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, event)
 }
 
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
@@ -1360,8 +1448,17 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // the links it holds and one insert of every link it names, as a batch of their own
 // (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
-// first write; one another issue took since is the unique index's refusal
+// first write; one another issue took since is a row the insert meets in the unique index
 // (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+//
+// The insert skips a URL it meets there (on conflict (url) do nothing) and answers the URLs it
+// wrote, so the patch names the first URL of links it did not write, in the request's order, and
+// the request's transaction is rolled back. It does not read the URL from the unique
+// violation's detail: Postgres leaves the key out of that detail for a role that meets row
+// security on the table, which the request role does on every deployment, and an issue the
+// caller does not see holds a URL all the same. Postgres applies no policy to the row a skipped
+// insert meets, so a URL a hidden issue holds is answered as one a visible issue holds, without
+// that issue's key, as before.
 //
 // The insert takes its rows in the order of their URLs, whatever order links holds. Two patches
 // of two issues that name the same new URLs both pass the owners read, since neither sees the
@@ -1370,7 +1467,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // hold a URL the other waits for, which Postgres ends by killing one of them (40P01), a valid
 // patch answered 500; in one order, a patch waiting at a URL holds only lower ones, and the
 // patch it waits for, already past that URL, waits only at higher ones, so the wait ends at the
-// other's commit with the unique index's refusal, 409 EXTERNAL_LINK_TAKEN
+// other's commit with the URL skipped, 409 EXTERNAL_LINK_TAKEN
 // (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
 // links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
 // answer.
@@ -1381,21 +1478,33 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+	var written []string
+	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
 			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
+				with written as (
+					insert into issue_external_links (issue_key, url, kind)
+					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+					order by link.url
+					on conflict (url) do nothing
+					returning url
+				)
+				select coalesce(array_agg(url), '{}') from written
+			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&written)
+			})
 		}
 		return nil
-	})
-	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}); err != nil {
+		return err
 	}
-	return err
+	for _, url := range urls {
+		if !slices.Contains(written, url) {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", url)
+		}
+	}
+	return nil
 }
 
 // leaveRelinkedHeadsUnread leaves unread the head row of each pull request whose URL a committed
@@ -1432,19 +1541,4 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 		changed = append(changed, url)
 	}
 	return changed
-}
-
-// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
-// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
-// URLs joined, where Postgres names none.
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
-		}
-	}
-	return strings.Join(urls, ", ")
 }

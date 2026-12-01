@@ -178,8 +178,9 @@ func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 	}
 
 	memory := filestest.NewMemory()
+	stores := testDeps(t, database)
 	deps, err := NewDeps(withDocumentService(t, DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Files: memory,
 	}))
 	if err != nil {
@@ -232,8 +233,9 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	}
 
 	// Without a store at all, a cleared row is a configuration the server names: 503.
+	stores := testDeps(t, database)
 	noStore, err := NewDeps(withDocumentService(t, DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example",
 	}))
 	if err != nil {
@@ -296,8 +298,9 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 				t.Fatalf("the row holds %d bytes; beside a %s it should hold the upload's %d", len(row), tc.name, len(image))
 			}
 
+			stores := testDeps(t, database)
 			bucketless, err := NewDeps(withDocumentService(t, DepsInput{
-				Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+				Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 				ServerURL: "https://dispatch.example",
 			}))
 			if err != nil {

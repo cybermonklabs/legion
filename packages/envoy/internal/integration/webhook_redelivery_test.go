@@ -82,7 +82,7 @@ func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
 func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject)
 	event := func(eventID string) string {
 		return fmt.Sprintf(`{"type":"event_callback","team_id":"T1","event_id":%q,"event":{"type":"message","channel":"C1","user":"U1","text":"hello","ts":"1700000000.000100"}}`, eventID)
 	}
@@ -103,7 +103,7 @@ func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T
 func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject)
 	body := `{"type":"event_callback","team_id":"T1","event_id":"Ev_attachment_1","event":{"type":"message","subtype":"bot_message","channel":"C1","bot_id":"B1","username":"datadog","ts":"1700000000.000100","text":"","attachments":[{"title":"[Triggered] CPU load high","text":"host web-1 is at 97% for 10 minutes","fallback":"[Triggered] CPU load high"}]}}`
 
 	postSlack(t, handler, body)

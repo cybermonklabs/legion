@@ -309,6 +309,33 @@ A process is given a NATS nkey seed only after its NATS server has nkey users (t
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
 
+### Closing and private projects
+
+No setting turns any of this on, and none turns it off.
+Every listener reads which Dispatch projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, which Dispatch writes (`packages/envoy/cmd/dispatch/README.md`, "The bucket of closing and private projects"); a listener never writes or creates it.
+A closing or private project's messages are stored only as `private.<project>.<subject>`, and the listener relays them only to sessions whose broker token lists the project and, where the token acts for a person, whose person the project's value names.
+
+The listener's NATS user needs a read of the bucket for that; a user whose grant refuses it reads the refusal as no project being closing or private and no person limited, logs `private projects: the hub refuses the bucket under this connection's grant, …` at WARN, and opens the bucket again at its next connection.
+An edge listener's grant refuses it, so an edge listener serves as all-public.
+While the bucket does not exist the listener logs `private projects: the bucket does not exist, …` at INFO and asks again every 2 seconds.
+Once it exists, the listener keeps a copy of it and confirms the copy every 2 seconds against the bucket's stream.
+With no confirmation for 30 seconds it logs `private projects: no confirmation of the bucket within 30s; failing closed until the next one` at ERROR, and until the next confirmation it answers `503` with `Retry-After: 2` and code `private_projects_unconfirmed`:
+
+- `/v1/messages/publish` of a topic that names a project, public or not; a team topic passes;
+
+- `/v1/messages/send` that names a project or comes from a token held to one project;
+
+- `/v1/roles/set` of a closing or private project's role;
+
+- every Slack event, since only the copy can say whose channel it is.
+
+The relay meanwhile holds each message of a closing or private project unacknowledged, and every message to a limited member's session, and relays them once the copy is confirmed again (`private projects: the bucket is confirmed again; …` at INFO).
+A value of the bucket that is no record of its key is logged at ERROR with its key and revision and changes nothing the listener holds.
+A start serves no `/v1` request and no webhook before the view's first answer, a refusal, a missing bucket or the copy's first read, and answers them `503` `service starting` until then.
+
+A hub whose grants predate the private forms refuses the stream update that adds them.
+The listener then logs `envoy nats stream: the hub refused the update that adds this release's private forms of the stream's subjects; …` at WARN, at most once a minute, serves on the deployed stream and asks again every 30 seconds; each refused request of the private forms on such a hub, such as the bucket's open or the private role lanes' subscribe, is a WARN at most once a minute for each subject.
+
 ## Recreating a listener's durable
 
 This procedure holds in the fixed naming mode alone: `ENVOY_CONSUMER_NAMES` unset or `fixed`. In
@@ -397,7 +424,7 @@ The Dispatch service reads its addresses (`DISPATCH_SERVER_URL` and the lists be
 | `DISPATCH_PORT` | no | Defaults to `8766`; the healthcheck follows it. |
 | `DISPATCH_IDENTITY` | no | `cookie` (default) is Dispatch's production identity. `header:X-Dispatch-User` is only for tests and local harnesses; no other header name is accepted. |
 | `DISPATCH_IDENTITY_HEADER_TRUSTED` | test/local header identity | Set to `1` for every header-identity test or local harness. A missing flag refuses boot. |
-| `DISPATCH_NATS_DISABLED` | no | Set to `1` to run database and live-socket paths without NATS. |
+| `DISPATCH_NATS_DISABLED` | no | Set to `1` to run database and live-socket paths without NATS, so no access write writes the bucket `envoy_private_projects` that listeners read (`packages/envoy/cmd/dispatch/README.md`, "The bucket of closing and private projects"). |
 | `ENVOY_URL` | no | Envoy listener base URL for live agent titles; defaults to `http://127.0.0.1:9020` (set it when `ENVOY_LISTENER_PORT` changes). |
 | `ENVOY_TOKEN` | conditional | Matching Listener API bearer token when `ENVOY_API_TOKEN` protects the listener. Beside Dispatch's identity (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`) it is sent only on a call with no role mark that the listener refused `401` on that identity twice. A send for a `role:` route is never made on it. |
 | `ENVOY_ACCOUNT_TOKEN_FILE` | conditional | File holding Dispatch's own service-account token for the listener's audience, presented on every listener call in `ENVOY_TOKEN`'s place and read at each call, and once more after a `401` (a token whose own expiry is under ten seconds away is not presented). With it set, a message or mention for a `role:` route carries its role, which the listener takes from the principal `ENVOY_DISPATCH_PRINCIPAL` names alone, so the session that takes the role from the one Dispatch sent to receives the message and may answer it. Set it or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` for role routes to work. |

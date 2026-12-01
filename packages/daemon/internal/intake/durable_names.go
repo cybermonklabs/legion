@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,35 +17,38 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each of the
-// three durables keeps its fixed name, legion-go-<project>-<kind>, as its logical name, and every
-// creation of it is a physical name never made before, <logical>~<nuid>, which the logical name's
-// selection record in the daemon's own Postgres selects (intake_consumers, pgstore.Store).
-// A consumer state write that nats-server finishes after the consumer's delete then lands in a
-// directory no consumer reads, never in the state of the next consumer of that name: on fixed names
-// such a write can fail the next create (10012) or hand it the deleted consumer's state, and a
-// restart then skips messages.
+// The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each durable
+// of the project's table (natsgrant.DaemonConsumers) keeps its table name,
+// legion-go-<project>-<kind>, as its logical name, and every creation of it is a physical name
+// never made before, <logical>~<nuid>, which the logical name's selection record in the daemon's
+// own Postgres selects (intake_consumers, pgstore.Store). A consumer state write that nats-server
+// finishes after the consumer's delete then lands in a directory no consumer reads, never in the
+// state of the next consumer of that name: on fixed names such a write can fail the next create
+// (10012) or hand it the deleted consumer's state, and a restart then skips messages.
 //
 // The protocol is consumernames.Names: every call is refused until the operator's convert has
 // written the cutover marker "done" into the database's sentinel, and a missing table, sentinel or
 // record is a refusal, never a fall back to the fixed names. The daemon adds rules of its own. A
 // logical name with a checkpoint (consumer_positions) and no record stops, since a lost record is
-// not a new project (missingRecord). A durable whose name never existed starts at the next message,
-// DeliverNew as today, and once its create lands the record saves its own delivered sequence + 1 as
-// the start a recovery creates at (first). Nothing here reads the stream: a last floor carries the
-// stream identity the sentinel records (streamID). And the daemon deletes nothing: its NATS grant
-// has no consumer delete, so a name it retires after a create nobody answered stays on the server
-// until the operator's `envoy-infra consumer-names cleanup` deletes it (durableServer.Delete).
+// not a new project (missingRecord). A durable whose name never existed starts natively as the
+// fixed names start it: a public one at the next message (DeliverNew), a private one at the first
+// retained message of its filter (DeliverAll); once its create lands the record saves its own
+// delivered sequence + 1 as the start a recovery creates at (first). Nothing here reads the
+// stream: a last floor carries the stream identity the sentinel records (streamID). And the daemon
+// deletes nothing: its NATS grant has no consumer delete, so a name it retires after a create
+// nobody answered stays on the server until the operator's `envoy-infra consumer-names cleanup`
+// deletes it (durableServer.Delete).
 
 // nameNotSettledLine is the message of the ERROR line a failed name step writes (durableNames.failed).
 const nameNotSettledLine = "intake: a durable consumer's physical name could not be settled"
 
 // operationUpdate, operationConnect and operationInfo are the daemon's own steps beside
-// consumernames' operations: the update of a selected consumer's configuration at each boot and
-// each repositories change, the dial of one fresh name's connection (durableNames.on), and a read
-// of one fresh name's info on it (durableServer.Info).
+// consumernames' operations: the update of a selected consumer's configuration at each open (the
+// boot's, and each of Run's tries of a private consumer), the dial of one fresh name's connection
+// (durableNames.on), and a read of one fresh name's info on it (durableServer.Info).
 const (
 	operationUpdate  consumernames.Operation = "update"
 	operationConnect consumernames.Operation = "connect"
@@ -79,18 +81,18 @@ func daemonStore(pool Pool, project string) (*pgstore.Store, error) {
 	return pgstore.New(family, pool)
 }
 
-// durableNames is the daemon's side of the protocol for its three durables on fresh names.
+// durableNames is the daemon's side of the protocol for the durables of its table on fresh names.
 //
 // Every call on a physical name, <logical>~<generation>, goes on a NATS connection of its own,
-// named <logical>/<generation> (GenerationConnection), which the auth service may grant exactly
-// that consumer's create, info, pull and acknowledgements: a grant held to the daemon's projects
-// names only the fixed names, and a fresh name is no fixed one. A create opens its candidate's
-// connection once the protocol has reserved it (consumernames.Config.Reserved), before the create
-// is sent; an info of a name opens that name's; and the consumer each durable delivers from is
-// bound on its current's connection, which Run consumes on. The connection of a name the record no
-// longer selects is closed once the open that settled the record ends. Nothing here reads the
-// stream: a grant held to the daemon's projects holds no stream info, so a first create keeps its
-// native policy and saves the created consumer's own position (consumernames'
+// named <logical>/<generation> (natsgrant.DaemonGenerationConnection), which the auth service may
+// grant exactly that consumer's create, info, pull and acknowledgements: a grant held to the
+// daemon's projects names only the fixed names, and a fresh name is no fixed one. A create opens
+// its candidate's connection once the protocol has reserved it (consumernames.Config.Reserved),
+// before the create is sent; an info of a name opens that name's; and the consumer each durable
+// delivers from is bound on its current's connection, which Run consumes on. The connection of a
+// name the record no longer selects is closed once the open that settled the record ends. Nothing
+// here reads the stream: a grant held to the daemon's projects holds no stream info, so a first
+// create keeps its native policy and saves the created consumer's own position (consumernames'
 // NativeFirstCreate), and a last floor is tagged with the stream identity the operator recorded
 // in the sentinel (streamID).
 type durableNames struct {
@@ -103,6 +105,8 @@ type durableNames struct {
 	project string
 	logger  *slog.Logger
 	connect func(ctx context.Context, name string) (*nats.Conn, error)
+	// ackWait is the acknowledgement window each durable is configured with (consumerConfig).
+	ackWait time.Duration
 	// remade is the open failures of the logical names a create made again at a proven start in
 	// this boot (remadeFailures, create), which the consumers' deliveries read.
 	remade *remadeFailures
@@ -120,28 +124,24 @@ type durableNames struct {
 	opening map[string]int
 }
 
-// GenerationConnection is the name of the NATS connection the daemon makes every call on physical,
-// <logical>~<generation>, on: <logical>/<generation>. The auth service reads the generation, and
-// the logical name's project and kind, back from it.
-func GenerationConnection(physical string) string {
-	logical := consumernames.LogicalOf(physical)
-	return logical + "/" + strings.TrimPrefix(physical, logical+"~")
-}
-
 // daemonNaming is the naming of project's daemon family (daemon/<project>) in the families' table,
 // the one consumernames.FamilyNaming gives each of the daemon's logical names: fresh names
 // <logical>~<nuid>, the fixed name the logical name, the metadata every consumer of a logical name
 // carries, and the key rule that takes only legion-go-<project>-<kind> of this project. The
 // creator's Config and each create's metadata take it from there, never by hand, so the creator and
 // an operator's reader (consumernames.CheckFamily, consumernames.OwnsFamily) judge a key, a record
-// and a consumer alike. It is the same for each of the project's keys; the Dispatch durable's is
-// asked for.
+// and a consumer alike. It is the same for each of the project's keys; the first durable of the
+// table's, the Dispatch durable's, is asked for.
 func daemonNaming(project string) (consumernames.Naming, error) {
 	family, err := consumernames.DaemonFamily(project)
 	if err != nil {
 		return consumernames.Naming{}, fmt.Errorf("intake: the naming of project %q: %w", project, err)
 	}
-	return consumernames.FamilyNaming(family, dispatchConsumerName(project))
+	rows, err := natsgrant.DaemonConsumers(project)
+	if err != nil {
+		return consumernames.Naming{}, fmt.Errorf("intake: the naming of project %q: %w", project, err)
+	}
+	return consumernames.FamilyNaming(family, rows[0].Name)
 }
 
 func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, remade *remadeFailures) (*durableNames, error) {
@@ -153,8 +153,8 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 	if err != nil {
 		return nil, err
 	}
-	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
-		own: own, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
+	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect,
+		ackWait: spec.AckWait, remade: remade, own: own, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
 		Server:            durableServer{d},
@@ -201,7 +201,7 @@ func (d *durableNames) on(ctx context.Context, physical string) (jetstream.JetSt
 	if consumernames.LogicalOf(physical) == physical {
 		return nil, fmt.Errorf("consumer %s is no fresh name, which no generation's connection is granted", physical)
 	}
-	name := GenerationConnection(physical)
+	name := natsgrant.DaemonGenerationConnection(physical)
 	conn, err := d.dial(ctx, name)
 	if err != nil {
 		return nil, &readFailure{op: operationConnect, physical: physical, err: fmt.Errorf("connect %s: %w", name, err)}
@@ -334,22 +334,23 @@ func (d *durableNames) close() {
 	}
 }
 
-// open settles config's durable, whose Durable is its logical name, and returns the consumer the
-// record selects, with this boot's configuration (config's filters and acknowledgement window),
-// bound on that consumer's own connection: it creates one when the record selects none, or the one
-// selected is gone (consumernames.Names.Ensure), and updates the one selected otherwise, keeping
-// the start it was created with, as openConsumer does for a fixed name. It then writes the
-// consumer's floor as the record's last floor, and closes the connections of the logical name's
-// other generations. A failed Ensure closes only the connections of the names the record retired
-// and of its open candidate (drop): what the record selects is not known then, and the consumer Run
-// reads from stays bound to its own connection, so a failed repositories change stops nothing and
-// its caller retries it.
-func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+// open settles row's durable, whose table name is its logical name, and returns the consumer the
+// record selects, with this boot's configuration (consumerConfig: the row's one filter and the
+// acknowledgement window), bound on that consumer's own connection: it creates one when the record
+// selects none, or the one selected is gone (consumernames.Names.Ensure), and updates the one
+// selected otherwise, keeping the start it was created with, as openConsumer does for a fixed name.
+// It then writes the consumer's floor as the record's last floor, and closes the connections of
+// the logical name's other generations. A failed Ensure closes only the connections of the names
+// the record retired and of its open candidate (drop): what the record selects is not known then,
+// and a consumer Run reads from stays bound to its own connection, so a failed open of a private
+// consumer stops nothing and Run tries it again (retryPrivate).
+func (d *durableNames) open(ctx context.Context, row natsgrant.DaemonConsumer) (jetstream.Consumer, error) {
+	config := consumerConfig(row, d.ackWait)
 	logical := config.Durable
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
-	sel, _, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
+	sel, _, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: first(row)})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -391,15 +392,16 @@ func (d *durableNames) recordLastFloor(ctx context.Context, logical, current str
 }
 
 // info is the info of the consumer logical's record selects, read fresh on its own connection, for
-// a reader: the boot's reconcile (Consumers.DispatchPosition) and the state route (Consumers.Lag).
-// It creates nothing. Its Step 0 may abandon a create left open, reading the candidate on the
-// candidate's own connection and retiring it, so it then closes the connections of the names the
-// record retired, and no others, never the current's (closeRetired). It closes none while an open
-// of the same logical name is in flight, such as a repositories change: that open may still read
-// on the candidate's connection, its Step 0 reading the candidate this read abandoned, or launch
-// reading its own candidate again after a create that outlived the settle age, and a close would
-// end that read on "nats: connection closed", which Ensure does not retry. The open closes those
-// connections itself when it ends (keep, drop).
+// a reader: the reconcile's position (Consumers.DispatchPosition, Consumers.ReconcilePosition),
+// the state route (Consumers.Lag) and the failure sweep (failureSweep.sweepConsumer). It creates
+// nothing. Its Step 0 may abandon a create left open, reading the candidate on the candidate's own
+// connection and retiring it, so it then closes the connections of the names the record retired,
+// and no others, never the current's (closeRetired). It closes none while an open of the same
+// logical name is in flight, such as Run's retry of a private consumer (retryPrivate): that open
+// may still read on the candidate's connection, its Step 0 reading the candidate this read
+// abandoned, or launch reading its own candidate again after a create that outlived the settle
+// age, and a close would end that read on "nats: connection closed", which Ensure does not retry.
+// The open closes those connections itself when it ends (keep, drop).
 func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.ConsumerInfo, error) {
 	sel, err := d.names.Select(ctx, logical, nil)
 	d.closeRetired(logical, sel.Record.Current, sel.Record.Retired)
@@ -439,14 +441,20 @@ func (d *durableNames) failed(logical string, sel consumernames.Selection, call 
 	return err
 }
 
-// first is the daemon's first-create rule: a durable whose logical name never existed starts at
-// the next message, DeliverNew, as it always has, whatever boundary the sentinel holds, so a new
-// kind of durable is never handed the events since the cutover. It reads nothing:
-// NativeFirstCreate saves the created consumer's own delivered sequence + 1 as the record's start
-// for a recovery, and a create that never reached the server is made natively again, as today's
-// daemon makes it a moment later.
-func (d *durableNames) first(context.Context) (consumernames.Start, error) {
-	return consumernames.Start{Native: consumernames.NativeNew}, nil
+// first is the daemon's first-create rule for row: a durable whose logical name never existed
+// starts natively, as the fixed names start a consumer with no stored position (createConsumer),
+// whatever boundary the sentinel holds: a public one at the next message, DeliverNew, so a new kind
+// of durable is never handed the events since the cutover, and a private one at the first retained
+// message of its filter, DeliverAll, since no public consumer delivers private messages. It reads
+// nothing: NativeFirstCreate saves the created consumer's own delivered sequence + 1 as the
+// record's start for a recovery, and a create that never reached the server is made natively
+// again, as the fixed names make it a moment later.
+func first(row natsgrant.DaemonConsumer) func(context.Context) (consumernames.Start, error) {
+	start := consumernames.Start{Native: consumernames.NativeNew}
+	if row.Private {
+		start.Native = consumernames.NativeAll
+	}
+	return func(context.Context) (consumernames.Start, error) { return start, nil }
 }
 
 // errNoStreamID is a sentinel that records no stream identity: a store the operator's convert or
@@ -498,8 +506,8 @@ func (d *durableNames) streamID(ctx context.Context) (string, error) {
 }
 
 // create is the consumernames.CreateFunc of config's durable: a create of the physical name, on
-// that name's own connection, with config's filters and window, the logical name in its metadata,
-// at start: its native policy for a new project's first create, else by start sequence. A refusal
+// that name's own connection, with config's filter and window, the logical name in its metadata,
+// at start: its native policy for a first create (first), else by start sequence. A refusal
 // at the stream's max_consumers is consumernames.ErrConsumerLimit. A create at any start but the
 // next message makes the durable again: it delivers again, each with a delivery count of 1, the
 // messages after its start, so the open failures of its logical name are read into remade first,

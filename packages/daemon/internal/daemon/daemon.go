@@ -798,7 +798,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// own (plan.nats.credential, natsauth.Credential.WaitsOut), which waits out a NATS not
 		// reachable yet for every credential (natsauth.Unreachable) and, for the service token
 		// alone, a refusal of the NATS auth service too (natsauth.Refused), and the listing's is
-		// dispatch.Unreachable; their own docs are the record of what each one waits on and
+		// reconcileTransient: Dispatch out of reach, or a reconcile target whose probe went
+		// unconfirmed; their own docs are the record of what each one waits on and
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
@@ -839,7 +840,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, admissionReconcileBound, reconcileTransient))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
@@ -1271,6 +1272,19 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 func tradeTransient(err error) bool {
 	var refused *cipherclient.RefusedError
 	return !(errors.As(err, &refused) && refused.Permanent())
+}
+
+// reconcileTransient is a failed attempt of the boot's reconcile the boot tries again: Dispatch out
+// of reach (dispatch.Unreachable), and a reconcile target the intake could not confirm
+// (intake.ErrTargetUnconfirmed): the probe of a Dispatch consumer's filter was still unconfirmed
+// when the attempt's context ended, on a loaded NATS server or while the stream had no leader. The
+// reconcile answers no target from that reading, and a hold's target only grows, so the boot waits
+// for a confirmed one rather than stop on it or hold on a guess. A private consumer that is not
+// open and whose probe is unconfirmed while the attempt's context lasts fails no attempt: the
+// target leaves its filter out, the boot goes on and the intake starts, and the hold alone waits
+// for that filter. Every other failure stops the boot, named.
+func reconcileTransient(err error) bool {
+	return dispatch.Unreachable(err) || errors.Is(err, intake.ErrTargetUnconfirmed)
 }
 
 // checkDaemonCaller refuses a broker token that is not the daemon's own, as GET /api/v1/whoami

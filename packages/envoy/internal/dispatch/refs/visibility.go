@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Every read of the graph answers only the nodes the acting person may see. A node carries that
@@ -108,9 +109,16 @@ func resolvedNodeKinds() []string {
 // the id the from side of an edge carries into the id `graph_nodes` keys the node by, which every
 // other kind spells the same. Only an artifact differs: an edge names it by uuid where it writes
 // one and by ref_key where it is written at, and the store holds it under the ref_key its
-// `dispatch://` address spells.
+// `dispatch://` address spells. The uuid column is compared as itself with expr read as a
+// canonical uuid, the one spelling an edge writes, through artifacts' primary key: compared as
+// text, its cast calls uuid_out, which is not leakproof, so under row security no index served it
+// and the request role read artifacts whole for every edge (form F1, plan D6). The uuid is read in
+// a sub-select run with offset 0 and joined as a plain column, since expr is a column of the
+// enclosing row and PostgreSQL holds a cast or a pattern test of such a column leaky in the
+// lookup's own condition, as it holds one of the table's own column.
 func artifactStoreAddress(expr string) string {
-	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
+	return `(select store_artifact.ref_key from (select ` + store.CanonicalUUID(expr) + ` as id offset 0) addressed
+		join artifacts store_artifact on store_artifact.id = addressed.id)`
 }
 
 // VisibilityMarker opens every predicate the registry renders and names the kinds that

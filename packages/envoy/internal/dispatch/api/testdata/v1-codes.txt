@@ -277,6 +277,9 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
+ACCESS_ACCOUNT_REQUIRED 403 # #6135, a caller outside the verified access-account list
+ACCESS_LIST_FULL 409 # #6135, a grant that exceeds the project's access list limit
+ADMIN_REQUIRED 403 # #6135, a member management request from a non-administrator
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
@@ -294,10 +297,16 @@ DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can co
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
+DEVELOPER_BOX_TOKENS_LIVE 409 # #6140, a switch to private while a developer-box token lists the project
+DEVELOPER_BOX_TOKENS_UNAVAILABLE 503 # #6140, a switch to private while the broker cannot count its developer-box tokens
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
+FULL_MEMBER_REQUIRED 403 # #6135, access-group operations by limited members
+GROUP_FULL 409 # #6135, a group with too many members
+GROUP_NOT_FOUND 404 # #6135, an access operation on a nonexistent group
+GROUP_OWNER_REQUIRED 403 # #6135, an access-group change by a non-owner
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
@@ -305,14 +314,23 @@ INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
 LEGION_STATUS_SCOPE_REQUIRED 403 # #4601, only the Legion daemon and a person write a Legion issue's status (R26)
+MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # #6135, an access removal while the machine-login approval lock is held
+MEMBER_INPUT 400 # #6135, an invalid member email, kind, or body
+MEMBER_OWNS 409 # #6135, making a member limited while they own projects or groups
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
+OWNER_NOT_ALLOWED 400 # #6135, an owner who is not a signed-in full member
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
+PRIVATE_BUCKET_UNAVAILABLE 503 # INFRA-6179, an access write while Dispatch cannot write the bucket envoy_private_projects
+PRIVATE_BUCKET_VALUE_TOO_LARGE 422 # INFRA-6179, an access write whose value of that bucket exceeds the hub's maximum payload
+PRIVATE_PROJECTS_OFF 409 # #6135, making a project private before that switch ships
+PROJECT_ACCESS_INPUT 400 # #6135, invalid project-access or access-group input
+PROJECT_OWNER_REQUIRED 403 # #6135, an access change by a caller who does not own the project
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
@@ -326,12 +344,14 @@ SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
+SLACK_CHANNEL_SHARED 409 # INFRA-6179, a Slack channel another closing or private project names
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
 STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
+TOKEN_PROJECTS_INPUT 400 # #6135, a personal token with too many or invisible projects
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results and nothing else
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else

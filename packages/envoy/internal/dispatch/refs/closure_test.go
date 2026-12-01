@@ -422,7 +422,11 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		"count two's bound is 20 × %d (%d own nodes, the rows out and in, and %d rows of links and linked_from)",
 		bound, sizes.out, sizes.in, sizes.held, scale, sizes.own, len(fixture.links)+len(fixture.linkedFrom))
 
-	tx, err := fixture.database.Pool.Begin(ctx)
+	// The read runs, and its statements are explained, on the fixture's request store
+	// (storetest.Request), as dispatch_app under planViewer, so the counts are of the plans the
+	// request role gets; the control below runs main's statement as main ran it, as the owner.
+	request := storetest.Request(t, fixture.database)
+	tx, err := request.Pool.Begin(planContext())
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
@@ -431,7 +435,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	}
 	recorder := &statementRecorder{Queryer: tx}
 	read := time.Now()
-	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{})
+	references, err := Closure(planContext(), recorder, model.Actor{}, fixture.issue, text.Origins{})
 	took := time.Since(read)
 	_ = tx.Rollback(ctx)
 	if err != nil {
@@ -474,7 +478,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		settings := append([]string{"set local statement_timeout = '" + oneHopBound + "'"}, setting.set...)
 		var total planCounts
 		for index, statement := range statements {
-			plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, statement, settings...)
+			plan, err := explainAnalyzedWith(t, request.Pool, untimedAnalyze, statement, settings...)
 			if err != nil {
 				t.Errorf("under %s, statement %d (%s) did not run within the %s bound, so none of its counts is read: %v",
 					setting.name, index+1, statement.head(), oneHopBound, err)

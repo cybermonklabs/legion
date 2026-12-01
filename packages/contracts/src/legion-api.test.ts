@@ -4284,11 +4284,9 @@ test("the state golden carries the daemon's settings with no credential", () => 
   expect(text).not.toMatch(/:\/\/[^/@\s]+:[^/@\s]+@/);
 });
 
-// The lag of the daemon's durable consumers (contract 43): the golden carries a caught-up
-// consumer, one whose info NATS did not answer and one stalled with messages waiting; a state
-// with no workflow carries an empty list; the oldest and the last handled are null rather than
-// absent, and a negative count is refused. No plugin code reads the list, so a body without it
-// is read rather than refused.
+// The state golden lists all five consumers in table order. A failed info read and an unopened
+// private consumer are separate reasons for unavailability. A daemon with no workflow lists
+// none. The parser rejects a negative count and accepts a response without the lag list.
 test("the state golden carries each durable consumer's lag", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.consumers).toEqual([
@@ -4316,6 +4314,23 @@ test("the state golden carries each durable consumer's lag", () => {
       lastHandledAt: null,
       stalled: false,
       unavailable: "read the consumer's info: context deadline exceeded",
+    },
+    {
+      name: "legion-go-LEGION-private-dispatch",
+      waiting: 0,
+      oldestAt: null,
+      oldestAgeSeconds: null,
+      lastHandledAt: null,
+      stalled: false,
+      unavailable: "the consumer is not open: context deadline exceeded",
+    },
+    {
+      name: "legion-go-LEGION-private-wake",
+      waiting: 0,
+      oldestAt: null,
+      oldestAgeSeconds: null,
+      lastHandledAt: null,
+      stalled: false,
     },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).consumers).toEqual([]);

@@ -10,11 +10,14 @@ import {
 } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
+  accessGroupsQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
   myRepliesKey,
+  projectAccessQuery,
+  projectAccessTokensQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -1035,11 +1038,13 @@ function priorityWriteTargets(
  *   follower's arrival or departure and a hand-on to another person (`ask.asked_of`), which move
  *   no block - can change the map of its document and of each document whose copied block
  *   carries it.
- * - `access`: a change of who may see a project can change every map the reader holds, and which
- *   document a source's text belongs to for that reader.
+ * - `access`: a change of who may see a project - its own access list, or the members of a group
+ *   a list names - can change every map the reader holds, and which document a source's text
+ *   belongs to for that reader.
  * - `none`: every other event moves no question block.
  */
 export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+  "access_group.changed": "access",
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
@@ -1397,10 +1402,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
     // What the reader may see of each question map is read again by `questionMapTargets`.
-    return [];
+    return [
+      { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
+    ];
+  }
+  if (event.type === "access_group.changed") {
+    // A change of a group's members changes who may see each project that lists the group,
+    // so every question map is read again by `questionMapTargets`.
+    return [{ exact: true, queryKey: accessGroupsQuery().queryKey }];
   }
   if (event.type === "subscription.remove_requested") {
     return [];

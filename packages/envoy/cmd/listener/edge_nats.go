@@ -128,19 +128,22 @@ func (g *edgeGrant) connectOptions() []bus.ConnectOption {
 }
 
 // publishesException reports whether the listener publishes item's delivery exception: whether
-// the exception's lane (bus.ExceptionTopicPrefix followed by item.Topic) is under one of its
-// grant's publish entries, which every other listener's (a nil grant) is. The edge's grant
-// publishes the exception lanes of the agent subjects and of its projects' role subjects, so what
-// it does not publish is the report of a fan-out refusal on any other topic a session follows - a
-// GitHub or Dispatch event whose delivery mode the session does not advertise, or that no one can
-// read (fanoutRefusalOutcome) - and the refusal of a role topic that names none of its projects.
-// The server would refuse that publish, and the listener would log exceptionPublishFailedLine,
-// which the deployed publish-failure alarm matches, for a lane the grant leaves out on purpose.
+// the exception's lane (bus.ExceptionSubject of item.Topic) is under one of its grant's publish
+// entries, which every other listener's (a nil grant) is. The lane is the public form: an edge
+// listener's grant refuses envoy_private_projects (natsgrant.Edge, D15 of dispatch://INFRA-6179),
+// so its view reads every project public and it publishes no exception in a private form. The
+// edge's grant publishes the exception lanes of the agent subjects and of its projects' role
+// subjects, so what it does not publish is the report of a fan-out refusal on any other topic a
+// session follows - a GitHub or Dispatch event whose delivery mode the session does not
+// advertise, or that no one can read (fanoutRefusalOutcome) - and the refusal of a role topic that
+// names none of its projects. The server would refuse that publish, and the listener would log
+// exceptionPublishFailedLine, which the deployed publish-failure alarm matches, for a lane the
+// grant leaves out on purpose.
 func (g *edgeGrant) publishesException(item contracts.Envelope) bool {
 	if g == nil {
 		return true
 	}
-	lane := bus.ExceptionTopicPrefix + item.Topic
+	lane := bus.ExceptionSubject(item.Topic)
 	return slices.ContainsFunc(g.publish, func(entry string) bool { return bus.SubjectContains(entry, lane) })
 }
 

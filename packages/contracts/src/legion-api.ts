@@ -1492,14 +1492,21 @@ const legionRepositories = z.object({
   caches: z.array(legionCacheView).optional(),
 });
 
-/** `api.ConsumerLagView` — one durable consumer's lag, read from NATS after the state's
- * transaction commits (contract 43): its `name`; `waiting`, the messages it has not handled
- * (JetStream's pending plus acknowledgement-pending); `oldestAt`, the stream time of the oldest of
- * them, and `oldestAgeSeconds` its age at the read, both null when nothing waits or that message
- * could not be read; `lastHandledAt`, when the daemon last acknowledged one of its messages or
- * terminated one it gave up, null before the first; `stalled`, messages waiting and none handled for
- * 60 seconds; and `unavailable`, what NATS did not answer or refused, absent when every read
- * answered. */
+/** `api.ConsumerLagView` is one durable consumer's lag, read from NATS after the state transaction
+ * commits. The state lists five consumers in table order: public Dispatch issues, GitHub events,
+ * public wakes, private Dispatch issues, and private wakes (`consumer-lag-from-the-ack-floor`).
+ * `waiting` counts pending and acknowledgement-pending
+ * messages, including every repository's events for the GitHub consumer.
+ * `oldestAt` is when JetStream last processed an acknowledgement for any of the consumer's
+ * messages (`ack_floor.last_active` in consumer info). `oldestAgeSeconds` is the number of
+ * whole seconds since then. Both are null when nothing waits or JetStream reports no
+ * acknowledgement since the server started or the consumer's leader last reset it.
+ * A recent acknowledgement does not mean the oldest waiting message was handled.
+ * `lastHandledAt` is when the daemon last acknowledged or terminated a message, or null if
+ * it has handled none. `stalled` means messages wait and the daemon has handled none for 60
+ * seconds. `unavailable` is `the consumer is not open: <error>` for a private consumer that
+ * could not open, or `read the consumer's info: <error>` if the info read failed. It is
+ * absent on a successful read. */
 const legionConsumerLag = z.object({
   name: nonEmptyString.optional(),
   waiting: z.number().int().nonnegative().optional(),

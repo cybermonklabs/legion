@@ -260,6 +260,32 @@ receives each event in either form, whichever form it subscribed with. A subscri
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
 
+A closing or private Dispatch project's messages travel in one more form, which names the project
+first: `private.<PROJECT>.<subject>`, where `<subject>` is the topic the message has while the
+project is public, such as `private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created`.
+A project is closing while a switch of it to private is under way.
+Dispatch writes which projects are closing or private, and who sees each, to the NATS key-value
+bucket `envoy_private_projects`, and every listener reads it; no setting turns this on.
+Such a project's messages are stored only in its private form, and every copy of them with them:
+a role message, the copy kept for a role's next holder, a failed delivery's exception.
+You subscribe to the public topic, as for any other project.
+The listener delivers a message in the private form only to a session whose credential lists the
+project and, where the credential acts for a person, whose person can see the project.
+The frame names the public `<subject>` in its `Envoy-Subject` header, as the envelope's `topic`
+does, so a session reads such a message as it reads every other.
+No session follows a topic in the private form: a subscription that names one is left out, and
+its answer's warning names it.
+A send to a session that does not see the message's closing or private project is refused `403`
+with `reason: "session_not_in_project"`, and a claim of such a project's role by a session that
+does not see the project is refused `403` with `reason: "role_not_in_project"`.
+When the listener has not confirmed its copy of the bucket for 30 seconds, a publish to a topic
+that names a project, a send that names a project or comes from a credential held to one project,
+and a claim of a closing or private project's role are answered `503` with
+`code: "private_projects_unconfirmed"` and `Retry-After: 2`; send it again later.
+The listener answers the same while the hub has lost the bucket after the listener read a closing
+or private project or a limited member in it: Dispatch creates the bucket again within 15 seconds,
+and the listener serves again once it has read the new bucket whole.
+
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
 holds the role, the listener keeps the message for one hour and answers `202` with
@@ -630,93 +656,82 @@ path, and the key is missing altogether on a listener older than the field.
 
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
-consumer per project for each: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
-`legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
-It sends its own notices to roles and to the
-controller through the listener's HTTP API, not over NATS.
+The Legion daemon opens five durable consumers on `ENVOY_NOTIFICATIONS` for its project.
+The held NATS grant and the daemon use the same consumer table (`natsgrant.DaemonConsumers`).
+In this table `P` is the project key.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names as logical names
-only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
-carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
-own `intake_consumers` table selects the one it reads. The grant below covers those names as it
-covers the fixed ones. The daemon deletes no consumer: a name it retired is the operator's
-`envoy-infra consumer-names cleanup` to delete. Unset, or `fixed`, is the fixed names above, and
-any other value stops the daemon at its start.
+| Consumer | Single filter | Dispatch probe |
+| --- | --- | --- |
+| `legion-go-<P>-dispatch` | `notifications.dispatch.issue.>` | `legion-go-<P>-dispatch-probe` |
+| `legion-go-<P>-github` | `notifications.github.>` | — |
+| `legion-go-<P>-wake` | `notifications.legion.wake` | — |
+| `legion-go-<P>-private-dispatch` | `private.<P>.notifications.dispatch.issue.>` | `legion-go-<P>-private-dispatch-probe` |
+| `legion-go-<P>-private-wake` | `private.<P>.notifications.legion.wake` | — |
 
-So the NATS user the daemon connects as needs these permissions:
+The GitHub consumer reads all repositories' events.
+The decoder acknowledges events from repositories outside its set without applying them.
+Private events use the same handlers as public events.
+The daemon sends role and controller notices over the listener's HTTP API, not over NATS.
 
-When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
-`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
-more. That set cannot hold the delete of the daemon's earlier consumers (below), so a daemon user
-of either hub that should delete them sets `permissions` instead: the table's entries and that
-delete.
+A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps the table's names as logical names only.
+Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice, carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's own `intake_consumers` table selects the one it reads.
+Each creation of a probe is named `<probe>~<id>` too.
+Every call on such a name goes on a connection of its own, named `<name>/<id>` (`natsgrant.DaemonGenerationConnection`).
+The daemon deletes none of its durables: a name it retired is the operator's `envoy-infra consumer-names cleanup` to delete.
+Unset, or `fixed`, is the table's names, and any other value stops the daemon at its start.
 
-| Publish | Subscribe |
+For a `daemon/-/-` service entry, the auth service grants the following permissions for each project in the account's broker exchange entry.
+A connection named for one generation of a consumer of the table, `<name>/<id>`, also gets that fresh name's create on its consumer's filter, its info, its pull and its acknowledgements, and one named for one generation of a probe gets that probe's create alone ([the generation grant](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-generation-grant)).
+
+| Direction | Subject |
 | --- | --- |
-| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.envoy.exceptions.notifications.role.>` |
-| `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
-| `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
+| Publish | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<name>` |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<filter>` |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` |
+| Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` |
+| Publish | `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` |
+| Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` |
+| Subscribe | `_INBOX.<account-token>.>` |
+| Subscribe | `notifications.envoy.exceptions.notifications.role.>` |
+| Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` |
 
-The last row is the subject a consumer acknowledges a message on. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
-its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
-waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
-consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+The grant names each consumer and probe in full.
+It permits no stream call, stored-message get, key-value call or direct notification publish.
+NATS does not check the delivery subject of a push consumer.
+So a daemon with this grant can still create one of its own consumers as a push consumer that delivers to any subject it names.
+Such a consumer still carries only what its filter matches: public events, and the private events of the daemon's own projects, never another project's private events.
+The server delivers them even to subjects the daemon may not publish to itself, such as role lanes, other clients' inboxes and `agentstream.*.control`.
+The daemon reads lag from consumer info.
+The short-lived probes read the last stored sequence for each Dispatch filter and confirm its idleness.
+See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for the lag and hold diagnostics.
 
-Once its consumers are open, the daemon also deletes at each start the consumers its earlier
-releases made for its project and the running release no longer opens: today
-`legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's
-`server.started` announcement. It sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>`
-request for each name and nothing before it, and a delete answered "consumer not found" counts as
-done. The table holds no consumer delete, since the delete names the project and
-`core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
-`daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
-admits by its service token, which the service answers with the same set. A user of either hub
-that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
-both): the table's entries, and
-`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project.
-A daemon whose user lacks the delete still starts. NATS does not answer the delete it refuses, so
-the daemon waits two seconds for it, logs `NATS refused the daemon a permission` with the subject
-at error and `intake: an earlier release's durable consumer's delete was not answered in time` at
-warn, and leaves the consumer on the stream. The server logs a `Publish Violation` naming the
-subject, which an `aws:NatsService`'s `auth-error` log filter counts into its `AuthErrors` metric.
-A release that renames one of the daemon's consumers adds the old name to those deletes, so its
-delete goes into the grant before that release reaches the daemon.
+The `daemon/-/*` answer retains the seed's consumer and stream permissions.
+Its consumer creates take any filter, so it can push the whole stream to any subject.
+Treat that answer as a credential for the whole stream and for every subject a push consumer can deliver to.
+It allows private role exceptions for every project.
+Both token answers restrict replies to the inbox prefix derived from the service account.
+Upgrade the daemon before switching it to a service token.
+An earlier daemon gets no JetStream replies through the new auth service because it uses different inboxes.
 
-The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
-and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included. It can also create a push consumer whose delivery subject is any subject at
-all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
-other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
-whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
-also receives every reply any client on the server gets, key-value reads and watch updates
-included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
+`envoy-infra:gcp:NatsHub` and `envoy-infra:gcp:ClusteredNatsHub` can still render a static user with `daemon: true`, which selects `core.DaemonPermissions()`.
+This leaves its wider permissions unchanged, including `STREAM.INFO`, `STREAM.MSG.GET` and `_INBOX.>`.
+Treat the daemon seed as a credential for the whole stream, for other clients' replies, and for every subject a push consumer can deliver to.
+Do not use static client users on a hub that carries private projects.
 
-When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
-`daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
-delete, and `permissions` names the table's entries with that delete; a user sets one of the two.
-
-The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
-consumers written against another client library ask for different ones. So a grant is proven by
-running the daemon's consumers under exactly that grant, against a real server, and watching for a
-refusal: create them all, restart onto them, have Dispatch and GitHub events
-acknowledged, and read their lag as `legion state` does. The daemon logs every refusal at error as
-`NATS refused the daemon a permission: its NATS user lacks that grant`, with the operation and the
-subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repository runs that
-proof against the server images the hub runs, and `docs/kubernetes.md` says how the daemon's
-credential is configured.
+After opening its consumers, the daemon requests deletion of the consumers that earlier releases opened for its project and that it no longer opens.
+The only such consumer is `legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's `server.started` announcement.
+The daemon sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>` request for each name without listing consumers or asking for their info.
+A reply of “consumer not found” counts as success.
+The `daemon/-/-` grant allows that delete for each of its projects and no other consumer delete.
+The `daemon/-/*` answer and the rendered `daemon: true` grant permit no consumer delete.
+To let a static user delete the consumer, set `permissions` instead of `daemon: true` and include `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` alongside the static grant's entries.
+The hub rejects a user that sets both fields.
+If the grant does not allow the delete, the server logs a `Publish Violation` for the subject and does not reply.
+The `auth-error` log filter of `aws:NatsService` counts that refusal in its `AuthErrors` metric.
+The daemon logs `NATS refused the daemon a permission` at error, with the subject.
+After two seconds it logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts without deleting the consumer.
+A release that renames a consumer adds its old name to `natsgrant.DaemonEarlierConsumers`.
+If a custom static grant should allow cleanup, add that name's delete before deploying the release.
 
 ## Running the listener
 

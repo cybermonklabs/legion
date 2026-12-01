@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -39,6 +40,21 @@ const slackMaxBody = 1 << 20
 // 1.5 s of it left for the publish. It is a variable so a test can shorten it.
 var slackRoomWait = time.Second
 
+// NoSlackChannelProject is a Slack channel reader that names no private project for any channel,
+// for tests and callers that have no view of envoy_private_projects.
+func NoSlackChannelProject(string) (string, bool, error) {
+	return "", false, nil
+}
+
+// SlackPublisher is the publisher a Slack event goes through: a Publisher, which publishes an
+// envelope on its own topic, that also stores an envelope on an explicit subject under an explicit
+// Nats-Msg-Id while keeping item.Topic in its public form (*bus.Client.PublishStoredAs), which a
+// private project's channel's event takes.
+type SlackPublisher interface {
+	Publisher
+	PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+}
+
 // SlackHandler returns the HTTP handler for Slack webhook events, which reads its bodies against
 // bodies, the listener's one body budget. It checks every event's signature with secret before it
 // parses a byte of the body, the url_verification handshake included: Slack signs that request as
@@ -46,7 +62,12 @@ var slackRoomWait = time.Second
 // (https://docs.slack.dev/reference/events/url_verification). So an event that does not check is
 // a 401, whatever its body holds, and a handler built with an empty secret refuses every event
 // (verify.Slack).
-func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget) http.HandlerFunc {
+//
+// channelProject says whether a Slack channel belongs to a closing or private project (R4 of
+// dispatch://INFRA-6179): when it returns (project, true, nil), the event and its thread copy are
+// stored only in that project's private form (contracts.PrivateSubject) with item.Topic kept in
+// its public form; when it returns an error the delivery is answered 503 via deliveryFailed.
+func SlackHandler(secret string, publisher SlackPublisher, bodies *BodyBudget, channelProject func(channel string) (project string, ok bool, err error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -74,9 +95,23 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget) http.H
 			return
 		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
+			event, _ := payload["event"].(map[string]any)
+			project, _, err := channelProject(stringValue(event["channel"]))
+			if err != nil {
+				deliveryFailed(w, "slack publish", err)
+				return
+			}
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			for _, item := range items {
 				if err := item.Validate(); err != nil {
+					continue
+				}
+				if project != "" {
+					subject := contracts.PrivateSubject(project, item.Topic)
+					if err := publisher.PublishStoredAs(ctx, subject, item, bus.EnvelopeMsgID(item, subject)); err != nil {
+						deliveryFailed(w, "slack publish", err)
+						return
+					}
 					continue
 				}
 				if err := publisher.PublishEachWithin(ctx, item, nil); err != nil {
