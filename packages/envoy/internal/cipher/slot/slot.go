@@ -10,8 +10,8 @@ package slot
 // one secret can release several values at once and each needs a placeholder of its own:
 //
 //   - Value: a stored secret's own value, and a google-login's access token;
-//   - the three aws- slots: a stored AWS key pair, whose airlock entry's way is sign (the aws
-//     kind); the session token's slot exists only when the stored value holds one;
+//   - the three aws- slots: a stored AWS key pair, released under a binding of way sign; the
+//     session token's slot exists only when the stored value holds one;
 //   - GitHubPrefix and the owner, its ASCII letters lowered: one installation of a github-app
 //     secret (requests.GitHubSlot writes it);
 //   - AzureFederated: an azure-login secret's federated token.
@@ -20,10 +20,10 @@ package slot
 // table's slot column hold them. The set is open, not closed: the proxy adds one slot per
 // exchange it makes of an azure-login secret's federated token, opening with AzureAccessPrefix
 // and carrying the token endpoint, the scope and the client_id of that exchange
-// (internal/cipher/proxy's azure.go writes and reads that text; internal/cipher/requests reads
-// its prefix). Nothing may assume a slot it does not know is a mistake. AWSSecretAccessKey is
-// written in two halves because the public leak check reads the whole name as an AWS secret key;
-// its value is the wire name.
+// (internal/cipher/proxy/way's exchange.go writes and reads that text; internal/cipher/requests
+// reads its prefix). Nothing may assume a slot it does not know is a mistake.
+// AWSSecretAccessKey is written in two halves because the public leak check reads the whole name
+// as an AWS secret key; its value is the wire name.
 const (
 	Value              = "value"
 	AWSAccessKeyID     = "aws-access-key-id"
@@ -32,6 +32,15 @@ const (
 	GitHubPrefix       = "github:"
 	AzureFederated     = "azure-federated"
 	AzureAccessPrefix  = "azure-access:"
+)
+
+// The keys of an airlock name's facts (requests.AirlockSecret.Facts): the non-secret ids the
+// value's own document names, which the row that puts the credential in holds its use to. An
+// azure-login document names the tenant and the application its federated token stands for, and
+// the exchange row makes each exchange in that tenant and as that application alone.
+const (
+	FactTenantID = "tenant_id"
+	FactClientID = "client_id"
 )
 
 // Var is one environment variable agent-secrets sets from one slot of an airlock name.
