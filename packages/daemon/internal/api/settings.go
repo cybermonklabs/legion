@@ -166,6 +166,10 @@ type Settings struct {
 	// one default hook for a file that names no key. It carries no hook's words: see
 	// HookSettings.
 	Hooks []HookSettings `json:"hooks"`
+	// Roles is `roles`, the roles the deployment defines of its own, in the file's order, each
+	// with its name; absent while the file defines none, as RoleTypes is.
+	Roles     []RoleSettings `json:"roles,omitempty"`
+	RoleTypes []string       `json:"role_types,omitempty"`
 	// maxFixAttemptsShown is set on the copy the state route serves a caller below the contract
 	// that removed `max_fix_attempts` from this block (api's withMaxFixAttempts, below
 	// shaping.go's fixAttemptsContract). Such a reader types `max_fix_attempts` as a positive
@@ -233,8 +237,13 @@ type KubernetesSettings struct {
 	Setup []string `json:"setup"`
 	// TestPostgres is whether every issue pod serves its own PostgreSQL for tests, which every
 	// role of such a pod is told as LEGION_TEST_PG_DSN, so every pod may read it.
-	TestPostgres    bool                    `json:"test_postgres"`
-	RepositoryCache RepositoryCacheSettings `json:"repository_cache"`
+	TestPostgres bool `json:"test_postgres"`
+	// TestPostgresDisk is the size of the test database's own disk, absent while the file sets
+	// none and the cluster stays on the pod's emptyDir. It is no credential, and a role reads it to
+	// know whether a test database it fills counts against its pod's disk limit, so every pod may
+	// read it.
+	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
+	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
 	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
 	// have had no turn in progress and no turn due before the daemon releases it, and how long
 	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
@@ -558,6 +567,20 @@ type HookSettings struct {
 	PromptFile string `json:"prompt_file,omitempty"`
 }
 
+// RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
+// (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
+// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
+// modelArgument refuses), the GitHub App it names and
+// the path of its prompt file. The words of the prompt are never shown, as a hook's are not
+// (HookSettings).
+type RoleSettings struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Model      string `json:"model,omitempty"`
+	GitHubApp  string `json:"github_app"`
+	PromptFile string `json:"prompt_file"`
+}
+
 // SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
 // state route may read (Settings), and no credential, credential source or credential file path.
 // Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
@@ -661,6 +684,14 @@ func SettingsOf(cfg config.Config) Settings {
 		}
 		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
 	}
+	for _, role := range cfg.Roles {
+		settings.Roles = append(settings.Roles, RoleSettings{
+			Name: string(role.Name), Type: string(role.Type), Model: role.ModelShown(), GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
+		})
+	}
+	for _, roleType := range cfg.RoleTypes {
+		settings.RoleTypes = append(settings.RoleTypes, string(roleType))
+	}
 	return settings
 }
 
@@ -731,9 +762,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore: string(block.SessionStore.Kind),
-		Setup:        stringsOf(block.Setup),
-		TestPostgres: block.TestPostgres,
+		SessionStore:     string(block.SessionStore.Kind),
+		Setup:            stringsOf(block.Setup),
+		TestPostgres:     block.TestPostgres,
+		TestPostgresDisk: block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,

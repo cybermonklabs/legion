@@ -823,7 +823,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:554-574 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:553-573 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -2246,6 +2246,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.requests
         .filter((request) => request.path === "/legion/v1/claims/activity")
         .map((request) => request.body);
+    const turnOutcomes = (pane: ClaimPane) =>
+      daemonRequests(pane.requests)
+        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
+        .map((request) => request.body);
     /** Runs every interval callback the pane armed, as the host does when the period is up. */
     const ticks = async (pane: ClaimPane) => {
       for (const tick of pane.intervals) await tick();
@@ -2333,7 +2337,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toHaveLength(0);
 
       // The host publishes the same reply after it decides whether to continue
-      // (`session/agent-session.ts:7218, 7260-7268, 7363-7378` at the pinned tag).
+      // (`session/agent-session.ts:7239, 7281-7282, 7389-7404` at the pinned tag).
       const messages = [stop.last_assistant_message];
       await worker.ends(
         row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
@@ -2347,9 +2351,31 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
+    test("reports one activity and refusal when the host republishes a taken ladder rung", async () => {
+      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
+        continue: true,
+        additionalContext: CYBER_POLICY_CONTINUE,
+      });
+      const messages = [stop.last_assistant_message];
+      await worker.ends({ messages, willContinue: true });
+      expect(activityReports(worker)).toHaveLength(0);
+
+      await worker.ends({ messages: [...messages] });
+      const outcomes = turnOutcomes(worker);
+      expect(activityReports(worker)).toHaveLength(1);
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "refused", code: "cyber_policy" });
+    });
+
     // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
     // rung's text, and runs that turn's pre-prompt compaction before its first request
-    // (`session/agent-session.ts:11623-11625, 11657-11666` at the pinned tag). The summary of
+    // (`session/agent-session.ts:11665-11667, 11699-11708` at the pinned tag). The summary of
     // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
     // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
     test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
@@ -2465,7 +2491,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // After the deferred `session_stop` pass of a run that waited on a background job, a wake that
     // came during the pass makes the pinned host publish no end for that run, and the wake starts
-    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7296-7325` at the
+    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7310-7356` at the
     // pinned tag). The mark that pass left is its own run's, so the next run's end does not take
     // it for a pass's report, and the next turn the host closes with no pass is reported at its
     // end, once. Red when a mark is the session's rather than its run's: that turn then sends no
@@ -2627,7 +2653,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await worker.starts();
       expect(await worker.settles("Answered the steer.")).toEqual(followUp("handoff_complete"));
-      await worker.ends(endedOn("Answered the steer."));
+      // The host takes that continuation, so the run's end goes on (`willContinue`). An end with
+      // no `willContinue` here would say the host ran no turn on it, which re-arms the reminder
+      // and reports its wake (`continuationDropped`).
+      await worker.ends({ ...endedOn("Answered the steer."), willContinue: true });
       expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
     });
 
@@ -2817,6 +2846,132 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    test("a dropped phase reminder continuation reports one wake and one turn outcome", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I pushed the change.";
+      const messages = [settlingOn(text).last_assistant_message];
+      const settledAt = Date.UTC(2026, 10, 30, 12);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+        expect(activityReports(worker)).toHaveLength(1);
+        expect(activityReports(worker).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: null } },
+        });
+
+        await worker.ends({ messages, willContinue: true });
+        expect(activityReports(worker)).toHaveLength(1);
+
+        await worker.ends({ messages });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+          },
+        },
+      });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      // The reminder reached no turn, so it is not counted: the pass's mark stands through the
+      // end the host went on from, so the terminal end is no turn closed with no pass, whose settle
+      // would keep the count (`settleClosed`).
+      expect(recorded(worker).at(-1)).toMatchObject({ state: "active", count: 0 });
+    });
+
+    // On a route that refuses continuations (`successful-yield` here; `STOP_CONTINUATION` at
+    // `session/agent-session.ts:886-897` at the pinned tag), the host runs the stop pass, takes
+    // no continuation (`:7401-7404`) and publishes the run's end once, with no `willContinue`.
+    test("a phase reminder continuation the host refuses arms one timer and reports its wake", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I called yield.";
+      const messages = [settlingOn(text).last_assistant_message];
+      const settledAt = Date.UTC(2026, 11, 1, 2);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+        expect(activityReports(worker)).toHaveLength(1);
+        expect(activityReports(worker).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: null } },
+        });
+
+        await worker.ends({ messages });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+          },
+        },
+      });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(recorded(worker).at(-1)).toMatchObject({ state: "active", count: 0 });
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+    });
+
+    // The host starts a run before that run's messages (`agent_start`,
+    // `packages/agent/src/agent-loop.ts:683, 747-756` at the pinned tag), and the start clears the
+    // end it saved for the run it continues (`session/agent-session.ts:5774-5777`), so the hidden
+    // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
+    // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
+    // report.
+    test("a phase reminder continuation that starts its turn reports no extra wake", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I pushed the change.";
+      const messages = [settlingOn(text).last_assistant_message];
+      expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+
+      await worker.ends({ messages, willContinue: true });
+      await worker.starts();
+      await worker.arrives({
+        message: {
+          role: "custom",
+          customType: "session-stop-continuation",
+          content: STALL_REMINDER,
+          display: false,
+          attribution: "agent",
+        },
+      });
+      const hiddenReply = "WAITING: CI on the pull request";
+      const settledAt = Date.UTC(2026, 11, 1, 6);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(hiddenReply)).toBeUndefined();
+        await worker.ends({ messages: [settlingOn(hiddenReply).last_assistant_message] });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.waitingMs).toISOString(),
+          },
+        },
+      });
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.waitingMs,
+      ]);
+    });
+
     // dispatch://INFRA-264: every turn of that implementer was refused by its provider, and every
     // reminder it earned bought another refused turn. The worker read nothing and said nothing, so
     // the turn earns no continuation and the record stands as the last real turn left it. One
@@ -2859,11 +3014,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // with, which is what the daemon judges it by.
     test("every turn's end reports its outcome to the daemon, in sequence", async () => {
       const worker = await bootStalling({});
-      const outcomes = () =>
-        daemonRequests(worker.requests)
-          .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-          .map((request) => request.body);
-
       await worker.prompted("Continue the task.");
       await worker.starts();
       await worker.ends({ messages: [{ role: "assistant", stopReason: "stop" }] });
@@ -2879,7 +3029,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       });
 
-      expect(outcomes()).toEqual([
+      expect(turnOutcomes(worker)).toEqual([
         {
           claimToken: worker.claimToken,
           sessionId: "ses_stall",
@@ -2914,9 +3064,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
       await worker.ends({ messages: [reply] });
 
-      const outcomes = daemonRequests(worker.requests)
-        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-        .map((request) => request.body);
+      const outcomes = turnOutcomes(worker);
       expect(outcomes).toHaveLength(1);
       expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean", unprompted: true });
       expect(outcomes[0]).not.toHaveProperty("message");
@@ -2931,11 +3079,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // 400 there fails the claim. The entry reads nothing of `ctx.hasPendingMessages()` for this.
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {
       const worker = await bootStalling({});
-      const outcomes = () =>
-        daemonRequests(worker.requests)
-          .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-          .map((request) => request.body);
-
       await worker.prompted("Continue the task.");
       await worker.starts();
       await hook(worker.handlers, "agent_end")(
@@ -2954,9 +3097,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       });
 
-      expect(outcomes()[0]).toMatchObject({ sequence: 1, outcome: "clean" });
-      expect(outcomes()[0]).not.toHaveProperty("unprompted");
-      expect(outcomes()[1]).toMatchObject({
+      const outcomes = turnOutcomes(worker);
+      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean" });
+      expect(outcomes[0]).not.toHaveProperty("unprompted");
+      expect(outcomes[1]).toMatchObject({
         sequence: 2,
         outcome: "refused",
         httpStatus: 400,
@@ -5893,7 +6037,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion.execute(
         "start-turn-status",
-        { op: "set_status", issue: "REPO-42", status: "todo" },
+        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
         context
@@ -5907,7 +6051,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
       {
         path: "/legion/v1/issues/status",
-        body: { grantId: "controller-grant-1", issue: "REPO-42", status: "todo" },
+        body: {
+          grantId: "controller-grant-1",
+          issue: "REPO-42",
+          status: "todo",
+          expectedSequence: 17,
+        },
       },
     ]);
 
@@ -7295,7 +7444,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion?.execute(
         "controller-refused",
-        { op: "set_status", issue: "REPO-42", status: "icebox" },
+        { op: "set_status", issue: "REPO-42", status: "icebox", sequence: 17 },
         undefined,
         undefined,
         context
@@ -7467,17 +7616,39 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
+    // A status write that names no sequence, or one below 1, is refused before the tool mints a
+    // grant: no request reaches the daemon.
+    const requestsBeforeStatus = controller.requests.length;
+    for (const parameters of [
+      { op: "set_status", issue: "REPO-42", status: "todo" },
+      { op: "set_status", issue: "REPO-42", status: "todo", sequence: 0 },
+    ]) {
+      await expect(
+        legion.execute("controller-status-unfenced", parameters, undefined, undefined, context)
+      ).resolves.toEqual({
+        content: [
+          {
+            type: "text",
+            text: "set_status requires sequence, the last_seq of your newest reading of the issue",
+          },
+        ],
+        details: {},
+        isError: true,
+      });
+    }
+    expect(daemonRequests(controller.requests.slice(requestsBeforeStatus))).toEqual([]);
     await expect(
       legion.execute(
         "controller-status",
-        { op: "set_status", issue: "REPO-42", status: "todo" },
+        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
         context
       )
     ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
     // The state read mints nothing; the status write mints one controller grant (`/grants`'
-    // `{sessionId, secret}` form, the registration's secret) and posts it with the request.
+    // `{sessionId, secret}` form, the registration's secret) and posts it with the request, which
+    // names the last_seq of the reading the status was decided on as expectedSequence.
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -7486,7 +7657,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
       {
         path: "/legion/v1/issues/status",
-        body: { grantId: "controller-grant-1", issue: "REPO-42", status: "todo" },
+        body: {
+          grantId: "controller-grant-1",
+          issue: "REPO-42",
+          status: "todo",
+          expectedSequence: 17,
+        },
       },
     ]);
     // A claim's operations are not the controller's.
