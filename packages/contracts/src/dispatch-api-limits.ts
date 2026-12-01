@@ -844,6 +844,29 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 /** The most subscriptions one live socket holds at once; a subscribe past it is refused with a
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
+/** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
+ *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
+ *  which first started more than an hour ago, and no process of any other build has served within
+ *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
+ *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
+ *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
+ *  holds nothing the reader could lose. Generated into Go as
+ *  `contracts.LiveSocketBuildRetiredClose`. */
+export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
+/** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
+ *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
+ *  names a build by, and the value a page names its build by. Generated into Go as
+ *  `contracts.DashboardEntryChunkPattern`. */
+export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
+/** The request header a dashboard page puts on every request it makes: its build, the entry chunk
+ *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
+ *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
+ *  into Go as `contracts.DispatchWebBuildHeader`. */
+export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
+/** The query parameter a page's `GET /ws/live` names its build in, the value
+ *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
+ *  into Go as `contracts.LiveSocketWebBuildParam`. */
+export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than

@@ -35,6 +35,8 @@ var rawQueryReaders = map[string]string{
 		"the decoder, to refuse a malformed, a repeated or a future one 400 INVALID_AS_OF, and takes as_of out of the query of " +
 		"a request whose read-only token carries a cut, so the decoder reads none of it; a route the decoder reads that does not " +
 		"answer as_of it runs before it reads the query",
+	"api.server.serveLiveSocket": "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names " +
+		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
 }
 
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an
