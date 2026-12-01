@@ -14,6 +14,8 @@ import { usableControl } from "./usable-control";
  * carries the same accessible names - out of reach.
  */
 const HEADER = "[data-issue-header]";
+/** The sidebar's box, which holds the issue's approval now (the design's 11.2). */
+const SIDEBAR = "[data-issue-sidebar]";
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
 const PRIORITY_SELECT = 'select[aria-label^="Priority of "]';
 const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
@@ -52,21 +54,27 @@ function headerControl(selector: string): HTMLElement | null {
 }
 
 /**
- * The `action` of the approval chip that holds the focus, or `null` when the focus is on no chip
- * of the header and on neither of a chip's two actions, when the chip draws no such action - no
- * request of its document waits on the reader, or the document is approved, which draws no
- * Approve - or when the action refuses a press while its review is written: inside `NoTooltips`,
- * which holds the header, both are `aria-disabled` then and never `disabled`.
- * Whether the action takes a press is the page's one rule (`usableControl`).
- * Like `headerControl`, the one fact a key's `run` and its `when` both read.
+ * The `action` of the approval chip that holds the focus, or `null` when the focus is on no
+ * chip and on neither of a chip's two actions, when the chip draws no such action - no request
+ * of its document waits on the reader, or the document is approved, which draws no Approve -
+ * or when the action refuses a press while its review is written: inside `NoTooltips`, which
+ * holds the page, both are `aria-disabled` then and never `disabled`. Whether the action takes
+ * a press is the page's one rule (`usableControl`). Like `headerControl`, the one fact a key's
+ * `run` and its `when` both read.
+ *
+ * It looks in the header and in the sidebar: the issue's approval stands in the sidebar's
+ * Review group now (the design's 11.2), and `a` and Shift+R act on it there (11.5).
  */
 function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonElement | null {
-  const header = document.querySelector(HEADER);
   const active = document.activeElement;
-  if (header == null || !(active instanceof HTMLElement) || !header.contains(active)) {
+  if (!(active instanceof HTMLElement)) return null;
+  const host = [HEADER, SIDEBAR]
+    .map((selector) => document.querySelector(selector))
+    .find((each) => each !== null && each.contains(active));
+  if (host === null || host === undefined) {
     return null;
   }
-  const found = chipBox(active, header);
+  const found = chipBox(active, host);
   if (found === null) {
     return null;
   }

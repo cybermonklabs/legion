@@ -45,6 +45,10 @@ export interface AskCardHead {
    *  the control stays while the issue reads as held (the drawer's `assignLive`). */
   assignLive?: boolean;
   onAssignWrite?: (askId: string, live: boolean) => void;
+  /** Whether nobody holds the ask's issue, for a host whose row carries no issue of its own:
+   *  the issue page's asks read answers the ask alone, while the Inbox's rows carry the issue
+   *  (`isUnassigned`). */
+  unassigned?: boolean;
   /** Snooze is the Inbox's: a host that passes this draws it. */
   onSnoozeLive?: (askId: string, live: boolean) => void;
   /** Where "Open page" in the menu goes, which `o` follows (`data-inbox-owner`). */
@@ -403,7 +407,10 @@ export function AskFrameHead({
     issueKey !== null &&
     head.viewer !== undefined &&
     head.onAssignWrite !== undefined &&
-    (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
+    (isUnassigned({ ask: row as InboxRow, kind: "ask" }) ||
+      head.unassigned === true ||
+      assignLive ||
+      head.assignLive) ? (
       <AssignToMe
         askId={ask.id}
         issueKey={issueKey}

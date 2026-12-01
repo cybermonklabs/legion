@@ -131,14 +131,16 @@ export function UnresponsiveRouteMarker({
 }
 
 /**
- * The chip that says an issue's route reaches nobody. Its groups, in this order: Mark (⚠), Route
- * (the route, or the session it names, when `showRoute`) and Verdict ("Nobody holds it right now"
- * or "Not running right now"); the explanation follows for screen readers only. The mark never
- * shrinks. When a narrow cell, card or header row holds less than all of it, the chip gives way
- * inside itself: with the route shown, the route alone ends in an ellipsis and the verdict keeps
- * its words, as on `main`; with no route, the verdict ends in one. Each cut is under the chip's
- * own title, which says it whole, and inside `NoTooltips`, which draws no title, each wraps
- * inside itself.
+ * The chip that says an issue's route reaches nobody. Its groups, in this order: Mark (⚠),
+ * Route (the route, or the session it names, when `showRoute`) and Verdict; the explanation
+ * follows for screen readers only. In a header, where `showRoute` is given, the verdict is the
+ * design's own sentence, "Messages on this issue reach nobody" (Part 2, 11.1 row 7); on a List
+ * row or a Board card it says which of the two reasons holds, "Nobody holds it right now" or
+ * "Not running right now". The mark never shrinks. When a narrow cell, card or header row holds
+ * less than all of it, the chip gives way inside itself: with the route shown, the route alone
+ * ends in an ellipsis and the verdict keeps its words, as on `main`; with no route, the verdict
+ * ends in one. Each cut is under the chip's own title, which says it whole, and inside
+ * `NoTooltips`, which draws no title, each wraps inside itself.
  */
 function UnreachableRoute({
   route,
@@ -154,7 +156,11 @@ function UnreachableRoute({
   const sessionId = sessionOfAddress(route);
   // The words name the session as `AgentName` draws it on this surface.
   const explanation = `${sessionId === undefined ? `No running session holds ${route} right now` : `${text.sessionShown(sessionId, undefined)} is not running right now`}, so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.`;
-  const verdict = sessionId === undefined ? "Nobody holds it right now" : "Not running right now";
+  const verdict = showRoute
+    ? "Messages on this issue reach nobody"
+    : sessionId === undefined
+      ? "Nobody holds it right now"
+      : "Not running right now";
   return (
     <span
       className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}

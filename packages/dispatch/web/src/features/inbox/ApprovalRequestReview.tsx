@@ -1,7 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import type { Artifact, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type { Artifact, AskApproval, AskApprovalDocument } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -54,9 +54,20 @@ export interface RequestDocument {
   readonly latest: number | undefined;
 }
 
+/** What the request's state reads of the row it is drawn for: the Inbox's row, or the issue's
+ *  asks read, which a card on the issue page is seeded from (`issue-page/AskRowCard.tsx`). */
+export interface ApprovalStateAsk {
+  readonly approval?: AskApproval;
+  readonly kind: string;
+  /** Whether the request is still open: a settled one has no answer of the card's to make, so
+   *  the chip carries its own Approve and Request changes (the design's 9.5). */
+  readonly state?: string;
+  readonly waiting_on?: string | null;
+}
+
 /** Every document an approval request covers, each at the version it names: its own list, or
  *  the one document a Dispatch older than the list names on the request itself. */
-function documentsOf(approval: AskApproval): readonly AskApprovalDocument[] {
+export function documentsOf(approval: AskApproval): readonly AskApprovalDocument[] {
   return (
     approval.documents ?? [
       {
@@ -166,7 +177,7 @@ export function ApprovalState({
 }: {
   /** The request's first document, once the column has read it. */
   artifact: Artifact | undefined;
-  ask: InboxRow;
+  ask: ApprovalStateAsk;
 }): ReactNode {
   const approval = ask.kind === "approval" ? ask.approval : undefined;
   const documents = useRequestDocuments(approval, artifact !== undefined);
@@ -188,7 +199,11 @@ export function ApprovalState({
           {APPROVAL_REQUEST_WORDS.moved.chip}
         </span>
       ) : artifact === undefined ? null : (
-        <ApprovalChip artifact={artifact} showActions={!awaitsReview(documents)} variant="header" />
+        <ApprovalChip
+          artifact={artifact}
+          showActions={ask.state !== "open" || !awaitsReview(documents)}
+          variant="header"
+        />
       )}
       {moved ? (
         <p className={`basis-full text-xs ${textMutedOnCanvas}`} data-approval-moved="">

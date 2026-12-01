@@ -6,7 +6,6 @@ import {
   blockedByControlName,
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
-import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import {
   MARGIN_SECTION_ORDER,
   PROPERTY_LABELS,
@@ -54,7 +53,6 @@ import {
   legionBlock,
   legionLine,
   marginSection,
-  marginSectionDisclosure,
   marginSlot,
   ONE_PAST_PAGE,
   OTHER_LINK,
@@ -1412,45 +1410,6 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect.poll(async () => (await getIssue(one)).claim).toBeNull();
     await reopen(one);
     await expect(detailsRow(page, PROPERTY_LABELS.claim)).toContainText(CONTROL_LABELS.none);
-
-    // (15) Every section opened on each load so far, and one closed is kept for the next issue.
-    await reopen(two);
-    await expect(marginSectionDisclosure(page, "development")).toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    await marginSectionDisclosure(page, "development").click();
-    // A closed section keeps its rows on the page and hides them, so the reader sees none.
-    await expect(detailsRow(page, PROPERTY_LABELS.repository)).toBeHidden();
-    expect(
-      await page.evaluate(() => localStorage.getItem("dispatch.issue.margin-sections:alice"))
-    ).toBe("development");
-    await reopen(one);
-    await expect(marginSectionDisclosure(page, "development")).toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
-    // A control elsewhere on the page that opens Details at a row of a closed section asks the
-    // drawer for that row first (`useOpenDetailsAt`), and the section opens for it.
-    await marginShell(page).evaluate(
-      (aside, [event, row]) => aside.dispatchEvent(new CustomEvent(event, { detail: row })),
-      [DETAILS_ROW_REQUEST_EVENT, "labels"] as const
-    );
-    await expect(
-      marginSectionDisclosure(page, "development"),
-      "a request for the Labels row left Development closed"
-    ).toHaveAttribute("aria-expanded", "true");
-    await expect(detailsRow(page, PROPERTY_LABELS.labels)).toBeVisible();
-    await marginSectionDisclosure(page, "development").click();
-    await expect(marginSectionDisclosure(page, "development")).toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
-    await marginSectionDisclosure(page, "development").click();
-    await expect(marginSectionDisclosure(page, "development")).toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
 
     // Last, a closed issue: `l` leaves Details shut, and Details offers nothing to write.
     await patchIssue(two, { status: "done" });

@@ -73,9 +73,10 @@ export function PinButton({
     <button
       aria-label={label}
       aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
-        quiet ? "" : "md:min-h-8 md:min-w-8"
-      } ${look} ${className ?? ""}`}
+      // The design language's one control height at each width (Part 3, 15.1): 28 px from
+      // 768 px up and 36 px below it, with the 44 px press square `ds-control` draws around it
+      // under a finger.
+      className={`ds-control flex h-7 w-7 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 max-md:h-9 max-md:w-9 ${look} ${className ?? ""}`}
       disabled={disabled}
       onClick={onClick}
       title={tooltips ? (title ?? label) : undefined}

@@ -12,9 +12,9 @@ import { CONTROL_LABELS } from "./page-words";
  * The name the blocked-by control answers to: the word it shows and what it opens, in the words
  * the box it opens is named by ("Issues CORE-1 waits on"), so a voice user saying what they read
  * presses it (WCAG 2.5.3) and every reader hears one sentence: "Add issues CORE-1 waits on". The
- * add menu reaches the control by this name rather than drawing a second copy of it, and calls
- * this function for it (`IssueAddMenu.tsx`), so the two sides cannot drift apart: a word changed
- * here changes both.
+ * new issue page draws no such control now - its sidebar draws the issues this one waits on as
+ * keys alone, with no editor (the design's 11.2, "Where it sits") - and the rows that read a
+ * control by this name are today's page's (`e2e/issue-page-h.e2e.ts`).
  */
 export function blockedByControlName(issueKey: string, blockerCount: number): string {
   const verb = blockerCount === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit;

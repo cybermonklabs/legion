@@ -43,20 +43,11 @@ import { approvalPillClassName, LabelPill, Pill, StatusPill } from "../../compon
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { pageHeaderControl, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageInkText,
   pageLineBorder,
-  pageMutedText,
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
@@ -71,6 +62,7 @@ import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
+import { IssueParentForm, IssueRouteForm } from "../issue/IssueHeaderForms";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
@@ -90,7 +82,6 @@ import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
 import {
@@ -100,14 +91,12 @@ import {
   DECISIONS_ID,
   doc,
   draw,
-  FOCUS_VARIANTS,
   GONE_SESSION,
   holdsItsLine,
   idlePriorityWrite,
   LIVE_SESSION,
   listed,
   minutesFromNow,
-  offPageColours,
   openAsk,
   priorities,
   proofDocument,
@@ -116,7 +105,6 @@ import {
   type Surface,
   settleReads,
   specRequest,
-  splitToken,
   threadOf,
   tokens,
   undraw,
@@ -455,9 +443,7 @@ test("an approval entry links its document at the version the request asks about
     );
     expect(scope.queryByTestId("issue-approval-steps")).toBeNull();
     expect(scope.getByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
-    expect(
-      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
-    ).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: "Approved v2 · changed since" })).toBeInTheDocument();
     expect(scope.getByRole("button", { name: "Changes requested" })).toBeInTheDocument();
     expect(scope.queryAllByRole("link")).toHaveLength(0);
     expect(scope.queryByRole("button", { name: /^Approve( v\d+)?$/ })).toBeNull();
@@ -616,10 +602,13 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
 });
 
 // The header variant of the assignee and the priority is the prototype's `.person` and `.prio`,
-// drawn over the same native select as the badge, at the header line's 24 px.
+// drawn over the same native select as the badge, at the design language's one control height:
+// 28 px, and 36 px below 768 px, with the 44 px press square (`ds-control`, Part 3, 15.1).
 test("the header variant draws the person and the priority bars over the same select", async () => {
   const expectHeaderWrapper = (wrapper: HTMLElement) => {
-    expect(classOf(wrapper)).toContain("min-h-6");
+    expect(classOf(wrapper)).toContain("ds-control");
+    expect(classOf(wrapper)).toContain("h-7");
+    expect(classOf(wrapper)).toContain("max-md:h-9");
     expect(classOf(wrapper).filter((token) => token.startsWith("md:min-h-"))).toEqual([]);
   };
 
@@ -646,8 +635,10 @@ test("the header variant draws the person and the priority bars over the same se
       expect(wrapper.querySelectorAll("rect[class~='fill-page-ink']")).toHaveLength(
         level === null ? 0 : 3 - level
       );
+      // The header says "No priority" where the issue has none (the design's 11.1 row 4); the
+      // badge beside it still names the field.
       expect(wrapper.querySelector("[aria-hidden='true']")?.textContent).toBe(
-        level === null ? PROPERTY_LABELS.priority : `P${level}`
+        level === null ? "No priority" : `P${level}`
       );
       const badgeSelect = within(badge.container).getByRole("combobox", {
         name: "Priority of CORE-1",
@@ -719,9 +710,12 @@ test("the compact size draws the chip and both actions at the header's size, wit
       expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
         pageHeaderControl
       );
+      // The chip is a button, so it takes the design language's one control height, not the
+      // pill's own 24 px (Part 3, 15.1; the audit of control heights read it at 26 px).
       const chip = classOf(scope.getByRole("button", { name: "Awaiting approval" }));
-      expect(chip).toContain("min-h-6");
-      expect(chip).toContain("leading-[18px]");
+      expect(chip).toContain("ds-control");
+      expect(chip).toContain("h-7");
+      expect(chip).toContain("max-md:h-9");
     } finally {
       undraw(view);
     }
@@ -1433,36 +1427,46 @@ test("the priorities' trigger has the height of its siblings in Details", async 
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
     "inside"
   );
+  // The height a control names, whichever way it names it: `h-7` where it is one line, and the
+  // floor `min-h-7` where its words wrap. Both are the design language's 28 px, and 36 px
+  // below 768 px (Part 3, 15.1).
+  const named = (element: Element) =>
+    classOf(element)
+      .filter((token) => /^(max-md:)?(min-)?h-\d+$/.test(token))
+      .map((token) => token.replace("min-", ""));
   const siblings = await (async () => {
     try {
       const scope = within(repository.container);
       const text = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
-      const textHeight = classOf(text).filter((token) => token.startsWith("md:min-h-"));
+      const textHeight = named(text);
       await user.click(text);
-      const boxHeight = classOf(
-        scope.getByRole("combobox", { name: "Repository of CORE-1" })
-      ).filter((token) => token.startsWith("md:min-h-"));
+      const boxHeight = named(scope.getByRole("combobox", { name: "Repository of CORE-1" }));
       expect(textHeight).toEqual(boxHeight);
       return boxHeight;
     } finally {
       undraw(repository);
     }
   })();
-  expect(siblings).toEqual(["md:min-h-7"]);
+  expect(siblings).toEqual(["h-7", "max-md:h-9"]);
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(addablePriorityLine(surface), surface);
     try {
       await settleReads();
       const trigger = triggerOf(view, surface);
       if (surface === "inside") {
-        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
+        // The trigger stands at the height its siblings name, whichever form each names it in.
+        expect(named(trigger)).toEqual(siblings);
+        // It is a control of the design language, so its height is `h-7`/`max-md:h-9` with the
+        // 44 px press square `ds-control` draws, in place of the old 44 px floor and its
+        // padding (Part 3, 15.1).
+        expect(classOf(trigger)).toEqual(expect.arrayContaining(["ds-control", "px-2"]));
       } else {
-        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
-        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
+        // Outside, the trigger is the design language's control around the bordered square it
+        // draws, whose hover and dimming it keys (`group`): 28 px square, 36 px below 768 px,
+        // with the 44 px press square `ds-control` draws (Part 3, 15.1); on a phone, after a
+        // chip, its square stands 8 px after it.
         expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
+          "ds-control group inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:h-9 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
         );
       }
     } finally {
@@ -1981,7 +1985,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "approvalPillClassName stale":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     badgeSelectWrapper:
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
+      "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
     "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
@@ -1989,7 +1993,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalSteps entry": "flex min-w-0 flex-wrap items-center gap-2",
     "ApprovalSteps step name": "text-xs font-medium text-slate-500 dark:text-slate-400",
     "ApprovalSteps chip":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control h-7 max-md:h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
     "ApprovalSteps Approve":
@@ -2030,19 +2034,19 @@ test("the default shapes keep their recorded class strings", async () => {
       "rounded-lg px-3 py-1.5 text-sm font-medium bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
 
     "AssigneeControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "AssigneeControl badge, assigned":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     "AssigneeControl badge, unassigned":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     "PriorityControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "PriorityControl badge, P0":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300",
     "PriorityControl badge, P1":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
     "PriorityControl badge, none":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
 
     // features/issue/ClaimChip.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
     // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
@@ -2071,9 +2075,9 @@ test("the default shapes keep their recorded class strings", async () => {
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
     "RepoControl wrapper": "relative inline-flex w-full min-w-0 items-center",
     "RepoControl box, its own":
-      "min-h-11 w-full min-w-0 max-w-md text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "ds-control h-7 w-full min-w-0 max-w-md text-ellipsis rounded-sm border px-2 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl box, inherited":
-      "min-h-11 w-full min-w-0 max-w-md text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "ds-control h-7 w-full min-w-0 max-w-md text-ellipsis rounded-sm border px-2 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9  border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl clear":
       "absolute inset-y-0 right-0 inline-flex w-8 items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl description": "sr-only",
@@ -2103,7 +2107,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "IssueLabels chip":
       "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
     "IssueLabels trigger":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
+      "ds-control h-7 shrink-0 rounded-lg border px-2 text-xs font-medium whitespace-nowrap max-md:h-9 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
 
     // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
     // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
@@ -2120,7 +2124,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "IssuePriorityLine inherited chip":
       "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400",
     "IssuePriorityLine trigger":
-      "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "ds-control group inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:h-9 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "IssuePriorityLine trigger square":
       "inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 group-not-refused:group-hover:border-sky-500 dark:group-not-refused:group-hover:border-sky-400 group-refused:text-slate-400 dark:group-refused:text-slate-600",
     "IssuePriorityLine priorities unread":
@@ -2180,11 +2184,11 @@ test("the default shapes keep their recorded class strings", async () => {
     "CopyButton failed value": "select-all font-mono",
 
     "PinButton, pinned":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 bg-sky-700 text-white not-refused:hover:bg-sky-800 ",
+      "ds-control flex h-7 w-7 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 max-md:h-9 max-md:w-9 bg-sky-700 text-white not-refused:hover:bg-sky-800 ",
     "PinButton, unpinned":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 ",
+      "ds-control flex h-7 w-7 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 max-md:h-9 max-md:w-9 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 ",
     "PinButton, quiet":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50  text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 ",
+      "ds-control flex h-7 w-7 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 max-md:h-9 max-md:w-9 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 ",
 
     "RefusableButton primary":
       "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
@@ -3916,7 +3920,9 @@ test("inside NoTooltips the repository box fills its row's value and keeps no ro
       }
       expect(narrower).toEqual([]);
       expect(held).toEqual([]);
-      expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "pr-1.5"]));
+      // Its padding is `px-2`, 8 px, on the design language's spacing scale (Part 3, 15.1):
+      // the audit of gaps and paddings read the 6 px of `pr-1.5` on every surface.
+      expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "px-2"]));
       expect(classOf(box())).not.toContain("pr-8");
       // The clear control follows the box inside the box's place, in its flow, and the place
       // wraps, so the control goes onto the line under the box.
@@ -5608,22 +5614,32 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-/** The identity block's editor of `field`, open as the page opens it: on the drafts of the
- *  page's `useIssueHeaderWrites`, and closed by its `onClose`, which `onClose` here is told of. */
+/** A property of the issue the sidebar opens an editor for, one at a time: the two the reader
+ *  types rather than picks (`issue/IssueHeaderForms.tsx`). */
+type IssueField = "parent" | "route";
+
+/** The sidebar's editor of `field`, open as its row opens it: on the drafts of the page's
+ *  `useIssueHeaderWrites`, and closed by its own Cancel or Escape, which `onClose` here is told
+ *  of. */
 function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
-  const [open, setOpen] = useState<IssueField | null>(field);
-  return (
-    <IssueFieldForms
-      field={open}
-      isClosed={false}
-      issue={fieldIssue}
-      onClose={() => {
-        onClose();
-        setOpen(null);
-      }}
-      writes={writes}
-    />
+  const [open, setOpen] = useState(true);
+  const close = () => {
+    onClose();
+    setOpen(false);
+  };
+  const form = {
+    drafts: writes.drafts,
+    isClosed: false,
+    onCancel: close,
+    onSaved: close,
+    saving: writes.updateIssue.isPending,
+  };
+  if (!open) return null;
+  return field === "route" ? (
+    <IssueRouteForm {...form} />
+  ) : (
+    <IssueParentForm {...form} project={fieldIssue.project} />
   );
 }
 
@@ -5671,104 +5687,15 @@ test("Escape in the parent box closes the box and leaves Details open", async ()
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
 
-/** An editor's two buttons in a form of its own, whose save is out from a submit until `saved`
- *  settles: `saving` and `waiting` hold then, as an editor that draws its refusal in itself holds
- *  them. `onSubmit` and `onCancel` hear each submit of the form and each cancel. */
-function HeldSaveForm({
-  onCancel,
-  onSubmit,
-  saved,
-}: {
-  onCancel: () => void;
-  onSubmit: () => void;
-  saved: Promise<void>;
-}): ReactNode {
-  const [out, setOut] = useState(false);
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit();
-        setOut(true);
-        void saved.then(() => setOut(false));
-      }}
-    >
-      <input aria-label={PROPERTY_LABELS.route} />
-      <FormActions
-        cancel={onCancel}
-        saveLabel={CONTROL_LABELS.save_route}
-        saving={out}
-        waiting={out}
-      />
-    </form>
-  );
-}
+// Removed with the panel: "inside NoTooltips an editor's Save and Cancel keep the focus while
+// its save is out", with the `HeldSaveForm` it read it in. It read `FormActions`
+// (`IssueFieldForms.tsx`, deleted with it), the pair of buttons the panel's editors ended on,
+// which marked a busy Save `aria-disabled` rather than `disabled` so a press kept its focus.
+// No page draws that pair now: the sidebar's editors are `issue/IssueHeaderForms.tsx`'s, which
+// both issue pages draw alike and whose Save `main` disables while the save is out (the
+// design's 11.7, as below).
 
-// An editor's Save and Cancel refuse a press with `aria-disabled` while its save is out, never
-// `disabled`, which drops the focus to the body in a browser: Save, pressed by Enter, keeps the
-// focus, and neither Enter on it again nor Enter in the box, which clicks it too, submits again;
-// Cancel, while the editor waits for that save, keeps the focus as well and cancels nothing. Once
-// the save lands both take a press again. The editors are drawn only on the new issue page, so
-// the case is drawn inside `NoTooltips` alone.
-test("inside NoTooltips an editor's Save and Cancel keep the focus while its save is out", async () => {
-  const user = userEvent.setup();
-  const unemulate = emulateChromiumFocusFixup();
-  const saved = Promise.withResolvers<void>();
-  let submits = 0;
-  let cancels = 0;
-  const view = draw(
-    <HeldSaveForm
-      onCancel={() => {
-        cancels += 1;
-      }}
-      onSubmit={() => {
-        submits += 1;
-      }}
-      saved={saved.promise}
-    />,
-    "inside"
-  );
-  try {
-    const scope = within(view.container);
-    const save = scope.getByRole("button", { name: CONTROL_LABELS.save_route });
-    const cancel = scope.getByRole("button", { name: CONTROL_LABELS.cancel });
-    const box = scope.getByRole("textbox", { name: PROPERTY_LABELS.route });
-    save.focus();
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expectRefusedHoldingFocus(save);
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expectRefusedHoldingFocus(save);
-
-    box.focus();
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expect(document.activeElement).toBe(box);
-
-    cancel.focus();
-    expectRefusedHoldingFocus(cancel);
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(cancels).toBe(0);
-    expectRefusedHoldingFocus(cancel);
-
-    saved.resolve();
-    await waitFor(() => expect(cancel.hasAttribute("aria-disabled")).toBe(false));
-    expect(save.hasAttribute("aria-disabled")).toBe(false);
-    await user.keyboard("{Enter}");
-    expect(cancels).toBe(1);
-  } finally {
-    saved.resolve();
-    undraw(view);
-    unemulate();
-  }
-});
-
-/** The identity block's two editors, each by the property's word its box is named by and the
+/** The sidebar's two typed editors, each by the property's word its box is named by and the
  *  word on its Save. */
 const FIELD_EDITORS = [
   ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
@@ -5911,116 +5838,16 @@ test("an Escape that ends an IME composition leaves each open control and its dr
   }
 });
 
-/** The form an editor's box sits in. */
-function formOf(box: HTMLElement): HTMLFormElement {
-  const form = box.closest("form");
-  if (form === null) throw new Error("the box is in no form");
-  return form;
-}
-
-// The identity block's editors are drawn in a row of Details on the new issue page alone, so each
-// draws the page's colours, read here inside `NoTooltips`. The box is the page's field, as the
-// repository box in Details is: a border in the page's hairline rule, its paper and its ink, with
-// `main`'s focus ring, the application's one focus indicator, and none of the colours of `main`'s
-// field (`inputClasses`) but its focus rule. Save is the page's bordered action and Cancel its
-// quiet act, each with that focus ring. Every colour a class of the form names, the route's
-// refusal of a draft Dispatch would not take among them, is the page's or that focus indicator.
-test("the route and parent editors draw the page's field, with a border and a focus ring", async () => {
-  const user = userEvent.setup();
-  const mainField = tokens(inputClasses(true)).filter(
-    (token) => !splitToken(token).variants.some((variant) => FOCUS_VARIANTS.includes(variant))
-  );
-  for (const [field, label, saveLabel] of FIELD_EDITORS) {
-    const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
-    try {
-      const scope = within(view.container);
-      const box = scope.getByRole("textbox", { name: label });
-      await waitFor(() => expect(document.activeElement).toBe(box));
-      expect(classOf(box)).toEqual(
-        expect.arrayContaining([
-          "border",
-          "focus-visible:ring-2",
-          ...tokens(pageHairBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageInkText),
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(box).filter((token) => mainField.includes(token))).toEqual([]);
-      expect(classOf(scope.getByRole("button", { name: saveLabel }))).toEqual(
-        expect.arrayContaining([
-          "border",
-          ...tokens(pageLineBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageMutedText),
-          "not-refused:hover:text-page-ink",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(scope.getByRole("button", { name: CONTROL_LABELS.cancel }))).toEqual(
-        expect.arrayContaining([
-          ...tokens(pageQuietText),
-          "not-refused:hover:text-page-muted",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      if (field === "route") {
-        await user.clear(box);
-        await user.type(box, "nobody");
-        const refusal = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-        if (refusal === null) throw new Error("the route box names no description");
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(pageFailedText)));
-      }
-      const form = formOf(box);
-      const read = offPageColours(`the ${field} editor`, [form, ...form.querySelectorAll("*")]);
-      expect(read.offenders).toEqual([]);
-      // A walk that found no colour would pass with nothing read.
-      expect(read.colours).toBeGreaterThan(0);
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
-/** The words of each text node inside `root` that a reader sees: none inside an element drawn
- *  for a screen reader alone (`sr-only`). */
-function seenWords(root: Element): string[] {
-  const seen: string[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === node.TEXT_NODE) {
-      const words = node.textContent?.trim() ?? "";
-      if (words !== "") seen.push(words);
-    } else if (!(node instanceof Element && classOf(node).includes("sr-only"))) {
-      for (const child of node.childNodes) walk(child);
-    }
-  };
-  walk(root);
-  return seen;
-}
-
-// Each editor is drawn in the row of Details that draws its property's label, so the editor's own
-// label is for a screen reader alone (`sr-only`): the box keeps the property's word as its name,
-// and no word of the form a reader sees is that label again.
-test("the route and parent editors name their box without drawing the row's label again", async () => {
-  for (const [field, label, saveLabel] of FIELD_EDITORS) {
-    const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
-    try {
-      const box = within(view.container).getByRole("textbox", { name: label });
-      await waitFor(() => expect(document.activeElement).toBe(box));
-      const labels = [...view.container.querySelectorAll(`label[for="${box.id}"]`)];
-      expect(labels.map((element) => element.textContent)).toEqual([label]);
-      expect(labels.map((element) => classOf(element).includes("sr-only"))).toEqual([true]);
-      const seen = seenWords(formOf(box));
-      expect(seen).not.toContain(label);
-      // The walk reads the words the form draws: its two buttons'.
-      expect(seen).toEqual(expect.arrayContaining([saveLabel, CONTROL_LABELS.cancel]));
-    } finally {
-      undraw(view);
-    }
-  }
-});
+// Removed with the panel: "the route and parent editors draw the page's field, with a border
+// and a focus ring" and "the route and parent editors name their box without drawing the row's
+// label again", with the `formOf` and `seenWords` walks they read the form by. Both read the
+// panel's own editors (`IssueFieldForms.tsx`, deleted with it): their page-coloured box, Save
+// and Cancel, and the sr-only label each box was named by. The rows stand in the
+// sidebar now, which both issue pages draw alike (`issue/IssueHeaderForms.tsx`; the design's
+// 11.7: "R14 holds the properties in one Details panel that opens over the page. Here they
+// stand in a sidebar that is always shown"), so its editors wear the application's field and
+// name their box with `aria-label`. The sidebar's looks are read at the browser, by the audits
+// of `e2e/header-ask-card.e2e.ts`.
 
 /** An AskCard's queries, as a case reads them (`within`'s). */
 type CardScope = BoundFunctions<typeof queries>;

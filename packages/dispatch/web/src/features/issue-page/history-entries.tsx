@@ -52,21 +52,25 @@ import { useThreadsOpen } from "./threads-open";
 // The entries of the issue's history as `IssueHistory.tsx` draws them: each kind of entry, and
 // the key each run of uploads is drawn under.
 
-/** One entry, the prototype's `.hev`: 12 px on 18 px in the muted grey, 14 px from a 2 px rule
- *  at its left in the page's line, the rule 4 px from the column's edge, 4 px above and 6 px
- *  below. The prototype's rule is #EEEAE3, which no page token holds; `page-line` is #ECEAE7. */
-const ENTRY = `ml-1 border-l-2 pt-1 pb-1.5 pl-3.5 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
+/** One entry, the prototype's `.hev`: 12 px on 18 px in the muted grey, 12 px from a 2 px rule
+ *  at its left in the page's line, the rule 4 px from the column's edge, 4 px above and 8 px
+ *  below. Every step is the design language's spacing scale (Part 3, 15): the prototype's 6 px
+ *  and 14 px are off it, and the history stands in the sidebar now, which the audits read
+ *  (`e2e/header-ask-card.e2e.ts`). The prototype's rule is #EEEAE3, which no page token holds;
+ *  `page-line` is #ECEAE7. */
+const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
 
-/** When an entry was made, which opens it (`.ht`), 6 px before what follows: the quiet grey, as
- *  the prototype's #A8A29E reads 2.52:1 on the paper, under the 4.5:1 text needs. */
-const TIME = `mr-1.5 ${pageQuietText}`;
+/** When an entry was made, which opens it (`.ht`), 8 px before what follows, the scale's step:
+ *  the quiet grey, as the prototype's #A8A29E reads 2.52:1 on the paper, under the 4.5:1 text
+ *  needs. */
+const TIME = `mr-2 ${pageQuietText}`;
 
 /** Who made the entry (`.hev b`). */
 const AUTHOR = `font-semibold ${pageInkText}`;
 
 /** An agent's words (`.hb`): 14 px on 20 px in the issue's own colour, the prototype's
- *  #44403C, 2 px under the entry's line. */
-const WORDS = `mt-0.5 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
+ *  #44403C, 4 px under the entry's line, the scale's step. */
+const WORDS = `mt-1 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
 
 /**
  * The key each run of uploads among `days` is drawn under, by the run's id. The model names a
@@ -304,7 +308,7 @@ export function Entry({
     >
       <Turn issueKey={issueKey} marked={item === entry.root.id} turn={entry.root} />
       {entry.replies.length === 0 ? null : (
-        <ol className="ml-3.5 flex min-w-0 flex-col">
+        <ol className="ml-4 flex min-w-0 flex-col">
           {entry.replies.map((reply) => (
             <li key={reply.id}>
               <Turn issueKey={issueKey} marked={item === reply.id} turn={reply} />
@@ -467,7 +471,7 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
  */
 function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (
-    <dl className="flex min-w-0 flex-col gap-0.5 text-xs leading-[18px]">
+    <dl className="flex min-w-0 flex-col gap-1 text-xs leading-[18px]">
       <RunField field="task" label={CONTROL_LABELS.steps_task}>
         <span className="font-semibold" {...authorText}>
           {task}

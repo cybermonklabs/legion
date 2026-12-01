@@ -9,20 +9,20 @@ import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
 import { retryRead } from "./details-error";
 import { CONTROL_LABELS } from "./page-words";
 
-/** The sessions subscribed to an issue, and the write that takes one off. The panel's People
- *  section draws both. */
+/** The sessions subscribed to an issue, and the write that takes one off. The header's "⋯" draws
+ *  both, under Agents following (the design's 11.1 row 9, 11.3). */
 export interface IssueSubscribers {
   /** Whether `rows.length` is a count of who is subscribed: once a read has answered, what the
    *  last answer said, kept through a later read that failed; before any has, it
    *  counts nobody, since the number would be a claim the page cannot make. */
   readonly counted: boolean;
-  /** Whether the read is said as failed, with its Retry, under the Subscribers control, which
-   *  then carries no count: while it stands failed (`standsFailed`). */
+  /** Whether the read is said as failed, with its Retry, under Agents following, which then
+   *  carries no count: while it stands failed (`standsFailed`). */
   readonly error: boolean;
   /** How many times the read has failed, which keys the failure the line says
    *  (`DetailsErrorLineProps.failure`), so a read that fails again is said again. */
   readonly errorUpdateCount: number;
-  /** The last failure itself, held while the read Retry sent again is out, so the panel can tell
+  /** The last failure itself, held while the read Retry sent again is out, so the header can tell
    *  a listener that is refilling from one that failed (`DetailsErrorLine`). */
   readonly failure: unknown;
   readonly fetching: boolean;
@@ -33,10 +33,13 @@ export interface IssueSubscribers {
   readonly unsubscribe: KeyedWriteResult<void, string, unknown>;
 }
 
-export function useIssueSubscribers(issueKey: string): IssueSubscribers {
+/** The agents that follow `issueKey`, read only once `asked` (the design's 11.4): a page whose
+ *  reader never opens the "⋯" that lists them makes no such read. */
+export function useIssueSubscribers(issueKey: string, asked: boolean): IssueSubscribers {
   const queryClient = useQueryClient();
   const agentText = useAgentText();
   const subscribers = useQuery({
+    enabled: asked,
     queryKey: ["subscribers", issueKey],
     queryFn: () => api.getIssueSubscribers(issueKey),
   });

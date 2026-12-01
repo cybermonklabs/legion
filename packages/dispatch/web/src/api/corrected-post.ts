@@ -290,6 +290,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
+  "issue-tree-chain":
+    "the keys and titles of an issue's ancestors, which the header's tree draws (`features/issue/header-ancestors.ts`): no comment and no message",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
   issues: "issue lists: keys, titles, statuses and labels",
   "issues advances": "the issues advancing a priority",

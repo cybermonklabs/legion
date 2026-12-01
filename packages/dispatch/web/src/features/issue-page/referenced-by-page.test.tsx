@@ -2,14 +2,13 @@ import { afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } 
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import { primarySpec } from "../../api/issue-cache";
-import { issueQuery, userStateQuery } from "../../api/queries";
-import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "../../api/types";
+import { issueQuery } from "../../api/queries";
+import type { GraphEdge, GraphReferences, IssueDetails } from "../../api/types";
 import {
   borderDefault,
   linkHoverText,
@@ -17,7 +16,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { stateForIssue } from "../issue/pins";
+import { IssueReferencedBy } from "../issue/IssueReferencedBy";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
@@ -27,14 +26,11 @@ import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
-import type { IssueField } from "./IssueFieldForms";
-import { IssueMarginPanel } from "./IssueMargin";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
-import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
-// On the new page the outline is the issue's conversation, so Details' list of what references
+// On the new page the outline is the issue's conversation, so the foot's list of what references
 // the issue leaves out what the issue's own asks, comments and messages cite of it, and its
 // control counts the rows the list shows.
 
@@ -53,14 +49,17 @@ beforeAll(async () => {
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-/** A query client that already holds the summaries of the issues `WORDS` cites (CORE-1, CORE-2),
- *  as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer reads a bare key in a
- *  citing comment's excerpt without hitting the network. */
-function clientWithSummaries(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+/** A query client that already holds the summaries of the issues the lists cite (CORE-1,
+ *  CORE-2, CORE-3), as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer
+ *  reads a bare key in a citing comment's excerpt without hitting the network. */
+function clientWithSummaries(options?: { readonly staleTime: number }): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false, ...options } },
+  });
   for (const [key, title] of [
     ["CORE-1", "The target issue"],
     ["CORE-2", "The citing issue"],
+    ["CORE-3", "The citing document's issue"],
   ] as const) {
     client.setQueryData(["issue-summary", key], {
       documents: [],
@@ -213,7 +212,7 @@ test("with page false an issue's own comment that references it is listed, and w
 // passes `retried` beside `page`, so the case does too. A second press while that read is out
 // joins it whatever the press asks, since the query holds no data to keep (TanStack's
 // `Query.fetch`), so no case counts its reads.
-test("Details' Referenced by Retry pressed by keyboard after the list's first read failed keeps the focus while it reads", async () => {
+test("the foot's Referenced by Retry pressed by keyboard after the list's first read failed keeps the focus while it reads", async () => {
   const getReferences = spyOn(api, "getReferences").mockRejectedValue(
     new Error("the references are down")
   );
@@ -239,7 +238,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
     expect(
       retry,
-      "Details' Referenced by Retry left the focus on the page while it read"
+      "the foot's Referenced by Retry left the focus on the page while it read"
     ).toHaveFocus();
     await act(async () => {
       again.resolve(READ);
@@ -260,21 +259,18 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
-/** Details as the details slot draws it (`slots/details.tsx`), on the cached issue, inside the
- *  Details drawer `drawer` (`IssueMargin.test.tsx`'s `renderDetails`). */
+/** What references the issue, at the foot of the page, as both issue pages draw it under their
+ *  body (`issue/IssueReferencedBy.tsx`, the design's 11.3), on the cached issue. */
 function renderDetails(drawer: MarginDrawer) {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
-  });
+  const queryClient = clientWithSummaries({ staleTime: Number.POSITIVE_INFINITY });
+
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawer={drawer}>
             <NoTooltips>
-              <CachedIssue>
-                {(details, state) => <Details issue={details} state={state} />}
-              </CachedIssue>
+              <CachedIssue>{(details) => <IssueReferencedBy issue={details} />}</CachedIssue>
             </NoTooltips>
           </MarginSlotProvider>
         </MarginProvider>
@@ -284,30 +280,9 @@ function renderDetails(drawer: MarginDrawer) {
   return { unmount: view.unmount };
 }
 
-function CachedIssue({
-  children,
-}: {
-  children: (issue: IssueDetails, state: UserState | undefined) => ReactNode;
-}): ReactNode {
+function CachedIssue({ children }: { children: (issue: IssueDetails) => ReactNode }): ReactNode {
   const details = useQuery(issueQuery("CORE-1")).data;
-  const state = useQuery(userStateQuery()).data;
-  return details === undefined ? null : children(details, state);
-}
-
-function Details({ issue, state }: { issue: IssueDetails; state: UserState | undefined }) {
-  const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
-  const [editingField, setEditingField] = useState<IssueField | null>(null);
-  return (
-    <IssueMarginPanel
-      documentArtifact={primarySpec(issue)}
-      editingField={editingField}
-      isClosed={issue.closed_at !== null}
-      issue={issue}
-      onEditingField={setEditingField}
-      state={state}
-      writes={writes}
-    />
-  );
+  return details === undefined ? null : children(details);
 }
 
 /** The reads open Details makes of the fixture's issue beside the references: the issue's own,
@@ -322,12 +297,14 @@ function stubDetailsReads(details: IssueDetails): () => void {
   };
 }
 
-test("Details' Referenced by reads no count until its list is read, then the rows it lists", async () => {
+test("the foot's Referenced by reads no count until its list is read, then the rows it lists", async () => {
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 5 });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
-  // The list's own read: the issue's reference with no kind. Details' Blocks reads the same
-  // reference for `blocked_by` alone while the drawer is open.
+  // The list's own read: the issue's reference with no kind. The sidebar makes no other read of
+  // this reference - its Blocks row comes from the issue read itself (the design's 11.2, "Where
+  // it sits": "Blocked by and Blocks: each issue by its status, key"; "Both rows come from the
+  // same read") - so every call counted here is the list's.
   const listReads = () =>
     getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
       .length;
@@ -336,9 +313,6 @@ test("Details' Referenced by reads no count until its list is read, then the row
 
   try {
     const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
-    await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "blocked_by" })
-    );
     expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
     expect(listReads(), "Details read the list before the reader opened it").toBe(0);
 
@@ -445,7 +419,7 @@ function notesBlock(block: string): GraphEdge {
 // that cite the issue: a source's card the cut falls in draws its rows before the cut, and the
 // next press draws the rest of them, with the focus on the first row it drew; a press whose first
 // row opens a card moves the focus to that card's link, which names the source.
-test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
+test("the foot's Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));

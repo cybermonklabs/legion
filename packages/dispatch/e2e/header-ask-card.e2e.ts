@@ -1174,21 +1174,20 @@ test("row 13: the card draws its kind once @phone", async ({ page }) => {
     CARD_KINDS.question,
     "the open question in the Inbox drawer"
   );
-  // Dashboard's own card of the approval request: the kind's word is the ask's own, so
-  // "Approval requested" stands on its first line and "question" never beside it (c-fixes row
-  // 13; dispatch://INFRA-1196/artifact/smoke-dashboard-kind-twice-1440-png, where the line
-  // reads "Approval requested · High · question").
+  // Today's Dashboard draws the approval request as the card with its head (plan step 7: "Today's
+  // Dashboard draws the same card", root R39), so Verification's row 13 reads it as every other
+  // surface that draws the head: the kind once, in the head, and the first line holds the asker
+  // and the time. "question" never stands beside the approval's own kind (the smoke fault,
+  // dispatch://INFRA-1196/artifact/smoke-dashboard-kind-twice-1440-png, where the line read
+  // "Approval requested · High · question").
   await page.goto(`/issues/${approval.issueKey}/dashboard`);
   await page.waitForLoadState("networkidle");
   const waiting = page.getByTestId(`dashboard-item-approval-${approval.askId}`);
   await expect(waiting, "the approval request on today's Dashboard").toBeVisible();
-  const dashboardLine = firstLineOf(waiting);
-  await expect(
-    dashboardLine,
-    `today's Dashboard: "${ASK_APPROVAL_WORDS.requested}" on the approval's first line`
-  ).toContainText(ASK_APPROVAL_WORDS.requested);
+  const dashboardCard = waiting.locator(`[data-ask-card="${approval.askId}"]`).first();
+  await readCard(dashboardCard, CARD_KINDS.approval, "the approval request on today's Dashboard");
   expect(
-    (await dashboardLine.innerText()).toLowerCase().includes(ASK_LINE_WORDS.kind),
+    (await firstLineOf(dashboardCard).innerText()).toLowerCase().includes(ASK_LINE_WORDS.kind),
     `today's Dashboard: "${ASK_LINE_WORDS.kind}" stands beside the approval's own kind`
   ).toBe(false);
   for (const [address, where] of [

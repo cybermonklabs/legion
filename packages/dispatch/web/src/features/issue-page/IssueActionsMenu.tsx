@@ -46,7 +46,15 @@ import { CONTROL_LABELS } from "./page-words";
  * `Shift+P`, which presses the hidden pin while the group is shut, leaves the focus where it
  * was.
  */
-export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] }): ReactNode {
+export function IssueActionsMenu({
+  actions,
+  extra,
+}: {
+  actions: readonly IssueAction[];
+  /** What the menu holds under its actions, which is no act of its own: Copy reference, whose
+   *  control copies and says so in its own place (`CopyRefButton`). */
+  extra?: ReactNode;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const wrapper = useRef<HTMLDivElement>(null);
@@ -110,11 +118,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
             width. It hides itself from assistive technology and holds no words; its span keeps
             the control's 20 px line, so the control is as tall as its one character made it. */}
         <span>
-          <svg
-            aria-hidden="true"
-            className="inline-block size-[1em] align-middle"
-            viewBox="0 0 16 16"
-          >
+          <svg aria-hidden="true" className="inline-block size-4 align-middle" viewBox="0 0 16 16">
             <circle cx="3" cy="8" fill="currentColor" r="1.25" />
             <circle cx="8" cy="8" fill="currentColor" r="1.25" />
             <circle cx="13" cy="8" fill="currentColor" r="1.25" />
@@ -155,6 +159,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
               {action.text}
             </button>
           ))}
+          {extra}
         </div>
       </div>
     </div>
@@ -171,7 +176,7 @@ export interface IssueAction {
   /** Which action this is, apart from the words it shows, which change as it saves. It is the
    *  control's `data-issue-action`, which a key finds the control by (`Shift+P` presses
    *  `button[data-issue-action="pin"]`, `useHeaderKeys.ts`), so the four ids are a contract. */
-  readonly id: "pin" | "close" | "reopen" | "parent";
+  readonly id: "pin" | "close" | "reopen" | "parent" | "agents";
   readonly pressed?: boolean;
   readonly run: () => void;
   readonly text: string;

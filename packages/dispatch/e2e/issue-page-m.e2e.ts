@@ -109,13 +109,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import {
-  detailsRow,
-  filesList,
-  marginSection,
-  marginSectionDisclosure,
-  pinsList,
-} from "./issue-page-h";
+import { detailsRow, filesList, marginSection, marginSlot, pinsList } from "./issue-page-h";
 import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
 import {
   clearOfBox,
@@ -3639,38 +3633,21 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       "Details opened again at /activity after its Close"
     ).toBeHidden();
 
-    // The reader closes People with its own control, and a reload keeps it closed.
-    const people = marginSectionDisclosure(page, "people");
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
+    // Every group of the sidebar shows, with no fold of its own (the design's 11.2), so the
+    // collaborators' control is read in the sidebar's People group.
+    const collaborators = marginSlot(page)
+      .locator('[data-sidebar-row="Collaborators"]')
       .getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators });
-    await openDetails(page);
-    await expect(people).toHaveAttribute("aria-expanded", "true");
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
-    await page.reload();
-    await issueRead(page);
-    await openDetails(page);
-    await expect(people, "a reload opened People the reader closed").toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
 
     // `/collaborators` opens it, with the list open and the focus on its control.
     await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-    await expect(people, "/collaborators left People closed").toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
     await expect(collaborators).toHaveAttribute("aria-expanded", "true");
     await expect(
       collaborators,
       "/collaborators did not focus the Collaborators control"
     ).toBeFocused();
 
-    // And so does `t o`, from the issue with People closed again.
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
+    // And so does `t o`, from the issue's own address.
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(marginShell(page)).toBeHidden();
     await expectOpeningLanded(page);
@@ -3680,7 +3657,6 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(page, "t o did not open the collaborators").toHaveURL(
       new RegExp(`/issues/${seeded.key}/collaborators$`)
     );
-    await expect(people, "t o left People closed").toHaveAttribute("aria-expanded", "true");
     await expect(collaborators).toHaveAttribute("aria-expanded", "true");
     await expect(collaborators, "t o did not focus the Collaborators control").toBeFocused();
 

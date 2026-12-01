@@ -8,8 +8,8 @@ import type { ArtifactApproval } from "../../api/types";
  * approval request it refused, under the request's own key (`requestRefusalKey`, its ask). The
  * header (`ApprovalChip`) of each document the request names and each ask body of the request
  * (`ask-body/AskBody.tsx`, whose answer form, `useAskAnswerForm`, reads it) read it there. An ask
- * body has two hosts: an ask's card (`inbox/AskCard.tsx`) and Dashboard's tab
- * (`dashboard/DashboardAskBody.tsx`). So a refusal of a press in one place shows in each place
+ * body has one host, an ask's card (`inbox/AskCard.tsx`), which every surface that answers an
+ * ask in place draws. So a refusal of a press in one place shows in each place
  * that shows the request, and in no place that shows another request. A header's Approve with no
  * request open is kept for its document alone (`approvalRefusalKey`).
  *

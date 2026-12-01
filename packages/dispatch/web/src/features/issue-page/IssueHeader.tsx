@@ -1,8 +1,8 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
+import type { IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { pageFailedText, pagePaperBg } from "../../theme/classes";
+import { pageFailedText, pageHeaderControl, pagePaperBg } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -12,37 +12,36 @@ import {
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
+import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
-import { chipOfLostAction } from "./approval-chip-box";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
+import { HeaderFollowing } from "./HeaderFollowing";
 import type { IssueAction } from "./IssueActionsMenu";
-import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
-import { useIdentityBlock } from "./identity-block";
-import { pageChrome } from "./page-structure";
+import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { openSidebarRow } from "./sidebar-reach";
 import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
+import { useIssueSubscribers } from "./useIssueSubscribers";
 
 /**
  * Where the header's keeper puts the focus once a write takes away the control that held it -
- * a close that disables the status, an answered request that removes Approve, a refusal line
- * that goes once its write lands - in this order (decision 216). When the lost control is one of
- * an approval chip's two actions, or a control of the Request changes dialog the chip opened,
- * that chip comes first (`chipOfLostAction`): both actions go once the request is answered, and
- * the dialog shuts once its change request is read, so the reader stays on the document they
- * just reviewed rather than being sent to the top of the header. "Issue actions" comes next: the
- * header draws it in every state and no write disables it, and it opens the actions a reader
- * goes on with. The title's Edit title button comes last, as the control of the field the
- * issue's refusal line stands for, which is the place the decision names: the heading itself
- * takes no focus, as it is no control (`IssueTitleRow.tsx`). It stands in the same block as
- * "Issue actions", so it is reached only should that control ever be missing.
+ * a close that disables the status, a refusal line that goes once its write lands - in this
+ * order (decision 216). "Issue actions" comes first: the header draws it in every state and no
+ * write disables it, and it opens the actions a reader goes on with. The title's Edit title
+ * button comes last, as the control of the field the issue's refusal line stands for, which is
+ * the place the decision names: the heading itself takes no focus, as it is no control
+ * (`IssueTitleRow.tsx`). It stands in the same block as "Issue actions", so it is reached only
+ * should that control ever be missing. The approval chip and its two actions stand in the
+ * sidebar now (the design's 11.2), which keeps them with its own keeper
+ * (`slots/sidebar.tsx`).
  */
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
-  chipOfLostAction,
   ({ root }) =>
     root.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
@@ -78,22 +77,14 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
  * child issue's row - which carries the same accessible names - out of their reach.
  */
 export function IssueHeader({
-  documentArtifact,
   isClosed,
   issue,
-  onOpenField,
-  onOpenLabels,
   priorityWrite,
   state,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
-  /** Opens Details at the row whose editor `field` is, with that editor open. */
-  onOpenField: (field: IssueField) => void;
-  /** Opens Details at its Labels row. */
-  onOpenLabels: () => void;
   /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
@@ -103,7 +94,15 @@ export function IssueHeader({
   const { drafts, pendingStatus, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
+  // Whether the header draws the phone's order, the status before the title (the design's 11.1,
+  // "Order"): the one width the header already reads, the width it scrolls away at.
+  const narrowHeader = useMediaQuery(HEADER_SCROLLS_QUERY);
   const header = useRef<HTMLElement | null>(null);
+  // The agents that follow the issue, read only once the reader has opened the "⋯" that lists
+  // them (the design's 11.4): a page that never opens it makes no such read.
+  const [followingAsked, setFollowingAsked] = useState(false);
+  const [followingOpen, setFollowingOpen] = useState(false);
+  const subscribers = useIssueSubscribers(issue.key, followingAsked);
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
   useIssuePalette({
     isClosed,
@@ -112,43 +111,65 @@ export function IssueHeader({
     saving: updateIssue.isPending,
   });
 
+  // The "⋯" holds the acts a reader needs rarely (the design's 11.1 row 9, 11.3): the parent,
+  // the agents that follow the issue, and Copy reference under them. Pin and Close issue are
+  // controls of their own, at the right of the tree.
   const actions: IssueAction[] = [
-    {
-      disabled: writes.pin.isPending,
-      id: "pin",
-      pressed: state.pinned,
-      run: () =>
-        writes.pinGuard.guard(() =>
-          writes.pin.mutate({ issueKey: issue.key, pinned: !state.pinned })
-        ),
-      text: state.pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue,
-    },
-    isClosed
-      ? {
-          disabled: updateIssue.isPending,
-          id: "reopen",
-          run: () => writes.requestStatus("backlog"),
-          text:
-            pendingStatus === "backlog"
-              ? ANSWER_LINES.saving_reopen
-              : CONTROL_LABELS.reopen_into_backlog,
-        }
-      : {
-          disabled: updateIssue.isPending,
-          id: "close",
-          run: () => writes.requestStatus("done"),
-          text: pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue,
-        },
     {
       disabled: isClosed,
       id: "parent",
-      run: () => onOpenField("parent"),
+      run: () => openSidebarRow(PROPERTY_LABELS.parent),
       text: issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent,
+    },
+    {
+      id: "agents",
+      run: () => {
+        setFollowingAsked(true);
+        setFollowingOpen((shown) => !shown);
+      },
+      text: subscribers.counted
+        ? `${CONTROL_LABELS.agents_following} (${subscribers.rows.length})`
+        : CONTROL_LABELS.agents_following,
     },
   ];
 
+  // Pin and Close issue, at the right of the tree: `data-issue-action="pin"` is the pin's
+  // contract with `Shift+P` (`useHeaderKeys.ts`), which presses this control.
+  const controls = (
+    <>
+      <button
+        aria-label={state.pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue}
+        aria-pressed={state.pinned}
+        className={pageHeaderControl}
+        data-issue-action="pin"
+        disabled={writes.pin.isPending}
+        onClick={() =>
+          writes.pinGuard.guard(() =>
+            writes.pin.mutate({ issueKey: issue.key, pinned: !state.pinned })
+          )
+        }
+        type="button"
+        {...pageChrome}
+      >
+        {state.pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
+      </button>
+      {isClosed ? null : (
+        <button
+          className={pageHeaderControl}
+          data-issue-action="close"
+          disabled={updateIssue.isPending}
+          onClick={() => writes.requestStatus("done")}
+          type="button"
+          {...pageChrome}
+        >
+          {pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue}
+        </button>
+      )}
+    </>
+  );
+
   // Whether this header says the issue's refused write: a refused parent is said beside its
-  // editor, in Details (`IssueMargin.tsx`), and a status pick alone rolls back in its own control.
+  // editor, in the sidebar, and a status pick alone rolls back in its own control.
   const issueRefused =
     updateIssue.isError &&
     !statusPickOnly(updateIssue.variables?.input) &&
@@ -168,7 +189,7 @@ export function IssueHeader({
           from the first pixel the page scrolls, and its soft shadow under it past 40 px; at the
           page's top, and where it scrolls away, neither (`useIdentityBlock`). */}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
+        className={`z-20 flex min-w-0 flex-col px-4 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 min-[761px]:pb-0.5 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
             : scrolled
@@ -180,18 +201,48 @@ export function IssueHeader({
       >
         {isClosed ? (
           <p
-            className={`mb-1 rounded-lg border px-3 py-1 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+            className={`mb-1 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
             {...pageChrome}
           >
             {STATE_LINES.closed}
+            {/* Reopen is the one act on a closed issue (the design's 11.1 row 8). */}
+            <button
+              className={pageHeaderControl}
+              data-issue-action="reopen"
+              disabled={updateIssue.isPending}
+              onClick={() => writes.requestStatus("backlog")}
+              type="button"
+              {...pageChrome}
+            >
+              {pendingStatus === "backlog"
+                ? ANSWER_LINES.saving_reopen
+                : CONTROL_LABELS.reopen_into_backlog}
+            </button>
           </p>
         ) : null}
         <IssueIdentityRow
           actions={actions}
+          controls={controls}
           issueKey={issue.key}
           parent={issue.parent}
           project={issue.project}
         />
+        {followingOpen ? (
+          <HeaderFollowing header={header} issueKey={issue.key} subscribers={subscribers} />
+        ) : null}
+        {/* At 760 px and below the status, the priority and what waits on the reader stand
+            before the title, so a 1,000-character title never pushes the status off the first
+            screen (the design's 11.1, "Order"); the pull request stands after it, in the line
+            under the title. */}
+        {narrowHeader ? (
+          <IssuePropertiesRow
+            isClosed={isClosed}
+            issue={issue}
+            part="state"
+            priorityWrite={priorityWrite}
+            writes={writes}
+          />
+        ) : null}
         <IssueTitleRow drafts={drafts} isClosed={isClosed} />
         {drafts.titleError === null ? null : (
           <p className={`text-sm ${pageFailedText}`} id="issue-title-help">
@@ -200,16 +251,15 @@ export function IssueHeader({
         )}
       </div>
       <IssuePropertiesRow
-        documentArtifact={documentArtifact}
         isClosed={isClosed}
         issue={issue}
-        onOpenLabels={onOpenLabels}
+        part={narrowHeader ? "pull" : "all"}
         priorityWrite={priorityWrite}
         writes={writes}
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      <div className="flex min-w-0 flex-col gap-1 px-4 empty:hidden min-[761px]:px-8">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"

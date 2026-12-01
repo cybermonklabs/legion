@@ -202,15 +202,22 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * are settled by the generated CSS's order, not the attribute's.
  *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
- * line inside its rule, and 24 px tall at every width, the height of every other control on
- * that line: the chip is a button, and a 24 px target holds at every width (WCAG 2.5.8).
- * `default` is every other host's. `onPage` is a host's inside `NoTooltips`, which draws the
- * outline in that page's colours (`pageApprovalPill`). */
+ * line inside its rule. `default` is every other host's. `onPage` is a host's inside
+ * `NoTooltips`, which draws the outline in that page's colours (`pageApprovalPill`).
+ *
+ * `control` is a host whose pill is a button: it then takes the design language's one control
+ * height, 28 px and 36 px below 768 px, with the 44 px press square every control of that
+ * language carries (`ds-control`, Part 3, 15.1). A pill that only says a state takes none. */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
   size: "compact" | "default" = "default",
-  onPage = false
+  onPage = false,
+  control = false
 ): string {
-  const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
+  const height = control
+    ? "ds-control h-7 max-md:h-9"
+    : size === "compact"
+      ? "min-h-6 py-0 leading-[18px]"
+      : "py-1";
   return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }

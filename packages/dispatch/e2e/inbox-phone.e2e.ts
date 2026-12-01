@@ -342,8 +342,13 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     numbers.stripHeight = stripEdges.bottom - stripEdges.top;
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
 
-    // Down, the strip slides away and nothing of the screen holds still; up, it comes back.
-    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+    // Down, the strip slides away and nothing of the screen holds still; up, it comes back. The
+    // reader's own wheel over the column, not a scroll set from script: the view hides the strip
+    // for a move of the reader's alone, since the column places itself as a row opens, and that
+    // placement would otherwise hide the strip the moment the row opened
+    // (`inbox/PhoneReadingView.tsx`).
+    await paneScroller(page).hover();
+    await page.mouse.wheel(0, 400);
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(async () => (await edges(strip)).bottom).toBeLessThanOrEqual(0);
     numbers.heldStillScrolledDown = (
@@ -351,7 +356,7 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     ).heldStill;
     expect(numbers.heldStillScrolledDown).toBe(0);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-scrolled-down.png") });
-    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -120));
+    await page.mouse.wheel(0, -120);
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
 

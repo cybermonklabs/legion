@@ -121,6 +121,12 @@ function serve(store: Store): void {
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
+    // The one read every host of the ask card shares, the issue's asks with their threads
+    // (`issue-page/AskRowCard.tsx`): each ask the store holds, with no reply, so each item's
+    // card is seeded from it and reads no thread of its own.
+    spyOn(api, "listIssueAskThreads").mockImplementation(
+      async () => store.asks.map((ask) => ({ ...ask, thread: { replies: [] } })) as never
+    ),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),

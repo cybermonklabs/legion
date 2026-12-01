@@ -1,47 +1,32 @@
-import {
-  type FocusEvent,
-  type ReactNode,
-  type Ref,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
-import { pageRowBorder } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { stateForIssue } from "../issue/pins";
-import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
-import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
-import { useListPages } from "./details-leaves";
-import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryNewest } from "./HistoryNewest";
 import {
   type AddressedHistory,
   type AddressedTurn,
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
-import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 import { nearestScroll, scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
-import { useIssueSubscribers } from "./useIssueSubscribers";
+import { firstUsableIn } from "./usable-control";
 
 /** What each of Details' three places below is handed: the issue as the details slot reads it,
  *  and the reader's own state of every issue. */
@@ -62,196 +47,12 @@ const DRAWING_FRAMES = 20;
 const FOCUS_FRAMES = 4;
 
 /** The collaborators' row inside Details, which `t o` and its address open Details at. */
-const COLLABORATORS_ROW = `aside[${DETAILS_ATTRIBUTE}] [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
+const COLLABORATORS_ROW = `[${ISSUE_SIDEBAR_ATTRIBUTE}] [data-sidebar-row="Collaborators"]`;
+/** The same row, as `onceInDetails` names it: that helper looks inside the sidebar already. */
+const COLLABORATORS_ROW_IN_SIDEBAR = '[data-sidebar-row="Collaborators"]';
 
 /** The history inside Details, which `t v` puts the focus on. */
-const HISTORY_IN_DETAILS = `aside[${DETAILS_ATTRIBUTE}] ${HISTORY}`;
-
-/**
- * The people of the issue, under Opened by in Details' People section: the sessions subscribed
- * to it, counted, each with Unsubscribe, 20 at a time with Show more under them; and everyone who
- * worked it, running or not, which the nine-tab page gave a tab of its own. The collaborators
- * are read only once a reader opens their list, or once `/issues/<key>/collaborators` opens it,
- * so the People section costs the page one request on any other address: the subscribers' count.
- */
-export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
-  const { pathname } = useLocation();
-  const following = useFollowing();
-  const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
-  const subscribers = useIssueSubscribers(issue.key);
-  // The session the last Unsubscribe was for: where Dispatch refused it, Retry sends it again.
-  const refused = subscribers.unsubscribe.variables;
-  // The refusal the row says: the last Unsubscribe's, and still while the one its Retry sent
-  // again is out, so the line, and its Retry with a reader's focus, stays until that one is
-  // answered; a refusal that repeats is counted anew (`useSaidFailure`).
-  const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
-  const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [collaboratorsOpen, setCollaboratorsOpen] = useState(opensCollaborators);
-  // Each following of the address opens the list, as it opens Details (`DetailsHistory`). Closing
-  // it again is the reader's until the next, so this only ever opens.
-  const collaboratorsFollowing = opensCollaborators ? following : undefined;
-  useEffect(() => {
-    if (collaboratorsFollowing !== undefined) setCollaboratorsOpen(true);
-  }, [collaboratorsFollowing]);
-  const subscribersRow = useRef<HTMLDivElement>(null);
-  const subscribersControl = useRef<HTMLButtonElement>(null);
-  const collaboratorsControl = useRef<HTMLButtonElement>(null);
-  const subscriberPages = useListPages();
-  // Each agent's Unsubscribe as the page draws it now, in the list's order: `SubscribedAgents`
-  // draws one row per agent, the first of `rows` the list's pages draw, its Unsubscribe its
-  // button.
-  const drawnUnsubscribes = () => [
-    ...(subscribersRow.current?.querySelectorAll<HTMLButtonElement>("li > button") ?? []),
-  ];
-  // A control of the Subscribers row that the reader's own press takes away hands the focus on in
-  // the row rather than let it fall to the page, as Unpin in Pinned hands it on (`IssuePins.tsx`):
-  // an Unsubscribe the reader pressed and confirmed, which goes with its agent's row once its
-  // write lands and the agents are read again, to the Unsubscribe drawn in its place once the
-  // list is drawn again - the next agent's, or the first of the next page's where the row was the
-  // last one drawn - else the one before it; a Retry the reader pressed, which goes with its line
-  // once what it sent again has landed or been read, to the Unsubscribe whose write is out
-  // (`useRetryHandOff`); each else to the Subscribers control. A control that goes with no press
-  // of the reader's - an agent another session unsubscribes, a line a read that answers on its
-  // own takes away - leaves the focus on the page's body, as on every page of Dispatch, and
-  // nothing in the row takes it. The Confirm dialog gives the focus back to the Unsubscribe it
-  // opened from itself (`useDialog`).
-  const afterRetry = () => {
-    const writing = subscribers.unsubscribe.isPending ? refused : undefined;
-    return (
-      drawnUnsubscribes().find(
-        (_, index) => writing !== undefined && subscribers.rows[index]?.session_id === writing
-      ) ?? subscribersControl.current
-    );
-  };
-  const readRetry = useRetryHandOff(afterRetry);
-  const writeRetry = useRetryHandOff(afterRetry);
-  // The control of the row the focus was last on (`onFocus` below); each agent's Unsubscribe as
-  // the last drawing left it, with the session it is of; and the session whose Unsubscribe the
-  // reader pressed and confirmed, until that Unsubscribe leaves the page or its write fails, which
-  // took nothing away.
-  const held = useRef<Element | null>(null);
-  const unsubscribes = useRef<
-    readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
-  >([]);
-  const unsubscribing = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const before = unsubscribes.current;
-    const now = drawnUnsubscribes();
-    unsubscribes.current = now.map((control, index) => ({
-      control,
-      session: subscribers.rows[index]?.session_id,
-    }));
-    const pressed = unsubscribing.current;
-    if (pressed === null) return;
-    if (subscribers.unsubscribe.isError) {
-      unsubscribing.current = null;
-      return;
-    }
-    const at = before.findIndex(({ session }) => session === pressed);
-    const gone = before[at]?.control;
-    if (gone === undefined || gone.isConnected) return;
-    // A press belongs to the Unsubscribe it was made on: once that leaves, with the focus or not,
-    // the press answers no later loss.
-    unsubscribing.current = null;
-    if (held.current !== gone) return;
-    held.current = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
-    const next =
-      now.slice(at).find((control) => !control.disabled) ??
-      now
-        .slice(0, at)
-        .reverse()
-        .find((control) => !control.disabled);
-    (next ?? subscribersControl.current)?.focus();
-  });
-  return (
-    <>
-      <WideRow
-        onFocus={(event) => {
-          held.current = event.target;
-        }}
-        ref={subscribersRow}
-      >
-        <button
-          aria-expanded={subscribersOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
-          onClick={() => setSubscribersOpen((open) => !open)}
-          ref={subscribersControl}
-          type="button"
-          {...pageChrome}
-        >
-          <span>
-            {subscribers.counted ? `${PROPERTY_LABELS.subscribers}:` : PROPERTY_LABELS.subscribers}
-          </span>
-          {subscribers.counted ? <span {...authorText}>{subscribers.rows.length}</span> : null}
-        </button>
-        {subscribersOpen ? (
-          <>
-            <SubscribedAgents
-              onUnsubscribe={(sessionId) => {
-                unsubscribing.current = sessionId;
-                subscribers.unsubscribe.mutate(sessionId);
-              }}
-              ownerLabel={issue.key}
-              subscribers={subscribers.rows.slice(0, subscriberPages.drawn)}
-            />
-            {subscriberPages.more(
-              subscribers.rows.length,
-              (index) => subscribersRow.current?.querySelectorAll("li")[index]
-            )}
-          </>
-        ) : null}
-        {/* Neither Retry is disabled while what it sent is out, since Chromium drops the focus of
-            a focused button that turns disabled to the page: its line stays, the read's Retry
-            reads busy and a press then joins the read that is out, and the write's Retry takes
-            no press (`refused`) and a press then is dropped. Each failure is drawn afresh, so one
-            that repeats in the same words is said again. */}
-        {subscribers.error ? (
-          <DetailsErrorLine
-            error={subscribers.failure}
-            failure={subscribers.errorUpdateCount}
-            message={STATE_LINES.subscribers_unreadable}
-            onRetry={subscribers.refetch}
-            {...readRetry}
-            retrying={subscribers.fetching}
-          />
-        ) : null}
-        {unsubscribeRefusal === null ? null : (
-          <DetailsErrorLine
-            failure={unsubscribeRefusal.count}
-            message={ANSWER_LINES.unsubscribe_failed}
-            onRetry={
-              refused === undefined
-                ? undefined
-                : () => {
-                    if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.mutate(refused);
-                  }
-            }
-            refused={subscribers.unsubscribe.isPending}
-            {...writeRetry}
-          />
-        )}
-      </WideRow>
-      <WideRow row="collaborators">
-        <button
-          aria-expanded={collaboratorsOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
-          onClick={() => setCollaboratorsOpen((open) => !open)}
-          ref={collaboratorsControl}
-          type="button"
-          {...pageChrome}
-        >
-          <span>{PROPERTY_LABELS.collaborators}</span>
-        </button>
-        {collaboratorsOpen ? (
-          <div className="w-full" {...authorText}>
-            <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
-          </div>
-        ) : null}
-      </WideRow>
-    </>
-  );
-}
+const HISTORY_IN_DETAILS = `[${ISSUE_SIDEBAR_ATTRIBUTE}] ${HISTORY}`;
 
 /**
  * The facts of the row the reader's focus is on, between Details' sections and Pinned, with the
@@ -338,7 +139,6 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
   const openDetails = drawer?.setOpen;
-  const openDetailsAt = useOpenDetailsAt();
   const holdLandedPlace = useLandedPlaceHold(drawer?.open);
   // Details opens once per following of an address that opens it (`opensPanel`): a link the reader
   // follows to the address they are on, and a fragment the browser changes under the one key it
@@ -355,24 +155,26 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     openedFor.current = opensPanel ? following : undefined;
     if (!opensPanel || openDetails === undefined) return;
     openDetails(true);
-    // At the collaborators' row, its control focused, with the People section that holds it
-    // opened if the reader closed it, and the control kept where it lands while the rows above it
-    // grow (`useLandedPlaceHold`). The panel hears that request only once it is placed in
-    // Details - on a fresh load, a commit or more after this one - so it is sent once Details
-    // draws this history, which stands in the same panel; and a frame on, outside this effect,
-    // where the section's own synchronous open could not run.
+    // At the sidebar's Collaborators row, its control focused, and kept where it lands while
+    // the rows above it grow (`useLandedPlaceHold`). The sidebar holds every property now (the
+    // design's 11.2), so the row is reached there and not in a panel; a frame on, so the
+    // groups this following draws have mounted.
     if (opensCollaborators) {
-      requestAnimationFrame(() =>
-        onceInDetails(HISTORY, () => {
-          openDetailsAt("collaborators");
-          holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-        })
-      );
+      requestAnimationFrame(() => {
+        reachControlInSidebar(COLLABORATORS_ROW_IN_SIDEBAR);
+        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+      });
     }
-  }, [following, holdLandedPlace, openDetails, openDetailsAt, opensCollaborators, opensPanel]);
-  const drawsHistory = drawer?.open === true || opensHistory;
-  // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
-  const open = drawer === undefined || drawer.open;
+  }, [following, holdLandedPlace, openDetails, opensCollaborators, opensPanel]);
+  // The sidebar's History group is always drawn (the design's 11.2), and holds the three newest
+  // events until "Show the history" draws the whole list in their place; an address of the
+  // history - `/activity`, a handoff, `/steps`, a turn - draws the whole list at once, and so
+  // does a host that draws this in a drawer it opens, as Details did.
+  const [showAll, setShowAll] = useState(false);
+  const drawsHistory = showAll || opensHistory || drawer?.open === true;
+  // The whole list is drawn: its reads - the log, the threads, the runs, the handoffs' bodies -
+  // are made only then, so the group costs one read of three events until the press.
+  const open = drawsHistory;
   // The reader's read mark for this visit, where the history draws the line that says what is
   // new: where it stood when the history first drew for this issue, and lower once it has
   // been moved back elsewhere, never higher. It is held here and not in the history, which is
@@ -407,8 +209,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
         navigate(buildIssuePath({ key: issue.key, kind: "collaborators" }));
-        openDetailsAt("collaborators");
-        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+        requestAnimationFrame(() => {
+          reachControlInSidebar(COLLABORATORS_ROW_IN_SIDEBAR);
+          holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+        });
       },
     },
   ]);
@@ -425,12 +229,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       ) : null}
       {drawsHistory ? (
         <>
-          {open ? (
-            <>
-              <LegionBlock issueKey={issue.key} />
-              <LegionRunsFollower issueKey={issue.key} />
-            </>
-          ) : null}
+          <LegionBlock issueKey={issue.key} />
+          <LegionRunsFollower issueKey={issue.key} />
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
             addressed={inHistory}
@@ -442,7 +242,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
             visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
           />
         </>
-      ) : null}
+      ) : (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={() => setShowAll(true)} state={state} />
+      )}
     </>
   );
 }
@@ -504,7 +306,7 @@ function onceInDetails(
   then: (found: HTMLElement) => void,
   left = DRAWING_FRAMES
 ): void {
-  const found = document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}] ${selector}`);
+  const found = document.querySelector<HTMLElement>(`[${ISSUE_SIDEBAR_ATTRIBUTE}] ${selector}`);
   if (found === null || found.closest("[hidden]") !== null) {
     if (left > 0) requestAnimationFrame(() => onceInDetails(selector, then, left - 1));
     return;
@@ -521,6 +323,15 @@ function reachInDetails(selector: string): void {
   });
 }
 
+/** Puts the focus on the first control of the sidebar's row `selector` names, once the sidebar
+ *  has drawn it, and brings the row into view: a sidebar row holds its value in a control, so
+ *  the row itself takes no focus. */
+function reachControlInSidebar(selector: string): void {
+  onceInDetails(selector, (found) => {
+    found.scrollIntoView({ block: "nearest" });
+    firstUsableIn(found)?.focus({ preventScroll: true });
+  });
+}
 /**
  * What starts the hold of the place a key or an address lands the focus at in Details
  * (`holdLandedPlace`), called right after Details is asked to open there. A hold already running
@@ -636,16 +447,11 @@ function holdLandedPlace(target: string, frames: number): () => void {
     // The wait ends here, with the focus found or not, and its watch of the landings with it.
     document.removeEventListener(HISTORY_HEADING_LANDED_EVENT, noteLanding);
     if (!focused) return;
-    // The box that scrolls the control, inside Details' own `aside`: the history's anchor finds
-    // the box it keeps a place in by the same rule (`scrollingAncestor`), so the hold claims the
-    // very box the anchor scrolls.
-    const details = control.closest(`aside[${DETAILS_ATTRIBUTE}]`);
+    // The box that scrolls the control: the sidebar keeps no scroller of its own, so on the
+    // new issue page it is the page's, which is the box the history's anchor scrolls too
+    // (`scrollingAncestor`, the same rule).
     const scroller = scrollingAncestor(control);
-    if (
-      scroller === null ||
-      scroller === details ||
-      (details !== null && !details.contains(scroller))
-    ) {
+    if (scroller === null) {
       return;
     }
     // The control's top as the place to keep, or null while it lies wholly outside the view; and
@@ -728,35 +534,4 @@ function holdLandedPlace(target: string, frames: number): () => void {
     frame = requestAnimationFrame(() => findFocus(frames));
   });
   return release;
-}
-
-/** One row of Details that its own control names, as `IssueMargin.tsx`'s `Row wide` draws it
- *  (the prototype's `.frow`); `row` names the row a control elsewhere opens Details at
- *  (`details-rows.ts`). */
-function WideRow({
-  children,
-  onFocus,
-  ref,
-  row,
-}: {
-  children: ReactNode;
-  onFocus?: (event: FocusEvent<HTMLDivElement>) => void;
-  ref?: Ref<HTMLDivElement>;
-  row?: DetailsRow;
-}): ReactNode {
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
-    <div
-      className={`grid min-w-0 grid-cols-1 gap-2.5 border-b py-2 text-sm leading-5 ${pageRowBorder}`}
-      onFocus={onFocus}
-      ref={ref}
-      {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
-    >
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
-      >
-        {children}
-      </div>
-    </div>
-  );
 }

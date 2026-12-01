@@ -23,6 +23,7 @@ const REASONS = {
   10: "10. A refused or stopped send holds the box on its own target (the writer's `redirectedReplyTarget` and `keptOnTarget`), so the box keeps nothing away for that target and has no kept line whose way back can go; only a typed draft is kept for a target the box moved away from, the typed cells of the gone rows.",
   11: "11. Threads draws no box at the foot, at rest or with a held target (dispatch://INFRA-5704 R16): a record opened there has a box of its own. So under Threads the foot mounts no box, which ends the box's mount as leaving the issue does; the box drawn again once the reader leaves Threads is the one the issue-left rows draw again on return.",
   12: "12. On a phone the writer opens Details again for a landing in the history (`opensDetails`, decision 581): it does so once the send has landed, so the box holds no draft of that write, and Details is a sheet over the page, so the box stays mounted at the foot with its address and any draft typed since.",
+  13: "13. The sidebar's place changes with the width (`IssueOutline`'s `folded`): from 761 to 1279 px its groups stand in the fold under the header, and at every other width in the column beside the body or after it. The box they are drawn into changes with it, so the groups are drawn again there; they hold no composer and no draft of the reader's - the box at the foot, the outline's rows and the margin's cards are elsewhere on the page and each keeps its own mount through the change - and the editors the sidebar does hold, the parent's and the route's, are the page's own state, which the change keeps (`SidebarSlot`).",
 } as const;
 
 const WRITE_MOUNT = "WriteLine <MentionComposer mutationKey={writer.sendKey}>";
@@ -208,6 +209,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("IssueOutline | FootSlot | early return | if (issue.data === undefined) return …", {
     reason: REASONS[4],
   }),
+  ...answers("IssueOutline | - | form | (folded) ? …", { reason: REASONS[13] }),
   ...answers(
     "IssueOutlinePage | IssueOutline | key | <IssueOutline key={route.key}>",
     cells(`${HOST} · issue left, then back`),

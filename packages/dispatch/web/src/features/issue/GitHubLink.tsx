@@ -15,6 +15,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { PULL_REQUEST_STATE_WORDS } from "../issue-page/page-words-n";
 
 interface GitHubReference {
   head?: { sha?: string };
@@ -104,6 +105,15 @@ const GITHUB_REFERENCE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(issues|pull
  *  linked that way is told by its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
   return safeExternalHref(link.url)?.match(GITHUB_REFERENCE)?.[3] === "pull";
+}
+
+/** The page's own word for a pull request's state, inside `NoTooltips` (the design's 11.1 row
+ *  5): "Open", "Merged" or "Closed". GitHub may answer with a state the page has no word for,
+ *  which reads as GitHub gives it. */
+function pullRequestStateWord(state: string): string {
+  return state in PULL_REQUEST_STATE_WORDS
+    ? PULL_REQUEST_STATE_WORDS[state as keyof typeof PULL_REQUEST_STATE_WORDS]
+    : state;
 }
 
 /**
@@ -247,19 +257,21 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
             {reference === undefined ? repository : reference.title}
           </TruncatedText>
         </>
-      ) : reference === undefined && !unavailable ? (
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
-          {link.url}
-        </span>
       ) : (
         <>
+          {/* The repository and the number come from the address itself, so the header names
+              the pull request at once (the design's 11.1 row 5: the title, the state and the
+              checks are the live read's); the address alone stood here while that read was
+              out. */}
           <span className="min-w-0 font-medium [overflow-wrap:anywhere]" {...page.authorText}>
             {`${repository}${number}`}
           </span>
           {reference === undefined ? (
-            <span className="min-w-0 [overflow-wrap:anywhere]" {...page.pageChrome}>
-              {page.STATE_LINES.github_unreadable}
-            </span>
+            unavailable ? (
+              <span className="min-w-0 [overflow-wrap:anywhere]" {...page.pageChrome}>
+                {page.STATE_LINES.github_unreadable}
+              </span>
+            ) : null
           ) : (
             <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
               {reference.title}
@@ -273,9 +285,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       {state === undefined ? null : (
         <span
           className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.authorText}
+          {...page?.pageChrome}
         >
-          {state}
+          {/* Inside `NoTooltips` the page says each state in its own word, "Open", "Merged" or
+              "Closed" (the design's 11.1 row 5), so the words are the page's own and wear its
+              mark; elsewhere it reads as GitHub gives it. */}
+          {page === null ? state : pullRequestStateWord(state)}
         </span>
       )}
       {/* A checks read that failed says so where its result would stand, beside the title and the

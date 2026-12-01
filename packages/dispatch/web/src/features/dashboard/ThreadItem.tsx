@@ -20,7 +20,8 @@ import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { AskReplyComposer, takesReply } from "../inbox/AskThread";
+import type { AskCardHead } from "../inbox/AskCard";
+import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -33,7 +34,6 @@ import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-targe
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { unreadWrites } from "../threads/thread-layout";
-import { DashboardAskBody } from "./DashboardAskBody";
 
 /**
  * A thread of what waits on the reader (dispatch://INFRA-5702/spec#b-r-in-place): a row of the
@@ -316,45 +316,38 @@ function MessageThread({
   );
 }
 
-/** An ask's thread, from its own read: the ask by its body (`DashboardAskBody`), in the
- *  palette of the page it is drawn on, each reply the reader has not read, the reply control
- *  while the ask takes one, and the link to it. Named apart from the Inbox's `AskThread`, which
- *  the composer census tells mounts apart by. */
+/**
+ * An ask's thread on Dashboard's list, as the one ask card (`issue-page/AskRowCard`, the
+ * design's 9.1 and 17.7): the card draws the ask, its head with the kind and the state, its
+ * thread and the box the reader writes in, so this list rebuilds none of them and every host of
+ * the card on the page draws the same one. A settled ask the reader took part in reaches the
+ * list as a thread row, and the card draws its record and its state there (rows 22 and 23).
+ *
+ * The card is seeded from the one read of the issue's asks with their threads that every host
+ * on the page shares (`useIssueRowAsk`), so it reads no thread of its own; until that read
+ * answers the item draws nothing.
+ */
 function AskThreadItem({
   issueKey,
-  palette,
+  priority,
   row,
-  viewer,
+  unassigned,
 }: {
   issueKey: string;
-  palette: AskPalette;
+  /** The issue's priority, which the card's head draws beside the kind: the asks read carries
+   *  none, so the list hands its own. */
+  priority: AskCardHead["priority"] | undefined;
   row: MyReplyRow;
-  viewer: string | undefined;
+  /** Whether nobody holds the issue, for the head's Assign to me. */
+  unassigned: boolean | undefined;
 }): ReactNode {
-  // The thread is this item's own read, under the key the ask's form reads it by
-  // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
-  const read = useQuery(askThreadQuery(row.thread_id)).data;
-  if (read === undefined) return null;
-  const ask = read.ask;
-  const replies = unreadEntries(row, read.replies ?? [], viewer);
+  const read = useIssueRowAsk(issueKey, row.thread_id);
   return (
-    // As `ReplyThread`'s: the ask body and the entries mark their own words.
-    <div className="space-y-2" {...authorText}>
-      <DashboardAskBody ask={ask} palette={palette} />
-      {replies.length === 0 ? null : (
-        <ol className="space-y-2">
-          {replies.map((reply) => (
-            <EntryView
-              entry={{ ...reply, tree: reply.body_tree }}
-              key={reply.id}
-              source={textSourceOf("comment", reply.id, reply.issue_key)}
-            />
-          ))}
-        </ol>
-      )}
-      {takesReply(ask) ? <AskReplyComposer ask={ask} uploadOwner={{ issue: issueKey }} /> : null}
-      <ThreadLink to={buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" })} />
-    </div>
+    <AskRowCard
+      {...(priority === undefined ? {} : { priority })}
+      read={read}
+      {...(unassigned === undefined ? {} : { unassigned })}
+    />
   );
 }
 
@@ -363,21 +356,30 @@ export function ThreadItem({
   closed,
   issueKey,
   palette = "main",
+  priority,
   row,
+  unassigned,
   viewer,
 }: {
   /** The issue is closed, which takes replies all the same; the composer says so itself. */
   closed: boolean;
   issueKey: string;
-  /** The palette an ask's body and a comment's or a message's reply control draw in
-   *  (`DashboardAskBody`, `MentionComposer`): `main`'s unless the list hands the page's. */
+  /** The palette a comment's or a message's reply control draws in (`MentionComposer`):
+   *  `main`'s unless the list hands the page's. An ask draws the card, which takes the page's
+   *  words from the provider it stands in. */
   palette?: AskPalette;
+  /** The issue's priority, for the card's head under an ask row (`AskRowCard`). */
+  priority?: AskCardHead["priority"];
   row: MyReplyRow;
+  /** Whether nobody holds the issue, for the card's Assign to me under an ask row. */
+  unassigned?: boolean;
   viewer: string | undefined;
 }): ReactNode {
   switch (row.kind) {
     case "ask":
-      return <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      return (
+        <AskThreadItem issueKey={issueKey} priority={priority} row={row} unassigned={unassigned} />
+      );
     case "comment":
       return (
         <CommentThread

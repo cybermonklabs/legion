@@ -32,6 +32,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -52,7 +53,6 @@ import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
@@ -612,7 +612,7 @@ const BELOW_WHAT_STAYS = 8;
  * page and nothing of the page's top covers, so it is left where `bringOnScreen` put it.
  */
 function belowWhatStays(element: HTMLElement, below: number): void {
-  if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) return;
+  if (element.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;

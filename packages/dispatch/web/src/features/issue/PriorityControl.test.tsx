@@ -253,8 +253,10 @@ test.each(["badge", "header"] as const)(
       seed: { ...details, priority: null, resolved_priority: null },
     });
     try {
+      // The header says "No priority" where the issue has none (the design's 11.1 row 4), not
+      // the field's name; the badge still names the field.
       expect(
-        screen.getByText("Priority", { selector: "span" }),
+        screen.getByText(variant === "header" ? "No priority" : "Priority", { selector: "span" }),
         `${variant} unset priority`
       ).toBeVisible();
       expect(select().value, `${variant} unset choice`).toBe("");

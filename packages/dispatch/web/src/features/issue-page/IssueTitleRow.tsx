@@ -5,7 +5,6 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -31,20 +30,18 @@ export const EDIT_TITLE_BUTTON = `button[aria-label="${CONTROL_LABELS.edit_title
  * as the prototype draws it and the heading keeps its box and its type to the pixel. A closed
  * issue's title edits nothing, so it is the heading alone.
  *
- * The type is the prototype's `.title`: 600 weight, 22 px on 29 px from 761 px up, held to two
- * lines there, and 20 px on 26 px at 760 px and below, where nothing clamps it. It keeps that
- * size while the identity block is stuck to the top of the screen, as the approved picture of
- * the scrolled page draws it.
+ * The type is the prototype's `.title`: 600 weight, 20 px on 28 px at every width. The title is
+ * drawn whole and wraps; nothing cuts it, however long it is (the design's 11.1 row 2, and
+ * 11.7: a long title makes the header taller). It keeps that size while the identity block is
+ * stuck to the top of the screen, as the approved picture of the scrolled page draws it.
  *
  * The heading and the editor are one box. Both sit in one grid cell, and while the reader
- * edits, the heading stays in that cell unseen, holding the draft and drawn whole, so the
- * editor - a `textarea` with the heading's font and wrapping - is exactly the heading's size at
- * every length and the reader reads the whole title as they write it. An `<input>` was one line
- * whatever the title: ending the edit of a title that wraps grew the row back by a line between
- * the mousedown that blurred the input and the mouseup, so the press on a control under the
- * title landed on nothing. A title longer than the clamp is drawn whole while it is edited, so
- * the read view keeps that height until the press that ended the edit has been delivered, and
- * only then clamps it again.
+ * edits, the heading stays in that cell unseen, holding the draft, so the editor - a `textarea`
+ * with the heading's font and wrapping - is exactly the heading's size at every length and the
+ * reader reads the whole title as they write it. An `<input>` was one line whatever the title:
+ * ending the edit of a title that wraps grew the row back by a line between the mousedown that
+ * blurred the input and the mouseup, so the press on a control under the title landed on
+ * nothing.
  *
  * Escape and Enter end the edit from the keyboard, and give the focus back to Edit title, the
  * button the reader opened the editor from, so the keyboard reader is where they were. A focus
@@ -61,29 +58,11 @@ export function IssueTitleRow({
   isClosed: boolean;
 }): ReactNode {
   const [editing, setEditing] = useState(false);
-  // Whether a press of the reader's is under way, read by the editor's blur: a blur a press
-  // caused keeps the heading at the editor's height until that press is over and its click has
-  // been dispatched to the control under the pointer. The press is read from the page's one
-  // reader of presses (`hearPresses`), which the focus keeper reads too, so it is over at the
-  // first of the ways a press ends: its pointerup where it has moved the focus by then or is of a
-  // button other than the primary one, its click, its pointercancel or its dragend as it becomes
-  // a drag, its contextmenu, and the blur of the window. A tap's pointer is up before the browser
-  // sends it the mousedown that blurs the editor, and the reader keeps a press of the primary
-  // button that has moved no focus by its pointerup under way until its click, so that blur
-  // still finds the tap under way. The presses are heard while the row is drawn, not only while
-  // it edits: the blur a press causes ends the edit while the press is under way, so a hearing
-  // taken away with the editor missed the press's end, and the next edit a key ended read a press
-  // that was over and held the title unclamped.
-  const pressing = useRef(false);
-  const [held, setHeld] = useState(false);
-  // Whether the heading is held at the editor's height for the press under way, which lets it go
-  // as that press ends.
-  const heldForPress = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
   // The heading's `id`, which Edit title is described by.
   const headingId = useId();
   // Edit title, while it is drawn: the issue is open and its title is not being edited.
-  const editButton = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement | null>(null);
   // Set by a key that ends the edit, and read once Edit title is drawn again: the focus goes
   // back to it.
@@ -124,25 +103,7 @@ export function IssueTitleRow({
   useLayoutEffect(() => {
     if (editing) editor.current?.focus();
   }, [editing]);
-  useEffect(() => {
-    const page = heading.current?.ownerDocument;
-    if (page === undefined) return;
-    return hearPresses(
-      page,
-      () => {
-        pressing.current = true;
-      },
-      () => {
-        pressing.current = false;
-        if (!heldForPress.current) return;
-        heldForPress.current = false;
-        // The heading is clamped again one task later: a press of the primary button that moved
-        // the focus is over at its pointerup, and its click follows in the same task, so the
-        // click reaches the control under the pointer before the title shrinks from under it.
-        window.setTimeout(() => setHeld(false), 0);
-      }
-    );
-  }, []);
+
   // Sends a changed draft while the reader is away, and leaves the edit open with their text and
   // caret (decision 295): today's page sends the draft as the window loses the focus, and a tab
   // the browser discards, a tab closed while away or a close of the issue elsewhere would lose it.
@@ -157,15 +118,9 @@ export function IssueTitleRow({
     if (isClosed || !drafts.titleDirty || draft === "" || went()) return;
     if (drafts.requestTitleSubmit()) sent.current = draft;
   };
-  // Ends the edit as the editor's blur does: the draft is sent unless it has gone (`went`), and a
-  // press under way holds the heading at the editor's height until it ends.
+  // Ends the edit as the editor's blur does: the draft is sent unless it has gone (`went`).
   const endEdit = () => {
     if (!went()) drafts.requestTitleSubmit();
-    if (pressing.current) {
-      // The press under way lets the heading go as it ends.
-      heldForPress.current = true;
-      setHeld(true);
-    }
     setEditing(false);
   };
   // Read through a ref by the page's listeners below, which are taken once for the edit, so the
@@ -220,16 +175,23 @@ export function IssueTitleRow({
   // whole column - 362 px at 390 px, the prototype's own - and the row is the prototype's
   // height: 2 px above the words and none below.
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
-  const whole = editing || held;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div className="-mx-1 grid min-w-0">
+      {/* The heading holds the title and is no control: a press on it opens the editor (the
+          design's 11.1 row 2), and it takes no Tab stop and answers no key of its own. Edit
+          title below is the control the keyboard and a voice reader reach, since a heading
+          that took a Tab stop and opened the editor itself would be a control with no role
+          (WCAG 2.2, 4.1.2). A closed issue's title is a heading alone.
+          biome-ignore lint/a11y/useKeyWithClickEvents: Edit title below takes the Tab stop and
+          the keys for this press; a key handler here would make the heading a second control. */}
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
-          editing ? "invisible" : ""
+        className={`${box} ${borderTransparent} ${editing ? "invisible" : ""} ${
+          isClosed ? "" : `cursor-text ${borderStrongHover}`
         }`}
         id={headingId}
+        onClick={isClosed || editing ? undefined : openEdit}
         ref={heading}
         {...authorText}
       >
@@ -237,13 +199,15 @@ export function IssueTitleRow({
         {shown === "" || shown.endsWith(" ") ? `${shown}\u200b` : shown}
       </h1>
       {isClosed || editing ? null : (
-        // Edit title, in the heading's cell after it, so it takes the heading's whole box and a
-        // press anywhere on the title lands on it. It holds no words: its name is its label and
-        // the heading's words are its description.
+        // Edit title, the control the keys and a voice reader name (`EDIT_TITLE_CONTROL`), at
+        // the design language's one control height (Part 3, 15.1) at the start of the heading's
+        // own cell: a press on the title itself lands on the heading, which opens the same
+        // editor, so the control takes no room of its own and hides none of the title. It holds
+        // no words: its name is its label and the heading's words are its description.
         <button
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
-          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
+          className={`ds-control [grid-area:1/1] h-7 w-7 cursor-text self-start justify-self-start rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`}
           onClick={openEdit}
           ref={editButton}
           type="button"

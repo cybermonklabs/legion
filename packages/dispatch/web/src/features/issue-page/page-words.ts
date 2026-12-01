@@ -872,9 +872,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   approval_document_criteria: "the verification",
   approval_document_decisions: "the decisions",
   approval_document_spec: "the spec",
-  /** What a stale approval chip says of the document's latest version inside `NoTooltips`,
-   *  where no `title` carries it: "Approved v3 · latest v5" (`features/doc/ApprovalChip.tsx`). */
-  approval_latest: "latest",
   /** The words between Request changes, or a stale approval's Approve, and the document it
    *  reviews, in those names: "Request changes to the spec", "Approve v5 of the spec". */
   approval_request_changes_to: "to",
@@ -942,9 +939,16 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   copy_reference: "Copy reference",
   /** Draws a pinned version of the open document against the document as it stands (R16). */
   diff_vs_current: "Diff vs current",
-  /** The one panel of the issue's properties, which opens over the right of the page, and the
-   *  control at the right of the header's first row that opens it (R14). */
+  /** The one panel of the issue's properties, which opened over the right of the page: the
+   *  shell's drawer still says it where a document's threads stand (R14). The properties
+   *  themselves stand in the sidebar now (the design's Part 2, 11.2). */
   details: "Details",
+  /** The agents subscribed to the issue, which the header's "⋯" lists with Unsubscribe (the
+   *  design's 11.3): the list is read only once the menu has opened it. */
+  agents_following: "Agents following",
+  /** The sidebar of the issue's properties, which Shift+M opens and closes where the page
+   *  folds it to one line of its group names (the design's 11.5). */
+  issue_properties: "Issue properties",
   /** The one row a branch below the three drawn levels folds to, which opens it in place: the
    *  count before it is the branch's own and carries `AUTHOR_TEXT_ATTRIBUTE` (R1), and the
    *  words agree with it: "1 more row below", "3 more rows below". A node is a row to the

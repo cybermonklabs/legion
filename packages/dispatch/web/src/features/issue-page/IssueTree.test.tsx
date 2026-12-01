@@ -55,6 +55,7 @@ import type {
 import { pageFocusedRow } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -86,7 +87,6 @@ import {
 } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import type { NodeChip, TreeNode } from "./issue-tree";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
@@ -643,7 +643,7 @@ function controlOutside(): { readonly control: HTMLElement; readonly presses: ()
 function cardInDetails(): HTMLElement {
   const thread = "A thread on the statement";
   return render(
-    <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
+    <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
       <button type="button">{thread}</button>
     </aside>
   ).getByRole("button", { name: thread });
@@ -1104,7 +1104,7 @@ test("Tab out of the outline lets go of the row at once: no body, no focused loo
 // as the focus went into the box, so Details drew the issue's by the time Tab reached it, and its
 // controls for the row - "What references this row" among them - could not be reached by Tab.
 // The facts stay while the focus is in the box, through each of its stops and on into Details.
-test("Tab from a row into the box at the page's foot, through it and on into Details keeps the row's facts", async () => {
+test("Tab from a row into the box at the page's foot, through it and on into the sidebar keeps the row's facts", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const view = renderTree(
@@ -1138,7 +1138,7 @@ test("Tab from a row into the box at the page's foot, through it and on into Det
   expect(document.activeElement === card, "Tab from the box did not go on to Details").toBe(true);
   expect(
     view.focusedNode()?.id,
-    "the focus going on from the box at the page's foot into Details let go of the row's facts"
+    "the focus going on from the box at the page's foot into the sidebar let go of the row's facts"
   ).toBe("comment-1");
 });
 
@@ -2015,7 +2015,7 @@ test("the focus given back to a row's editor after a press in Details brings the
   await select(wordsOf(editable, "r1"), 5);
   // Details beside the outline, with its heading and its Close.
   const details = render(
-    <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
+    <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
       <h2>Details</h2>
       <button type="button">Close</button>
     </aside>

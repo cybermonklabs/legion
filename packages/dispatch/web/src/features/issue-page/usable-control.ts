@@ -1,4 +1,4 @@
-import { canHoldFocus, FOCUS_ATTRIBUTES } from "./focus-keeper";
+import { canHoldFocus } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 /** A control that keeps the focus but refuses a press: the page's controls while they save. */
@@ -6,18 +6,6 @@ const BUSY = '[aria-disabled="true"]';
 
 /** An element a screen reader passes over, with everything under it. */
 const ARIA_HIDDEN = '[aria-hidden="true"]';
-
-/** Every attribute whose change can change what `usableControl` answers: the ones `canHoldFocus`
- *  reads (`FOCUS_ATTRIBUTES`), the ones this rule adds, and `class` and `style`, which
- *  `checkVisibility()` reads. A watch that must see each such change (Add's, `IssueAddMenu.tsx`)
- *  watches these, so a condition added to either rule is watched with it. */
-export const USABLE_CONTROL_ATTRIBUTES = [
-  ...FOCUS_ATTRIBUTES,
-  "aria-disabled",
-  "aria-hidden",
-  "class",
-  "style",
-] as const;
 
 /** Whether `control`, or an element around it short of `bound`, is `aria-hidden`. With no
  *  `bound`, every element around it is read. */
@@ -33,13 +21,12 @@ function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
 }
 
 /**
- * Whether `control` takes a press now: the one rule Add's entries, the key `l` and the header's
- * keys (`useHeaderKeys.ts`, the approval's `a` and `Shift+R` too) read before they list, offer or
- * press a control another component draws, so what is offered is exactly what a press opens.
- * Details reads it wherever it hands a focus on through `firstUsable` (`IssueMargin.tsx`,
- * `BlockedByControl.tsx`), as does the opener of a row (`details-rows.ts`), through `firstUsable`
- * for the row's marked opener it presses and `firstUsableIn` for the control it focuses or the
- * first control it presses in a row that marks none.
+ * Whether `control` takes a press now: the one rule the key `l` (`slots/sidebar.tsx`) and the
+ * header's keys (`useHeaderKeys.ts`, the approval's `a` and `Shift+R` too) read before they
+ * press a control another component draws, so what a key offers is exactly what a press opens.
+ * The sidebar reads it wherever it hands a focus on or reaches a row through `firstUsable`,
+ * `firstUsableIn` and `firstUsableControlIn` (`sidebar-reach.ts`, `issue/IssueSidebarGroups.tsx`,
+ * `details-more.tsx`).
  *
  * It builds on `canHoldFocus` (`focus-keeper.ts`), whether an element can take the focus. A
  * control that can take the focus can still refuse a press, and an entry or a key that offered
@@ -58,14 +45,11 @@ function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
  * and what is above it unread; it reads `aria-hidden` on the same elements, and does not ask
  * whether the control is drawn, since nothing under a hidden element is. Such a control is
  * refused when it is off the page, disabled or busy, or when it or an element between it and the
- * bound is hidden, inert or `aria-hidden`, and taken otherwise. Three readers need this. In a
- * closed Details, whose `aside` is `hidden` (`features/margin/Margin.tsx`), a reach that opens
- * Details itself before it presses (the key `l`, through `useOpenDetailsAt`) must find its
- * control, or `l` would never open Details at Labels; and Add's list must stay right, so Details
- * does not open on an Add without the entries whose controls are in Details, which the read its
- * opening sets off must then put back. In a shut group its caller names, the header's `Shift+P`
- * presses the pin, as a press on it in the open menu does: the header's keys name the actions
- * menu's group, hidden while the menu is shut, as the pin's bound (`useHeaderKeys.ts`).
+ * bound is hidden, inert or `aria-hidden`, and taken otherwise. Two readers need this. In a
+ * closed Details, whose `aside` is `hidden` (`features/margin/Margin.tsx`), a reach must still
+ * find its control. In a shut group its caller names, the header's `Shift+P` presses the pin,
+ * as a press on it in the open menu does: the header's keys name the actions menu's group,
+ * hidden while the menu is shut, as the pin's bound (`useHeaderKeys.ts`).
  */
 export function usableControl(control: Element | null, within?: Element | null): boolean {
   if (control === null || control.matches(BUSY)) return false;
@@ -99,5 +83,16 @@ export function firstUsable(
 export function firstUsableIn(container: ParentNode | null): HTMLElement | undefined {
   return firstUsable(
     ...(container?.querySelectorAll<HTMLElement>("input, textarea, select, button, a[href]") ?? [])
+  );
+}
+
+/** A row's own first control that takes a press: `firstUsableIn` without the links, which are
+ *  no control of the row - a press of one leaves the page. The sidebar's Parent row draws the
+ *  parent's link before the control that opens its editor, as the design language's field draws
+ *  its value first (Part 3, 15), so a reach that pressed the row's first control of any kind
+ *  would follow that link rather than open the editor (`sidebar-reach.ts`). */
+export function firstUsableControlIn(container: ParentNode | null): HTMLElement | undefined {
+  return firstUsable(
+    ...(container?.querySelectorAll<HTMLElement>("input, textarea, select, button") ?? [])
   );
 }

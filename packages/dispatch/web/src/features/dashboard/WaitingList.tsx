@@ -18,8 +18,9 @@ import {
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
 import { useSetFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
@@ -30,7 +31,6 @@ import {
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
-import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
@@ -48,21 +48,43 @@ const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", to
 /** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
 
-/** A question or an approval request, by the ask body, answered in place (`DashboardAskBody`),
- *  in the page's palette on the new page. On the new page, the focus going inside the item sets
- *  the page's focused node to the ask, so Details draws that ask's facts where it draws a focused
- *  node's (dispatch://INFRA-5702/spec#b-r-reads); today's page draws no Details panel. */
+/**
+ * A question or an approval request of the list, as the one ask card (`issue-page/AskRowCard`,
+ * the design's 9.1 and 17.7): its head with the kind, the urgency, the issue's priority, Snooze
+ * and the "⋯", the question, its options, the thread and the box the reader answers in, with no
+ * issue line, since the page is that issue. Both pages host the same card (root R39), and
+ * neither rebuilds it; the card is seeded from the one read of the issue's asks with their
+ * threads that every host on the page shares, so it reads no thread of its own and draws
+ * nothing until that read answers.
+ *
+ * On the new page, the focus going inside the item sets the page's focused node to the ask, so
+ * the sidebar draws that ask's facts where it draws a focused node's
+ * (dispatch://INFRA-5702/spec#b-r-reads); today's page has no such group.
+ */
 function AskItem({
   ask,
-  issueKey,
+  issue,
   page,
 }: {
   ask: IssueAskRow;
-  issueKey: string;
+  issue: IssueDetails;
   page: DashboardPage;
 }): ReactNode {
   const setFocusedNode = useSetFocusedNode();
-  const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
+  // The ask with its thread, from the one read every host of the card on the page shares, so
+  // the card reads no thread of its own; until it answers the item draws nothing.
+  const read = useIssueRowAsk(issue.key, ask.id);
+  const body = (
+    <AskRowCard
+      priority={{
+        priority: issue.priority,
+        priority_from: issue.priority_from,
+        resolved_priority: issue.resolved_priority,
+      }}
+      read={read}
+      unassigned={issue.assignee === null}
+    />
+  );
   if (page === "today") return body;
   // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
   // who asked it and how it stands, which is open for every ask the list holds.
@@ -71,24 +93,24 @@ function AskItem({
       author: ask.author,
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
-      reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey),
+      reference: buildDispatchReference({ id: ask.id, key: issue.key, kind: "ask" }),
+      source: textSourceOf("ask", ask.id, issue.key),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
       type: "ask",
     });
   // The focus leaving the item hands the page back to the issue itself, as the outline does
-  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item.
+  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to the sidebar, where the reader reads
+  // the ask's facts, or stays inside the item.
   const release = (event: FocusEvent<HTMLDivElement>) => {
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
-    if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+    if (to instanceof Element && to.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
     setFocusedNode(undefined);
   };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: this observes focus bubbling from the ask body's own controls to publish the page's focused node for Details; the wrapper itself is not interactive.
+    // biome-ignore lint/a11y/noStaticElementInteractions: this observes focus bubbling from the card's own controls to publish the page's focused node for the sidebar; the wrapper itself is not interactive.
     <div onBlur={release} onFocus={focus}>
       {body}
     </div>
@@ -196,7 +218,7 @@ function ItemBody({
   switch (item.kind) {
     case "question":
     case "approval":
-      return <AskItem ask={item.ask} issueKey={issue.key} page={page} />;
+      return <AskItem ask={item.ask} issue={issue} page={page} />;
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
@@ -215,7 +237,13 @@ function ItemBody({
           closed={issue.closed_at !== null}
           issueKey={issue.key}
           palette={PALETTES[page]}
+          priority={{
+            priority: issue.priority,
+            priority_from: issue.priority_from,
+            resolved_priority: issue.resolved_priority,
+          }}
           row={item.row}
+          unassigned={issue.assignee === null}
           viewer={viewer}
         />
       );

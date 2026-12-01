@@ -486,7 +486,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   try {
     const marker = within(await stateRow()).getByTestId("issue-route-unreachable");
     expect(marker).toHaveTextContent("role:sre:");
-    expect(marker).toHaveTextContent("Nobody holds it right now");
+    expect(marker).toHaveTextContent("Messages on this issue reach nobody");
   } finally {
     unheldView.unmount();
     unheld();
@@ -708,7 +708,7 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
     );
     await closeIssueDetails(user);
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
-      "Nobody holds it right now"
+      "Messages on this issue reach nobody"
     );
   } finally {
     view.unmount();
@@ -785,7 +785,7 @@ test("IssuePage's sidebar, folded over a route edit not saved, keeps the edit an
     await user.click(fold);
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
-      "Nobody holds it right now"
+      "Messages on this issue reach nobody"
     );
 
     // Opened again, the row holds the edit the reader left in it, and the saved route is still

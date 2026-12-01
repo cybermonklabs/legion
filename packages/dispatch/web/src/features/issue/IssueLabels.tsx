@@ -136,6 +136,9 @@ export interface IssueLabelsProps {
    *  else `labels`) or a save is in flight. Outside `NoTooltips` it changes nothing. */
   readonly issueKey?: string;
   readonly labels: readonly string[];
+  /** How many chips show before "+N": the layout rule's 10, and 3 where the sidebar's host
+   *  reads a phone's width (the design's 11.2). */
+  readonly max?: number;
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
   readonly saving: boolean;
@@ -144,15 +147,16 @@ export interface IssueLabelsProps {
 
 /** The issue header's labels: the current chips and the shared `MultiSelect`, which stages a
  *  draft while open and saves the final draft once, when it closes. Its groups, in this order:
- *  the chips with their "+N" (outside `NoTooltips`, at most 10 before it), then the control that
- *  edits them. Inside `NoTooltips` (`components/tooltips.tsx`) it says the new issue page's words
- *  with their marks. */
+ *  the chips with their "+N" (at most `max` before it), then the control that edits them.
+ *  Inside `NoTooltips` (`components/tooltips.tsx`) it says the new issue page's words with
+ *  their marks. */
 export function IssueLabels({
   chipClassName,
   disabled,
   externalLinks,
   issueKey,
   labels,
+  max,
   onSave,
   project,
   saving,
@@ -261,13 +265,11 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        {page === null ? (
-          <CappedGroup className="contents" label="labels" name="labels">
-            {chips}
-          </CappedGroup>
-        ) : (
-          chips
-        )}
+        {/* The chips are capped on every surface: the sidebar holds them on both issue pages
+            now, and the design caps each of its lists (11.2). */}
+        <CappedGroup className="contents" label="labels" max={max} name="labels">
+          {chips}
+        </CappedGroup>
         <MultiSelect
           // Not disabled while it saves what the close committed: a disabled button cannot hold
           // focus, so Escape's return to the trigger would be undone by the save's own render.
@@ -294,7 +296,7 @@ export function IssueLabels({
           // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
           // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
           // header control's rule and muted words on the paper, with quiet words while it is busy.
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
+          triggerClassName={`ds-control h-7 shrink-0 rounded-lg border px-2 text-xs font-medium whitespace-nowrap max-md:h-9 ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
               : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`

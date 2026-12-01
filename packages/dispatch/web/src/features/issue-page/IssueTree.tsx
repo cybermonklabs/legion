@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -31,7 +32,6 @@ import {
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
@@ -1682,7 +1682,7 @@ export function useReleaseFocus({
     function keep(tree: HTMLElement, to: EventTarget | null) {
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
-      if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+      if (to instanceof Element && to.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
       const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
       if (box === null) {
         setFocusedNode(undefined);

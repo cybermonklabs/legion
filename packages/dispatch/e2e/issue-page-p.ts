@@ -13,7 +13,7 @@ import {
   patchIssue,
   userHeaders,
 } from "./api";
-import { filterRow } from "./issue-page";
+import { filterRow, issueSidebar } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
 // The typeface's readers are `issue-page-typeface.ts`'s, the one copy every row reads; this
@@ -378,17 +378,18 @@ export function badgeValue(page: Page, label: string): Locator {
   );
 }
 
-/** The header's approval chip of the document `artifactId`: the issue's own chip, or the chip of
- *  a gated root's entry. */
+/** The approval chip of the document `artifactId`, in the sidebar's Review group, where the
+ *  design puts the issue's approval (Part 2, 11.2; it stood in the header before): the issue's
+ *  own chip, or the chip of a gated root's entry. */
 export function approvalChip(page: Page, artifactId: string): Locator {
-  return issueHeader(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
+  return issueSidebar(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
 }
 
-/** The entry of a gated root's step `step` among the header's approval steps: the approval of the
- *  document that step approves - its chip, or `Not requested` - and, while that document's
+/** The entry of a gated root's step `step` among the sidebar's approval steps: the approval of
+ *  the document that step approves - its chip, or `Not requested` - and, while that document's
  *  request waits on the reader, its actions. */
 export function approvalEntry(page: Page, step: string): Locator {
-  return issueHeader(page)
+  return issueSidebar(page)
     .getByTestId("issue-approval-steps")
     .locator(`[data-approval-step="${cssValue(step)}"]`);
 }

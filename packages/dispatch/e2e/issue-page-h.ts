@@ -1,7 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
-import type { MarginSection } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
@@ -49,25 +48,20 @@ import { isLiveSocketUrl } from "./live-socket-watch";
  *   history, whose lines are `[data-legion-line="phase|place|read"]` (`LegionBlock.tsx`).
  */
 
-/** The details slot's panel, inside Details. */
+/** The sidebar's groups, where every property the Details panel held now stands (the design's
+ *  Part 2, 11.2). */
 export function marginSlot(page: Page): Locator {
-  return page.getByTestId("issue-margin");
+  return page.locator("[data-issue-sidebar]").first();
 }
 
-export function marginSection(page: Page, section: MarginSection): Locator {
-  return marginSlot(page).locator(`[data-margin-section="${section}"]`);
+/** One group of the sidebar, by its name (`SidebarGroup`). */
+export function marginSection(page: Page, group: string): Locator {
+  return marginSlot(page).locator(`[data-sidebar-group="${group}"]`);
 }
 
-/** The one control that opens and closes a section: its heading. */
-export function marginSectionDisclosure(page: Page, section: MarginSection): Locator {
-  return marginSection(page, section).getByRole("button").first();
-}
-
-/** One row of Details, by the words of its label column: the row's label and its value. */
+/** One row of the sidebar, by the label it stands under (`SidebarRow`). */
 export function detailsRow(page: Page, label: string): Locator {
-  return marginSlot(page)
-    .locator("[data-margin-section] > div > div")
-    .filter({ has: page.getByText(label, { exact: true }) });
+  return marginSlot(page).locator(`[data-sidebar-row="${label}"]`);
 }
 
 /** The one control that adds a property with no value yet, under Development's rows. */

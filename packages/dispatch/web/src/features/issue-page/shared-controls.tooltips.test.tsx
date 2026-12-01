@@ -68,6 +68,7 @@ import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import {
   architecture,
   CLAIMED_AT,
@@ -2132,7 +2133,6 @@ const ON_PAGE_FILES = [
   "features/ask-body/AskBody.tsx",
   "features/doc/ApprovalChip.tsx",
   "features/inbox/AskThread.tsx",
-  "features/issue-page/IssueFieldForms.tsx",
   "features/issue/RepoControl.tsx",
 ] as const;
 
@@ -2673,7 +2673,9 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
       expect(childTexts(pullRequest)).toEqual([
         "owner/repository#7",
         "Ship it",
-        "open",
+        // Inside `NoTooltips` the state is the page's own word, "Open", "Merged" or "Closed"
+        // (the design's 11.1 row 5), where `main` reads it as GitHub gives it.
+        PULL_REQUEST_STATE_WORDS.open,
         `${CONTROL_LABELS.github_checks}: success`,
       ]);
       const title = classOf(within(pullRequest).getByText("Ship it"));
@@ -2704,8 +2706,11 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   );
   await readDrawn(githubUnread, "inside", (view) => {
     const root = view.container;
+    // The repository and the number come from the address, so the link names `owner/repo#n`
+    // from the first frame; only the title, the state and the checks are the live read's (the
+    // design's 11.1 row 5). `main` drew the raw address until the read answered.
     expect(linkTo(root, "https://github.com/owner/repository/issues/8").textContent).toBe(
-      "https://github.com/owner/repository/issues/8"
+      "owner/repository#8"
     );
     expect(childTexts(linkTo(root, "https://github.com/acme/private/pull/9"))).toEqual([
       "acme/private#9",
@@ -2819,7 +2824,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
         notes.id,
         notes.id,
       ]);
-      expect(chips[1]?.textContent).toBe(`Approved v3 · ${CONTROL_LABELS.approval_latest} v5`);
+      expect(chips[1]?.textContent).toBe("Approved v3 · changed since");
     }
   );
 
@@ -2907,7 +2912,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
       expectMarks(view.container, [
         ["owner/repository#7", "author-text"],
         ["Ship it", "author-text"],
-        ["open", "author-text"],
+        [PULL_REQUEST_STATE_WORDS.open, "page-chrome"],
         [`${CONTROL_LABELS.github_checks}:`, "page-chrome"],
         ["success", "author-text"],
         ["https://example.com/notes", "author-text"],
@@ -2918,7 +2923,8 @@ test("inside NoTooltips the words come from the page's word list and carry their
   );
   await readDrawn(githubUnread, "inside", (view) => {
     expectMarks(view.container, [
-      ["https://github.com/owner/repository/issues/8", "author-text"],
+      // Named from its address while its read is out (the design's 11.1 row 5).
+      ["owner/repository#8", "author-text"],
       ["acme/private#9", "author-text"],
       [STATE_LINES.github_unreadable, "page-chrome"],
     ]);
@@ -3157,10 +3163,11 @@ test("outside NoTooltips no shared control carries a mark", async () => {
   expect(marked).toEqual([]);
 });
 
-// Inside `NoTooltips` a stale chip draws as text the latest version its
-// `title` held, in a list and at the header's size alike; outside, it keeps `main`'s words and
-// `title`.
-test("inside NoTooltips a stale chip draws its latest version", async () => {
+// A stale chip says the same words wherever it stands: the design's 11.2 gives the Review group
+// "Approved vN · changed since", and 21.2's table of the chip's states gives the same words for
+// `stale`, so the page's own wording for the latest version ("Approved v3 · latest v5") is gone.
+// Inside `NoTooltips` the chip carries no `title`; outside, it keeps `main`'s.
+test("a stale chip says changed since inside NoTooltips as it does outside, with no title inside", async () => {
   const stale: Mount = {
     name: "ApprovalChip, stale, in a list and in the header",
     node: () => (
@@ -3180,8 +3187,8 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 
   await readDrawn(stale, "inside", (view, elements) => {
     expect(chips(view).map((chip) => chip.textContent)).toEqual([
-      "Approved v3 · latest v5",
-      "Approved v3 · latest v5",
+      "Approved v3 · changed since",
+      "Approved v3 · changed since",
     ]);
     expect(titlesOf(elements)).toEqual([]);
   });

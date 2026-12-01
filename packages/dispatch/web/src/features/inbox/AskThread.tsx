@@ -18,13 +18,7 @@ import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../hooks/useSending";
-import {
-  enabledCardHoverBorder,
-  pageHairBorder,
-  pagePaneBg,
-  textPrimaryOnSurface,
-  unreadDotBg,
-} from "../../theme/classes";
+import { enabledCardHoverBorder, textPrimaryOnSurface, unreadDotBg } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -564,9 +558,17 @@ export function AskThread({
         {answerControls}
       </div>
     );
+  // The bar's rule and ground run the whole width of the card, past the padding the card gives
+  // its body, while the bar's own box stays inside that padding: a box that reached past it
+  // drew its content past its own box, which Part 5, 21.2 refuses and the card's audit reads
+  // (it measured 16 px at the card's `px-4` and 12 px at its `px-3`). A `::before` paints
+  // outside without widening anything, so the ground spans the card and the words of the bar
+  // start where every other line of the body does. Its colours are written out because
+  // Tailwind reads the class from the source, so `pageHairBorder` and `pagePaneBg` cannot be
+  // handed to the pseudo through a variable.
   const pinnedBlock = (children: ReactNode) => (
     <div
-      className={`sticky bottom-0 z-10 -mx-4 mt-3 space-y-3 border-t px-4 py-3 max-md:-mx-3 max-md:px-3 ${pageHairBorder} ${pagePaneBg}`}
+      className="sticky bottom-0 z-10 mt-3 space-y-3 py-3 before:absolute before:inset-y-0 before:-right-4 before:-left-4 before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-[''] max-md:before:-right-3 max-md:before:-left-3"
       data-ask-pinned-answer=""
     >
       {children}

@@ -2048,7 +2048,9 @@ test("IssuePage renders the server's reason inline when a parent save is refused
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: "Save parent" }));
 
-    await screen.findByText("would create a cycle: CORE-1 → CORE-9 → CORE-1");
+    // Named by its field, as the header says every refusal of a sidebar row (the design's
+    // 11.6).
+    await screen.findByText("Parent: would create a cycle: CORE-1 → CORE-9 → CORE-1");
     expect(screen.queryByText("Could not update this issue.")).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -2116,10 +2118,12 @@ test("IssuePage says what saving the parent again does after a save the reader s
     await user.click(screen.getByRole("button", { name: "Save parent" }));
     await stopTheLateWrite(queryClient);
 
+    // The header says it named by its field, as it says every refusal of a sidebar row (the
+    // design's 11.6), with the field's own submit as its Retry.
     expect(document.getElementById("issue-parent-error")?.textContent).toBe(
-      stoppedWriteNote("the new parent", "saved", {
+      `Parent: ${stoppedWriteNote("the new parent", "saved", {
         anew: "Saving it again sends it as a new write.",
-      })
+      })}Retry`
     );
   } finally {
     unmount();

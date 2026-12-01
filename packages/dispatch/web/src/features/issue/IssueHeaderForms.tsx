@@ -1,7 +1,8 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
+import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -54,6 +55,31 @@ function useFocusOnOpen() {
   return input;
 }
 
+/** What closes an editor on Escape, wherever in it the press lands: the box, Save or Cancel. On
+ *  a phone the editor sits in Details, a sheet that closes on Escape through the key registry's
+ *  dialog binding (`useDialog`), which takes a press inside a field and passes over one already
+ *  `defaultPrevented` (`keymap.ts`); unmarked, one Escape would close the editor and the whole
+ *  sheet with it, so every press the editor takes is marked and goes no further.
+ *
+ *  The Escape that drops an input method's composition is no key of the reader's - it gives up
+ *  the composition, not the edit - so it closes nothing. Safari sends it after its
+ *  compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`): that press is
+ *  marked all the same, so an enclosing Escape that passes over a press already taken leaves it
+ *  alone too, as the key registry does with every input method's key. A press still composing
+ *  is the input method's alone. */
+function closesOnEscape(onCancel: () => void) {
+  return (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Escape") return;
+    if (inputMethodKey(event)) {
+      if (!event.nativeEvent.isComposing) event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    onCancel();
+  };
+}
+
 /**
  * The editor of the issue's message route. Its groups, in this order, wrapping whole: the route's
  * field, then Save route and Cancel, then the line that says why a route is refused, drawn only
@@ -66,27 +92,30 @@ export function IssueRouteForm({
   onSaved,
   saving,
 }: HeaderFormProps): ReactNode {
+  const page = usePageWords();
   const input = useFocusOnOpen();
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestRouteSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save}>
+    // Escape anywhere in the editor is the editor's - in the box, on Save, on Cancel - so the
+    // page's own Escape, which closes the phone's Details sheet, never takes it (`useDialog.ts`).
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={closesOnEscape(onCancel)}
+      onSubmit={save}
+    >
       <input
-        aria-label="Message route"
+        // Inside `NoTooltips` the box is named by the row it stands in, as the new issue page
+        // names it ("Messages go to", the design's 11.4: "Its new name says what it does, which
+        // the old one did not"); on today's page it keeps `main`'s name.
+        aria-label={page?.PROPERTY_LABELS.route ?? "Message route"}
         aria-describedby={`${routeHintId} issue-route-help`}
         className={fieldBox}
         disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's: it
-          // gives up the composition, not the edit. Safari sends it after its compositionend, with
-          // `isComposing` false and keyCode 229 (`inputMethodKey`).
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
         placeholder="role:legion-controller-core"
         ref={input}
         value={drafts.route}
@@ -132,7 +161,13 @@ export function IssueParentForm({
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save}>
+    // Escape anywhere in the editor is the editor's - in the box, on Save, on Cancel - so the
+    // page's own Escape, which closes the phone's Details sheet, never takes it (`useDialog.ts`).
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={closesOnEscape(onCancel)}
+      onSubmit={save}
+    >
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>
@@ -142,11 +177,6 @@ export function IssueParentForm({
         disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's.
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
         placeholder={`${project}-12`}
         ref={input}
         value={drafts.parent}
@@ -189,18 +219,27 @@ const quietValue = `ds-control -ml-2 inline-flex h-7 min-w-0 max-w-full items-ce
 export function IssueRouteDetails({
   editing,
   onEditingChange,
+  saved,
   ...form
-}: DetailsEditorProps): ReactNode {
+}: DetailsEditorProps & {
+  /** The route the issue holds, which the value names on a closed issue in place of the draft:
+   *  Dispatch saves no route of a closed issue (`ISSUE_CLOSED`), so a draft it refused would
+   *  otherwise be named there until a reload. */
+  saved: string | null;
+}): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText();
+  // The route the value names: the draft, so a route being saved reads at once; on a closed
+  // issue, the route the issue holds.
+  const route = isClosed ? (saved ?? "") : drafts.route;
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
-  const routeSession = sessionOfAddress(drafts.route);
+  const routeSession = sessionOfAddress(route);
   const routeLabel = `Messages default to ${
-    drafts.route === ""
+    route === ""
       ? "no route"
       : routeSession === undefined
-        ? drafts.route
+        ? route
         : agentText.sessionText(routeSession, undefined)
   }`;
   const routeButton = (name: ReactNode) => (
@@ -210,7 +249,7 @@ export function IssueRouteDetails({
       className={quietValue}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
-      title={drafts.route === "" ? undefined : drafts.route}
+      title={route === "" ? undefined : route}
       type="button"
     >
       <TruncatedText>{name}</TruncatedText>
@@ -221,7 +260,7 @@ export function IssueRouteDetails({
       {editing ? (
         <IssueRouteForm {...form} onSaved={() => onEditingChange(false)} />
       ) : routeSession === undefined ? (
-        routeButton(drafts.route === "" ? "No route" : drafts.route)
+        routeButton(route === "" ? "No route" : route)
       ) : (
         <AgentName
           className="inline-flex min-w-0 max-w-full items-center"

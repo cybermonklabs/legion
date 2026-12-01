@@ -1,26 +1,25 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkHoverText, textMutedOnSurface } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { foldAncestors, foldedAncestorsLabel, useHeaderAncestors } from "./header-ancestors";
 
 /**
  * The header's tree, its first line (dispatch://INFRA-6758; the design's Part 2, 11.1 row 1):
- * the project, then the parent with its title, then the issue's key and the control that copies
- * it. Each part above the issue is the way back up to it. The parent's title is read from the
- * parent's own issue read, the read its page makes, so opening it costs no second read; until it
- * lands the parent shows by its key alone.
+ * the project, then the issue's ancestors, then its key and the control that copies it. Each
+ * part above the issue is the way back up to it. Deeper than three levels the ancestors between
+ * the root and the parent fold into "… N more", which opens the whole chain. Each ancestor's
+ * title is read from its own issue read, the read its page makes, so opening it costs no second
+ * read; until the walk lands the parent shows by its key alone.
  */
 export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
-  const parent = useQuery({
-    ...issueQuery(issue.parent ?? undefined),
-    enabled: issue.parent !== null,
-  });
+  const [chainOpen, setChainOpen] = useState(false);
+  const chain = useHeaderAncestors(issue.key, issue.parent);
+  const { drawn, folded } = foldAncestors(chain, chainOpen);
   return (
     // One line, as the design draws it (Part 2, 11.1 row 1; Part 5, 21.2 rule 5): the project and
     // the issue's key keep their room, and the parent's title gives way, cut after it runs out of
@@ -39,28 +38,43 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
       <span aria-hidden="true" className="shrink-0">
         ›
       </span>
-      {issue.parent === null ? null : (
-        <>
+      {drawn.map((ancestor, index) => (
+        <span className="flex min-w-0 items-center gap-x-2" key={ancestor.key}>
           <Link
             className={`min-w-0 truncate hover:underline ${linkHoverText}`}
             title={
-              parent.data === undefined ? issue.parent : `${issue.parent} ${parent.data.title}`
+              ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`
             }
-            to={buildIssuePath({ key: issue.parent, kind: "issue" })}
+            to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
           >
-            {issue.parent}
-            {parent.data === undefined ? null : (
-              <span className={textPrimaryOnSurface}> {parent.data.title}</span>
+            {ancestor.key}
+            {/* Only the parent shows its title; the ancestors above it are their keys. */}
+            {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
+              <span className={textPrimaryOnSurface}> {ancestor.title}</span>
             )}
           </Link>
           <span aria-hidden="true" className="shrink-0">
             ›
           </span>
-        </>
-      )}
+          {index !== 0 || folded === 0 ? null : (
+            <>
+              <button
+                className={`ds-control inline-flex h-7 shrink-0 items-center rounded-md px-1 outline-none hover:underline focus-visible:ring-2 max-md:h-9 ${linkHoverText}`}
+                onClick={() => setChainOpen(true)}
+                type="button"
+              >
+                {foldedAncestorsLabel(folded)}
+              </button>
+              <span aria-hidden="true" className="shrink-0">
+                ›
+              </span>
+            </>
+          )}
+        </span>
+      ))}
       <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue.key}</span>
       <CopyRefButton
-        className="size-6 min-h-6! min-w-6!"
+        className="size-7 min-h-7! min-w-7! max-md:size-9 max-md:min-h-9! max-md:min-w-9!"
         primary={{ label: `issue key ${issue.key}`, value: issue.key }}
         route={{ key: issue.key, kind: "issue" }}
       />

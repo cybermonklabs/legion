@@ -23,7 +23,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 
-/** The sidebar's groups, in the order it draws them (the design's Part 2, 11.2). */
+/** The attribute the box of the sidebar's groups carries, which the page's other parts find it
+ *  by (`dashboard/WaitingList.tsx`, the keys of the new page's labels). */
+export const ISSUE_SIDEBAR_ATTRIBUTE = "data-issue-sidebar";
+
+/** The sidebar's groups, in the order it draws them (the design's Part 2, 11.2). History is
+ *  the new page's: on today's page the Activity tab keeps it. */
 export const SIDEBAR_GROUPS = [
   "People",
   "Labels",
@@ -33,7 +38,11 @@ export const SIDEBAR_GROUPS = [
   "About",
 ] as const;
 
-export type SidebarGroupTitle = (typeof SIDEBAR_GROUPS)[number];
+export type SidebarGroupTitle =
+  | (typeof SIDEBAR_GROUPS)[number]
+  | "History"
+  | "The row you are on"
+  | "Your pins";
 
 /**
  * One named group of the issue page's sidebar (dispatch://INFRA-6758; the design's Part 2,
@@ -115,8 +124,10 @@ export function EmptyValue({ children }: { children: string }): ReactNode {
 /**
  * The People group's Collaborators (the design's Part 2, 11.2): a control that reads who worked
  * the issue only when it is pressed, through today's Collaborators route, so the page reads
- * nothing more on load; then how many people and agents worked it, linked to the Collaborators
- * tab that lists them (dispatch://INFRA-6758).
+ * nothing more on load; while that read is out, "Loading…" in the control's place; then how
+ * many people and agents worked it, linked to the Collaborators tab, with each person by their
+ * login beside the count; and, where the read failed, what failed with its Retry
+ * (dispatch://INFRA-6758).
  */
 export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNode {
   const [asked, setAsked] = useState(false);
@@ -133,17 +144,38 @@ export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNod
       </button>
     );
   }
-  if (query.isPending) return <EmptyValue>Counting…</EmptyValue>;
-  if (query.isError) return <span className={dangerText}>Could not read who worked it.</span>;
-  const count = (query.data.people ?? []).length + (query.data.agents ?? []).length;
+  if (query.isPending) return <EmptyValue>Loading…</EmptyValue>;
+  if (query.isError) {
+    return (
+      <>
+        <span className={dangerText}>Could not load the collaborators.</span>
+        <button
+          className={`ds-control inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
+          onClick={() => void query.refetch()}
+          type="button"
+        >
+          Retry
+        </button>
+      </>
+    );
+  }
+  const people = query.data.people ?? [];
+  const count = people.length + (query.data.agents ?? []).length;
   return (
-    <Link
-      className={`${linkText} ${linkHoverText}`}
-      data-sidebar-collaborators=""
-      to={`/issues/${issueKey}/collaborators`}
-    >
-      {count}
-    </Link>
+    <>
+      <Link
+        className={`${linkText} ${linkHoverText}`}
+        data-sidebar-collaborators=""
+        to={`/issues/${issueKey}/collaborators`}
+      >
+        {count}
+      </Link>
+      {people.map((person) => (
+        <span className={textSecondaryOnSurface} key={person.login}>
+          {person.login}
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -157,10 +189,14 @@ export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNod
  * page's (`IssuePage`), so the header's Set the parent opens it with the editor.
  */
 export function SidebarFold({
+  groups = SIDEBAR_GROUPS,
   onOpenChange,
   open,
   slot,
 }: {
+  /** The groups the fold holds, which its line names in order: today's six, and the new
+   *  page's seven, History among them. */
+  groups?: readonly string[];
   onOpenChange: (open: boolean) => void;
   open: boolean;
   slot: (box: HTMLElement | null) => void;
@@ -176,11 +212,11 @@ export function SidebarFold({
       <button
         aria-controls={groupsId}
         aria-expanded={open}
-        className={`ds-control -ml-2 inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
+        className={`ds-control -ml-2 inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
         onClick={() => onOpenChange(!open)}
         type="button"
       >
-        <span className="truncate">{SIDEBAR_GROUPS.join(" · ")}</span>
+        <span className="truncate">{groups.join(" · ")}</span>
         <ChevronDownIcon className={open ? "rotate-180" : undefined} />
       </button>
       <div className="pt-2" hidden={!open} id={groupsId} ref={slot} />

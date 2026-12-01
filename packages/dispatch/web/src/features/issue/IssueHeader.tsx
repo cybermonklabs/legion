@@ -2,7 +2,6 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useCallback, useId, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 
 import {
   AGENT_LIST_REFILLING,
@@ -14,7 +13,7 @@ import {
   removedEvenIfGone,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { projectsQuery, userStateQuery } from "../../api/queries";
+import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -23,7 +22,6 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
 import {
   ChevronDownIcon,
   dsGhostSelectBox,
@@ -50,53 +48,32 @@ import {
   calloutWarningText,
   dangerText,
   focusVisibleRing,
-  linkHoverText,
-  linkText,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import {
   type IssueStatus,
   issueStatuses,
   openIssueStatuses,
   statusLabel,
 } from "../project/board-model";
-import { AgentName, useAgentText } from "../refs/AgentName";
-import { buildIssuePath } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { useAgentText } from "../refs/AgentName";
 import { buildDispatchReference } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ApprovalSteps } from "./ApprovalSteps";
-import { AssigneeControl } from "./AssigneeControl";
-import { ClaimChip } from "./ClaimChip";
-import { GitHubLink, isPullRequestLink } from "./GitHubLink";
-import { gatedStepEntries, isProjectRoot } from "./gated-steps";
+import { HeaderPullRequest } from "./HeaderPullRequest";
 import { HeaderTree } from "./HeaderTree";
-import { IssueComponentsLine } from "./IssueComponentsLine";
-import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueHeaderMenu } from "./IssueHeaderMenu";
-import { IssueLabels } from "./IssueLabels";
-import {
-  CollaboratorsValue,
-  EmptyValue,
-  SidebarGroup,
-  SidebarRefusals,
-  SidebarRow,
-} from "./IssueSidebar";
+import { SidebarRefusals } from "./IssueSidebar";
+import { IssueSidebarGroups } from "./IssueSidebarGroups";
 import { PriorityEditor } from "./PriorityControl";
-import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
 import { stateForIssue } from "./pins";
-import { RepoControl } from "./RepoControl";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,
@@ -123,7 +100,7 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 }
 
 /** A GitHub pull request link's number, read from its address (`/pull/<n>`), or 0. */
-function pullNumber(link: ExternalLink): number {
+function _pullNumber(link: ExternalLink): number {
   return Number(link.url.match(/\/pull\/(\d+)/)?.[1] ?? 0);
 }
 
@@ -194,7 +171,7 @@ export function IssueHeader({
    *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [referencesOpen, setReferencesOpen] = useState(false);
+  const [_referencesOpen, _setReferencesOpen] = useState(false);
   const agentText = useAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
@@ -342,27 +319,6 @@ export function IssueHeader({
       : waitingForHuman.length > 0
         ? `Waiting on you (${waitingForHuman.length})`
         : `Waiting on agents (${waitingOnAgents})`;
-  const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
-  // The one shared read of the projects, under the key the shell's sidebar and the search
-  // palette already hold, so the daemon's `project.updated` publish refreshes these steps with
-  // no reload and the header makes no second, per-issue read. While that read is pending or
-  // failed there is no row, so the steps are empty and the header draws its one chip below
-  // rather than claiming a gate it has not read. Only a root of the issue's project has steps at
-  // all (`isProjectRoot`: no parent, or a parent of another project), so a child issue does not
-  // ask for the list: a disabled query still reads whatever the shared cache holds, and a child
-  // draws the single chip either way.
-  const projects = useQuery({ ...projectsQuery(), enabled: isProjectRoot(issue) });
-  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
-  const entries = gatedStepEntries(projectRow, issue);
-  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
-  // entries rather than the gate's words: a gate that names no step for the primary document
-  // leaves that document's own state and its two controls to the chip.
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
-  );
-  const showApprovalActions =
-    documentArtifact?.approval !== undefined &&
-    (documentArtifact.approval.state !== "draft" || approvalRequestOpen);
   const pinGuard = useSubmitGuard();
   const updateState = useKeyedWrite({
     // A read of the state asked while the pin is out could be answered before Dispatch takes it,
@@ -408,16 +364,6 @@ export function IssueHeader({
       event.currentTarget.blur();
     }
   };
-  // The one way each editor of Details gives up an edit: its own Cancel and Escape, and Details
-  // closing over it.
-  const cancelRouteEdit = () => {
-    drafts.discardRoute();
-    setRouteEditing(false);
-  };
-  const cancelParentEdit = () => {
-    drafts.discardParent();
-    setParentEditing(false);
-  };
   // A refused parent save (PARENT_INPUT, ISSUE_CLOSED) renders the server's reason inline,
   // like a route validation error, instead of the generic update failure line. One the reader
   // stopped may have been saved; the editor has closed, and saving it again is a press of its own
@@ -438,38 +384,9 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
-  const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  const referencesPanelId = useId();
-  const pullRequests: ExternalLink[] = [];
-  const otherLinks: ExternalLink[] = [];
-  for (const link of issue.external_links ?? []) {
-    (isPullRequestLink(link) ? pullRequests : otherLinks).push(link);
-  }
-  // The header's one pull request (the design's Part 2, 11.1 row 5): the one Dispatch attributed
-  // to the issue, else the link with the highest number. The others are one press away, in the
-  // sidebar's Code group.
-  const attributed: ExternalLink | undefined =
-    issue.pull_request === undefined ? undefined : { kind: "url", url: issue.pull_request.url };
-  const headerPullRequest =
-    attributed ??
-    pullRequests.reduce<ExternalLink | undefined>(
-      (best, link) => (best === undefined || pullNumber(link) > pullNumber(best) ? link : best),
-      undefined
-    );
-  const morePullRequests = pullRequests.filter(
-    (link) => link.url !== headerPullRequest?.url
-  ).length;
-  const pullRequestNode =
-    headerPullRequest === undefined ? null : (
-      <span className="flex min-w-0 max-w-full items-center gap-2" data-header-pull-request="">
-        <GitHubLink link={headerPullRequest} />
-        {morePullRequests === 0 ? null : (
-          <a className={`shrink-0 text-xs ${linkText} ${linkHoverText}`} href="#issue-sidebar-code">
-            +{morePullRequests} more
-          </a>
-        )}
-      </span>
-    );
+  const _issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
+  const _referencesPanelId = useId();
+  const pullRequestNode = <HeaderPullRequest issue={issue} />;
   const quietRouteMarkers =
     routeSaving || routeAwaitsRead ? null : (
       <>
@@ -489,225 +406,34 @@ export function IssueHeader({
         ) : null}
       </>
     );
-  const linkList = (name: string, label: string, links: ExternalLink[]) =>
-    links.length === 0 ? (
-      <EmptyValue>None</EmptyValue>
-    ) : (
-      <CappedGroup className="flex min-w-0 flex-col items-start gap-1" label={label} name={name}>
-        {links.map((link) => (
-          <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-            <GitHubLink link={link} />
-          </span>
-        ))}
-      </CappedGroup>
-    );
-  const quietButton = `inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
-  const blockers = issue.blocked_by ?? [];
-  // What the issue blocks, and every issue under it, read from the issue read itself: its
-  // `blocks`, and the subtree counts each of its children carries (the design's Part 2, 11.2,
-  // "Where it sits"; no read of its own).
-  const blocked = issue.blocks ?? [];
-  const children = issue.children ?? [];
-  const underIt = children.reduce(
-    (sum, child) => ({
-      done: sum.done + child.subtree_done,
-      total: sum.total + child.subtree_total,
-    }),
-    { done: 0, total: 0 }
-  );
-  const keyList = (keys: readonly string[], name: string, label: string) =>
-    keys.length === 0 ? (
-      <EmptyValue>None</EmptyValue>
-    ) : (
-      <CappedGroup className="flex min-w-0 flex-col items-start gap-1" label={label} name={name}>
-        {keys.map((key) => (
-          <Link
-            className={`${linkText} ${linkHoverText}`}
-            key={key}
-            to={buildIssuePath({ key, kind: "issue" })}
-          >
-            {key}
-          </Link>
-        ))}
-      </CappedGroup>
-    );
-  // The sidebar (the design's Part 2, 11.2): every property Details held, in named groups that
-  // always show. The page places it (`IssuePage`): in the margin's column above Comments and
-  // Pinned on a desktop, beside the body while that margin is collapsed, under the header folded
-  // to one line from 761 to 1279 px, after the body on a phone. It is drawn from here because its
-  // editors - the route, the parent - share this header's one write of the issue.
-  const sidebarGroups = (
-    // As many columns of groups as the sidebar's place holds: one in a column, two or more where
-    // it opens under the header, so it costs the body little height there.
-    <div
-      className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-x-8 gap-y-4"
-      data-issue-sidebar=""
-    >
-      <SidebarGroup title="People">
-        <SidebarRow label="Assignee">
-          <AssigneeControl
-            assignee={issue.assignee}
-            disabled={isClosed || updateIssue.isPending}
-            issueKey={issue.key}
-          />
-        </SidebarRow>
-        <SidebarRow label="Claimed by">
-          {issue.claim === null ? (
-            <EmptyValue>No one</EmptyValue>
-          ) : (
-            <>
-              <ClaimChip claim={issue.claim} liveness={issue} />
-              <button
-                aria-label={`Release the claim on ${issue.key}`}
-                className={quietButton}
-                disabled={releaseClaim.isPending}
-                onClick={() => releaseClaim.mutate()}
-                title="Release this claim so another agent can take the issue"
-                type="button"
-              >
-                {releaseClaim.isPending ? "Releasing…" : "Release"}
-              </button>
-            </>
-          )}
-        </SidebarRow>
-        <SidebarRow label="Messages go to">
-          <IssueRouteDetails
-            drafts={drafts}
-            editing={routeEditing}
-            isClosed={isClosed}
-            onCancel={cancelRouteEdit}
-            onEditingChange={setRouteEditing}
-            saving={updateIssue.isPending}
-          />
-          {quietRouteMarkers}
-        </SidebarRow>
-        <SidebarRow label="Collaborators">
-          <CollaboratorsValue issueKey={issue.key} />
-        </SidebarRow>
-      </SidebarGroup>
-      <SidebarGroup title="Labels">
-        <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
-          <IssueLabels
-            disabled={isClosed}
-            externalLinks={issue.external_links ?? []}
-            labels={issue.labels ?? []}
-            onSave={(labels) => labelsMutation.mutateAsync(labels)}
-            project={issue.project}
-            saving={labelsMutation.isPending}
-          />
-        </div>
-      </SidebarGroup>
-      <SidebarGroup title="Where it sits">
-        <SidebarRow label="Advances">
-          <IssuePriorityLine disabled={isClosed} issue={issue} />
-        </SidebarRow>
-        <SidebarRow label="Parent">
-          <IssueParentDetails
-            drafts={drafts}
-            editing={parentEditing}
-            isClosed={isClosed}
-            onCancel={cancelParentEdit}
-            onEditingChange={setParentEditing}
-            parent={issue.parent}
-            project={issue.project}
-            saving={updateIssue.isPending}
-          />
-        </SidebarRow>
-        <SidebarRow label="Progress">
-          {issue.progress === undefined ? (
-            <EmptyValue>None</EmptyValue>
-          ) : (
-            <ProgressChips bar progress={issue.progress} />
-          )}
-        </SidebarRow>
-        <SidebarRow label="All under it">
-          {children.length === 0 ? (
-            <EmptyValue>None</EmptyValue>
-          ) : (
-            <span data-sidebar-under-it="">{`${underIt.done} of ${underIt.total} done`}</span>
-          )}
-        </SidebarRow>
-        <SidebarRow label="Blocked by">{keyList(blockers, "blocked-by", "blockers")}</SidebarRow>
-        <SidebarRow label="Blocks">{keyList(blocked, "blocks", "blocked issues")}</SidebarRow>
-      </SidebarGroup>
-      <SidebarGroup title="Review">
-        <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="issue-review">
-          {/* A root issue of a gated project reads its gate step by step; the chip stays beside
-              those steps whenever no step drawn reviews the primary document, so an open request
-              on that document can always be answered here. Every other issue keeps the chip. */}
-          {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
-            <ApprovalChip
-              artifact={documentArtifact}
-              layout="contents"
-              showActions={showApprovalActions}
-              variant="header"
-            />
-          )}
-          {entries.length === 0 ? null : (
-            <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
-          )}
-          {documentArtifact === undefined && entries.length === 0 ? (
-            <EmptyValue>Not requested</EmptyValue>
-          ) : null}
-        </div>
-      </SidebarGroup>
-      <SidebarGroup id="issue-sidebar-code" title="Code">
-        <SidebarRow label="Pull requests">
-          {linkList("pull-requests", "pull requests", pullRequests)}
-        </SidebarRow>
-        <SidebarRow label="Links">{linkList("links", "links", otherLinks)}</SidebarRow>
-        <SidebarRow label="Repository">
-          <RepoControl
-            disabled={isClosed || updateIssue.isPending}
-            issueKey={issue.key}
-            project={issue.project}
-            repo={issue.repo}
-            resolvedRepo={issue.resolved_repo}
-          />
-        </SidebarRow>
-        <SidebarRow label="Components">
-          <IssueComponentsLine issue={issue} />
-        </SidebarRow>
-      </SidebarGroup>
-      <SidebarGroup title="About">
-        <SidebarRow label="Opened by">
-          {issue.created_by == null ? (
-            <EmptyValue>Unknown</EmptyValue>
-          ) : (
-            <span title={agentText.label(issue.created_by)}>
-              <AgentName actor={issue.created_by} inline />
-            </span>
-          )}
-        </SidebarRow>
-        <SidebarRow label="Updated">
-          <Timestamp at={issue.updated_at} />
-        </SidebarRow>
-        <SidebarRow label="Referenced by">
-          {issue.referenced_by_count === 0 ? (
-            <EmptyValue>0</EmptyValue>
-          ) : (
-            <button
-              aria-controls={referencesPanelId}
-              aria-expanded={referencesOpen}
-              aria-label={`Referenced by (${issue.referenced_by_count})`}
-              className={quietButton}
-              onClick={() => setReferencesOpen((open) => !open)}
-              type="button"
-            >
-              {issue.referenced_by_count}
-            </button>
-          )}
-        </SidebarRow>
-      </SidebarGroup>
-      {referencesOpen ? (
-        <div className="col-span-full">
-          <ReferencedBy reference={issueReference} toggle={{ id: referencesPanelId }} />
-        </div>
-      ) : null}
-    </div>
-  );
+  const _quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
+  // The sidebar (the design's Part 2, 11.2): every property Details held, in the groups both
+  // issue pages draw (`IssueSidebarGroups`). The page places it (`IssuePage`): in the margin's
+  // column above Comments and Pinned on a desktop, beside the body while that margin is
+  // collapsed, under the header folded to one line from 761 to 1279 px, after the body on a
+  // phone. It is drawn from here because its editors - the route, the parent - share this
+  // header's one write of the issue. Today's page keeps Referenced by in About; the new page
+  // has the foot of its own page for it (the design's 11.4).
   const sidebarContent = (
-    <SidebarRefusals.Provider value={reportRefusal}>{sidebarGroups}</SidebarRefusals.Provider>
+    <SidebarRefusals.Provider value={reportRefusal}>
+      <IssueSidebarGroups
+        claim={{ release: () => releaseClaim.mutate(), releasing: releaseClaim.isPending }}
+        documentArtifact={documentArtifact}
+        drafts={drafts}
+        isClosed={isClosed}
+        issue={issue}
+        labels={{
+          save: (next) => labelsMutation.mutateAsync(next),
+          saving: labelsMutation.isPending,
+        }}
+        onParentEditing={setParentEditing}
+        onRouteEditing={setRouteEditing}
+        parentEditing={parentEditing}
+        routeEditing={routeEditing}
+        routeMarkers={quietRouteMarkers}
+        saving={updateIssue.isPending}
+      />
+    </SidebarRefusals.Provider>
   );
 
   return (
@@ -715,7 +441,13 @@ export function IssueHeader({
     // the Status, priority, labels, title and pin controls through it, and scoping to it is
     // what keeps a child issue's row in the Children tab, which carries the same accessible
     // names, out of their reach.
-    <header className="mb-4 min-w-0" data-issue-header="" data-testid="issue-header">
+    //
+    // The title's rule and the padding inside it stand 5 px to each side of the column, which
+    // the title pulls itself out by so its words start at the column's edge. That pull is
+    // given back here and on each box between, so no box of the header draws past its own
+    // (Part 5, 21.2): the rule stands in the page's own inset, as it does on the new page,
+    // where the header's inset holds it.
+    <header className="-mx-1 mb-4 min-w-0 px-1" data-issue-header="" data-testid="issue-header">
       {isClosed ? (
         <div
           className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
@@ -779,13 +511,13 @@ export function IssueHeader({
       {/* The title, then the one line of state. At 760 px and below the state stands before the
           title and the pull request after it, so a 1,000-character title never pushes the
           status off the first screen (the design's 11.1, "Order"). */}
-      <div className="mt-1 flex min-w-0 flex-col gap-2">
-        <div className="flex min-w-0 items-start">
+      <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1">
+        <div className="-mx-1 flex min-w-0 items-start px-1">
           {editingTitle ? (
             <input
               aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
               aria-label="Issue title"
-              className={`-mx-[5px] min-w-0 flex-1 rounded-md border px-1 text-xl leading-7 font-semibold outline-none ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              className={`-mx-1 min-w-0 flex-1 rounded-md border px-1 text-xl leading-7 font-semibold outline-none ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               disabled={isClosed}
               maxLength={ISSUE_TITLE_MAX}
               onBlur={() => {
@@ -811,7 +543,7 @@ export function IssueHeader({
             />
           ) : (
             <h1
-              className={`-mx-[5px] min-w-0 flex-1 break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
+              className={`-mx-1 min-w-0 flex-1 break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
                 isClosed ? "" : `cursor-text ${borderStrongHover}`
               }`}
               onClick={() => {
@@ -969,9 +701,16 @@ export function IssueHeader({
       ) : null}
       {updateIssue.isError && !statusPickOnly(updateIssue.variables) ? (
         parentSaveFailed ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
-            {parentError}
-          </p>
+          // The parent's editor stands in the sidebar, which the page may have folded away, so
+          // its refusal is said here, named by its field as every refusal of a sidebar row is
+          // ("Repository: …", the design's 11.6), with the field's own submit as its Retry.
+          <div id="issue-parent-error">
+            <QueryError
+              message={`Parent: ${parentError}`}
+              onRetry={drafts.retry}
+              retrying={updateIssue.isPending}
+            />
+          </div>
         ) : titleRefusal !== null ? (
           <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
             {titleRefusal}

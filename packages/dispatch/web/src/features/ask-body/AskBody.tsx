@@ -185,7 +185,7 @@ export interface AskBodyProps {
    *  dialog, and the record. The body's own elements take the page's colours inside
    *  `NoTooltips` whatever the host hands (`ON_PAGE`), so today's Dashboard, which is drawn
    *  there, keeps `main`'s children while the new page's Dashboard and Threads' opened record
-   *  (`issue-page/threads/ThreadRecord.tsx`, through `DashboardAskBody`) hand `page` and draw
+   *  (`issue-page/threads/ThreadRecord.tsx`) hand `page` and draw
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
@@ -768,12 +768,16 @@ export function AskBody({
       {displayedAsk.author.id === "" ? null : (
         <AskAvatar actor={displayedAsk.author} tone={tooltips ? "main" : "page"} />
       )}
-      {/* The words of the byline stand in one inline run inside it, so the line a reader - and
-          a row that measures it - takes as the first line is the byline itself, which starts
-          at the card's content edge where the avatar does. */}
-      <span className="min-w-0">
+      {/* The words of the byline stand in one run inside it, so the line a reader - and a row
+          that measures it - takes as the first line is the byline itself, which starts at the
+          card's content edge where the avatar does. The run wraps between its parts: the name
+          gives up width first and wraps at its own spaces, and the time, which may not shrink
+          below its words (`min-w-fit`), moves whole under them where the line holds neither,
+          rather than break inside itself as a value of the page otherwise does ("just now" over
+          two lines in the Dashboard's card at 390 px). */}
+      <span className="inline-flex min-w-0 flex-wrap items-baseline">
         {displayedAsk.author.id === "" ? null : (
-          <span className="font-medium">
+          <span className="min-w-0 font-medium">
             <AskAgent
               actor={displayedAsk.author}
               agentNames={agentNames}
@@ -787,7 +791,7 @@ export function AskBody({
           {displayedAsk.author.id === "" ? null : " · "}
           {ownWords(marks, `${ASK_LINE_WORDS.asked} `)}
         </span>
-        <Timestamp at={displayedAsk.created_at} />
+        <Timestamp at={displayedAsk.created_at} className="min-w-fit" />
       </span>
     </div>
   );
@@ -798,6 +802,7 @@ export function AskBody({
         <AskCompletionCard
           agentNames={agentNames}
           answers={answers}
+          approvalState={approvalState}
           artifactSlug={artifactSlug}
           ask={completed}
           documentLink={documentLink}

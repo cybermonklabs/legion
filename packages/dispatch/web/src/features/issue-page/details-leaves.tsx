@@ -1,14 +1,39 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { Link } from "react-router-dom";
 
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { IssueLine } from "./BlockedByControl";
+import { buildIssuePath } from "../refs/page-routes";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { statusGlyph } from "./issue-status";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { ROW_LINK } from "./row-references";
 import type { MarginSections } from "./useMarginSections";
+
+/** One issue in a row of the page: its key, bold, as the way to it, and its title after it (the
+ *  prototype's `.lnkrow`). */
+function IssueLine({
+  issueKey,
+  title,
+}: {
+  issueKey: string;
+  title: string | undefined;
+}): ReactNode {
+  return (
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+      <Link
+        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
+        to={buildIssuePath({ key: issueKey, kind: "issue" })}
+        {...authorText}
+      >
+        {issueKey}
+      </Link>
+      {title === undefined || title === "" ? null : <span {...authorText}>{title}</span>}
+    </span>
+  );
+}
 
 /** How many entries a list of unbounded length in Details draws at first, and how many more each
  *  press of the Show more under it draws (`useListPages`). */

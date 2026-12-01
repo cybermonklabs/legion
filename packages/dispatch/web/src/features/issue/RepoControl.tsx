@@ -62,9 +62,9 @@ interface RepoLayout {
  *   value has room for. The box draws no datalist arrow (Chromium's
  *   `::-webkit-calendar-picker-indicator`, some 22 px of a narrow row's box), so a name that fits
  *   the row's value shows whole; the list stays bound, and Chromium still opens its suggestions
- *   on a click in the box, on ArrowDown and as the reader types. Its padding is `pl-1.5 pr-1.5`
- *   whether or not the issue has a repository of its own, since the clear control is on the
- *   line under it.
+ *   on a click in the box, on ArrowDown and as the reader types. Its padding is `px-2` whether
+ *   or not the issue has a repository of its own, since the clear control is on the line under
+ *   it: 8 px, on the design language's spacing scale (Part 3, 15.1).
  * - `page-inline`: elsewhere on the new issue page. The line narrows to its row and wraps; the
  *   box takes its place's width.
  */
@@ -78,7 +78,7 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   },
   "page-details": {
     box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden",
-    clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
+    clear: "ds-control inline-flex h-7 w-7 max-md:h-9 max-md:w-9",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",
     placeText: "inline-flex min-w-0 max-w-full",
@@ -428,7 +428,7 @@ export function RepoControl({
       {showsNone ? (
         <button
           aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
+          className={`ds-control h-7 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 ${ON_PAGE.none} ${focusVisibleRing}`}
           disabled={disabled}
           ref={noneControl}
           type="button"
@@ -476,7 +476,7 @@ export function RepoControl({
             <button
               aria-describedby={descriptionId}
               aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
+              className={`ds-control min-h-7 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 max-md:min-h-9 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
               disabled={disabled}
               ref={textControl}
               type="button"
@@ -492,7 +492,7 @@ export function RepoControl({
                 aria-invalid={refused || undefined}
                 aria-label={repoControlName(issueKey)}
                 autoComplete="off"
-                className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+                className={`ds-control h-7 ${layout.box} rounded-sm border px-2 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 ${repo === null || inDetails ? "" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
                 disabled={disabled}
                 list={suggestionsId}
                 onBlur={(event) => {

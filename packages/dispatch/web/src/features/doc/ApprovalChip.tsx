@@ -101,10 +101,8 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The chip's words. `latest` is the issue page's word for the latest version, given inside
- *  `NoTooltips` alone: there a stale chip draws the latest version, which its `title` says
- *  everywhere else. */
-function approvalLabel(approval: ArtifactApproval, latest?: string): string {
+/** The chip's words. */
+function approvalLabel(approval: ArtifactApproval): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
@@ -116,9 +114,7 @@ function approvalLabel(approval: ArtifactApproval, latest?: string): string {
     case "approved":
       return `${approved} v${version}`;
     case "stale":
-      return latest === undefined
-        ? `${approved} v${version} · changed since`
-        : `${approved} v${version} · ${latest} v${approval.latest_version}`;
+      return `${approved} v${version} · changed since`;
     case "changes_requested":
       return "Changes requested";
     default:
@@ -596,10 +592,10 @@ export function ApprovalChip({
     >
       <button
         aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
+        className={approvalPillClassName(approval.state, size, page !== null, true)}
         onClick={() => setReviewsOpen(true)}
         ref={chipButton}
         title={
@@ -609,7 +605,7 @@ export function ApprovalChip({
         }
         type="button"
       >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+        {approvalLabel(approval)}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

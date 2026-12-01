@@ -5,10 +5,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { CONTROL_LABELS, NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
+import { NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
@@ -24,6 +24,19 @@ import { type DashboardPage, WaitingList } from "./WaitingList";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
 
+/** The one read every host of the ask card on the page shares, the issue's asks with their
+ *  threads (`issue-page/AskRowCard.tsx`), answered in the client with each ask of `items` and no
+ *  reply: the card is seeded from it and reads no thread of its own, so nothing reaches the
+ *  network. */
+function seedAskThreads(client: QueryClient, items: readonly WaitingItem[]): void {
+  const asks = items.flatMap((item) =>
+    item.kind === "question" || item.kind === "approval"
+      ? [{ ...item.ask, thread: { replies: [] } }]
+      : []
+  );
+  client.setQueryData(["asks", ISSUE.key, "thread"], asks);
+}
+
 /** What the page's focused node is, drawn where a case can read it. */
 function FocusedProbe(): ReactNode {
   const focused = useFocusedNode();
@@ -35,9 +48,12 @@ function FocusedProbe(): ReactNode {
 }
 
 /** The list of `items` on `page`, under the page's providers and its focused node, beside a
- *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). */
+ *  control of the page and the sidebar, which draws the focused row's facts (`ISSUE_SIDEBAR_ATTRIBUTE`). */
 function drawList(items: readonly WaitingItem[], page: DashboardPage) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedAskThreads(client, items);
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -56,8 +72,8 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
           </NoTooltips>
           <FocusedProbe />
           <button type="button">a control elsewhere</button>
-          <button {...{ [DETAILS_ATTRIBUTE]: "" }} type="button">
-            the Details control
+          <button {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }} type="button">
+            the sidebar
           </button>
         </FocusedNodeProvider>
       </AppProviders>
@@ -110,7 +126,7 @@ test("a stale approval draws the chip with the version approved and the newer on
     expect(drawn.textContent).toContain(PRESET_NAMES.verification);
     expect(
       within(drawn).getByRole("button", {
-        name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3`,
+        name: "Approved v2 · changed since",
       })
     ).toBeTruthy();
     expect(within(drawn).getByRole("button", { name: "Approve v3" })).toBeTruthy();
@@ -123,7 +139,7 @@ test("a stale approval draws the chip with the version approved and the newer on
 
 // On the new page an ask item that takes the focus - the focus goes inside it, as to its answer
 // box - sets the page's focused node to that ask, as `FocusedNode` reads a node: by the ask's own
-// id, as the ask it is, by its address, its words, who asked it and how it stands. Details draws
+// id, as the ask it is, by its address, its words, who asked it and how it stands. The sidebar draws
 // that node's facts (part M, dispatch://INFRA-3948), which this case leaves to part M.
 test("on the new page an ask item that takes the focus sets the page's focused node to its ask", () => {
   const ask = {
@@ -151,10 +167,10 @@ test("on the new page an ask item that takes the focus sets the page's focused n
       type: "ask",
     });
 
-    // The focus going to Details keeps the ask; going anywhere else hands the page back to the
+    // The focus going to the sidebar keeps the ask; going anywhere else hands the page back to the
     // issue itself, as the outline does.
-    act(() => screen.getByRole("button", { name: "the Details control" }).focus());
-    expect(probe.textContent, "the focus going to Details let go of the ask").not.toBe("");
+    act(() => screen.getByRole("button", { name: "the sidebar" }).focus());
+    expect(probe.textContent, "the focus going to the sidebar let go of the ask").not.toBe("");
     act(() => answer.focus());
     act(() => screen.getByRole("button", { name: "a control elsewhere" }).focus());
     expect(probe.textContent, "the focus leaving the item kept the ask").toBe("");
@@ -163,7 +179,7 @@ test("on the new page an ask item that takes the focus sets the page's focused n
   }
 });
 
-// Today's page draws no Details panel, so its ask item sets no focused node.
+// Today's page draws no such group, so its ask item sets no focused node.
 test("on today's page an ask item that takes the focus sets no focused node", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),

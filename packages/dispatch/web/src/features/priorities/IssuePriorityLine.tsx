@@ -295,8 +295,8 @@ export function IssuePriorityLine({
       // itself is never disabled.
       triggerClassName={
         page === null
-          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          ? `ds-control group inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:h-9 max-md:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP} ${focusVisibleRing}`
+          : `ds-control inline-flex h-7 shrink-0 items-center rounded-full px-2 text-sm whitespace-nowrap outline-none max-md:h-9 ${pagePaneBg} ${pageMutedText} hover:text-page-ink`
       }
     >
       {page === null ? (

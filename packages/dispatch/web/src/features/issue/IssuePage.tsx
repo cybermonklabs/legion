@@ -41,6 +41,7 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader } from "./IssueHeader";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import { SidebarFold } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
@@ -701,6 +702,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           >
             {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
           </div>
+          {/* What references the issue, at the foot of the page (the design's 11.3): one list
+              under the body, where it stood in Details before. */}
+          <IssueReferencedBy issue={issue.data} />
         </div>
       </div>
     </section>

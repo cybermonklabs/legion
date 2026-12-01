@@ -3,7 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { backdrop50, borderDefault, card, textMutedOnSurface } from "../../theme/shell-classes";
 import type { InboxRoute } from "../refs/page-routes";
-import { DIALOG_SCOPE } from "../shell/keymap";
+import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 
@@ -33,6 +33,13 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   // priority, every thread they have not dismissed, and nothing typed in the search box.
   const [filter, setFilter] = useState<InboxRoute>({});
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
+  // `i` opens the drawer from the page under it (`app.tsx`) and closes it from inside: a
+  // dialog's keys are the dialog scope's alone, so the shell's own binding never reaches here
+  // and the one key would open the drawer and then do nothing.
+  useKeymap(
+    DIALOG_SCOPE,
+    open ? [{ id: "inbox-drawer.close", keys: "i", label: "Close the inbox", run: onClose }] : []
+  );
   useCloseOnNavigation(open, onClose);
 
   if (!open) {

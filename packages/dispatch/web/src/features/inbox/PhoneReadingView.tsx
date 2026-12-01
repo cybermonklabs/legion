@@ -125,6 +125,11 @@ function keepTypingInView(): KeyboardWrites {
 const STRIP_HEIGHT = 44;
 /** A scroll smaller than this moves the strip neither way: a finger's tremor is no intent. */
 const SCROLL_SLACK = 4;
+/** What the reader does to move the column themselves, which a scroll of the page's own - the
+ *  column placing itself as a row opens - never does. They are the acts the column's own hold
+ *  reads (`inbox/pane-placement.ts`), so the strip and the placement agree on whose move a
+ *  scroll is. */
+const READER_MOVES = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
 
 /**
  * On a phone, the row the reader opened, in place of the list: its reading pane (`children`) in
@@ -213,10 +218,20 @@ export function PhoneReadingView({
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, true, keepTypingInView);
   // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
+  //
+  // The strip hides for a scroll of the reader's alone. The column places itself as a row opens
+  // - at the section an approval's question is about, at a decision's block
+  // (`inbox/pane-placement.ts`) - and that write scrolls the column down by as much as the
+  // reader ever would; read as the reader's it hid the strip the moment the row opened, and
+  // Back, the item's key and "⋯" stood off the top of the window until the reader scrolled up.
+  // So the view waits for the reader to press, scroll, touch or type in it, for the row it
+  // shows, before a downward scroll hides anything; the four acts are the ones the column's own
+  // hold reads, so the two agree on whose move a scroll is.
   useEffect(() => {
     const element = body.current;
     if (element === null) return;
     let last = 0;
+    let moving = false;
     const onScroll = (event: Event) => {
       const scroller = event.target;
       if (!(scroller instanceof HTMLElement) || !scroller.matches(PANE_SCROLLER_SELECTOR)) return;
@@ -225,13 +240,22 @@ export function PhoneReadingView({
       last = top;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
-      } else if (moved > SCROLL_SLACK) {
+      } else if (moving && moved > SCROLL_SLACK) {
         setStripHiddenFor(id);
         setMenuFor(undefined);
       }
     };
+    const moves = () => {
+      moving = true;
+    };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => element.removeEventListener("scroll", onScroll, { capture: true });
+    for (const act of READER_MOVES) {
+      element.addEventListener(act, moves, { capture: true, passive: true });
+    }
+    return () => {
+      element.removeEventListener("scroll", onScroll, { capture: true });
+      for (const act of READER_MOVES) element.removeEventListener(act, moves, { capture: true });
+    };
   }, [id]);
   // The next row opens at its top, not where the reader left the last one: the pane's scroller
   // outlives the row. Set before the step, so a flow that places its row (a decision block at
@@ -257,9 +281,14 @@ export function PhoneReadingView({
       ref={viewRef}
     >
       {/* 8 px between the strip's 36 px controls, so the centres stand 44 px apart and each
-          control's 44 px hit target (`ds-control`) is its own (dispatch://INFRA-6758). */}
+          control's 44 px hit target (`ds-control`) is its own (dispatch://INFRA-6758).
+
+          The strip lies over the column, so only its own controls take a press: the blank
+          ground between and around them passes one on. Otherwise a press beside a control of
+          the card's head, 21 px above its centre and inside the 44 px square a finger is owed
+          (Part 5, 22.3), landed on the strip's ground and missed the control. */}
       <div
-        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+        className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
         data-inbox-reading-bar=""
         data-inbox-strip-hidden={stripHidden ? "" : undefined}
       >
@@ -314,7 +343,14 @@ export function PhoneReadingView({
         id={menuId}
         ref={menuRef}
       />
-      <div className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:pt-11" ref={body}>
+      {/* 47 px, the one inset that meets both bounds the card's head stands between at 390 px.
+          The strip is 44 px and its controls' centres sit at 22 px; the card's head line is one
+          36 px control under the card's 1 px rule, so its centre sits at `inset + 19` and must
+          be 44 px below the strip's, as the strip keeps its own controls apart, for each 44 px
+          press square to be its own (Part 5, 22.3): the inset is at least 47 px. Row 1 of the
+          rows file holds the card's words to 92 px from the top (Verification v25), and they
+          start 8 px under the head's foot, at `inset + 45`: the inset is at most 47 px. */}
+      <div className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:pt-[47px]" ref={body}>
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
       </div>
     </div>

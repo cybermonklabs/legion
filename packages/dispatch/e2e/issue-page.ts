@@ -172,41 +172,43 @@ export function marginResizeHandle(page: Page): Locator {
   return page.getByLabel("Resize margin");
 }
 
-/** Details' own Close, in its head: a card inside Details can carry a control of that name. */
+/** The shell margin's own Close, in its head: the margin still draws a document's threads on
+ *  the new page, and a card inside it can carry a control of that name. */
 export function detailsClose(page: Page): Locator {
   return marginShell(page)
     .getByTestId("details-close")
     .and(page.getByRole("button", { exact: true, name: CONTROL_LABELS.close }));
 }
 
-/** Opens Details with its key, `Shift+M`, unless it is open already. */
-export async function openDetails(page: Page): Promise<void> {
-  // Details opens only on a press and every load draws it closed, and each caller has waited on
-  // a load or on Details itself since its last press, so one read says whether it is open.
-  if (await marginShell(page).isVisible()) return;
-  await page.keyboard.press("Shift+M");
-  await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
+/** The issue page's sidebar, where every property the Details panel held now stands (the
+ *  design's Part 2, 11.2): the box its groups are drawn into, at whichever of its three places
+ *  the width puts it. */
+export function issueSidebar(page: Page): Locator {
+  return page.locator("[data-issue-sidebar]").first();
 }
 
-/** Closes Details with its own Close, unless it is closed already, and waits out the frames in
- *  which the drawer hands the focus back, so a key pressed next reaches what the caller focuses
- *  and not the drawer's opener. */
+/** The control that opens and closes the sidebar where the page folds it to one line of its
+ *  group names, from 761 to 1279 px (`SidebarFold`); absent at every other width, where the
+ *  groups are always drawn. */
+export function sidebarFold(page: Page): Locator {
+  return page.locator("[data-sidebar-fold] button[aria-controls]");
+}
+
+/** Opens the sidebar's groups, unless they are drawn already: the key that opened Details,
+ *  `Shift+M`, opens the fold where the page folds them away (the design's 11.5). */
+export async function openDetails(page: Page): Promise<void> {
+  if (await issueSidebar(page).isVisible()) return;
+  await page.keyboard.press("Shift+M");
+  await expect(issueSidebar(page), "Shift+M did not open the sidebar").toBeVisible();
+}
+
+/** Folds the sidebar's groups away again, where the page folds them; where it does not they
+ *  stay drawn, as nothing hides them there. */
 export async function closeDetails(page: Page): Promise<void> {
-  // Details closes only on a press or a load, and each caller has waited for it to open since
-  // its last press, so one read says whether it is open.
-  if (!(await marginShell(page).isVisible())) return;
-  await expect(detailsClose(page), "Details draws no Close").toHaveCount(1);
-  await detailsClose(page).click();
-  await expect(marginShell(page), "Details did not close from its Close").toBeHidden();
-  await page.evaluate(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    return promise;
-  });
-  expect(
-    await marginShell(page).evaluate((drawer) => drawer.contains(document.activeElement)),
-    "closing Details left the focus inside it"
-  ).toBe(false);
+  if ((await sidebarFold(page).count()) === 0) return;
+  if (!(await issueSidebar(page).isVisible())) return;
+  await sidebarFold(page).click();
+  await expect(issueSidebar(page), "the sidebar did not fold away").toBeHidden();
 }
 
 /** The Contents pane at the page's left, from 1024 px up with no view on. */

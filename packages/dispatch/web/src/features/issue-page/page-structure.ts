@@ -129,11 +129,12 @@ export const HELP_LINES = freeze({
    *  issues with a space or a comma between them, which is what `issueKeysIn` splits on. */
   blocked_by:
     "Type the issues this one waits on, with a space or a comma between them, or save an empty box to remove them all.",
-  /** What the route box takes, beside it (`IssueFieldForms.tsx`): drawn as a refusal while the
-   *  box holds a route Dispatch would not take, and read as the box's description otherwise.
-   *  It says in words what `useIssueDrafts.ts`'s `routePattern` accepts - `role:` and a name of
-   *  lowercase letters, digits and hyphens, or `session:` and a session's id - and never draws
-   *  the pattern itself (R21). */
+  /** What the route box takes, beside it: drawn as a refusal while the box holds a route
+   *  Dispatch would not take, and read as the box's description otherwise. It says in words
+   *  what `useIssueDrafts.ts`'s `routePattern` accepts - `role:` and a name of lowercase
+   *  letters, digits and hyphens, or `session:` and a session's id - and never draws the
+   *  pattern itself (R21). The panel that drew these words is gone; the sidebar's route editor
+   *  draws a line of its own (`issue/IssueHeaderForms.tsx`). */
   route_shape:
     "Type role: and a role name of lowercase letters, digits and hyphens, such as role:reviewer, or session: and an agent's session id, or leave the box empty to remove the route.",
 } as const);

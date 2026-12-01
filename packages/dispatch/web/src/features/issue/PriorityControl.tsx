@@ -187,13 +187,15 @@ export function PriorityEditor({
         ) : variant === "header" ? (
           <span
             aria-hidden="true"
-            className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
+            className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
               priority === null ? pageQuietText : pageInkText
             }`}
             {...mark}
           >
             <PriorityBars priority={priority} />
-            {label}
+            {/* The header says "No priority" where the issue has none (the design's 11.1
+                row 4), not the field's name. */}
+            {priority === null ? "No priority" : label}
           </span>
         ) : (
           <span

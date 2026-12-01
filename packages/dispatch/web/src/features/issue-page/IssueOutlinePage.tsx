@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
@@ -10,21 +10,34 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
+  pageLineBorder,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { IssueReferencedBy } from "../issue/IssueReferencedBy";
+import { SIDEBAR_GROUPS, SidebarFold } from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { useKeymap } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
+import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
+import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
-import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
+import { SidebarSlot } from "./slots/sidebar";
 import { StageSlot } from "./slots/stage";
 import { ViewRowSlot } from "./slots/view-row";
+
+/** The groups the folded sidebar's one line names, the design's seven (Part 2, 11.2): today's
+ *  six and the new page's History. The row the reader is on and their pins stand in the
+ *  sidebar too, under About, and the line leaves them out: they are the facts of a row, not a
+ *  property of the issue. */
+const SIDEBAR_FOLD_GROUPS = [...SIDEBAR_GROUPS, "History"] as const;
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
@@ -56,9 +69,27 @@ export function IssueOutlinePage(): ReactNode {
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useQuery(issueQuery(route.key));
-  // While the page is mounted, the shell's Details drawer draws its head in the page's words and
-  // lands an address on its cards by the page's rule.
+  // While the page is mounted, the shell's margin draws its head in the page's words and lands
+  // an address on its cards by the page's rule.
   useDrawerPage(issue.data);
+  // Where the sidebar's groups are drawn, and whether the reader has opened them where the page
+  // folds them to one line (the design's 11.2): from 761 to 1279 px. Shift+M opens and closes
+  // them there, the key that opened Details (the design's 11.5); from 1280 px up and at 760 px
+  // and below they are always drawn, and the key does nothing.
+  const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const besideTheBody = useMediaQuery(READING_PANE_QUERY);
+  const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const folded = !besideTheBody && !afterTheBody;
+  useKeymap("issue", [
+    {
+      id: "sidebar",
+      keys: "Shift+M",
+      label: CONTROL_LABELS.issue_properties,
+      run: () => setSidebarOpen((open) => !open),
+      when: () => folded,
+    },
+  ]);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
@@ -99,30 +130,57 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The slots, each given the same props: the header and the view row across the page; then the
   // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 10 px under the row and inset 28 px each side (14 px
+  // that holds the stage and the foot, 10 px under the row and inset 32 px each side (16 px
   // below 768 px), at least the screen's height so the foot stands at the screen's foot however
-  // short the stage is; then Details' slot, whose fill the shell draws in its drawer
-  // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
-  // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
+  // short the stage is; and the sidebar, which holds every property (`slots/sidebar.tsx`).
+  // At 1440 px, beside the rail of 56 px, the page is 1384 px wide.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
   // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
+  //
+  // Where the sidebar stands (the design's Part 2, 11.2): beside the body from 1280 px up, in a
+  // column of its own; from 761 to 1279 px under the header, folded to one line of its group
+  // names that Shift+M and a press open (`SidebarFold`); and at 760 px and below after the
+  // body, so a card on Dashboard is the first thing under the header. The groups are drawn once,
+  // into whichever box this is (`SidebarSlot`).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
-      <div className="flex min-w-0 items-start">
+      {folded ? (
+        <div className={PAGE_INSET}>
+          <SidebarFold
+            groups={SIDEBAR_FOLD_GROUPS}
+            onOpenChange={setSidebarOpen}
+            open={sidebarOpen}
+            slot={setSidebarBox}
+          />
+        </div>
+      ) : null}
+      <div className="flex min-w-0 flex-col items-stretch xl:flex-row xl:items-start">
         <IssueContentsPane {...props} />
         <div
           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+          data-issue-body=""
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >
           <StageSlot {...props} />
+          {/* What references the issue, at the foot of the page (the design's 11.3), under the
+              body and over the box the reader writes in, which sticks to the screen's foot. */}
+          {issue.data === undefined ? null : <IssueReferencedBy issue={issue.data} />}
           <FootSlot {...props} />
         </div>
+        {folded ? null : (
+          <aside
+            aria-label="Issue properties"
+            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:w-[22rem] xl:shrink-0 xl:border-t-0 xl:border-l xl:pt-2.5`}
+            data-issue-sidebar-slot=""
+            ref={setSidebarBox}
+          />
+        )}
       </div>
-      <DetailsSlot {...props} />
+      <SidebarSlot {...props} place={{ box: sidebarBox, folded: folded && !sidebarOpen }} />
     </ProvidersSlot>
   );
 }

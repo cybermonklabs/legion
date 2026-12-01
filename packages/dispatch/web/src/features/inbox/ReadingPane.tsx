@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -437,7 +438,11 @@ function ApprovalDocument({
   const read = isText(versionQuery.data) ? versionQuery.data : undefined;
   const drawnId = drawn?.artifact.id;
   const drawnVersion = drawn?.version;
-  useEffect(() => {
+  // Told in the layout pass that draws the version, not after it: the column's own start is
+  // written for the request this report opens (`ApprovalBody`), and a report that waits for
+  // the pass after the drawing lets a reader move the drawn document first and be pulled back
+  // up by the write that follows them.
+  useLayoutEffect(() => {
     if (drawnId !== undefined && drawnVersion !== undefined) onOpened(ask.id);
   }, [ask.id, drawnId, drawnVersion, onOpened]);
   // The approval the version is marked against: for the request's first document, the approval
@@ -648,9 +653,10 @@ function ApprovalBody({
   // never stand on the one card.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
-  // column has moved it for the request they moved it in, and the next request is placed.
+  // column has moved it for the request they moved it in, and the next request is placed. It
+  // is armed in the layout pass, before the write below, which reads it in the same pass.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const column = scroller.current;
     if (column === null) {
       return;
@@ -662,7 +668,10 @@ function ApprovalBody({
       hold.current = undefined;
     };
   }, [ask.id]);
-  useEffect(() => {
+  // Written in the layout pass the panel reports its drawing in, so the whole write lands in
+  // the one pass: the reader never sees the opened document at the offset the request before
+  // it left, and nothing they do to the drawn column afterwards is undone by a later write.
+  useLayoutEffect(() => {
     const column = scroller.current;
     const held = hold.current;
     if (opened !== ask.id || column === null || held?.writes() !== true) {

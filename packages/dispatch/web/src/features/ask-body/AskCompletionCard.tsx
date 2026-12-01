@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -159,6 +159,8 @@ export function AskAnswerHistory({
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
   const earlier = answers.slice(0, -1);
   const latest = answers.at(-1);
   if (earlier.length === 0 || latest === undefined) return null;
@@ -169,13 +171,22 @@ export function AskAnswerHistory({
         {`${ASK_RECORD_WORDS.changed} `}
         <Timestamp at={latest.at} />
       </p>
-      <details className="mt-1">
-        <summary className={`cursor-pointer font-medium underline ${tones.ink}`}>
-          {earlier.length === 1
-            ? ASK_RECORD_WORDS.earlier_answer
-            : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
-        </summary>
-        <div className="mt-2 space-y-3">
+      {/* A control and the panel it opens, not a `details`/`summary`: a summary carries the
+          disclosure's own role, which no reader names as a button and no row finds by one
+          (the design's 9.5: the earlier answer is one press away). */}
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className={`mt-1 cursor-pointer font-medium underline ${tones.ink}`}
+        onClick={() => setOpen((shown) => !shown)}
+        type="button"
+      >
+        {earlier.length === 1
+          ? ASK_RECORD_WORDS.earlier_answer
+          : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
+      </button>
+      {open ? (
+        <div className="mt-2 space-y-3" id={panelId}>
           {earlier.map((previous) => {
             const selected = previous.selected ?? [];
             return (
@@ -214,7 +225,7 @@ export function AskAnswerHistory({
             );
           })}
         </div>
-      </details>
+      ) : null}
     </div>
   );
 }
@@ -260,6 +271,7 @@ export function OrphanedAnchorNotice({
 function AnsweredAsk({
   agentNames,
   answers,
+  approvalState,
   artifactSlug,
   ask,
   documentLink,
@@ -273,6 +285,7 @@ function AnsweredAsk({
 }: {
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
+  approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink: boolean;
@@ -331,6 +344,12 @@ function AnsweredAsk({
             <AskApprovalLink ask={ask} />
           </p>
         ) : null}
+        {/* The request's state, where the open body draws it: under the question and over the
+            record of what was answered (the design's Part 2, 9.6 row 2). A settled request
+            still says where its document stands - "Approved v1", "Changes requested",
+            "Approved v1 · changed since" with "Approve v2" - which is what a reader of the
+            answered card comes for. */}
+        {approvalState === undefined ? null : <div className="mt-2">{approvalState}</div>}
         <AskEditHistory
           agentNames={agentNames}
           ask={ask}
@@ -505,6 +524,11 @@ interface AskCompletionCardProps {
   agentNames?: AgentNames;
   /** Every real answer, oldest first, from the ask's thread read. */
   answers?: AskAnswerWithTrees[];
+  /** The request's state, as the open body draws it (`AskBody`'s `approvalState`; the design's
+   *  Part 2, 9.6 row 2): the card says "Approved v1", "Changes requested" or "Approved v1 ·
+   *  changed since" once the request is settled as well as while it waits, so the reader of a
+   *  settled card reads where the document stands now. */
+  approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   /** Whether an approval ask's completed record also links its document and version; mirrors
@@ -531,6 +555,7 @@ interface AskCompletionCardProps {
 export function AskCompletionCard({
   agentNames = "live",
   answers = [],
+  approvalState,
   artifactSlug,
   ask,
   documentLink = true,
@@ -563,6 +588,7 @@ export function AskCompletionCard({
     <AnsweredAsk
       agentNames={agentNames}
       answers={answers}
+      approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={{ ...ask, answer: ask.answer }}
       documentLink={documentLink}
