@@ -18,11 +18,12 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// Two packages' Go tests run side by side on the --jobs pool, a second test of the first package
-// follows it, and a planted fault reruns the first test in its own tree. Each baseline go test takes
-// two minutes against a one-minute ci limit. With --enforce-limit the limit stops both running tests,
-// and the later test and the fault record the limit without starting. Without the flag every Go test
-// runs to its end, the fault is caught, and the summary notes the overrun.
+// Three Go tests on a pool of two: the first two, in manifest order, run side by side, though they
+// test one package, and the third follows; a planted fault reruns the first test in its own tree.
+// Each baseline go test takes two minutes against a one-minute ci limit. With --enforce-limit the
+// limit stops both running tests, and the later test and the fault record the limit without
+// starting. Without the flag every Go test runs to its end, the fault is caught, and the summary
+// notes the overrun.
 func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 	for _, enforce := range []bool{true, false} {
 		t.Run(fmt.Sprintf("enforce-limit=%t", enforce), func(t *testing.T) {
@@ -98,8 +99,8 @@ func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 				"otherAgrees go-tests PASS Go tests passed: TestOther",
 				"firstAgrees fault change go-tests PASS caught: Go tests failed: TestFirst",
 			}
-			wantStarted := map[string]time.Duration{"TestFirst": 0, "TestOther": 0, "TestSecond": 2 * time.Minute}
-			wantWall, wantExit := 4*time.Minute, 0 // TestFirst and TestOther side by side, then TestSecond.
+			wantStarted := map[string]time.Duration{"TestFirst": 0, "TestSecond": 0, "TestOther": 2 * time.Minute}
+			wantWall, wantExit := 4*time.Minute, 0 // TestFirst and TestSecond side by side, then TestOther.
 			if enforce {
 				want = []string{
 					"firstAgrees go-tests NORESULT reached the ci limit of 1m",
@@ -107,7 +108,7 @@ func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 					"otherAgrees go-tests NORESULT reached the ci limit of 1m",
 					"firstAgrees fault change go-tests NORESULT reached the ci limit of 1m",
 				}
-				wantStarted = map[string]time.Duration{"TestFirst": 0, "TestOther": 0}
+				wantStarted = map[string]time.Duration{"TestFirst": 0, "TestSecond": 0}
 				wantWall, wantExit = time.Minute, 1
 			}
 			if !slices.Equal(got, want) {

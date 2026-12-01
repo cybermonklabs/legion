@@ -53,9 +53,11 @@ func TestGoSettingsReachBaselineAndFault(t *testing.T) {
 	}
 }
 
-func TestGoPackagesOverlapAndPackageGroupsStaySequential(t *testing.T) {
+// Go checks run side by side up to --jobs, two of one package as well as one of another, each a
+// go test of its own, and their rows still come in manifest order.
+func TestGoChecksRunSideBySideWhateverTheirPackage(t *testing.T) {
 	s, m, _ := fixture(t)
-	s.options.Jobs = 2
+	s.options.Jobs = 3
 	s.options.Report = filepath.Join(s.Root, "report.jsonl")
 	tests := []manifest.GoTest{m.GoTests[0], m.GoTests[0], m.GoTests[0]}
 	tests[0].Name, tests[0].Run = "first", "^TestFirst$"
@@ -67,13 +69,12 @@ func TestGoPackagesOverlapAndPackageGroupsStaySequential(t *testing.T) {
 		m.Properties = append(m.Properties, manifest.Property{Name: test.Name + "Agrees", Kind: "hold", GoTest: test.Name})
 	}
 	var mu sync.Mutex
-	running := map[string]bool{}
 	caches := map[string]bool{}
 	// Under synctest the wait below ends on the fake clock, so a loaded
 	// machine cannot fail a run that does go side by side. The channels belong
 	// to the bubble, which idles only on what it owns.
 	synctest.Test(t, func(t *testing.T) {
-		first, other := make(chan struct{}), make(chan struct{})
+		started := map[string]chan struct{}{"TestFirst": make(chan struct{}), "TestSecond": make(chan struct{}), "TestOther": make(chan struct{})}
 		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 			mu.Lock()
 			caches[c.Env["LEGION_TEST_MODEL_TRACE_CACHE"]] = true
@@ -83,33 +84,16 @@ func TestGoPackagesOverlapAndPackageGroupsStaySequential(t *testing.T) {
 			}
 			i := slices.Index(c.Args, "-run")
 			name := strings.Trim(c.Args[i+1], "^$")
-			mu.Lock()
-			if name == "TestSecond" && running["TestFirst"] {
-				t.Error("same-package groups overlapped")
-			}
-			running[name] = true
-			mu.Unlock()
-			var wait <-chan struct{}
-			if name == "TestFirst" {
-				close(first)
-				wait = other
-			}
-			if name == "TestOther" {
-				close(other)
-				wait = first
-			}
-			if wait != nil {
+			close(started[name])
+			for other, ch := range started {
 				select {
-				case <-wait:
+				case <-ch:
 				case <-time.After(3 * time.Second):
-					t.Error("different packages did not run side by side")
+					t.Errorf("%s did not run beside %s", other, name)
 				case <-ctx.Done():
 					return checker.Output{Problem: "cancelled"}
 				}
 			}
-			mu.Lock()
-			delete(running, name)
-			mu.Unlock()
 			return checker.Output{Text: goEvents(name, "pass")}
 		}
 		s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)

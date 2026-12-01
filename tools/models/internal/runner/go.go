@@ -35,23 +35,25 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		output string
 		err    error
 	}
+	// Each Go check is a group of its own, so checks of one package run side by side as checks of
+	// different packages do: each go test is a process of its own, in a tree of its own, and each
+	// test binary names its own database template (testdb.RandomName). The fuzz checks are one
+	// group, run one after another, since each fuzz binary takes the machine's whole worker budget.
 	groups := make([][]int, 0)
-	byPackage := map[string]int{}
+	fuzzGroup := -1
 	for i, test := range m.GoTests {
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
-		key := filepath.Clean(test.Module) + "\x00" + filepath.Clean(test.Package)
-		if fuzz {
-			key = "" // Fuzz binaries share the machine's worker budget.
+		if !fuzz {
+			groups = append(groups, []int{i})
+			continue
 		}
-		group, ok := byPackage[key]
-		if !ok {
-			group = len(groups)
-			byPackage[key] = group
+		if fuzzGroup < 0 {
+			fuzzGroup = len(groups)
 			groups = append(groups, nil)
 		}
-		groups[group] = append(groups[group], i)
+		groups[fuzzGroup] = append(groups[fuzzGroup], i)
 	}
 	results := make([]result, len(m.GoTests))
 	queue := make(chan []int, len(groups))
