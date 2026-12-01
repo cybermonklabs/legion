@@ -55,7 +55,9 @@
 // WithTimeout, WithTimeoutCause and WithDeadline give a context that ends once the fake reaches its
 // deadline with context.DeadlineExceeded as its error, and as its cause or the one WithTimeoutCause
 // names, as a context derived from it does too; a cancel that runs first ends it with
-// context.Canceled as its error and cause, as the context package's own do. Its
+// context.Canceled as its error and cause, as the context package's own do. A deadline WithDeadline
+// takes is a moment as Now reads it, so on a fake whose wall was stepped it ends when the fake has
+// moved as far as the real clock's would, as a ResetAt does. Its
 // Deadline reports the parent's and never the fake's own: a fake deadline that reached pgx, nats.go
 // or a net.Dialer would be compared there with the wall clock, and end the call at a moment the test
 // never chose. Code that reads ctx.Deadline() for its own logic takes the deadline from its clock
@@ -354,9 +356,9 @@ func (c *Fake) dueLocked(target time.Time) *timer {
 }
 
 // Arms returns how many times a deadline has been armed since the fake was made. It counts each
-// NewTimer, After, AfterFunc, Sleep and Reset, and each deadline context whose parent has not
-// already ended. A wait of zero or less also counts: it fires as it is armed and never appears in
-// Armed.
+// NewTimer, After, AfterFunc, Sleep, Reset and ResetAt, and each deadline context whose parent has
+// not already ended. A wait of zero or less, or a ResetAt of an instant the fake has passed, also
+// counts: it fires as it is armed and never appears in Armed.
 func (c *Fake) Arms() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -512,7 +514,8 @@ func (c *Fake) WithTimeoutCause(ctx context.Context, d time.Duration, cause erro
 }
 
 func (c *Fake) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
-	return c.withDeadline(ctx, func(time.Time) time.Time { return at }, context.DeadlineExceeded)
+	// at is as Now reads it; arm calls due holding c.mu, so the steps taken off it are read there.
+	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, context.DeadlineExceeded)
 }
 
 // arm places t at the deadline due gives for the fake's present, read under the same hold of the
@@ -590,12 +593,33 @@ func (t *timer) Stop() bool {
 func (t *timer) Reset(d time.Duration) bool {
 	c := t.fake
 	c.mu.Lock()
+	return t.resetLocked(c.nowLocked().Add(d))
+}
+
+// ResetAt arms t again for the instant at, as Reset(at.Sub(c.Now())) would, but under one hold of
+// the fake's lock. That Reset reads the fake under one hold and arms under another: a move between
+// the two leaves the timer armed past at by the move's span, and the Reset takes back a firing the
+// move made. Here no move comes between the reading and the arm: an at that a move reached before
+// ResetAt runs fires the timer at once (placeLocked). at is a moment as Now reads it, every step of
+// StepWall in it, so the timer is placed at at less those steps on the fake's own moment, where the
+// timers run, as that Reset places it.
+func (t *timer) ResetAt(at time.Time) bool {
+	c := t.fake
+	c.mu.Lock()
+	return t.resetLocked(at.Add(-c.stepped))
+}
+
+// resetLocked is Reset and ResetAt begun under the hold of the lock its caller took, which it lets
+// go: it disarms t when armed, takes a value t sent and nobody received (drainLocked), places t at
+// at, a moment of the fake's own (placeLocked), and once it has let the lock go runs what that
+// placing answers. It reports whether t was armed.
+func (t *timer) resetLocked(at time.Time) bool {
+	c := t.fake
 	was := t.armed
 	if was {
 		c.disarmLocked(t)
 	}
 	t.drainLocked()
-	at := c.nowLocked().Add(d)
 	fire := c.placeLocked(t, at)
 	c.mu.Unlock()
 	fire()
