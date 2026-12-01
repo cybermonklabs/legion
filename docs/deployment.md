@@ -7,7 +7,7 @@ Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
-Raw key secrets are not used.
+This runbook's daemon holds no App private key.
 Configure each App with `app_id` and `token_command`, as [the App section](#the-legion-implementer-and-legion-reviewer-apps) shows.
 
 `secrets` and `agent-secrets` are two CLIs over two stores, and a name can exist in both.
@@ -172,7 +172,7 @@ The controller's default owner is refused at once instead, because `ControllerCr
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 
-Each App needs its own `app_id` and `token_command`, with no second credential source.
+Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
 See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rotation procedure.
 
 ## What a pane's `gh`, `git` and `jj` are
@@ -1292,11 +1292,46 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
+The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
+the head, a clone of the issue's repository that is the reviewer's own, at
+`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
+(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
+issue's shared clone over that clone's `file://` URL:
+`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
+with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
+copies each object it reads through `upload-pack` and checks it against its name, so the review
+clone shares no object file with the shared clone, which every other role writes; a clone from a
+plain path would hard-link the object files and ignore `--filter`. The review clone holds the
+shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
+shared clone at the first read. The head is the head of the issue's pull request that the daemon
+records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
+with the implement App's read token, and never through the shared clone's configuration. Where the
+daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
+or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
+in the clone is not that head. Every git command the reviewer runs reads no global or system
+configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
+show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
+--no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
+`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
+`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+
+A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
+the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
+reads the pull request's head again. Where that head is not the one the pane's launch was given,
+the pane is started again on its session first (`supervise.ReviewHeadMoved`), and that launch
+brings the clone to the head as above. The claim's row keeps the head each launch was given
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
+in the pane it found while the head has not moved; only a pane an earlier release launched, whose
+row records no head, is started again at its next task. The task or message goes to the new pane
+once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
+reviewer another head is not raised a second time for that head: the task waits, with one error
+line, until the record holds another head.
+
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above. Whatever that pane
-never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace, as above, and the reviewer's
+own clone of it. Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

@@ -139,13 +139,14 @@ type Options struct {
 	// would delay; the guard that answers the shared check's own read in `legion gh` fills none.
 	OnTLSTimeout func(host string, event tlstimeout.Event)
 	// Env is the environment the guard's children start from: the shared check, the visibility
-	// reads, and the git commands a push's records are read with. Nil means this process's own
-	// (os.Environ()). Every child keeps all of it but the read with no credential (Guard.lsRemote)
-	// and the read through curl (Guard.CurlGet), which keep only the entries lsRemoteInherits and
-	// TokenChildKeeps allow, and a gh read GhRead answers, which runs with that answer's
-	// environment alone. The guard adds to it the names that make a credential prompt fail closed
-	// (promptsNothing) and RunByRealGhVar blanked, and each child's own names on top of those. It
-	// is also where the guard reads RulesFileVar (Guard.rules).
+	// reads, the read of what a push's destination holds, and the git commands that read the
+	// push's records. Nil means this process's own environment (os.Environ()). Three children
+	// filter it: the read with no credential (Guard.lsRemote) uses lsRemoteInherits, the curl
+	// read (Guard.CurlGet) uses TokenChildKeeps, and the destination read (Guard.advertised) uses
+	// heldReadInherits; and a gh read GhRead answers runs with that answer's environment alone.
+	// The guard adds the names that make a credential prompt fail closed (promptsNothing), blanks
+	// RunByRealGhVar, and adds each child's own names on top of those. Env is also where the
+	// guard reads RulesFileVar (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
 	// case, curlProgram: the system's own curl at a fixed path, never the first curl on the

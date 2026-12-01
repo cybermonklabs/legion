@@ -402,7 +402,8 @@ func modeArgv(path, mode string, args ...string) []string {
 // repository's visibility (gh's REST read; where that is refused for a rate limit, gh's GraphQL
 // read and git's ls-remote; where gh failed on its connection, gh's token answer, curl's REST read
 // and git's ls-remote; and where `legion gh` refuses it for an owner the project does not serve,
-// git's ls-remote), or a git command a push's records are read with.
+// git's ls-remote), a read of what a push's destination holds, or a git command a push's records
+// are read with.
 type child struct {
 	// argv is the command and its arguments, argv[0] naming the program.
 	argv []string
@@ -419,9 +420,9 @@ type child struct {
 	// child which of that base's entries the child keeps, each read as its name and its value,
 	// which Guard.env splits once. It is made from the whole base because what one entry may keep
 	// can depend on another, as ALL_PROXY does on what HTTPS_PROXY names (TokenChildKeeps). The
-	// guard's own names and env go on top either way. Nil keeps the whole base, which is what
-	// every child keeps but the visibility read made with no credential (Guard.lsRemote) and the
-	// read through curl (Guard.CurlGet).
+	// guard's own names and env go on top either way. Nil keeps the whole base. The anonymous
+	// visibility read (Guard.lsRemote) uses lsRemoteInherits, the curl read (Guard.CurlGet) uses
+	// TokenChildKeeps, and the destination read (Guard.advertised) uses heldReadInherits.
 	inherit func(base []string) func(name, value string) bool
 	// stdin is the child's standard input, nil for none.
 	stdin io.Reader

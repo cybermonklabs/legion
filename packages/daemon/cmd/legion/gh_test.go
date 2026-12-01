@@ -460,7 +460,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 		})
 	}
 
-	pushDir, pushLine := aPushFixture(t, "a commit of nothing in particular")
+	pushDir, pushURL, pushLine := aPushFixture(t, "a commit of nothing in particular")
 	const slug = "acme/widgets"
 	for _, tc := range []struct {
 		name  string
@@ -524,7 +524,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 			if token {
 				env["GH_TOKEN"] = "ghs_caller"
 			}
-			code, printed := legionLeakCheckPrePush(t, pushDir, env, pushLine, pushDir+".git")
+			code, printed := legionLeakCheckPrePush(t, pushDir, env, pushLine, pushURL)
 			if code != leakguard.StatusClean || printed != "" {
 				t.Errorf("legion leak-check pre-push = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
 			}
