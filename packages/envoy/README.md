@@ -153,12 +153,16 @@ Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test r
 Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
 evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
 the Quint child inherits, and the repository-relative names and contents of every source the
-pinned parser resolves for the main model. Identical inputs reuse traces even in different
-checkout roots; a change to any of them generates new traces. Concurrent producers share a
-per-key file lock, and a caller stops waiting for that lock when its test's context ends. A run
-publishes its traces only once it has decoded every one of them, so a command that fails, that
-writes output which does not decode, or that is cancelled leaves no entry. With the variable
-unset, each call generates its own.
+pinned parser resolves for the main model. The list of sources the parser resolves is
+remembered in the cache directory, with the digest of each file in it, so a call runs the
+parser again only once one of those files has changed.
+Identical inputs reuse traces even in different checkout roots; a change to any of them
+generates new traces. Concurrent producers share a per-key file lock. A caller stops waiting
+for that lock when its test's context ends, and 30 seconds before the test binary's deadline
+at the latest, where it fails naming the lock it waited for rather than reaching go test's
+timeout panic. A run publishes its traces only once it has decoded every one of them, so a
+command that fails, that writes output which does not decode, or that is cancelled leaves no
+entry. With the variable unset, each call generates its own.
 
 ## Merge window conflict worker
 

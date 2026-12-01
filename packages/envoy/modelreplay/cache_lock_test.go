@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,13 +29,13 @@ func (t *lockWaitTB) Logf(format string, args ...any) {
 	}
 }
 
-// Not parallel: the cache location is a process-wide test input.
 func TestCacheLockWaitHonoursCancellation(t *testing.T) {
+	// Not parallel: the cache location is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)
 	q := QuintRunner{root: cacheRoot(t), binary: quint.binary, home: t.TempDir()}
 	cache := t.TempDir()
 	t.Setenv(TraceCacheEnv, cache)
-	key, err := q.traceKey(t, cacheOpts)
+	key, err := q.traceKey(t, cache, cacheOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +87,69 @@ func TestCacheLockWaitHonoursCancellation(t *testing.T) {
 	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	q.Run(t, cacheOpts)
+	cachedRun(t, q, cacheOpts, "the cache call after the holder released the lock")
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(original, after) || runs(t, quint.count) != 1 {
 		t.Fatalf("lock file changed or the next caller failed: stat=%v runs=%d", err, runs(t, quint.count))
+	}
+}
+
+// deadlineTB is a caller inside its own test: its context ends only once that test returns,
+// which a call that waits keeps it from doing, and its test binary gives up at the moment it
+// names.
+type deadlineTB struct {
+	*failingTB
+	end time.Time
+}
+
+func (d *deadlineTB) Context() context.Context    { return context.Background() }
+func (d *deadlineTB) Deadline() (time.Time, bool) { return d.end, true }
+
+// testwaitMargin is how long before the test binary's deadline a wait gives up, read from
+// testwait rather than written down a second time here.
+func testwaitMargin() time.Duration {
+	deadline := time.Now()
+	giveUp, _ := testwait.GiveUpAt(&deadlineTB{end: deadline})
+	return deadline.Sub(giveUp)
+}
+
+// Every consumer calls Run on the test goroutine, where t.Context() ends only after the test
+// function returns. Such a caller must fail naming the lock it waited for, where before it
+// waited into go test's timeout panic.
+func TestCacheLockWaitEndsBeforeTheTestBinarysDeadline(t *testing.T) {
+	// Not parallel: the cache location is a process-wide test input (t.Setenv below).
+	quint := fakeQuint(t)
+	q := QuintRunner{root: cacheRoot(t), binary: quint.binary, home: t.TempDir()}
+	cache := t.TempDir()
+	t.Setenv(TraceCacheEnv, cache)
+	key, err := q.traceKey(t, cache, cacheOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cache, key+".lock")
+	holder, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Flock(int(holder.Fd()), syscall.LOCK_UN)
+	// The holder keeps the lock for good, and this caller's own context never ends: the wait
+	// ends half a second from now, where its binary's deadline stands.
+	tb := &deadlineTB{failingTB: newFailingTB(t), end: time.Now().Add(testwaitMargin() + 500*time.Millisecond)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q.Run(tb, cacheOpts)
+	}()
+	testwait.Receive(t, "the caller of a held lock whose own context cannot end", done)
+	if !strings.Contains(tb.failed, "gave up waiting") || !strings.Contains(tb.failed, path) {
+		t.Fatalf("a wait that reached the deadline reported %q, want it to name the held lock %s", tb.failed, path)
+	}
+	if runs(t, quint.count) != 0 {
+		t.Fatal("a waiter that gave up ran the generator")
 	}
 }
 

@@ -7,16 +7,20 @@ import (
 )
 
 func TestTraceKeyMissesOnAChangeToAnyInput(t *testing.T) {
+	t.Parallel()
 	root := cacheRoot(t)
 	write(t, filepath.Join(root, "models/m/lib/dep.qnt"), "module dep {\n  import leaf.* from \"./leaf.qnt\"\n}\n")
 	write(t, filepath.Join(root, "models/m/lib/leaf.qnt.qnt"), "module leaf {\n  val x = 1\n}\n")
 	q := Quint(t)
 	q.root = root
-	base, err := q.traceKey(t, cacheOpts)
+	// A cache directory of its own, so every key here is taken through the memo of resolved
+	// sources that a cached call reads.
+	cache := t.TempDir()
+	base, err := q.traceKey(t, cache, cacheOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := q.traceKey(t, cacheOpts); again != base {
+	if again, _ := q.traceKey(t, cache, cacheOpts); again != base {
 		t.Fatal("the same inputs gave two keys")
 	}
 	// Identical fault trees have different absolute roots but must share their traces.
@@ -25,12 +29,12 @@ func TestTraceKeyMissesOnAChangeToAnyInput(t *testing.T) {
 	write(t, filepath.Join(copyRoot, "models/m/lib/leaf.qnt.qnt"), "module leaf {\n  val x = 1\n}\n")
 	copy := q
 	copy.root = copyRoot
-	if again, err := copy.traceKey(t, cacheOpts); err != nil || again != base {
+	if again, err := copy.traceKey(t, cache, cacheOpts); err != nil || again != base {
 		t.Fatalf("an identical fault tree changed the key: %s (%v)", again, err)
 	}
 	// A file the main file does not import decides nothing.
 	write(t, filepath.Join(root, "models/m/unrelated.qnt"), "module unrelated { val y = 2 }\n")
-	if again, _ := q.traceKey(t, cacheOpts); again != base {
+	if again, _ := q.traceKey(t, cache, cacheOpts); again != base {
 		t.Fatal("a file the model does not import changed the key")
 	}
 	changes := map[string]func(q *QuintRunner, o *RunOptions){
@@ -48,7 +52,7 @@ func TestTraceKeyMissesOnAChangeToAnyInput(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			changed, opts := q, cacheOpts
 			change(&changed, &opts)
-			if key, err := changed.traceKey(t, opts); err != nil || key == base {
+			if key, err := changed.traceKey(t, cache, opts); err != nil || key == base {
 				t.Fatalf("a change to %s kept the key (%v)", name, err)
 			}
 		})
@@ -61,7 +65,7 @@ func TestTraceKeyMissesOnAChangeToAnyInput(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, path, string(before)+"// edited\n")
-			if key, err := q.traceKey(t, cacheOpts); err != nil || key == base {
+			if key, err := q.traceKey(t, cache, cacheOpts); err != nil || key == base {
 				t.Errorf("an edit of %s kept the key (%v)", file, err)
 			}
 			write(t, path, string(before))

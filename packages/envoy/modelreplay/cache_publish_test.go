@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// Not parallel: the cache location is a process-wide test input.
 func TestCacheValidatesEveryTraceBeforePublishing(t *testing.T) {
+	// Not parallel: the cache location is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)
 	pinned, err := exec.LookPath("quint")
 	if err != nil {
@@ -35,14 +35,8 @@ if [ -e %q ]; then printf '{' > "$(printf '%%s' "$out" | sed 's/{seq}/1/')"; fi
 	if !strings.Contains(failure, "trace_1.itf.json") || !strings.Contains(failure, "unexpected EOF") {
 		t.Fatalf("expected the second trace's malformed JSON, got %q", failure)
 	}
-	entries, err := os.ReadDir(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".lock") {
-			t.Errorf("a malformed successful command published or left staging: %s", entry.Name())
-		}
+	for _, entry := range published(t, cache) {
+		t.Errorf("a malformed successful command published or left staging: %s", entry)
 	}
 	if err := os.Remove(quint.fail); err != nil {
 		t.Fatal(err)

@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Not parallel: these regressions change the process-wide trace-cache environment.
 func TestCacheFollowsQuintResolvedSources(t *testing.T) {
+	// Not parallel: these regressions change the process-wide trace-cache setting (t.Setenv below).
 	for _, tc := range []struct {
 		name, preface, imported, dependency string
 	}{
@@ -55,8 +55,9 @@ func initialCount(t *testing.T, traces []Trace) int64 {
 	return count.Int64()
 }
 
-// Not parallel: the evaluator reads this process-wide simulation setting.
 func TestCacheKeysInheritedQuintEnvironment(t *testing.T) {
+	// Not parallel: the evaluator reads this process-wide simulation setting
+	// (t.Setenv of QUINT_RETRY_NONDET_SMALLER_THAN below).
 	q := Quint(t)
 	q.root = t.TempDir()
 	write(t, filepath.Join(q.root, "main.qnt"), `module main {

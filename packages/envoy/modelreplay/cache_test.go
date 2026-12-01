@@ -43,10 +43,11 @@ var cacheOpts = RunOptions{Main: "models/m/main.qnt", Module: "main", Seed: "0x1
 const lockWaitLog = "waiting for trace cache lock"
 
 // standIn is a Quint stand-in: it answers parse with the pinned CLI, so a cache key still reads
-// the sources Quint resolves, and a run copies one real ITF trace to --out-itf.
+// the sources Quint resolves, and a run copies one real ITF trace to --out-itf. It writes one
+// line per call to its count file, which says which of the two the call was.
 type standIn struct {
 	binary string // the executable the runner is given as Quint
-	count  string // one "run" line per run of the stand-in
+	count  string // one "parse" or "run" line per call of the stand-in
 	fail   string // while this file exists, a run writes a partial trace and then fails
 	gate   string // while this path is a fifo, a run waits for one line on it before writing
 }
@@ -69,13 +70,13 @@ func fakeQuint(t *testing.T) standIn {
 		t.Fatal(err)
 	}
 	write(t, quint.binary, fmt.Sprintf(`#!/bin/sh
-if [ "$1" = parse ]; then exec %q "$@"; fi
+if [ "$1" = parse ]; then echo parse >> %q; exec %q "$@"; fi
 for a in "$@"; do case "$a" in --out-itf=*) out="${a#--out-itf=}";; esac; done
 echo run >> %q
 if [ -p %q ]; then read gate < %q || exit 1; fi
 cp %q "$(printf '%%s' "$out" | sed 's/{seq}/0/')"
 [ ! -e %q ]
-`, pinned, quint.count, quint.gate, quint.gate, itf, quint.fail))
+`, quint.count, pinned, quint.count, quint.gate, quint.gate, itf, quint.fail))
 	if err := os.Chmod(quint.binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,9 @@ func release(t *testing.T, gate *os.File, generations int) {
 	}
 }
 
-func runs(t *testing.T, count string) int {
+// counted is how many lines of the stand-in's count file say word: "run" for a generation,
+// "parse" for a resolution of the model's sources.
+func counted(t *testing.T, count, word string) int {
 	t.Helper()
 	content, err := os.ReadFile(count)
 	if os.IsNotExist(err) {
@@ -117,11 +120,33 @@ func runs(t *testing.T, count string) int {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Count(string(content), "run\n")
+	return strings.Count(string(content), word+"\n")
 }
 
-// Not parallel: the cache directory is a process-wide test input.
+func runs(t *testing.T, count string) int {
+	t.Helper()
+	return counted(t, count, "run")
+}
+
+// published are the entries of a cache directory that a run left: its lock files and the
+// memos of resolved sources belong to no entry.
+func published(t *testing.T, cache string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		if name := entry.Name(); !strings.HasSuffix(name, ".lock") && !strings.HasSuffix(name, sourcesSuffix) {
+			left = append(left, name)
+		}
+	}
+	return left
+}
+
 func TestCachedTracesAreGeneratedOnceForCallsThatMissTogether(t *testing.T) {
+	// Not parallel: the cache directory is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)
 	gate := openGate(t, quint.gate)
 	q := QuintRunner{root: cacheRoot(t), binary: quint.binary, home: t.TempDir()}
@@ -133,7 +158,8 @@ func TestCachedTracesAreGeneratedOnceForCallsThatMissTogether(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got[i] = q.Run(&waiterTB{failingTB: newFailingTB(t), waiting: waiting}, cacheOpts)
+			tb := &waiterTB{succeedingTB: &succeedingTB{failingTB: newFailingTB(t)}, waiting: waiting}
+			got[i] = q.Run(tb, cacheOpts)
 		}()
 	}
 	// The producer holds the lock until the gate opens, so the other two callers reach that
@@ -153,7 +179,7 @@ func TestCachedTracesAreGeneratedOnceForCallsThatMissTogether(t *testing.T) {
 	other := cacheOpts
 	other.Seed = "0x2"
 	release(t, gate, 1)
-	q.Run(t, other)
+	cachedRun(t, q, other, "a cache call with another seed")
 	if n := runs(t, quint.count); n != 2 {
 		t.Fatalf("a call with another seed ran Quint %d times in all, want 2", n)
 	}
@@ -186,6 +212,7 @@ func (f *failingTB) Fatalf(format string, args ...any) {
 // The adapter stands in for a test whose call must fail rather than hang, so its context ends
 // when the owning test does; context.Background() would leave a held producer running past it.
 func TestTheFailureAdapterTakesTheOwningTestsContext(t *testing.T) {
+	t.Parallel()
 	var adapted context.Context
 	t.Run("owning test", func(t *testing.T) {
 		adapted = newFailingTB(t).Context()
@@ -203,9 +230,19 @@ func TestTheFailureAdapterTakesTheOwningTestsContext(t *testing.T) {
 	}
 }
 
+// succeedingTB stands in for a test whose call must succeed, so a failure it reports is the
+// owning test's. The call runs off the test goroutine, where a wait it makes ends at the test
+// binary's deadline (failingTB) rather than at go test's alarm.
+type succeedingTB struct{ *failingTB }
+
+func (s *succeedingTB) Fatalf(format string, args ...any) {
+	s.t.Errorf(format, args...)
+	runtime.Goexit()
+}
+
 // waiterTB reports, on waiting, the moment its caller blocks on a lock another producer holds.
 type waiterTB struct {
-	*failingTB
+	*succeedingTB
 	waiting chan<- string
 }
 
@@ -215,10 +252,15 @@ func (w *waiterTB) Logf(format string, args ...any) {
 	}
 }
 
-// A caller of this adapter is expected to succeed, so a failure is the owning test's.
-func (w *waiterTB) Fatalf(format string, args ...any) {
-	w.t.Errorf(format, args...)
-	runtime.Goexit()
+// cachedRun makes a call that must succeed off the test goroutine: a lock a defect leaks then
+// fails naming the call the test waited for, where the same call on the test goroutine would
+// wait on into go test's timeout panic.
+func cachedRun(t *testing.T, q QuintRunner, opts RunOptions, what string) []Trace {
+	t.Helper()
+	var traces []Trace
+	tb := &succeedingTB{failingTB: newFailingTB(t)}
+	testwait.Returns(t, what, func() { traces = q.Run(tb, opts) })
+	return traces
 }
 
 // runFailure runs a call that must fail off the test goroutine and returns what it reported.
@@ -234,8 +276,8 @@ func runFailure(t *testing.T, q QuintRunner, opts RunOptions) string {
 	return tb.failed
 }
 
-// Not parallel: the cache directory is a process-wide test input.
 func TestAFailedRunPublishesNoTraces(t *testing.T) {
+	// Not parallel: the cache directory is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)
 	q := QuintRunner{root: cacheRoot(t), binary: quint.binary, home: t.TempDir()}
 	cache := t.TempDir()
@@ -245,13 +287,14 @@ func TestAFailedRunPublishesNoTraces(t *testing.T) {
 	if !strings.Contains(failure, "model replay unavailable: quint run") {
 		t.Fatalf("the failed run reported %q", failure)
 	}
-	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".lock") {
-		t.Fatalf("the failed run left %v (%v), want its lock file alone", entries, err)
+	if left := published(t, cache); len(left) != 0 {
+		t.Fatalf("the failed run left %v, want no entry beside its lock file", left)
 	}
 	if err := os.Remove(quint.fail); err != nil {
 		t.Fatal(err)
 	}
-	if traces := q.Run(t, cacheOpts); len(traces) != 1 || runs(t, quint.count) != 2 {
+	traces := cachedRun(t, q, cacheOpts, "the cache call after a failed run")
+	if len(traces) != 1 || runs(t, quint.count) != 2 {
 		t.Fatalf("after a failure the next call decoded %d traces in %d runs, want 1 trace from a second run", len(traces), runs(t, quint.count))
 	}
 }
@@ -284,8 +327,8 @@ func (w *lockWaitWatch) text() string {
 
 // Separate Go test binaries model the workflow and daemon packages running together.
 // Their content-identical roots model the baseline and a Go-only fault's private tree.
-// Not parallel: the cache directory is a process-wide test input.
 func TestCachedTracesAreSharedAcrossProcessesAndFaultTrees(t *testing.T) {
+	// Not parallel: the cache directory is a process-wide test input (t.Setenv below).
 	if os.Getenv("MODELREPLAY_CACHE_CHILD") != "" {
 		q := QuintRunner{root: os.Getenv("MODELREPLAY_CACHE_ROOT"), binary: os.Getenv("MODELREPLAY_CACHE_BINARY"), home: os.Getenv("QUINT_HOME")}
 		if traces := q.Run(t, cacheOpts); len(traces) != 1 || len(traces[0].States) != 3 {
