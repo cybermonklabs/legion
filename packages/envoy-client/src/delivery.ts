@@ -751,7 +751,7 @@ function threadReplyWith(
   threadID: string,
   project: string | undefined,
   artifact: string | undefined
-): ReplyHint | undefined {
+): ReplyCommand | undefined {
   if (event.issue_key !== null) {
     return {
       command: commandLine("dispatch_comment", {
@@ -795,7 +795,7 @@ function answerNaming(
   sessionID: string,
   envelopeTopic: string | undefined,
   topic: string | undefined
-): { readonly party: string; readonly reply: ReplyHint | undefined } | undefined {
+): { readonly party: string; readonly reply: ReplyCommand | undefined } | undefined {
   if (event.type !== "ask.answered") return undefined;
   const ask = AskPayloadSchema.safeParse(event.payload);
   if (!ask.success || ask.data.id === undefined) return undefined;
