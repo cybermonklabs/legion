@@ -9,7 +9,7 @@ services:
   # acceptance service builds its own image, so the recipe needs none of the production service's
   # variables.
   postgres-acceptance:
-    image: ghcr.io/cybermonklabs/legion/ci@sha256:f1e37b7e778d829006d769363a4afba9add5c27c477344bbf4dad4d87e0d4c9b
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:0a5333a0d0b66fd86ed28b85424b974f8826d0bbeb6526ffa817a13e88ef10ca
     network_mode: host
     # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
     # The command-line setting applies to both new and existing volumes.
