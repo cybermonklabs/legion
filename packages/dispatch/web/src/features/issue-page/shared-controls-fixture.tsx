@@ -118,8 +118,8 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set(
   ].map((name) => name.toLowerCase())
 );
 
-/** Whether `token` is a `forced-colors:` utility whose bracketed value is a CSS system colour,
- *  as the pressed chip's outline is (`forcedColorsPressedOutline`). */
+/** Whether a token's `variants` and `utility` make a `forced-colors:` utility whose bracketed
+ *  value is a CSS system colour, as the pressed chip's outline is (`forcedColorsPressedOutline`). */
 function forcedSystemColour(variants: readonly string[], utility: string): boolean {
   if (!variants.includes("forced-colors")) return false;
   const value = /-\[([A-Za-z]+)\]$/.exec(utility)?.[1];

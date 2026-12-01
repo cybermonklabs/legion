@@ -1655,6 +1655,8 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one",
     ],
   ],
+  // Outside `NoTooltips` a chip passes the whole of its words as `title`, as its host asks.
+  [chips, ["Mine", "All"]],
 ]);
 
 /** The mounts of `MOUNTS` whose instants move with the clock, which `MAIN_TITLES` reads through
@@ -2518,7 +2520,7 @@ function registeredAsText(text: string, ground: string): boolean {
 // Outside `NoTooltips` each shared control carries every `title` `main` gives it, in each state
 // that sets one, and no other.
 test("outside NoTooltips each shared control sets the title that main sets", async () => {
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of [...EVERY_MOUNT, chips]) {
     if (MOVING_INSTANTS.includes(mount)) continue;
     const titles = MAIN_TITLES.get(mount);
     if (titles === undefined) throw new Error(`no titles of main recorded for ${mount.name}`);
@@ -2529,10 +2531,6 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
       });
     });
   }
-  // Outside `NoTooltips` a chip passes the whole of its words as `title`, as its host asks.
-  await readDrawn(chips, "outside", (_view, elements) => {
-    expect(titlesOf(elements)).toEqual(["Mine", "All"]);
-  });
 });
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
