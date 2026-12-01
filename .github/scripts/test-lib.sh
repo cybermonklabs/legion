@@ -11,7 +11,7 @@
 PASS=0
 FAIL=0
 
-check() { # check DESCRIPTION true|false
+check() {
   local desc="$1" result="$2"
   if [ "$result" = "true" ]; then
     echo "  PASS: $desc"

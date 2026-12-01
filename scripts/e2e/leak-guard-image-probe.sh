@@ -287,12 +287,12 @@ failure_of() {
 
 remote_state() { "$real_git" ls-remote "$1" 2> /dev/null | sort; }
 
-ref_word() { # ref_word <ls-remote output> <ref>
+ref_word() {
   printf '%s\n' "$1" | awk -v want="$2" '$2 == want { seen = 1 } END { print seen ? "present" : "absent" }'
 }
 
 # A git clone with one clean commit holding the tracked file every case appends to.
-git_base() { # git_base <dir>
+git_base() {
   must "$real_git" init -q -b main "$1"
   printf '%s\n' "$clean_line" > "$1/probe.txt"
   must "$real_git" -C "$1" add probe.txt
@@ -302,7 +302,7 @@ git_base() { # git_base <dir>
 # The case's own commit, on top of that base. Exactly one thing about it names the host, which is
 # what makes each case a case: the message, the identity, the added line, or nothing at all (the
 # branch-name case, whose only hit is the ref, and the clean case, which has none).
-git_case_commit() { # git_case_commit <dir> <case>
+git_case_commit() {
   local message='probe: a commit that names nothing'
   local name='Probe Clean' email="probe@$clean_domain" line='another line that names nothing'
   case "$2" in
@@ -324,7 +324,7 @@ git_case_commit() { # git_case_commit <dir> <case>
 # has one of its own. @ is left empty above the case's commit, so every shape pushes @- and none
 # pushes the working copy itself; nothing empty and undescribed is left between the commits a
 # push would send, which jj refuses to push at all.
-jj_case_commit() { # jj_case_commit <workspace> <case> [parent revision]
+jj_case_commit() {
   local message='probe: a commit that names nothing'
   local name='Probe Clean' email="probe@$clean_domain" line='another line that names nothing'
   case "$2" in

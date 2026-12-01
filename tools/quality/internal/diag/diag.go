@@ -12,7 +12,7 @@ import (
 
 // Finding is one diagnostic of one tool, on one side.
 type Finding struct {
-	Tool    string // "golangci-lint", ...
+	Tool    string
 	Rule    string // "errcheck", "SC2086", "AM09", "TS2322", "no-circular", "exports", "MD001", "truthy"
 	Path    string // repository-relative, slash-separated
 	Line    int    // 1-based; 0 when the tool names no line
