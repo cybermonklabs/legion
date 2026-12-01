@@ -56,29 +56,38 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	return runs
 }
 
-// testScale is the scale TestSeedAtASmallScale seeds its two databases at, and the scale of the
-// census each old-schema test holds its smaller seed to (oldSchemaScale): about 200 issues, which
-// is small enough that two whole runs fit in one test and large enough that every arm of the
-// graph, every size band and every anchor shape holds rows.
+// testScale is the scale of the census each test of a whole seed holds its smaller seed to
+// (testdata/seed-shapes-<test>.txt, assertSeedKeepsItsShapes): about 200 issues, at which every
+// arm of the graph, every size band and every anchor shape holds rows.
 const testScale = 0.01
 
+// pairScale is the scale TestSeedAtASmallScale seeds its two databases at. A seed is Postgres's
+// work, so a smaller data set is what makes the test fast; and at this scale each of its subtests
+// passes and every table, graph arm, size band and anchor shape its seed holds at testScale still
+// holds rows, which the test asserts against the census of its seed at testScale. It is the
+// smallest scale measured above which every scale measured passes (0.0025, 0.003, 0.0035, 0.004,
+// 0.005, 0.006, 0.008 and 0.01). Below it the answers read's subtest holds only where the seed's
+// draws give it its facts: at 0.001 and 0.0012 the window holds a delivery to no third session, at
+// 0.002 no message delivered in the window, and at 0.0015 both, by the draw.
+const pairScale = 0.0025
+
 // oldSchemaScale is the scale the two tests of an older schema seed at
-// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers). A seed is
-// Postgres's work, so a smaller data set is what makes them fast; and at this scale every table,
-// graph arm, size band and anchor shape their seed holds at testScale still holds rows, which each
-// test asserts against the census of its seed at testScale (testdata/seed-shapes-<test>.txt,
-// assertSeedKeepsItsShapes).
+// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers). At this
+// scale every table, graph arm, size band and anchor shape their seed holds at testScale still
+// holds rows, which each test asserts against the census of its seed at testScale.
 const oldSchemaScale = 0.001
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
-// everything the seed promises. Both runs are in one test because each one takes most of a
-// minute: a test of its own for each check would seed six databases to read one data set. The two
-// seeds run at once, in this process (seedAtOnce), and so do the reads of the two databases that
-// the pair is compared on (readBothAtOnce).
+// everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
+// of its own for each check would seed a database to read one data set each time. The two seeds
+// run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
+// is compared on (readBothAtOnce). The first seed is held to the census of its seed at testScale
+// (assertSeedKeepsItsShapes), so a smaller data set keeps every shape the subtests read.
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
-	firstRun := seedAtOnce(t, testScale, first, second)[0]
+	firstRun := seedAtOnce(t, pairScale, first, second)[0]
+	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
