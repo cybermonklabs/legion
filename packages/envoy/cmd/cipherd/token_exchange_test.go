@@ -96,9 +96,15 @@ const (
 	firstPodUID  = "pod-uid-1"
 	secondPodUID = "pod-uid-2"
 	thirdPodUID  = "pod-uid-3"
-	// longAccessSeconds is the access-token lifetime of every broker run here, long enough that a
-	// token minted at its start is still live at its end unless its row ends it in the database.
+	// longAccessSeconds is the access-token lifetime of every broker run here but the renewal's,
+	// long enough that a token minted at its start is still live at its end unless its row ends
+	// it in the database.
 	longAccessSeconds = 900
+	// renewalAccessSeconds is the renewal run's access-token lifetime: BROKER_ACCESS_TOKEN_SECONDS'
+	// maximum, and not its default of 900 s (internal/cipher/config), so a broker that ignores the
+	// setting stamps the default and fails the row's stamped-lifetime check at once. No token the
+	// row mints lapses on its own while the row runs.
+	renewalAccessSeconds = 3600
 	// The two fleets the Google half of this test drives, each a placeholder: pinnedFleet's
 	// account is held to one Compute Engine project and one instance-name pattern and is given a
 	// person and a project, so its machines write as that person; poolFleet's is pinned to
@@ -295,11 +301,11 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	})
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
-		// Its own broker run, on a database of its own, whose tokens live longAccessSeconds: no
+		// Its own broker run, on a database of its own, whose tokens live renewalAccessSeconds: no
 		// token it mints lapses while the row runs, so the row ends the first one in the database
 		// and reads every answer once, waiting out no lifetime.
 		renewalDB := storetest.URL(t)
-		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, longAccessSeconds)})
+		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
 		renewal := newLiveBroker(renewalBroker.Addr, key)
 		podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, "pod-uid-renewal")
@@ -313,7 +319,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 		// The first token is the one row this broker stored an access token in, stamped with
 		// the lifetime the broker was started with. No sweep can take that row before this
-		// read, since it lives longAccessSeconds.
+		// read, since it lives renewalAccessSeconds.
 		db := connectToBroker(t, renewalDB)
 		var tokens int
 		if err := db.QueryRow(t.Context(), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
@@ -322,7 +328,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		if tokens != 1 {
 			t.Fatalf("the broker stored %d access tokens after one exchange, want one", tokens)
 		}
-		lifetime := longAccessSeconds * time.Second
+		lifetime := renewalAccessSeconds * time.Second
 		requireStampedLifetime(t, db, first, body, lifetime)
 
 		// The first token lapses as exchangeFixture.expire in internal/cipher/oauth ends one:
