@@ -292,8 +292,6 @@ def start() -> None:
 
 
 def listed_alone(kind: str, path: str) -> tuple:
-    """source_files of one program or bundle, with the refusals it recorded: the answer start()
-    began when there is one, else a listing of its own."""
     started = STARTED.get((kind, path))
     files, refused = started.result() if started is not None else listing(kind, path)
     record_resolution(kind, path, files or [])
@@ -301,12 +299,6 @@ def listed_alone(kind: str, path: str) -> tuple:
 
 
 def listed_files(filters, problems: list) -> dict:
-    """Per LISTED entry of ci_ts_programs.py whose filter is in `filters`, the files of its tree
-    that the programs and bundles paired with its sources give, sorted: the filter's listed block.
-    A source that cannot be listed leaves the entry out with a refusal recorded, so a caller that
-    finds a problem knows the block is unknown. The sources are listed at once, each compiler
-    (COMPILER) or Bun run on a processor of its own, and each one's refusals join `problems` where
-    a listing one after another would have put them."""
     from ci_ts_programs import LISTED
     asked = dict.fromkeys((kind, path) for name, _tree, sources, _why in LISTED if name in filters
                           for source in sources for kind, pair, path, _ in pairs()
