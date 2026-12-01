@@ -57,7 +57,7 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
-import { documentWord } from "./node-row-chip";
+import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
@@ -1305,7 +1305,8 @@ function Chip({
   const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
   const line = blockLine ? lines.get(chip.ref) : undefined;
   // A post by its citation, its actors named by the page's rule as its row names them, and a
-  // deleted one's deleted line beside it, which the chip cuts apart from the citation.
+  // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
+  // a block's first-line rule: a citation names a post and is no block's prose.
   const { author } = useAgentText();
   const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
@@ -1321,7 +1322,7 @@ function Chip({
   const deletedLine =
     citation === undefined || deleted === null
       ? undefined
-      : chipName(target, deletedLineText(deleted, actors));
+      : chipWords(deletedLineText(deleted, actors));
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
@@ -1336,7 +1337,7 @@ function Chip({
   const named = text !== undefined && text.named.length > 0;
   const name =
     citation !== undefined
-      ? chipName(target, citation)
+      ? chipWords(citation)
       : line !== undefined
         ? chipName(target, line)
         : text !== undefined && named
@@ -1361,12 +1362,17 @@ function Chip({
     ambiguous || word !== undefined ? (
       words
     ) : deletedLine !== undefined ? (
-      <span className="italic" data-post-deleted="" {...pageChrome}>
-        <span {...authorText}>{`${name} · `}</span>
-        {opening}
-        {deletedLine === opening ? null : (
-          <span {...authorText}>{deletedLine.slice(opening.length)}</span>
-        )}
+      // Each part is held whole on its line and the space between them may break, so in a narrow
+      // row the deleted line moves to the next line inside the chip (the layout rule's point 2,
+      // `web/src/AGENTS.md`), and no line of the chip runs longer than a chip's 32 characters.
+      <span className="italic whitespace-normal" data-post-deleted="" {...pageChrome}>
+        <span className="whitespace-nowrap" {...authorText}>{`${name} ·`}</span>{" "}
+        <span className="whitespace-nowrap">
+          {opening}
+          {deletedLine === opening ? null : (
+            <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+          )}
+        </span>
       </span>
     ) : (
       <>
