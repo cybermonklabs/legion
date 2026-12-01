@@ -1248,7 +1248,8 @@ func later(a, b time.Time) time.Time {
 // design gate has never opened is its architect at work, so it waits on nothing and keeps its
 // row.
 //
-// Planning, implementing, testing, reviewing and retro each have a phase worker with work.
+// Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
+// is the role of the deployment the plan names for the step the issue's task stands at.
 // Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
 // no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
@@ -1257,7 +1258,7 @@ func later(a, b time.Time) time.Time {
 // accepting, held, awaiting_person, awaiting_children, done.
 func AtWork(issue Issue, gate TreeGate) bool {
 	switch issue.Phase {
-	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Retro:
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 		return true
 	case phase.Merging:
 		// The merger works this phase, so an issue in it is at work. Its own merge is what ends
@@ -1273,16 +1274,17 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // KeepsSlot is the phase half of the admission rule: an issue holds one of the cap's slots from
 // the moment the daemon starts it until it stands in accepting, retro, merging or
 // awaiting_children, which hold none, or until it is done or Dispatch takes it out of the
-// workflow (InWorkflow). Every other phase keeps the row — admitted, awaiting_person, the four
-// worker phases and a hold the record names no phase for (SlotRule.PhaseKeepsSlot of MainRule) —
-// so an issue waiting for a person or for its review keeps its place against the cap and wins none
-// back from the line when the wait ends. A parent in awaiting_children gives its row back while
-// its open children work under slots of their own, and a start of planning through reviewing that
-// its return makes waits in the line for one again (workflow's ReturnFromChildren). Any other wait
-// on another issue is not read here: an issue the daemon has started that waits on one gives its
-// row back and stands in the line for one again, by the rule beside this (blockers.waitsOf,
-// admit's releaseSlotsForWaits), save the roots that rule names as keepers. That rule reads this
-// one first, so an issue in accepting, retro, merging or awaiting_children waits on nothing there
+// workflow (InWorkflow). Every other phase keeps the row — admitted, awaiting_person, the five
+// worker phases (step among them) and a hold the record names no phase for
+// (SlotRule.PhaseKeepsSlot of MainRule) — so an issue waiting for a person or for its review keeps
+// its place against the cap and wins none back from the line when the wait ends. A parent in
+// awaiting_children gives its row back while its open children work under slots of their own,
+// and a start of planning through reviewing, or of step, that its return makes waits in the line
+// for one again (workflow's ReturnFromChildren). Any other wait on another issue is not read here:
+// an issue the daemon has started that waits on one gives its row back and stands in the line for
+// one again, by the rule beside this (blockers.waitsOf, admit's releaseSlotsForWaits), save the
+// roots that rule names as keepers. That rule reads this one first, so an issue in accepting,
+// retro, merging or awaiting_children waits on nothing there
 // (blockers.waitsOf). The rule whole is "Admission and the `legion` label" in
 // docs/site/src/content/docs/legion/concepts.md.
 //
