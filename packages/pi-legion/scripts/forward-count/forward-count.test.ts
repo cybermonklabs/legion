@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -1953,9 +1954,9 @@ describe("collect and resolve with local readers", () => {
         setSystemTime(new Date(runAt));
         await collect({
           dispatchUrl: server.url.origin,
-          token: "fake-dispatch",
+          token: fixtureSecret("dispatch"),
           githubApiUrl: server.url.origin,
-          githubToken: "fake-github",
+          githubToken: fixtureSecret("github"),
           projects: ["ACME"],
           from: "2026-11-09",
           to: "2026-11-22",
