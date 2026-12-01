@@ -649,26 +649,29 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 }
 
 // heldBounds is the clock a rig gives a listener's delivery configuration
-// (listenerDeliveryHandlerConfig.clock, holdDeliveryBounds). It is two clocks in one.
+// (listenerDeliveryHandlerConfig.clock, holdDeliveryBounds), its session relays
+// (sessionRelays.clock, newRelayBounds) and a bus client whose own bounds it holds (heldClient). It
+// is two clocks in one.
 //
-// Its deadline contexts (WithTimeout, WithTimeoutCause, WithDeadline) and its Now are those of
-// one clocktest.Held fake, which it embeds and which nothing moves, so no bound the
-// configuration's work arms on it ends by itself: the write window of a takeover or a handover
-// record (takeoverRecordWindow), the read bound of a role's claim and of a session's record
-// (roleHolderReadTimeout), a pass's read of a known-session record (handoverReadBound), the
-// relay's copy of a frame to the kept lane and a keep (roleKeepPublishWindow), the withdrawal of
-// a late forward (roleForwardTimeout), the agent delivery's session read
-// (deliverySessionReadTimeout), the kept lane's holder resolutions and handovers
-// (roleKeepHolderWindow, roleKeepHandoverWindow), and each role forward's window
+// Its deadline contexts (WithTimeout, WithTimeoutCause, WithDeadline) and its Now are those of the
+// fake it embeds, which nothing moves: a clocktest.Held fake (newHeldBounds), whose Now reads the
+// wall clock as the real clock does, or a clocktest.New fake (newRelayBounds), whose Now stands
+// where the rig started it. So no bound the configuration's work arms on it ends by itself: the
+// write window of a takeover or a handover record (takeoverRecordWindow), the read bound of a
+// role's claim and of a session's record (roleHolderReadTimeout), a pass's read of a known-session
+// record (handoverReadBound), the relay's copy of a frame to the kept lane and a keep
+// (roleKeepPublishWindow), the withdrawal of a late forward (roleForwardTimeout), the agent
+// delivery's session read (deliverySessionReadTimeout), the kept lane's holder resolutions and
+// handovers (roleKeepHolderWindow, roleKeepHandoverWindow), and each role forward's window
 // (roleForwardTimeout, the forward holdDeliveryBounds builds on this clock). A takeover pass, a
 // handover's resolution, a keep and a forward are answered by the bus and the code under test,
 // however long a loaded machine takes over them, and never by one of those bounds that machine
 // outlasted: each product timer a row depends on reads the row's clock. Two bounds read no clock
 // of the configuration: a kept-lane walk's and lane read's window (roleKeepDrainWindow), which
 // runs on the machine's clock as its claim's hold does (its doc says why), and the session relay's
-// receipt wait (relayReceiptWait), the relays' own, which session_relay.go arms on the machine's
-// clock. Held reads the wall clock, as the real clock does, so every moment the code stamps or
-// judges from Now is the machine's.
+// receipt wait (relayReceiptWait), which reads the relays' own clock (sessionRelays.clock), a
+// newRelayBounds where a rig starts relays. A delivery configuration takes newHeldBounds, so every
+// moment its work stamps or judges from Now is the machine's.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream

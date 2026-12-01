@@ -553,9 +553,8 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	// which the watch onto the recreated bucket raises before it applies that read's first record,
 	// so a hold is counted without waiting for the Rewatch's goroutine to return. A watch that
 	// raised the epoch before the Rewatch, the old watcher's own repair onto the new bucket, leaves
-	// the Rewatch's return as the sign, as it was before the epoch was read. The read's completion
-	// is the first completed read the registry records after it, and the Rewatch's error is read
-	// once the holds are done.
+	// the Rewatch's return as the sign. The read's completion is the first completed read the
+	// registry records after it, and the Rewatch's error is read once the holds are done.
 	completed := registry.RoleClaimRepair().Completed
 	epoch := registry.RoleViewEpoch()
 	holds.arm(claims * len(fillerClaim) / holdPoints)

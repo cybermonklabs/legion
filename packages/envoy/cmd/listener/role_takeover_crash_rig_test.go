@@ -34,17 +34,18 @@ import (
 const crashTakeoverLane = "notifications.envoy.takeover."
 
 // crashRig is one listener - its /v1 routes, its session relays, its role lane and the kept lane's
-// sweep - over a stream of its own (testnats.URL hands each row an account of its own). It has
-// four clocks, each set before the relays, the role forwarder and the role lane took their copies
-// of the configuration. The listener's (cfg.now) is a stateClock the row moves: a kept copy's age
-// and a takeover record's life are measured by it. The configuration's own bounds (cfg.clock) hold
-// on a clock nothing moves (holdDeliveryBounds; heldBounds' doc names the one kept-lane window
-// that stays on the machine's clock), so no pass, handover resolution or keep of the row ends on a
-// bound a loaded machine outlasted, while its pauses run on the real clock. The routes'
-// bounds (deps.clock) hold the same way, or run on the clock the row gave (crashRouteClock). The
-// session relays' bounds (sessionRelays.clock) hold on a clock whose Now stands still
-// (newRelayBounds), so no relay sends a frame again for a receipt wait a loaded machine outlasted.
-// Its forwards (cfg.forwardRole) pass a hold a row can set (holdForward). The stream keeps its own
+// sweep - over a stream of its own (testnats.URL hands each row an account of its own). The
+// listener's clock (cfg.now) is a stateClock the row moves: a kept copy's age and a takeover
+// record's life are measured by it. The configuration's own bounds (cfg.clock) hold on a clock
+// nothing moves (holdDeliveryBounds; heldBounds' doc names the one kept-lane window that stays on
+// the machine's clock), so no pass, handover resolution or keep of the row ends on a bound a loaded
+// machine outlasted, while its pauses run on the real clock. Both are set before the relays, the
+// role forwarder and the role lane take their copies of the configuration. The routes' bounds
+// (deps.clock) hold the same way, or run on the clock the row gave (crashRouteClock). The session
+// relays' clock (sessionRelays.clock) is no part of the configuration: the rig sets it to a clock
+// whose Now stands still (newRelayBounds) before the binding starts the first relay (setOwned), so
+// no relay sends a frame again for a receipt wait a loaded machine outlasted. The listener's
+// forwards (cfg.forwardRole) pass a hold a row can set (holdForward). The stream keeps its own
 // clock, so the time it stored each of those forwards is read on the row's clock (storedAt). The
 // session registry stands on the harness's still session clock (listenerDeliveryHarness.sessionClock),
 // so a session the row registered stays live however long the row runs, whatever the row does to

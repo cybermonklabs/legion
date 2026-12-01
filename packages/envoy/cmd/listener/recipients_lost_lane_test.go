@@ -51,7 +51,6 @@ func newLostLaneRig(t *testing.T) *relayRig {
 	holdRigDeliveryBounds(t, consumers)
 	rig := startUnownedRelayRig(t, consumers, url, nil)
 	// Set before the binding starts the first relay.
-	rig.relays.pauseFirst, rig.relays.pauseMax = relayPauseFirst, relayPauseMax
 	rig.relays.clock = newRelayBounds()
 	rig.relays.setOwned(true)
 	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {

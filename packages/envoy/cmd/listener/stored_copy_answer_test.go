@@ -158,7 +158,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
 		server, uri := testnats.Start(t)
 		// The row freezes the server and closes the connection under the send, so the client's own
-		// bounds and the bus's request wait run on the machine's clock, as at main.
+		// bounds and the bus's request wait run on the machine's clock.
 		d, now := stalledSessionsRigOn(t, uri, bus.WithClock(clock.Real()), bus.WithRequestWait(0))
 		const target = "ses_resent_unresponsive"
 		register(t, d, target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
