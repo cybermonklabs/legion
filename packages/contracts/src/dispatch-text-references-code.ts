@@ -337,6 +337,20 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     body: "Run `grep \\` here` then ask dispatch://role/reviewer.",
     refs: ["dispatch://role/reviewer"],
   },
+  // Inline raw HTML hides what it holds, as CommonMark reads it: a backtick inside an HTML
+  // comment opens no span, so the party written after the comment is delivered to, and a span
+  // written after it is read from its own backtick. goldmark, the browser editor's parser and
+  // pmdoc's display read each read these bodies that way (measured 2026-12-01).
+  {
+    body: "Note <!-- ` --> dispatch://CORE-1 and ` here.",
+    refs: ["dispatch://CORE-1"],
+  },
+  {
+    body: "Note <!-- ` --> then `dispatch://CORE-1` here.",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
+  },
   // The renderer opens no quote and no list past a hundred blocks one inside another, and reads
   // the opener past them as the text it is (`maxBlockNesting` in proof-editor's
   // block-nesting.ts): a list opener counts two blocks, the list and its item, and a quote one.

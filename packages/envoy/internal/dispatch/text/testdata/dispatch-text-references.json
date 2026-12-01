@@ -1952,6 +1952,22 @@
     ]
   },
   {
+    "body": "Note <!-- ` --> dispatch://CORE-1 and ` here.",
+    "refs": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "Note <!-- ` --> then `dispatch://CORE-1` here.",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
     "body": "- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -     dispatch://role/reviewer\n",
     "refs": [
       "dispatch://role/reviewer"
