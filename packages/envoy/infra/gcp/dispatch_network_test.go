@@ -378,11 +378,9 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 	})
 }
 
-// The regional network's RouterNat sets minPortsPerVm 1024, enableDynamicPortAllocation true,
-// maxPortsPerVm 65536 and enableEndpointIndependentMapping false, for the reasons the comment on
-// its registration in newDispatchNetwork gives (INFRA-7252). The test reads the RouterNat's
-// registered inputs and fails unless they set all four, so a NAT that misses one fails: an unset
-// endpoint-independent mapping fails as an enabled one does.
+// TestDispatchRouterNatAllocatesPortsOnDemand reads the RouterNat's registered inputs and fails
+// unless they hold every value of want: an unset endpoint-independent mapping reads nil, so it
+// fails as an enabled one does.
 func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
