@@ -419,6 +419,13 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 				config.ConnConfig.DialFunc = options.dialRequestPool
 			}
 		})
+		// The acquire bound covers an acquire that has to dial, and on a loaded machine a dial can
+		// outlast a bound of a fraction of a second, which would fail the seed of the test's people
+		// below rather than the call under test: every connection is dialled first, by a hold whose
+		// own refused acquires are made again, and handed back to stay idle in the pool.
+		if options.acquireBound != 0 {
+			holdEveryConnection(t, database.Pool)()
+		}
 	}
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore

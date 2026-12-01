@@ -28,9 +28,12 @@ const rateLimitReadStatement = "where scope = any($1) and until > now()"
 // as the process starts (DISPATCH_TEST_RECONCILE_AT_START) over the delivery settings seeded here,
 // and its first GitHub call's read of the limits queues behind the lock, so pg_stat_activity names
 // the pool of the connection it waits on. With no NATS the intakes and the webhook sweep do not
-// run, and with no architecture source the ticker calls GitHub for nothing, so that read is the
-// reconcile's. The three loops take the one client (cmd/dispatch/main.go), so the reconcile's
-// pool is theirs.
+// run, and with no architecture source the ticker calls GitHub for nothing; the rate reading's
+// first pass (runRateReading) reads the same limits as the process starts, through the same client.
+// So two reads queue, the reconcile's and the rate reading's, and the row waits for both and holds
+// each to the background pool: one read alone could be the rate reading's, and the reconcile's
+// pool would then go unread. The three loops take the one client (cmd/dispatch/main.go), so the
+// reconcile's pool is theirs.
 func TestTheBackgroundLoopsReadTheirGitHubRateLimitsOnTheBackgroundPool(t *testing.T) {
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
@@ -42,13 +45,15 @@ func TestTheBackgroundLoopsReadTheirGitHubRateLimitsOnTheBackgroundPool(t *testi
 	env := githubAppEnv(t, github)
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
-	application := applicationBehind(t, database, gate, process, rateLimitReadStatement, time.Minute)
-	// Released as soon as the name is read, so the pass runs on and the process stops in order.
+	applications := applicationsBehind(t, database, gate, process, rateLimitReadStatement, 2, time.Minute)
+	// Released as soon as the names are read, so the passes run on and the process stops in order.
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release github_rate_limits: %v", err)
 	}
-	if want := "dispatch-" + store.BackgroundPool; application != want {
-		t.Fatalf("the delivery reconcile read its GitHub rate limits on a %s connection, want %s: a loop's GitHub calls belong on the background pool, not on the connections requests are served from", application, want)
+	for _, application := range applications {
+		if want := "dispatch-" + store.BackgroundPool; application != want {
+			t.Fatalf("the reads of the GitHub rate limits that the delivery reconcile and the rate reading queued ran on %q, want each on %s: a loop's GitHub calls belong on the background pool, not on the connections requests are served from", applications, want)
+		}
 	}
 }
 

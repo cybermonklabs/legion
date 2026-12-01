@@ -107,6 +107,16 @@ func applicationBehind(
 	t *testing.T, database *store.Store, gate pgx.Tx, process *dispatchProcess, fragment string, within time.Duration,
 ) string {
 	t.Helper()
+	return applicationsBehind(t, database, gate, process, fragment, 1, within)[0]
+}
+
+// applicationsBehind is applicationBehind for count backends: it waits up to within for count
+// backends of this test's database, each running a statement that carries fragment, to queue
+// behind gate's transaction, and answers the application_name each of them set.
+func applicationsBehind(
+	t *testing.T, database *store.Store, gate pgx.Tx, process *dispatchProcess, fragment string, count int, within time.Duration,
+) []string {
+	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(within)
 	for {
@@ -125,18 +135,22 @@ func applicationBehind(
 		if err != nil {
 			t.Fatalf("read the sessions running a statement carrying %q: %v", fragment, err)
 		}
+		var queued []string
 		for _, session := range running {
-			queued, err := storetest.QueuedBehind(ctx, gate, session.PID)
+			behind, err := storetest.QueuedBehind(ctx, gate, session.PID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if queued {
-				return session.Application
+			if behind {
+				queued = append(queued, session.Application)
 			}
 		}
+		if len(queued) >= count {
+			return queued
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no statement carrying %q queued behind the table the gate holds within %s, so the loop under test never reached it:\n%s",
-				fragment, within, process.Output.String())
+			t.Fatalf("%d statements carrying %q queued behind the table the gate holds within %s, want %d (%q), so a loop under test never reached it:\n%s",
+				len(queued), fragment, within, count, queued, process.Output.String())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

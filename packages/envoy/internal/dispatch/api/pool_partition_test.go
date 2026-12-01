@@ -23,8 +23,11 @@ import (
 const partitionAcquireBound = 300 * time.Millisecond
 
 // holdEveryConnection takes every connection of pool and holds it until the release it answers
-// runs, or the test ends: the pool as a burst of work that has it all.
-func holdEveryConnection(t *testing.T, pool *store.Pool) (release func()) {
+// runs, or the test ends: the pool as a burst of work that has it all. An acquire the pool's own
+// bound refuses is made again, for as long as the test may run: a test's acquire bound covers the
+// dial a cold pool makes for it, and on a loaded machine a dial can outlast a bound of a fraction
+// of a second, which would fail the hold rather than the call under test.
+func holdEveryConnection(t testing.TB, pool *store.Pool) (release func()) {
 	t.Helper()
 	var held []*pgxpool.Conn
 	release = sync.OnceFunc(func() {
@@ -33,8 +36,11 @@ func holdEveryConnection(t *testing.T, pool *store.Pool) (release func()) {
 		}
 	})
 	t.Cleanup(release)
-	for range pool.Stat().MaxConns() {
-		conn, err := pool.Acquire(context.Background())
+	for len(held) < int(pool.Stat().MaxConns()) {
+		conn, err := pool.Acquire(t.Context())
+		if store.IsPoolBusy(err) && t.Context().Err() == nil {
+			continue
+		}
 		if err != nil {
 			t.Fatalf("hold a connection: %v", err)
 		}
@@ -87,13 +93,19 @@ func readFeedThrough(t *testing.T, client *socketClient, sub string, id int64) {
 // request pool held - the requests of a burst - an open live socket's events subscription still
 // receives an event another writer commits, read back out of the log by the relay. The
 // subscription's own catch-up reads the request pool (replayThrough), so the socket is opened, and
-// its first frame seen, before the request pool is taken.
+// its first frame seen, before the request pool is taken. The create leaves its spec's settlement
+// behind it, which the document service runs on the request pool and whose events the feed then
+// carries, so the test waits that settlement out before it subscribes: no read of the settlement's
+// own, and no event of it, can then meet the held pool.
 func TestAnOpenEventFeedReceivesACommitWhileTheRequestPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{
 		requestPoolSize: 4, acquireBound: partitionAcquireBound, streamHeartbeat: time.Hour,
 	}, nil)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
+	if err := rig.served.deps.Docs.Quiesce(context.Background()); err != nil {
+		t.Fatalf("wait out the create's document settlement: %v", err)
+	}
 	client := rig.dial(t, asUser("alice"))
 	subscribeEvents(t, client, "events", nil)
 
