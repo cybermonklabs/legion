@@ -175,3 +175,23 @@ func TestLiveChecksAndPullRequestOnlyJobsAreNotComparedWithRecords(t *testing.T)
 		t.Fatalf("the not-compared list %v does not name the live check and why", not)
 	}
 }
+
+// On today's pull request, the live checks are held to its latest run's verdicts: each live
+// check that ran here ran there, with the same verdict; the other checks are not this mode's.
+func TestCompareLive(t *testing.T) {
+	pr := []CIJob{
+		ciJob("priority-conflicts", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "Check the queue", Conclusion: "success"}),
+		ciJob("pr-title", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "Check the title", Conclusion: "failure"}),
+	}
+	agree := local(localCheck("priority-conflicts", "Check the queue", 0, run.StepPassed, "ci"), localCheck("pr-title", "Check the title", 0, run.StepFailed, "ci"), localCheck("lint / lint", "Rule", 0, run.StepFailed, "ci"))
+	if got := CompareLive(agree, pr); len(got) != 0 {
+		t.Fatalf("agreeing live checks: %v", got)
+	}
+	differ := local(localCheck("priority-conflicts", "Check the queue", 0, run.StepFailed, "ci"), localCheck("pr-title", "Check the title", 0, run.StepFailed, "ci"))
+	if got := CompareLive(differ, pr); len(got) != 1 || !strings.Contains(got[0], "Check the queue") {
+		t.Fatalf("a differing live check: %v", got)
+	}
+	if got := CompareLive(local(localCheck("lint / lint", "Rule", 0, run.StepPassed, "ci")), pr); len(got) != 1 || !strings.HasPrefix(got[0], "UNKNOWN") {
+		t.Fatalf("no live check compared: %v", got)
+	}
+}

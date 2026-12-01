@@ -131,6 +131,17 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		return res
 	}
 	res := runAt(false, nil)
+	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
+	// read GitHub's state now are held to it (CompareLive).
+	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
+		findings := CompareLive(res, jobs)
+		writeParityEvidence(t, res, id, jobs, findings, nil)
+		for _, f := range findings {
+			t.Errorf("parity: %s", f)
+		}
+		t.Logf("pull request run %d (head %s into %s %s): its live checks compared, %d findings", id, head, base, target, len(findings))
+		return
+	}
 	// A full run holds the lane rewrite's checks to CI only when it tested this run's tree.
 	if full != nil && fullOfTree(res, full, fullTree) == nil {
 		t.Logf("the full run's tree %s is not this run's merge tree %s, so the lane-only checks are not compared", fullTree, res.Selection.TreeID)
@@ -312,4 +323,26 @@ func mergeGroupParity(t *testing.T, ctx context.Context, gh, repo string, id int
 		t.Errorf("parity: %s", f)
 	}
 	t.Logf("merge group run %d (head %s on %s): %d lane-only checks compared: %s", id, head, target, len(lane), strings.Join(lane, "; "))
+}
+
+// writeParityEvidence keeps, under QUALITY_PARITY_OUT when set, the local result, CI's record,
+// the findings, what was not compared and the step logs.
+func writeParityEvidence(t *testing.T, res run.CIResult, id int64, jobs []CIJob, findings, notCompared []string) {
+	t.Helper()
+	out := os.Getenv("QUALITY_PARITY_OUT")
+	if out == "" {
+		return
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.MarshalIndent(res, "", "  ")
+	for name, data := range map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n"), "not-compared.txt": []byte(strings.Join(notCompared, "\n") + "\n")} {
+		if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.CopyFS(filepath.Join(out, "logs"), os.DirFS(res.Logs)); err != nil {
+		t.Fatal(err)
+	}
 }

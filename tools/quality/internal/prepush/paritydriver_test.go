@@ -440,3 +440,41 @@ func CompareWithMergeGroup(local run.CIResult, group []CIJob) (findings, lane []
 	}
 	return findings, lane
 }
+
+// CompareLive holds the live checks of a local run on today's pull request to its latest CI run:
+// each check of liveJobs that ran here ran there with the same verdict. It returns one line per
+// disagreement; no live check compared is UNKNOWN.
+func CompareLive(local run.CIResult, pr []CIJob) []string {
+	jobs := latest(pr)
+	var findings []string
+	compared := 0
+	for _, r := range local.Steps {
+		if !liveJobs[r.Job] || r.Index < 0 || r.Class != string(run.ClassCheck) {
+			continue
+		}
+		job := jobs[r.Job]
+		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(job, r.Index))
+		var ci CIStep
+		found := false
+		for _, s := range job.Steps {
+			if s.Number == ciNumber(job, r.Index) {
+				ci, found = s, true
+			}
+		}
+		switch {
+		case r.Status == run.StepIncomplete:
+			findings = append(findings, fmt.Sprintf("%s: UNKNOWN: the local run could not complete it (%s)", name, r.Reason))
+		case !found || !sameStep(r, ci):
+			findings = append(findings, fmt.Sprintf("%s: the pull request's run holds no such step", name))
+		case (r.Status != run.StepNotApplicable) != ci.ran():
+			findings = append(findings, fmt.Sprintf("%s: it ran %v here and %v on CI (%s)", name, r.Status != run.StepNotApplicable, ci.ran(), ci.Conclusion))
+		case ci.ran():
+			compared++
+			findings = append(findings, verdictFinding(name, r, ci)...)
+		}
+	}
+	if compared == 0 {
+		findings = append(findings, "UNKNOWN: no live check of the local run was held to the pull request's run")
+	}
+	return findings
+}
