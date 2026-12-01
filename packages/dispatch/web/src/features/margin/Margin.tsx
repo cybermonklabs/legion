@@ -27,6 +27,7 @@ import {
   useMediaQuery,
 } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
+import { useFollowInPlaceInBox } from "./follow-in-place";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
@@ -377,6 +378,11 @@ function DetailsDrawer({
     drawerBox.addEventListener("click", closeOnLink, true);
     return () => drawerBox.removeEventListener("click", closeOnLink, true);
   }, [isPhoneViewport, open]);
+  // Every plain HTML link inside Details (markdown in history turns, handoffs, facts, components,
+  // approvals, referenced-by excerpts, event lines, and document margin cards) is followed in the
+  // router by the one rule `RowText.tsx` uses, heard after React's root listener so router `<Link>`
+  // presses keep their own single navigation.
+  useFollowInPlaceInBox(box);
 
   return (
     <>
