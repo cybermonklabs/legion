@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
   The issue room step no longer takes a boot's run of the graph store's backfill as its first
-  backfill where a live server process of an older build, one that lists no `issue_room`,
-  overlapped that run and was gone, deregistered or lapsed, by the step's first tick. Such a
-  process may write rows with no node after the run read them, and the step converted the issues
-  in flight with those rows unnamed. The boot now reads the live server processes once the run's
+  backfill where a live server process of an older build, one that lists no `issue_room`, was
+  live as the run's passes began or as they ended. Such a process may write rows with no node
+  after the run read them and be gone, deregistered or lapsed, by the step's first tick, and the
+  step converted the issues in flight with those rows unnamed. The boot now reads the live server processes once the run's
   horizon is recorded and again as its passes end; where either read finds such a process, or
   fails, it logs `dispatch: a live server process lists no issue_room beside the boot's run of the
   backfill, so the issue room step runs a backfill of its own` (or the failed read), and the step
