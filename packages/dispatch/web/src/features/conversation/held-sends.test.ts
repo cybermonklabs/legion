@@ -153,6 +153,66 @@ test("a send that lands, with or without its answer, refreshes its session", asy
     }
   }
 });
+// A question sent from the box on an issue writes an open ask, so landing refreshes the issue's
+// asks (`["asks", key]`) and the header's waiting count rises without waiting for an event.
+test("a question sent from the box that lands refreshes the issue's asks", async () => {
+  const client = signedIn();
+  const invalidate = spyOn(client, "invalidateQueries");
+  const createAsk = spyOn(api, "createAsk").mockResolvedValueOnce({ id: "ask-1" } as never);
+  const { held } = heldOf(keptTab(), client);
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const asked: SentRequest = {
+    ...request,
+    ask: {
+      multiple: true,
+      options: [{ description: "Before the cut", label: "Ship it" }, { label: "Hold it" }],
+      urgency: "high",
+    },
+    draft: { body: "Ship the relay?", replacement: "" },
+    kind: "ask",
+    sendKey: "send-ask-landed",
+  };
+  try {
+    held.send(name, asked);
+    await waitFor(() => expect(held.get(name)).toBeUndefined());
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["asks", "CORE-1"] });
+  } finally {
+    createAsk.mockRestore();
+  }
+});
+
+// A reply under a question updates that question's thread, so landing refreshes the issue's asks;
+// a plain comment writes no ask and leaves the asks cache alone.
+test("a reply under a question that lands refreshes the issue's asks, while a plain comment does not", async () => {
+  const client = signedIn();
+  const invalidate = spyOn(client, "invalidateQueries");
+  const createComment = spyOn(api, "createComment").mockResolvedValue({ id: "comment-1" } as never);
+  const { held } = heldOf(keptTab(), client);
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const replyUnderAsk: SentRequest = {
+    ...request,
+    draft: { body: "Only after the cut.", replacement: "" },
+    replyTo: {
+      actor: { id: "bob", kind: "user" },
+      excerpt: "Ship the relay?",
+      id: "ask-1",
+      parentKind: "ask",
+    },
+    sendKey: "send-ask-reply",
+  };
+  try {
+    held.send(name, replyUnderAsk);
+    await waitFor(() => expect(held.get(name)).toBeUndefined());
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["asks", "CORE-1"] });
+
+    invalidate.mockClear();
+    held.send(name, { ...request, sendKey: "send-plain-comment" });
+    await waitFor(() => expect(held.get(name)).toBeUndefined());
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["asks", "CORE-1"] });
+  } finally {
+    createComment.mockRestore();
+  }
+});
 
 // A refusal survives a reload with what the reader wrote over it, its request whole, until it is
 // discarded.
