@@ -12,6 +12,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
   SPEC_CHECK_OBSERVED_MAX,
+  SPEC_CHECK_RESULT_BOUND_MS,
 } from "./dispatch-api-limits";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-search";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
@@ -26,8 +27,6 @@ export interface DispatchToolSpec {
     readonly check: (value: unknown) => boolean;
     /** The whole rule, as the tool's reference states it. */
     readonly message: string;
-    /** The refusal of a value `check` rejects, naming the part of the rule it breaks; `message`
-     *  when absent. */
     readonly refusal?: (value: unknown) => string;
   };
   /** Tool has no extensible arguments; reject unknown keys in every host. */
@@ -110,7 +109,6 @@ export const ASK_WAITS_ON_THE_ASSIGNEE =
 
 const HUMAN_AGREED_TO_DOCUMENT = "the human has agreed to every point in the document";
 
-/** The owner rule of a tool that addresses an issue's or a project's document. */
 const DOCUMENT_OWNER_RULE =
   "Exactly one of issue and project is required; with project, artifact names the document.";
 /** The owner rule of a document tool that always names its document, by artifact or ref. */
@@ -147,7 +145,6 @@ const ARTIFACT_SOURCE_RULE =
   "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit.";
 const ARTIFACT_OWNER_AND_SOURCE_RULE = `${ARTIFACT_SOURCE_RULE} ${DOCUMENT_OWNER_RULE}`;
 
-/** Joins the parts of a rule a call broke, so a refusal never names a part the call kept. */
 function brokenParts(parts: ReadonlyArray<readonly [boolean, string]>): string | undefined {
   const broken = parts.filter(([kept]) => !kept).map(([, message]) => message);
   return broken.length === 0 ? undefined : broken.join(" ");
@@ -420,15 +417,9 @@ const artifactOwner = documentOwnerValidation(false);
 const SPEC_FORM_ROOT_RULE =
   "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
 
-/**
- * What dispatch_spec_form says of a version that no argument names the document of: a version
- * number belongs to one document, and an issue has several, the spec and the Verification
- * document among them, each with versions of its own.
- */
 const SPEC_FORM_VERSION_RULE =
   "A version number belongs to one document, and an issue has several: with version, name the document with artifact (--artifact).";
 
-/** The arguments of a read of one document, which a walk of a root takes none of. */
 const SPEC_FORM_DOCUMENT_ARGUMENTS = [
   "issue",
   "project",
@@ -526,8 +517,6 @@ const REPLACE_OP_KEYS: Readonly<Record<string, true>> = {
 const REPLACE_OP_RULE =
   'A replace names with and takes find, with and occurrence alone: with "" deletes the match on purpose, and a replace without with, or with its new text under another key such as markdown, would delete the match too.';
 
-/** The refusal of each replace operation of `value` that names no with or carries a key replace
- *  does not take, each by its index in ops, or undefined when every replace keeps the rule. */
 function replaceOpsProblem(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || !("ops" in value)) return undefined;
   const ops = value.ops;
@@ -569,8 +558,6 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
     `${documentEditOwner.message} ${PRECONDITION_RULE} ${REPLACE_OP_RULE}`,
 };
 
-/** dispatch_comment: the document-owner rule, `turn` only alongside `reply_to_ask`, and the
- *  mention rules below. */
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
@@ -650,9 +637,6 @@ export const ISSUE_STATUS_OPTIONS = [
   "include_parent",
 ] as const;
 
-/** The options of the status change that `input` sets to true, in the order of
- *  `ISSUE_STATUS_OPTIONS`. An option set to false asks for nothing. The tool's rule and the CLI's
- *  call both read the options through this one filter. */
 export function issueStatusOptionsOf(
   input: Readonly<Record<string, unknown>>
 ): (typeof ISSUE_STATUS_OPTIONS)[number][] {
@@ -794,7 +778,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
   return changesAField ? undefined : ISSUE_UPDATE_FIELDS_RULE;
 }
 
-/** dispatch_message's owner rule. */
 const MESSAGE_OWNER_RULE =
   "issue is required unless in_reply_to names a message delivered to this session, which is the one message with no issue.";
 
@@ -837,8 +820,6 @@ const DISPATCH_OWNER_RULES: readonly string[] = [
   MESSAGE_OWNER_RULE,
 ];
 
-/** dispatch_read's refusal: a call with message breaks only the message rule, and a call
- *  without it only the owner rule; history breaks its own rule beside either. */
 function readProblem(value: unknown): string | undefined {
   const input = value as {
     readonly message?: unknown;
@@ -873,13 +854,11 @@ const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
     readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
 };
 
-/** Component attachment modes an issue write accepts. */
 export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
 
 /** The rule of a `components` argument's parts, which the server holds every issue write to. */
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
 
-/** The `components` argument of dispatch_issue and dispatch_issue_update. */
 function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .refineObject(
@@ -999,13 +978,9 @@ const COMMENT_ARGUMENT =
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
-/** The rule of dispatch_follow and dispatch_unfollow: each acts on one ask or one comment
- *  thread. */
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
 
-/** The arguments dispatch_follow and dispatch_unfollow both take: the ask or the comment thread
- *  they act on. */
 function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolArgumentsShape {
   return {
     ask: z
@@ -1132,7 +1107,6 @@ export const HANDOFF_PHASE_RULE_WORDS =
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-/** Whether text is exactly one JSON object, the only body a handoff holds. */
 function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -1315,7 +1289,6 @@ function resultProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** The first rule of the two forms of `dispatch_results`: one owner. */
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
   "issue's Verification document. With project, it prints the results that CI jobs stored for " +
@@ -1403,6 +1376,12 @@ export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
 
+/** How many finished issues `dispatch plans` lists when it is given no `since`: the newest of
+ *  those with a plan or a rating. An owner reads the earlier plans to learn from plans, and a busy
+ *  project closes hundreds of issues a day that Legion never ran, so the read with no window lists
+ *  only these; an explicit `since` lists every finished issue of its window. */
+export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
+
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
  *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
  *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one. A
@@ -1415,29 +1394,25 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
-/** A GitHub repository as `owner/name`, as `dispatch architecture-sync --repo` sends it in the
- *  path of `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`. A name of `.` or
- *  `..` would resolve away as a path segment, so it is refused here rather than sent; the server
- *  holds the rest of GitHub's rule (`parseSourceRepo`). The owner takes an underscore, since a
- *  managed user's login ends in `_<shortcode>` (`mona-cat_octo`): the server saves a source in
- *  such an account, and a refusal here would leave it saved and never synced. */
-const ARCHITECTURE_SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+/** A GitHub repository as `owner/name`, as the two source commands send it in a request path:
+ *  `dispatch architecture-sync --repo` in
+ *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`, and
+ *  `dispatch spec-source --repo` in `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. A name
+ *  of `.` or `..` would resolve away as a path segment, so it is refused here rather than sent;
+ *  the server holds the rest of GitHub's rule (`parseSourceRepo`) for both kinds of source. The
+ *  owner takes an underscore, since a managed user's login ends in `_<shortcode>`
+ *  (`mona-cat_octo`): the server takes a source in such an account, and a refusal here would put
+ *  it out of reach of the command, an architecture source saved and never synced. */
+const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-/** A route `dispatch api` sends: the API's root, which lists every route, or a route under it,
- *  with a query or none. `dispatch proxy` tests a write's path with it too, and names
- *  `dispatch api` only for a write to such a route (`methodRefusal`, envoy-client's
- *  dispatch-proxy.ts). */
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
 /** The characters a URL parser percent-encodes in a path and no rule above refuses: Bun's `URL`
  *  writes each as its `%XX`, so a route holding one would be sent as another spelling of it. */
 const API_ROUTE_REWRITTEN = /["<>^`{}]/;
 
-/** The methods `dispatch api` sends in place of its GET: each method of Dispatch's writes. A call
- *  that names none is a GET, so GET is none of them. */
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
-/** A method `dispatch api` sends in place of its GET. */
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
@@ -1446,7 +1421,6 @@ const API_PATH_RULE =
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
 
-/** The whole rule of a `dispatch_api` call: its path's, then its body's. */
 const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE}`;
 
 /**
@@ -1479,8 +1453,6 @@ function apiPathProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Why a `dispatch_api` call is none `dispatch api` sends, or undefined for one it sends: its
- *  path's problem (`apiPathProblem`), else a body with no method. */
 function apiCallProblem(value: unknown): string | undefined {
   const pathProblem = apiPathProblem(value);
   if (pathProblem !== undefined) return pathProblem;
@@ -1520,7 +1492,6 @@ export const ISSUE_ROUTE_STATUSES = [
   "unknown",
 ] as const;
 
-/** Document edit operations the Dispatch server applies. */
 export const DOC_EDIT_OPS = [
   "replace",
   "delete",
@@ -1531,7 +1502,6 @@ export const DOC_EDIT_OPS = [
   "delete_column",
 ] as const;
 
-/** What dispatch_issue and dispatch_ask print about the related-item check their write ran. */
 const RELATED_CHECK_RESULT =
   "Dispatch then runs the related-item check (waiting at most five seconds; dispatch related runs " +
   "it without writing), and the result says, right after the line naming what was created, " +
@@ -2803,17 +2773,20 @@ export const dispatchToolSpecs = [
       "not finish. The command prints the stored result as JSON, an in-toto statement of the " +
       "run. A write that reached Dispatch with no answer that says whether it stored the result " +
       'prints {"write_outcome_unknown":"<code>"} and exits 1: the result may be stored, and a ' +
-      "second run is safe, because Dispatch keeps each result. A tunnel the airlock proxy refuses " +
-      "prints AIRLOCK_TUNNEL_REFUSED with its status, and an answer the proxy gives itself before " +
-      "the write left it (Cipher-Proxy-Forwarded: false) prints its code and its words; each " +
-      "says nothing reached Dispatch and exits 1, and a 5xx of either is asked again. An answer the " +
+      "second run is safe, because Dispatch keeps each result. A refusal of the airlock proxy " +
+      "before the write left it, a tunnel it refuses or an answer it gives itself " +
+      '(Cipher-Proxy-Forwarded: false), prints {"airlock_refused":{"status":<status>,' +
+      '"code":<its Cipher-Proxy-Code; where it names none, null at the CONNECT and ' +
+      'HTTP_<status> inside the tunnel>,"said":"<its words>"}}, says nothing reached ' +
+      "Dispatch and exits 1, and a 5xx of it is asked again. An answer the " +
       "proxy gives itself after the write may have left it (Cipher-Proxy-Forwarded: unknown) is " +
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
       "run's token (429 " +
       "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
-      "one bound, 60 s from its start, which every write runs under, and no round starts in its " +
+      `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
+      "under, and no round starts in its " +
       "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
@@ -3487,9 +3460,54 @@ export const dispatchToolSpecs = [
     validation: {
       check: (value) => {
         const { repo } = value as { readonly repo?: unknown };
-        return typeof repo !== "string" || ARCHITECTURE_SOURCE_REPO_PATTERN.test(repo);
+        return typeof repo !== "string" || SOURCE_REPO_PATTERN.test(repo);
       },
       message: "repo is not a repository: give it as owner/name, such as acme/infra.",
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_spec_source",
+    example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+    description:
+      "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +
+      "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
+      "source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read " +
+      "repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). " +
+      "remove, and an add that moves a source to another branch, need the person scope: a credential " +
+      "without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 " +
+      "SOURCE_NOT_FOUND when remove names no source of the project.",
+    arguments: (z) => ({
+      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
+      project: z
+        .string()
+        .describe("Project key whose spec sources to change or list, such as CORE."),
+      repo: z
+        .string()
+        .describe(
+          "The repository, owner/name, that add names or remove takes off; list takes none."
+        )
+        .optional(),
+      branch: z
+        .string()
+        .describe("The branch whose files The Spec of the repository is read from; add needs it.")
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { action, repo, branch } = value as {
+          readonly action?: unknown;
+          readonly repo?: unknown;
+          readonly branch?: unknown;
+        };
+        if (action === "list") return repo === undefined && branch === undefined;
+        if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
+        return action === "add"
+          ? typeof branch === "string" && branch.trim() !== ""
+          : branch === undefined;
+      },
+      message:
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
     },
     strict: true,
   },
@@ -3674,11 +3692,15 @@ export const dispatchToolSpecs = [
     name: "dispatch_plans",
     example: { project: "INFRA" },
     description:
-      "Print each finished issue of a project, newest close first, with the plan Legion ran it " +
+      "Print finished issues of a project, newest close first, with the plan Legion ran each " +
       "from, the rating each retro gave that plan with its reason, its time, its count of " +
       "failed steps, and the experiment and the variant it was drawn into, where its records " +
-      "name one. An issue is finished when its status is done and Dispatch closed it. The " +
-      "first line is `<PROJECT>: <n> finished issues`. Then each issue prints one line: `<KEY> " +
+      "name one. An issue is finished when its status is done and Dispatch closed it. With " +
+      `no since, it prints the ${DISPATCH_PLANS_DEFAULT_COUNT} newest finished issues that have a plan or a rating, under the ` +
+      "first line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished " +
+      "in all; --since <RFC 3339 time> prints every finished issue closed since then`. With since, " +
+      "it prints every finished issue closed in the window, under the first line `<PROJECT>: <n> " +
+      "finished issues`. Then each issue prints one line: `<KEY> " +
       "closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings " +
       `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n>[ variant <experiment>/<variant>]\`. ` +
       "The line ends with variant <experiment>/<variant> where the records of the issue's " +
@@ -3700,7 +3722,9 @@ export const dispatchToolSpecs = [
       project: z.string().describe("Project key whose finished issues to list, such as INFRA."),
       since: z
         .string()
-        .describe("Optional RFC 3339 time; only issues closed at or after it.")
+        .describe(
+          `Optional RFC 3339 time; every finished issue closed at or after it. Without it, the ${DISPATCH_PLANS_DEFAULT_COUNT} newest with a plan or a rating.`
+        )
         .optional(),
       until: z
         .string()

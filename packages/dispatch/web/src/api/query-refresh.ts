@@ -15,6 +15,12 @@ export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;
 }
 
+/** Whether a query reads GitHub (`meta.github`, `GITHUB` in `api/queries.ts`): no Dispatch event
+ *  changes its answer, so the whole-cache refresh passes it by. */
+export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.github === true;
+}
+
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
  *  only the event creating that record could change asks it no further (`RefreshTarget.when`). */
 export function answeredNotFound(query: Pick<Query, "state">): boolean {
@@ -338,7 +344,8 @@ function driveAfter(
 
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones (the whole-cache refresh after an incomplete replay), through the rules above.
+ * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
+ * the rules above.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
@@ -349,6 +356,12 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
+      // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
+      // GitHub query's own interval while the page is shown read it, rather than every incomplete
+      // replay.
+      if (isGitHubQuery(query)) {
+        continue;
+      }
       reached.set(query, true);
     }
   } else {

@@ -18,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -264,20 +263,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("ensure its sandbox", err)
 	}
 	pod := r.storedPod(s.Name)
-	_, initExit := failedInit(pod)
-	live := s.mode() != modeSuspended && ownedBy(pod, s.UID) && !terminal(pod) && initExit == nil
+	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
+	live := liveness.live
 	// A pod its node never started (neverStarted) is not live either: no launcher connects from it,
 	// so a launch that kept it would wait out its start bound on it, be charged a launch failure,
 	// and leave it for the next try to find again. It is replaced as a pod whose init failed is,
 	// and names nothing displaced, since no role ever ran in it. The warning gives the pod's age,
 	// how long its node has had it and the bound it was judged by, which is what says whether that
 	// node is the one to look at. A pod with a kept volume gets the longer bound a move of its
-	// volume needs (startBound).
-	bound := r.startBound(s)
-	if unstarted, scheduledFor, stuck := neverStarted(pod, r.now(), bound); live && stuck {
+	// volume needs (startBound). IssuePodContract reads a pod live by the same reading.
+	if live && liveness.stuck {
 		r.log.Warn("sandbox runtime: replacing a pod older than its start bound that its node has not made ready to start its containers",
-			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", unstarted.Round(time.Second),
-			"scheduledFor", scheduledFor.Round(time.Second), "startBound", bound, "claim", spec.Claim)
+			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", liveness.unstarted.Round(time.Second),
+			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
 		live = false
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
@@ -402,6 +400,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
+		}
+	}
+	// A reviewer starts only in a pod at or above the contract floor: a pod a daemon below the
+	// floor made makes no reviewer's own clone, so a reviewer kept in it would review in the
+	// issue's shared workspace. Such a launch is refused, before anything of the pod is touched,
+	// until the pod's update round replaces it (reviewerAwaitsFloor).
+	if !replace {
+		if err := r.reviewerAwaitsFloor(l, s, pod); err != nil {
+			return runtime.Locator{}, err
 		}
 	}
 	// Whether this launch keeps its pod is settled now, so under dispatch_token_broker so is its
@@ -752,6 +759,31 @@ func (r *Runtime) awaitsPodRound(trades bool) bool {
 	return r.dispatch.Broker && r.dispatch.Transition == "" && !trades
 }
 
+// reviewerAwaitsFloor refuses l, a reviewer's launch that keeps pod, the live pod of s, where s's
+// template records a daemon below the contract floor as the pod's maker (floorDrift): such a pod
+// runs a role-init and a launcher that make no reviewer's own clone (workspace.ProvisionReviewClone),
+// so the reviewer starts only in the pod that replaces it. The refusal is runtime.AwaitingPodRound
+// naming the pod by the locator this launch's process in it would have had (locatorFor), as
+// dispatchCredential's is: the supervisor waits for the pod's update round, charging nothing, and
+// the round, which the floor's drift opens over the pod and which the daemon opens at once for a
+// reviewer that waits on it (internal/daemon's reviewer_pod.go), replaces the pod through that
+// locator where no claim records a process there. Every other role keeps the pod until its round,
+// and nil answers every launch of another role and every pod at or above the floor.
+func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) error {
+	if l.spec.Role != claim.RoleReviewer {
+		return nil
+	}
+	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
+	if !below {
+		return nil
+	}
+	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
+		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason: fmt.Sprintf("a reviewer starts only in a pod at or above the contract floor, and pod %s was made at %s; its update round replaces it",
+			l.name, reason.Text),
+	})
+}
+
 // stopIssuedChild stops generation of token's launcher in podUID after its Start returned startErr,
 // unless the launcher answered that Start with a refusal (startRefusal), which started nothing. A
 // launch whose shared public leak check could not be installed never reaches it: serveLeakCheck
@@ -868,7 +900,13 @@ func launcherBackstop(start, boot, bound time.Duration) time.Duration {
 // node that held it and attaches to the pod's. Every other Sandbox, the controller's included,
 // gets the boot timeout.
 func (r *Runtime) startBound(s *sandbox) time.Duration {
-	if ownsKeptVolume(s) {
+	return r.startBoundFor(ownsKeptVolume(s))
+}
+
+// startBoundFor is startBound for a Sandbox that owns a kept volume where keptVolume is set, as the
+// stored object says (storedOwnsKeptVolume) where no Sandbox is decoded.
+func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
+	if keptVolume {
 		return max(r.bootTimeout, r.keptVolumeBound)
 	}
 	return r.bootTimeout
@@ -1501,7 +1539,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 }
 
 // gitHubBundles mints each launcher role's gh bundle for the issue's repository
-// (Options.GitHubCredential) and records on l the directories the pod projects and the bundles'
+// (Options.GitHubBundles) and records on l the directories the pod projects and the bundles'
 // default, which the pod's gh volumes and every agent's GH_CONFIG_DIR are built from. A mint
 // that fails, a bundle Validate refuses, and a role whose bundle names another default fail the
 // launch, naming the role, since a pod whose gh holds no token would start every role unable to
@@ -1535,14 +1573,14 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // read-only.
 //
 // The launch's roles run as two Apps and work the one repository, and a bundle is that pair and
-// nothing else, so the six roles of an issue pod are two bundles built once each (appauth.Bundles):
-// the launch opens with two live reads of the Apps' installations rather than six serial round
-// trips to GitHub before its first role starts.
+// nothing else, so the six roles of an issue pod are two bundles built once each, through one memo
+// the launch takes from the daemon's source: the launch opens with two live reads of the Apps'
+// installations rather than six serial round trips to GitHub before its first role starts.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
 	held := make(map[claim.Role][]string, len(l.roles))
-	memo := appauth.NewBundles(r.gitHubCredential)
+	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
