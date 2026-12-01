@@ -167,7 +167,7 @@ A `deep` run needs a run number only if it selects `exhaustive` and at least one
 A family runs its selected shard once in TLC, checking only the selected non-temporal Quint `hold` invariants that are not checked by Go.
 It uses the workers and heap from `depths.deep.exhaustive`. Without those settings, it uses one worker and `1G` of heap.
 The module has the same name as the shard file without its extension.
-A failed generator, a missing shard file, or a shard module that lacks a selected hold gives the family `NORESULT`.
+A family records `NORESULT` if the generator fails, the shard file is missing, the shard module lacks a selected hold, or the family reaches its `timeout`.
 Validation does not require the shard file.
 The result row and summary include the family name, shard and verdict.
 
@@ -224,7 +224,9 @@ Otherwise it exits `0`.
 `--changed-since <rev>` compares the named commit with `HEAD`, not with uncommitted changes.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
 Other changes select models whose model, code, fault, input or axioms script paths match.
-Changes under a family's shard directory select its model. Changes to its repository generator program or files named in the generator arguments also select it.
+If a family's template has a directory before `{shard}`, changes under that directory select its model.
+Otherwise, changes to the shard paths for `0` through `shards-1` select its model. An unrelated root file does not match the template.
+Changes to the family's repository generator program or files named in the generator arguments also select its model.
 Changes to a Go test's module pins, package, compiled same-module dependencies or embedded files also select its model.
 The runner uses `go list` only if a changed path is in the test's module.
 If `go list` cannot find the packages, the runner selects the model and prints why.

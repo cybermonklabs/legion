@@ -365,7 +365,15 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want int
-	}{{"shards/sub/approved_3.qnt", 1}, {"generate", 1}, {"data/source.txt", 1}, {"shards/elsewhere.qnt", 0}, {"unrelated.txt", 0}} {
+	}{
+		{"shards/sub/approved_3.qnt", 1},
+		{"approved_3.qnt", 1},
+		{"approved_16.qnt", 0},
+		{"generate", 1},
+		{"data/source.txt", 1},
+		{"shards/elsewhere.qnt", 0},
+		{"unrelated.txt", 0},
+	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}

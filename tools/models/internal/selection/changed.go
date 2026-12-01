@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,9 +65,13 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 			if input.Family == "" {
 				keys = append(keys, input.Path)
 			} else {
-				prefix, _, _ := strings.Cut(input.Path, manifest.ShardToken)
+				prefix, suffix, _ := strings.Cut(input.Path, manifest.ShardToken)
 				if dir := filepath.Dir(prefix); dir != "." {
 					keys = append(keys, dir)
+				} else {
+					for shard := range input.Shards {
+						keys = append(keys, prefix+strconv.Itoa(shard)+suffix)
+					}
 				}
 				keys = append(keys, input.GeneratorFiles...)
 			}
