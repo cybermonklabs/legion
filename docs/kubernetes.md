@@ -3715,6 +3715,12 @@ It adds the merge snapshot and the close wait's columns to `issues` (`merge_numb
 It writes `design_news_current` again with four arguments, writes the two functions that call it and `step_run_witness` again, and these read the tree's run from `issues.tree_generation`.
 An earlier release knows no phase `verifying`, calls the three-argument `design_news_current`, and decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
+**Every daemon of one database moves to this release together.**
+The four functions it writes read each tree's run from `issues.tree_generation`, and only this release's `PutIssue` writes that column (`internal/record/store.go`).
+A daemon of the release before that still runs on the migrated database, for any project, names no `tree_generation`: a rerun of a tree that it makes leaves the column at the run before, and an issue it records first takes the column's default, 1.
+This release then fences that tree's idle releases, suspensions and design news by a run that is not the tree's.
+So upgrade every daemon of the database in one window: stop each daemon of the release before, then start this release's.
+
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is two transactions.
 Block A, from its `-- Block A` line to its `commit;`, runs once for each project, with `<PROJECT>` the project's key, in any order.
