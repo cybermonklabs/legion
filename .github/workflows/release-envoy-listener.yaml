@@ -645,8 +645,6 @@ jobs:
     with:
       artifact: envoy-release-notes
       notes: ${{ needs.release_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # Moves `latest` and publishes the release. It runs no Go, no bun and no built binary.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-does-and-what-it-runs
@@ -669,6 +667,10 @@ jobs:
       queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The deploy key lives in the release Environment, which admits runs from main alone.
+    environment:
+      name: release
+      deployment: false
     # Each scope serves named steps; the tag push uses the deploy key, which only Tag release holds.
     # why: .github/ci-notes/release-envoy-listener.md#what-each-scope-of-release_publish-is-for
     permissions:
