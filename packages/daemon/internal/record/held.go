@@ -173,8 +173,9 @@ type HeldFacts struct {
 	Facts LineFacts
 	// Unopened is the queued roots whose promotion has still to open their tree (AwaitsPromotion),
 	// by key: Waiting's unopened set, which the starting part's hold of those trees' members reads
-	// (FirstPhaseStartsNow). The ladder reads none of it: its word for those members reads the same
-	// roots with no slot term wherever their gate is open (reopensAtPromotion).
+	// (firstPhaseStartsNow). The ladder reads none of it, and HeldList leaves it empty: its word
+	// for those members reads the same roots with no slot term wherever their gate is open
+	// (reopensAtPromotion).
 	Unopened map[string]struct{}
 }
 
@@ -428,7 +429,14 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 // The rows are sorted by issue key, which gives the state's body and the tick's notice a stable
 // order.
 func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssue, facts LineFacts) []HeldIssue {
-	held := HeldFactsOf(issues, slots, facts)
+	pass := passOver(issues, facts)
+	queued := queuedRoots(issues, facts)
+	held := HeldFacts{
+		ByKey: pass.own(),
+		Live:  liveRoots(issues, facts, queued),
+		Chain: pass.chain(),
+		Facts: facts,
+	}
 	placed := make(map[string]struct{}, len(slots)+len(line))
 	for _, slot := range slots {
 		placed[slot.Issue] = struct{}{}
@@ -459,26 +467,4 @@ func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssu
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Issue < rows[j].Issue })
 	return rows
-}
-
-// HeldFactsOf is the facts the ladder and the starting part's holds read beside each issue
-// (HeldFacts), built over issues, the whole list a pass gave Waiting, slots, the slot rows it gave
-// Waiting, and that pass's facts from the same calls Waiting makes: the pass's one chain
-// (passOver: the records by key and the chain over them), one queuedRoots, and over it one
-// liveRoots and one unopenedRoots. HeldList builds its facts here, and so does a reader outside
-// the line that asks the line's own question of an issue (FirstPhaseStartsNow).
-func HeldFactsOf(issues []Issue, slots []Slot, facts LineFacts) HeldFacts {
-	pass := passOver(issues, facts)
-	slotted := make(map[string]struct{}, len(slots))
-	for _, slot := range slots {
-		slotted[slot.Issue] = struct{}{}
-	}
-	queued := queuedRoots(issues, facts)
-	return HeldFacts{
-		ByKey:    pass.own(),
-		Live:     liveRoots(issues, facts, queued),
-		Chain:    pass.chain(),
-		Facts:    facts,
-		Unopened: unopenedRoots(queued, slotted, facts),
-	}
 }

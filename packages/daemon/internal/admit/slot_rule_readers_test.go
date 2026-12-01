@@ -228,7 +228,7 @@ func statusIn(stands phase.Phase) string {
 // beside the rule that read none of its choices, so none of them is a row:
 //
 //   - record.Waiting's hold of the members of a tree whose root waits for the promotion that opens
-//     it (record.AwaitsPromotion, read once for the line and for record.FirstPhaseStartsNow), and
+//     it (record.AwaitsPromotion, read once for the line and its starting part's holds), and
 //     of a root whose label a person took off while its members are still owed
 //     (record.Issue.MembersOwed): the root's design gate, its tree's lifecycle and the mark decide
 //     it, and the slot row it reads says only whether the root was promoted already, whichever

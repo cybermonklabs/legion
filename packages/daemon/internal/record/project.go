@@ -1559,7 +1559,7 @@ const WaitingLineBand = "within its priority, among the issues whose work came b
 // candidate, and one passes over an issue released for a wait, which the first loop has placed
 // already (LineWaitingOnIssue), so such an issue stands in the line and in no held row. The
 // other fourteen report. Seven of those fourteen are the holds of the starting part, which one
-// function reads (FirstPhaseStartsNow) and one site reports. Two of the fourteen are deferrals —
+// function reads (firstPhaseStartsNow) and one site reports. Two of the fourteen are deferrals —
 // a queued root the second loop may place, and an answered root the first loop places — and a
 // deferral reports a row the other loop may then place: HeldList drops a row for a key the line
 // names, so a deferral that is placed costs one row and no wrong answer.
@@ -1584,9 +1584,12 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// been promoted already, and its members stand in the line as the members of any tree that
 	// runs. The ladder's tree_closed word reads the open-gate members of these trees
 	// (reopensAtPromotion), which is the same set of roots wherever their gate is open.
-	unopened := unopenedRoots(queued, slotted, facts)
+	unopened := make(map[string]struct{}, len(queued))
 	for _, issue := range queued {
 		queuedKeys[issue.Key] = struct{}{}
+		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key], holds) {
+			unopened[issue.Key] = struct{}{}
+		}
 	}
 	inUnopenedTree := func(issue Issue) bool {
 		_, unopenedTree := unopened[issue.Tree]
@@ -1735,11 +1738,11 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		if _, waits := releasedForWait[issue.Key]; waits {
 			continue
 		}
-		// The starting part's holds are one function's (FirstPhaseStartsNow), which reads each
-		// of them over the pass's own facts, so a reader outside the line asks the question the
-		// line asks. Each hold it reads is a skip that reports its row here.
+		// The starting part's holds are one function's (firstPhaseStartsNow), which reads each
+		// of them over the pass's own facts. Each hold it reads is a skip that reports its row
+		// here.
 		_, waitingAsRoot := queuedKeys[issue.Key]
-		if !FirstPhaseStartsNow(issue, waitingAsRoot, heldFacts) {
+		if !firstPhaseStartsNow(issue, waitingAsRoot, heldFacts) {
 			hold(issue)
 			continue
 		}
@@ -1829,27 +1832,19 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	return line, heldRows
 }
 
-// FirstPhaseMayStart says whether issue stands where its first phase can start: at admitted,
-// waiting on no person and in the workflow by its status. It is the first test of
-// FirstPhaseStartsNow, the one that reads the issue's own record alone, so a reader holding no
-// facts of a pass asks it here: an issue finished, past its first phase or out of the workflow
-// cannot take its first start.
-func FirstPhaseMayStart(issue Issue) bool {
-	return issue.Phase == phase.Admitted && !issue.AwaitingPerson() && !OutOfWorkflow(issue.Status)
-}
-
-// FirstPhaseStartsNow says whether issue's first phase may start now, by the facts of the pass
+// firstPhaseStartsNow says whether issue's first phase may start now, by the facts of the pass
 // that builds the waiting line (line, as Waiting builds them over its issues): every hold of the
 // line's starting part, read in Waiting's order. queued says whether issue is a root that waits
 // for its tree to be opened (QueuedRoot over its tree's lifecycle and its own gate), which its
 // promotion starts and not this branch. It is the one statement of those holds: Waiting reads it
 // of each issue it may offer a first phase.
 //
-// The issue must stand where its first phase can start (FirstPhaseMayStart), and its tree must
-// run: its root recorded among the pass's issues, not lingering, and live, since the line is
-// work the daemon is about to start and a tree that has left runs nothing. A root that handed
-// work to a person starts nothing of its tree while it waits: its members start with its resume
-// (admit's promotion of the answered root). The tree's design gate must stand open.
+// The issue must stand where its first phase can start — at admitted, waiting on no person and
+// in the workflow by its status — and its tree must run: its root recorded among the pass's
+// issues, not lingering, and live, since the line is work the daemon is about to start and a
+// tree that has left runs nothing. A root that handed work to a person starts nothing of its tree
+// while it waits: its members start with its resume (admit's promotion of the answered root). The
+// tree's design gate must stand open.
 //
 // A member of a tree whose root waits for its promotion takes no first phase before that
 // promotion opens the tree (HeldFacts.Unopened). Such a root's gate is shut, and the gate's own
@@ -1884,8 +1879,8 @@ func FirstPhaseMayStart(issue Issue) bool {
 // it there; the architect is told why when it enters. The chain is walked over the records above
 // the pass's own as well (HeldFacts.Chain), so that a parent already done does not hide the
 // merging issue above it.
-func FirstPhaseStartsNow(issue Issue, queued bool, line HeldFacts) bool {
-	if !FirstPhaseMayStart(issue) || queued {
+func firstPhaseStartsNow(issue Issue, queued bool, line HeldFacts) bool {
+	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]
@@ -1932,20 +1927,6 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 		}
 	}
 	return queued
-}
-
-// unopenedRoots is the roots of queued (queuedRoots) whose promotion has still to open their tree
-// (AwaitsPromotion), by key, slotted being the keys that hold a slot row: Waiting's unopened set,
-// written once so that the line and a reader that asks the line's question outside it
-// (HeldFactsOf) read the same roots.
-func unopenedRoots(queued []Issue, slotted map[string]struct{}, facts LineFacts) map[string]struct{} {
-	unopened := make(map[string]struct{}, len(queued))
-	for _, issue := range queued {
-		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key], holds) {
-			unopened[issue.Key] = struct{}{}
-		}
-	}
-	return unopened
 }
 
 // QueuedRoot says whether issue is a root handed to Legion that waits in the line for its tree

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -73,14 +74,17 @@ const PassMovedSlotsLine = "admission: a pass moved slots"
 // releaseReason is the path of releaseSlots that took issue's slot back, by the term of
 // record.LineFacts.NeedsSlot it failed: its tree's root lingers after its close; its tree no
 // longer runs, or the issue has left the workflow; or the issue stands where the pass's rule
-// keeps no slot, past its review. root is the record of its tree's root, and running whether that
-// tree is live.
+// keeps no slot (record.StandsAt) — in awaiting_children, a started parent that waits on its open
+// children (childrenWaits moves it there before the release), and anywhere else past its review.
+// root is the record of its tree's root, and running whether that tree is live.
 func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReason {
 	switch {
 	case root.Lingers():
 		return record.TakenTreeLingers
 	case !running || !record.InWorkflow(issue):
 		return record.TakenOutOfWork
+	case record.StandsAt(issue) == phase.AwaitingChildren:
+		return record.TakenChildrenWait
 	}
 	return record.TakenPastReview
 }
@@ -94,18 +98,11 @@ func waitReason(issue string, waits []string, facts record.LineFacts) record.Slo
 	if !facts.Rule.OrMain().LinkWaitGivesBack {
 		return record.TakenChildrenWait
 	}
+	open := facts.ChildWaits[issue].Open
 	for _, key := range waits {
-		if !openChildOf(facts.ChildWaits, issue, key) {
+		if !slices.ContainsFunc(open, func(child record.OpenChild) bool { return child.Key == key }) {
 			return record.TakenLinkWait
 		}
 	}
 	return record.TakenChildrenWait
-}
-
-// openChildOf says whether key is one of issue's open children in waits, one judgement of the
-// parents' open Dispatch children by parent key: the children-first wait of a first phase
-// (record.LineFacts.ChildWaits) or the wait of a parent whose phases have started
-// (record.LineFacts.StartedParentWaits).
-func openChildOf(waits map[string]record.ChildWait, issue, key string) bool {
-	return slices.ContainsFunc(waits[issue].Open, func(child record.OpenChild) bool { return child.Key == key })
 }

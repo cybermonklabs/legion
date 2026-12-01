@@ -3564,9 +3564,9 @@ type Store interface {
 	// RenewOutboxLease moves the lease on row id to until while leaseToken holds it; renewed false
 	// is a lease no longer the caller's, and gone is a row finished rather than leased by another.
 	RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error)
-	// NextDue is the earliest next_at after now among project's rows of kinds no live lease holds;
-	// false is none. Issue "" is every issue of project, kinds nil every kind.
-	NextDue(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
+	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
+	// false is none. Kinds nil is every kind.
+	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
 	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
 	// lease or its next_at: the branch the row creates may not exist on GitHub yet.
 	BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
