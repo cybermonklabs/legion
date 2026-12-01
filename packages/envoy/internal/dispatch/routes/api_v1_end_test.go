@@ -111,8 +111,10 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 // its own /api/v2 route, filled from the request's path values, on a refusal the handler writes
 // too: the spec-form read of an id no artifact holds, a follow and a leave of the thread of a
 // comment that does not exist, the handoff bodies of an issue that does not exist, the results
-// read, and a person's results write, 403 RESULTS_SCOPE_REQUIRED since only a CI job's results
-// token writes a result.
+// read, a person's results write, 403 RESULTS_SCOPE_REQUIRED since only a CI job's results token
+// writes a result, and a project's spec sources: the list of a project that names none (200), a
+// save sent with no body (415 JSON_CONTENT_TYPE) and the removal of a repository that is no
+// source of the project (404 SOURCE_NOT_FOUND).
 func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := storeRouter(t, storetest.Open(t))
@@ -123,6 +125,7 @@ func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) 
 		commit  = "0123456789abcdef0123456789abcdef01234567"
 	)
 	followers := "/comments/" + missing + "/followers/ses-link"
+	specSource := "/projects/LINK/spec-sources/acme/spec"
 	for _, request := range []struct {
 		method, path string
 		status       int
@@ -134,6 +137,9 @@ func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) 
 		{http.MethodGet, "/issues/LINK-1/handoffs/bodies?ids=" + missing, http.StatusNotFound, "NOT_FOUND", "/issues/LINK-1/handoffs/bodies"},
 		{http.MethodGet, "/projects/LINK/results?commit=" + commit, http.StatusOK, "", "/projects/LINK/spec-check-results"},
 		{http.MethodPost, "/projects/LINK/results", http.StatusForbidden, "RESULTS_SCOPE_REQUIRED", "/projects/LINK/spec-check-results"},
+		{http.MethodGet, "/projects/LINK/spec-sources", http.StatusOK, "", "/projects/LINK/spec-sources"},
+		{http.MethodPut, specSource, http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", specSource},
+		{http.MethodDelete, specSource, http.StatusNotFound, "SOURCE_NOT_FOUND", specSource},
 	} {
 		what := request.method + " /api/v1" + request.path
 		sent := httptest.NewRequest(request.method, "http://dispatch.test/api/v1"+request.path, nil)
