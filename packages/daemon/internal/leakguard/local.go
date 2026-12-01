@@ -359,13 +359,13 @@ func knownGitName(name string) bool {
 // `<n>` for every name that is what comes before it and one or more decimal digits
 // (knownGitName). Each is a name that an issue pod's push, jj's push, a script of this repository
 // or a fixture of its tests hands the hook, and none changes where a push the guard clears writes
-// in a way the guard does not read as the push does: the guard's gits inherit each one, and its
-// read of the configuration reads every scope the push reads (Guard.pushConfiguration). Measured
-// by dispatch://INFRA-3524's implementer and tester on 2026-11-28 in an issue pod, with git 2.47.3
-// and jj 0.46.0, through the pod's git and jj wrappers and a pre-push hook that recorded the GIT_
-// names of its environment: the pushes of check c2, a `git push` and a `jj git push` among them,
-// and the rows of R4, each in the role's environment and with no shared check; and the rows of
-// checks c1 and c10, through the guard they call.
+// in a way the guard does not read as the push does: Guard.StaysLocal's gits inherit each one,
+// and its read of the configuration reads every scope the push reads (Guard.pushConfiguration).
+// Measured by dispatch://INFRA-3524's implementer and tester on 2026-11-28 in an issue pod, with
+// git 2.47.3 and jj 0.46.0, through the pod's git and jj wrappers and a pre-push hook that
+// recorded the GIT_ names of its environment: the pushes of check c2, a `git push` and a
+// `jj git push` among them, and the rows of R4, each in the role's environment and with no shared
+// check; and the rows of checks c1 and c10, through the guard they call.
 //
 // Absent on purpose, among the names git reads: GIT_CONFIG, which of the gits a push and the guard
 // run only `git config` reads, as the one file it reads in place of every scope, so that a read of
@@ -378,8 +378,9 @@ func knownGitName(name string) bool {
 var knownGitNames = []string{
 	// The repository the hook runs in, which git sets for `git --git-dir` and `git --work-tree`:
 	// jj's push through the pod's wrappers handed the hook GIT_DIR (c2, measured), as c1's and
-	// c10's rows of a push from another directory do. The guard's gits inherit both, so they read
-	// the repository the push is made from.
+	// c10's rows of a push from another directory did on 2026-11-28. The guard's gits of the
+	// repository inherit both, so they read the repository the push is made from; its git
+	// ls-remote of the destination runs in / without GIT_DIR (heldReadInherits).
 	"GIT_DIR", "GIT_WORK_TREE",
 	// git's exec path, which git sets in every hook's environment (each push of c2, measured) and
 	// R1 (d) reads (ownExecPath).
@@ -391,8 +392,8 @@ var knownGitNames = []string{
 	"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_<n>", "GIT_CONFIG_VALUE_<n>",
 	// The configuration files git reads, which the read of the configuration reads as the push
 	// does: fixtureenv.Isolated sets GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM for every fixture's
-	// git, and c10's rows hand both to the guard; c10's eleventh case sets GIT_CONFIG_SYSTEM to put
-	// a url.<base>.insteadOf in the system file.
+	// git, and c10's rows handed both to the guard on 2026-11-28, when its eleventh case set
+	// GIT_CONFIG_SYSTEM to put a url.<base>.insteadOf in the system file.
 	"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM",
 	// The directory below the repository's top that the command was run from, which git set in
 	// the hook's environment of each push of c2 (measured).
@@ -409,7 +410,7 @@ var knownGitNames = []string{
 	// is judged as without it (TestAPushUnderGitTraceIsJudgedAsWithoutIt).
 	"GIT_TRACE*",
 	// The transports git may use, which can only refuse one: fixtureenv.Guard sets it to file in
-	// every test process of packages/daemon, and c1's and c10's rows hand it to the guard.
+	// every test process of packages/daemon, whose rows hand it to the guard.
 	"GIT_ALLOW_PROTOCOL",
 	// The ssh program git runs for a URL over ssh, which .github/scripts/release-push.sh exports
 	// for every deploy push (GIT_SSH_COMMAND): the hook of each push of release-push.test.sh, whose
@@ -419,11 +420,10 @@ var knownGitNames = []string{
 	// a program for a push the guard clears: R1 clears only a push to a local path, for which git
 	// runs no ssh.
 	"GIT_SSH_COMMAND", "GIT_SSH",
-	// Whether git checks an https server's certificate: c10's tenth case sets it for its
-	// https_proxy row, whose proxy answers with a certificate of the test's own
-	// (TestAPushThatNamesAProgramOrProxyBetweenGitAndTheServerKeepsTheBasesBound, measured through
-	// the guard). It names no destination, and the reads, which inherit it, check the server's
-	// certificate, or leave it unchecked, as the push does.
+	// Whether git checks an https server's certificate: on 2026-11-28 c10's tenth case set it for
+	// its https_proxy row, whose proxy answered with a certificate of the test's own (measured
+	// through the guard). It names no destination, and the guard's gits, which inherit it, check
+	// the server's certificate, or leave it unchecked, as the push does.
 	"GIT_SSL_NO_VERIFY",
 }
 
@@ -459,11 +459,10 @@ var knownRemoteKeys = []string{
 	"gh-resolved",
 	// A partial clone's remote: the one git fetches an object the clone lacks from (promisor), and
 	// the filter its fetches ask for (partialclonefilter). `git clone --filter=blob:none` wrote
-	// both (measured with git 2.47.3 on 2026-11-28), and so do the fixtures of c10's
-	// TestTheReadOfWhatTheDestinationHoldsFetchesNothing, whose reads of what the destination holds
-	// in a blobless clone are what that row holds, and of
-	// TestAPushToAURLReadsOnlyWhatTheRemoteWithThatURLDoesNotHold (measured through the guard).
-	// Neither names where a push writes, and the reads of what the destination holds fetch nothing
-	// from a promisor, since they run under GIT_NO_LAZY_FETCH=1 (fetchesNothing).
+	// both (measured with git 2.47.3 on 2026-11-28), and so does the fixture of c10's
+	// TestTheReadOfWhatTheDestinationHoldsFetchesNothing, whose read of what the destination holds
+	// in a blobless clone is what that row holds. Neither names where a push writes, and the read
+	// of what the destination holds fetches nothing from a promisor, since its cat-file runs under
+	// GIT_NO_LAZY_FETCH=1 (fetchesNothing).
 	"promisor", "partialclonefilter",
 }

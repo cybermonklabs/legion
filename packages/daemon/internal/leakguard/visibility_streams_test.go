@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The guard's reads of what a push's destination holds in these tests: under the
-// GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets for the package's tests (TestMain), where
-// a test sets no protocol of its own, neither read reaches an https:// URL (theURL among them), so
-// both fail there, and the remote-tracking refs and the update's remote commit bound such a push,
-// as R10 of dispatch://INFRA-3524's spec says for that case. A push to a local path or a file://
-// URL where a repository is gets both reads, unless the guard makes neither for it (a push that
-// can write elsewhere than its URL, or whose reads its configuration would lead elsewhere:
-// readsReachItsRepository), and where one of them answers, the remote-tracking refs bound nothing.
-
 // The tests of how the guard reads a child's two streams: gh's REST read of a visibility
 // (Guard.ghVisibility) takes its answer from gh's standard output alone and a failure gh or
 // `legion gh` reports from its standard error, and a push's git reads (Guard.git) take each record
