@@ -4861,13 +4861,25 @@ Boot can advance a restored revision even if the stored session belongs to a ret
 3. Check the `controllers` row for the lower-case project key in the daemon database before boot.
    Proceed only if the row is absent, the session is empty, or the session belongs to the intended controller.
    If the session is retired or unverified, keep publication stopped.
-   Replace the registration through the normal controller startup procedure on a daemon release that does not publish.
+   Replace the registration through the normal startup procedure on a daemon that does not publish.
+   Use this release without `dispatch_token_broker`, or use a release from before controller publication.
    Stop that daemon and check the row again.
 
-4. If the row exists and its revision is lower than the value from `GET`, an authorized database operator can raise it while all publishers remain stopped.
-   Set only that project's `controllers.publication_revision` to the revision from `GET`.
-   Do not lower the local revision or create a row for an empty database.
-   Do not change the session or credential fields.
+4. If the existing row's revision is lower than the value from `GET`, an authorized database operator can raise it.
+   Keep all publishers stopped.
+   Connect to the [daemon's database](#reaching-the-daemons-database-by-hand) with `psql`.
+   Set `dispatch_revision` with `\set dispatch_revision <revision-from-GET>`.
+   Set `daemon_project` with `\set daemon_project <lower-case-project-key>`.
+   Run this statement:
+
+   ```sql
+   update controllers
+   set publication_revision = greatest(publication_revision, :'dispatch_revision'::bigint)
+   where project = :'daemon_project';
+   ```
+
+   This statement does not lower a revision or create a row.
+   It does not change the session or credential fields.
 
 5. Start the broker-enabled daemon.
    If there is no registration, let `controller: daemon` register a new controller or run `legion controller start` under `controller: operator`.

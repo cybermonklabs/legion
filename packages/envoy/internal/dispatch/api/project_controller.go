@@ -34,7 +34,7 @@ type projectControllerState struct {
 
 type projectControllerInput struct {
 	Session  json.RawMessage `json:"session" required:"true"`
-	Revision json.RawMessage `json:"revision,omitempty"`
+	Revision json.RawMessage `json:"revision"`
 	Actor    *model.Actor    `json:"actor"`
 }
 

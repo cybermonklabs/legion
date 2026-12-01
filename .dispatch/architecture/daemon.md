@@ -24,6 +24,7 @@ When `dispatch_token_broker` is on, a controller registration, replacement capab
 The board lane reads the current controller record and sends the session or `null` to `PUT /api/v1/projects/{key}/controller`.
 It sends the revision from the same controller record.
 Registration and revocation increment that revision in the transaction that queues the publication.
+At broker-enabled boot, `Store.AdvanceControllerPublication` increments an existing row's revision in the transaction that queues its publication.
 Dispatch authenticates the project's daemon before it stores a session.
 The board lane keeps the publication pending if it meets an earlier Dispatch release without the route.
 A daemon using `dispatch_token_file` does not publish a controller.

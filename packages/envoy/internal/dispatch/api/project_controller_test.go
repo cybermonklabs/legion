@@ -505,17 +505,19 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	})
 
 	t.Run("manual-clear-ignores-a-supplied-revision", func(t *testing.T) {
-		cleared := rig.asPerson(t, http.MethodPut, controllerAPIPath(otherControllerProject), map[string]any{
-			"session": nil, "revision": int64(math.MaxInt64),
-		})
-		requireTaken(t, "manual clear with a supplied revision", cleared, http.StatusOK)
-		record := decodeBody[controllerAPIRecord](t, cleared)
-		if record.WrittenAt == nil {
-			t.Fatal("manual clear did not return its write time")
+		for _, revision := range []any{int64(math.MaxInt64), "1"} {
+			cleared := rig.asPerson(t, http.MethodPut, controllerAPIPath(otherControllerProject), map[string]any{
+				"session": nil, "revision": revision,
+			})
+			requireTaken(t, "manual clear with a supplied revision", cleared, http.StatusOK)
+			record := decodeBody[controllerAPIRecord](t, cleared)
+			if record.WrittenAt == nil {
+				t.Fatal("manual clear did not return its write time")
+			}
+			requireControllerRecord(t, record, nil, record.WrittenAt, new(int64(1)))
+			requireControllerRecord(t, rig.readController(t, otherControllerProject), nil, record.WrittenAt, new(int64(1)))
+			restored := rig.publishRevision(t, otherControllerProject, new("other-controller-session"), 1)
+			requireControllerRecord(t, restored, new("other-controller-session"), restored.WrittenAt, new(int64(1)))
 		}
-		requireControllerRecord(t, record, nil, record.WrittenAt, new(int64(1)))
-		requireControllerRecord(t, rig.readController(t, otherControllerProject), nil, record.WrittenAt, new(int64(1)))
-		restored := rig.publishRevision(t, otherControllerProject, new("other-controller-session"), 1)
-		requireControllerRecord(t, restored, new("other-controller-session"), restored.WrittenAt, new(int64(1)))
 	})
 }
