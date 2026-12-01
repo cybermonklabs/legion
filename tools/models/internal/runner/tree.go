@@ -127,7 +127,14 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	}
 	if opts.test != nil {
 		if opts.fault != "" {
-			workspace, err = workspace.InTree(ctx, tree)
+			// The copy plan came from the checkout before the patch. A patched
+			// go.mod or go.work may name a module no input names, so the
+			// patched workspace is read with the copy still open: each module
+			// it reaches that the tree lacks is copied now, over no patched
+			// file.
+			workspace, err = workspace.InTree(ctx, tree, func(path string) error {
+				return copyPaths(ctx, s.Root, tree, []string{path}, copyMode{keep: true})
+			})
 			if err == nil {
 				err = workspace.CopyLinks(tree)
 			}
@@ -163,7 +170,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			paths[i] = read
 		}
 	}
-	if err := copyPaths(ctx, s.Root, tree, paths); err != nil {
+	if err := copyPaths(ctx, s.Root, tree, paths, copyMode{}); err != nil {
 		return err
 	}
 	if opts.workspace != nil {
@@ -180,7 +187,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 				return err
 			}
 			defer root.Close()
-			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, true); err != nil {
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, copyMode{verbatim: true}); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -202,7 +209,13 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 	return ctx.Err()
 }
 
-func copyPaths(ctx context.Context, source, target string, paths []string) error {
+// copyMode says how the copy reads the source and what it leaves in the target.
+type copyMode struct {
+	verbatim bool // copy a link as a link, and the build directories a warm tree needs
+	keep     bool // leave a file the target holds already, such as one a fault's patch wrote
+}
+
+func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
 	paths = slices.Clone(paths)
 	for i, p := range paths {
 		paths[i] = filepath.Clean(p)
@@ -230,7 +243,7 @@ func copyPaths(ctx context.Context, source, target string, paths []string) error
 		if err != nil {
 			return err
 		}
-		if err := copyPath(ctx, root, p, filepath.Join(target, p), info, nil, false); err != nil {
+		if err := copyPath(ctx, root, p, filepath.Join(target, p), info, nil, mode); err != nil {
 			return err
 		}
 		if info.IsDir() {
@@ -240,7 +253,7 @@ func copyPaths(ctx context.Context, source, target string, paths []string) error
 	return nil
 }
 
-func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
+func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, mode copyMode) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -263,11 +276,11 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 				return err
 			}
 			name := entry.Name()
-			if !verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
+			if !mode.verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
 				continue
 			}
 			p := filepath.Join(source, name)
-			if verbatim && entry.Type()&fs.ModeSymlink != 0 {
+			if mode.verbatim && entry.Type()&fs.ModeSymlink != 0 {
 				link, err := root.Readlink(p)
 				if err != nil {
 					return err
@@ -281,7 +294,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 			if err != nil {
 				return err
 			}
-			if err := copyPath(ctx, root, p, filepath.Join(target, name), child, parents, verbatim); err != nil {
+			if err := copyPath(ctx, root, p, filepath.Join(target, name), child, parents, mode); err != nil {
 				return err
 			}
 		}
@@ -289,6 +302,11 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("copy %s: not a regular file", source)
+	}
+	if mode.keep {
+		if _, err := os.Lstat(target); err == nil {
+			return nil // The tree holds this file; a fault's patch may have written it.
+		}
 	}
 	in, err := root.Open(source)
 	if err != nil {

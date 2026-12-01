@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,38 @@ func TestRelativeReplacementAliasUsesScratch(t *testing.T) {
 	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
 	if err != nil || row.Verdict.Status != verdict.Pass {
 		t.Fatalf("in-repository replacement alias: %+v %v", row, err)
+	}
+}
+
+// A fault may point a go.mod at another local module, which no input of the
+// model names. The copy plan comes from the checkout before the patch, so the
+// patched workspace is read while the copy is still open and the modules it
+// reaches are copied then; otherwise the run ends in NORESULT instead of
+// catching the fault. Those copies leave every file the patch wrote.
+func TestFaultReplacesWithAnotherLocalModule(t *testing.T) {
+	for _, patched := range []bool{false, true} {
+		t.Run(map[bool]string{false: "module as the checkout holds it", true: "module the patch also changes"}[patched], func(t *testing.T) {
+			s, m := replacementFixture(t)
+			file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+			file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
+			value, hunks := 2, ""
+			if patched {
+				// The fault's own change to lib-two is the one that must stand.
+				value = 1
+				hunks = "--- a/lib-two/lib.go\n+++ b/lib-two/lib.go\n@@ -1,2 +1,2 @@\n package lib\n-func Value() int { return 1 }\n+func Value() int { return 2 }\n"
+			}
+			file(t, s.Root, "lib-two/lib.go", fmt.Sprintf("package lib\nfunc Value() int { return %d }\n", value))
+			baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+			if err != nil || baseline.Verdict.Status != verdict.Pass {
+				t.Fatalf("baseline: %+v %v", baseline, err)
+			}
+			f := manifest.Fault{Name: "other-module", Patch: "patches/other-module.patch", Violates: "agrees"}
+			file(t, s.Root, f.Patch, hunks+"--- a/mod/go.mod\n+++ b/mod/go.mod\n@@ -1,4 +1,4 @@\n module example.com/checks\n go 1.23\n require example.com/lib v0.0.0\n-replace example.com/lib => ../lib\n+replace example.com/lib => ../lib-two\n")
+			rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+			if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("a fault that replaces with another local module gives %+v, want it caught", rows)
+			}
+		})
 	}
 }
 

@@ -208,7 +208,7 @@ func TestWorkspaceCopiesDirectoryLeftByDotDot(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(tree, "linkedlib", "go.mod")); err != nil || !strings.Contains(string(data), "go 1.24") {
 		t.Errorf("the copy reads linkedlib/go.mod as %q (%v), want deep/lib's", data, err)
 	}
-	if _, err := w.InTree(t.Context(), tree); err != nil {
+	if _, err := w.InTree(t.Context(), tree, nil); err != nil {
 		t.Errorf("the copy's workspace cannot be read: %v", err)
 	}
 }

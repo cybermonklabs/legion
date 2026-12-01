@@ -29,7 +29,8 @@ type GoWorkspace struct {
 	links        map[string]string
 	left         map[string]bool // directories a ".." in link text goes up from
 	root         string
-	original     string // the checkout a tree was copied from, whose absolute paths it relocates
+	original     string             // the checkout a tree was copied from, whose absolute paths it relocates
+	fill         func(string) error // copies a path of that checkout the tree lacks
 	roots        []string
 }
 
@@ -72,13 +73,17 @@ func goJSON(ctx context.Context, dir string, args []string, value any) error {
 // Workspace reads Go's own JSON, not a second parser for go.mod or go.work.
 // Every local replacement is checked, including unused and transitive replaces.
 func Workspace(ctx context.Context, root string, modules ...string) (GoWorkspace, error) {
-	return workspace(ctx, root, "", modules...)
+	return workspace(ctx, root, "", nil, modules...)
 }
 
 // InTree reads patched metadata, relocating original absolute replacements
 // before resolving them so discovery never reads the original module's files.
-func (w GoWorkspace) InTree(ctx context.Context, tree string) (GoWorkspace, error) {
-	return workspace(ctx, tree, w.root, w.roots...)
+// The copy plan came from the checkout before the patch, so a patched file may
+// name a module the tree holds none of: fill copies that repository path into
+// the tree, from the checkout the tree was copied from, and the walk reads the
+// module there.
+func (w GoWorkspace) InTree(ctx context.Context, tree string, fill func(path string) error) (GoWorkspace, error) {
+	return workspace(ctx, tree, w.root, fill, w.roots...)
 }
 
 // One lookup follows at most this many links, as Linux does (MAXSYMLINKS);
@@ -100,6 +105,20 @@ func components(path string) []string {
 
 func outside(path string) error {
 	return fmt.Errorf("Go module %s is outside the repository", path)
+}
+
+// materialise copies a path the tree does not hold from the checkout it was
+// copied from, and says whether it copied one. A tree copied before a fault's
+// patch holds no file of a module the patch names.
+func (w *GoWorkspace) materialise(path string) (bool, error) {
+	if w.fill == nil {
+		return false, nil
+	}
+	name, err := filepath.Rel(w.root, path)
+	if err != nil {
+		return false, err
+	}
+	return true, w.fill(name)
 }
 
 // relocate maps a path of the original checkout into this workspace's root,
@@ -159,6 +178,13 @@ func (w *GoWorkspace) resolve(path string) (string, error) {
 		}
 		next := filepath.Join(current, part)
 		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) {
+			if filled, fillErr := w.materialise(next); fillErr != nil {
+				return "", fillErr
+			} else if filled {
+				info, err = os.Lstat(next)
+			}
+		}
 		if err != nil {
 			return "", err
 		}
@@ -213,8 +239,8 @@ func (w *GoWorkspace) Resolve(name string) (string, error) {
 	return filepath.Rel(w.root, resolved)
 }
 
-func workspace(ctx context.Context, root, original string, modules ...string) (GoWorkspace, error) {
-	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, roots: modules}
+func workspace(ctx context.Context, root, original string, fill func(string) error, modules ...string) (GoWorkspace, error) {
+	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return result, err
@@ -318,6 +344,13 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			return local, nil
 		}
 		seen[local] = true
+		if fill != nil && !RegularFile(filepath.Join(resolved, "go.mod")) {
+			// The tree holds part of this directory, copied for another
+			// reason, but not the module the patch now names.
+			if err := fill(local); err != nil {
+				return "", err
+			}
+		}
 		mod, err := readMod(resolved)
 		if err != nil {
 			return "", err
