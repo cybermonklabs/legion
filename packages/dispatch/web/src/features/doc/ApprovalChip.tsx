@@ -100,8 +100,9 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** Inside `NoTooltips`, a stale chip uses the page's word for the latest version to show it in
- *  the label. Elsewhere, only its title names the latest version. */
+/** The chip's words. `latest` is the issue page's word for the latest version, given inside
+ *  `NoTooltips` alone: there a stale chip draws the latest version, which its `title` says
+ *  everywhere else. */
 function approvalLabel(approval: ArtifactApproval, latest?: string): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
@@ -114,7 +115,9 @@ function approvalLabel(approval: ArtifactApproval, latest?: string): string {
     case "approved":
       return `${approved} v${version}`;
     case "stale":
-      return `${approved} v${version} · ${latest === undefined ? "changed since" : `${latest} v${approval.latest_version}`}`;
+      return latest === undefined
+        ? `${approved} v${version} · changed since`
+        : `${approved} v${version} · ${latest} v${approval.latest_version}`;
     case "changes_requested":
       return "Changes requested";
     default:
@@ -406,7 +409,7 @@ export interface ApprovalChipProps {
   /** `compact` draws the chip and its two actions at the size of the new issue page header's
    *  other pills and controls (the prototype's `.pill` and `.hbtn`): 12 px type, and 24 px tall at
    *  every width for the chip and for each action, since each is a target and a 24 px target
-   *  holds at every width. `default` is the standard size. */
+   *  holds at every width. `default` is every other host's. */
   size?: "compact" | "default";
   /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
    *  a host that selected the approval request learns it was reviewed here. */
@@ -559,7 +562,6 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const label = approvalLabel(approval, page?.CONTROL_LABELS.approval_latest);
 
   return (
     <div
@@ -574,7 +576,6 @@ export function ApprovalChip({
         data-approval-artifact={page === null ? undefined : artifact.id}
         onClick={() => setReviewsOpen(true)}
         ref={chipButton}
-        // A stale chip's title names the latest version wherever tooltips show.
         title={
           tooltips && approval.state === "stale"
             ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
@@ -582,7 +583,7 @@ export function ApprovalChip({
         }
         type="button"
       >
-        {label}
+        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

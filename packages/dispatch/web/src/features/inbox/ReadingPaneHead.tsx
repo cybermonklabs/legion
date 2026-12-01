@@ -181,8 +181,8 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // More lists the requested documents. It shows the earlier approval only after every
-  // document is confirmed approved at its requested version.
+  // The head lists the requested documents (`ApprovalRequestReview`) and shows the earlier
+  // approval only once every one reads approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
 
