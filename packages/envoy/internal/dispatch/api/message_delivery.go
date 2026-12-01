@@ -57,10 +57,12 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // DOC_SERVICE_UNAVAILABLE with nothing of it stored. A bound of the server's that ends a step
 // after the attempt committed - renewing or re-holding its claim, awaiting a role holder, or
 // waiting for the owner lock in completeMessageDelivery - answers 201 with the attempt as the
-// store holds it, still pending, and logs one WARN line naming the message and the attempt and
-// nothing of the error, as storedMessageSendCut does (answerCommittedAttemptCut); the delivery
-// sweep (delivery_sweep.go, resumeOwedDeliveries, owedMessageAttempt) sends that pending attempt
-// once its claim lapses within contracts.DeliveryDuplicateWindow.
+// store holds it, and logs one WARN line naming the message and the attempt and nothing of the
+// error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended is
+// finished by the server's background work once it can take the owner lock
+// (settleDeliveryAttempt); an attempt it ended before its send went out stays pending, and the
+// delivery sweep (delivery_sweep.go, resumeOwedDeliveries, owedMessageAttempt) sends it once its
+// claim lapses within contracts.DeliveryDuplicateWindow.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")

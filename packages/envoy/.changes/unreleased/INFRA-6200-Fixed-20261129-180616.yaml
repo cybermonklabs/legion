@@ -39,11 +39,14 @@ body: |-
   bound. A read whose own deadline ends its wait for a slot first, such as an issue's references
   read, still answers that deadline's refusal (`503 REFERENCES_TIMEOUT`). A message stored
   before its send, whose send one of those bounds ends while its caller waits, is answered `201`
-  with the message and its delivery attempt still pending, which the delivery sweep sends once it
-  is owed, rather than a `503` that would have its caller store it again; a Retry of a delivery
-  ended before its attempt commits stores nothing and is still answered `503`, while one ended
-  after its attempt commits is answered `201` with the stored attempt still pending, which the
-  delivery sweep sends once it is owed. A status change whose last comment,
+  with the message as it is stored, rather than a `503` that would have its caller store it
+  again; a Retry of a delivery ended before its attempt commits stores nothing and is still
+  answered `503`, while one ended after its attempt commits is answered `201` with the stored
+  attempt. An attempt such a bound ended before its frame went out stays pending, and the
+  delivery sweep sends it once it is owed; one whose settle the bound ended, after its frame went
+  out, is settled by the server in the background once it can take its owner's lock, so it
+  records what the send did and carries its one receipt, even where the session replied in the
+  meantime. A status change whose last comment,
   or a keyed call's recovery mark, one of those bounds ends after every step committed is
   answered `200` with what the steps stored and `unwritten` naming what it did not write
   (`comment`, `recovery_mark`), and a repeat under the same key writes both. The web page ends a

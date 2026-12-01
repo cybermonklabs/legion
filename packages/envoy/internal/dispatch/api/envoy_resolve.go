@@ -486,7 +486,65 @@ func receiptError(failure *string) string {
 // its own. It runs only where settle itself wrote the row; an owed receipt the answered branch
 // appends states nothing, the reply that answered the attempt having written its own facts. A
 // settle that states nothing passes nil.
+//
+// A bound of the server's on the caller's wait (cutByABound) ends the transaction at its wait for
+// a write slot or for the owner lock, before it has written anything and after the send it
+// records went out. Nothing else would settle that attempt: the delivery sweep owes only a
+// pending one, so an attempt the session answered meanwhile would keep its reply and never carry
+// its receipt. So the same transaction is handed to the server's background work (goDetached, on
+// detachedFrom and a hold mark of its own, store.ForConcurrentWorker, since the caller goes on
+// reading), whose waits are on its own context alone, and the caller is still handed the error,
+// on which it answers what is stored (answerCommittedAttemptCut, storedMessageSendCut). That run
+// is this transaction again and is never handed off itself: it settles the row this sender's
+// claim still names, appends the receipt a reply left owed, or changes nothing on an attempt
+// another sender has taken over since. A failure of it is logged once, naming the attempt its
+// receipt reports (deliveryReceiptAttempt).
+//
+// Only a caller's settle is handed off, one whose context carries the caller's write mark
+// (store.CallerWriteDeadline), a cut by the shutdown included: the hand-off is counted before the
+// call returns, and a stopping server waits for its background work before its pool closes
+// (waitBackground), so the settle still lands; a process that dies first leaves a pending attempt
+// to the delivery sweep. The server's own senders carry no such mark, and what ends their settle
+// is their own context's end, a mention lane's drain deadline, after which nothing waits for the
+// background work.
 func settleDeliveryAttempt[T any](
+	ctx context.Context,
+	s *server,
+	receipt model.Event,
+	settle func(context.Context, pgx.Tx) (T, error),
+	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
+	answeredReceipt func(T) model.Event,
+	stated func(b *store.WriteBatch, attempt T) error,
+) (T, error) {
+	attempt, err := runDeliverySettle(ctx, s, receipt, settle, answered, answeredReceipt, stated)
+	if _, caller := store.CallerWriteDeadline(ctx); caller && s.cutByABound(ctx, err) {
+		// The run takes the copy made here, so a settle that is not handed off moves nothing to
+		// the heap.
+		finishing, owed := store.ForConcurrentWorker(detachedFrom(ctx)), receipt
+		s.detached.goDetached(func() {
+			if _, err := runDeliverySettle(finishing, s, owed, settle, answered, answeredReceipt, stated); err != nil {
+				slog.Error("dispatch: finish the settle of a delivery attempt a bound of the server's ended",
+					append(deliveryReceiptAttempt(owed), "error", err)...)
+			}
+		})
+	}
+	return attempt, err
+}
+
+// deliveryReceiptAttempt names the attempt a delivery receipt reports, as the delivery sweep's
+// lines name one: its message, or its comment and the mention's target, and its number.
+func deliveryReceiptAttempt(receipt model.Event) []any {
+	switch payload := receipt.Payload.(type) {
+	case model.MessageDeliveryEventPayload:
+		return []any{"message", payload.MessageID, "attempt", payload.Attempt}
+	case model.CommentDeliveryEventPayload:
+		return []any{"comment", payload.CommentID, "target", payload.Target, "attempt", payload.Attempt}
+	}
+	return []any{"receipt", receipt.Type}
+}
+
+// runDeliverySettle is one run of settleDeliveryAttempt's transaction on ctx.
+func runDeliverySettle[T any](
 	ctx context.Context,
 	s *server,
 	receipt model.Event,
@@ -581,10 +639,13 @@ func (s *server) committedAttemptCut(call context.Context, err error) (int, bool
 // answerCommittedAttemptCut answers a Retry that err ended after its attempt committed
 // (committedAttemptCut), and reports whether it answered: it reads that attempt back by its
 // number (load), logs one WARN line naming the Retry's item (id) and the attempt and nothing of
-// the error, and answers 201 with the attempt as the store holds it, still pending, which the
-// delivery sweep sends once its claim lapses. A read that fails is answered as every other
-// failure of a handler is (writeHandlerError). For any other err it writes nothing and answers
-// false, and the caller refuses the Retry. retry names the Retry in the WARN line.
+// the error, and answers 201 with the attempt as the store holds it. A bound that ended the
+// attempt's settle left that settle to the server's background work, which records what the send
+// did once it can take the owner lock (settleDeliveryAttempt); one that ended an earlier step,
+// before the send it would settle went out, left the attempt pending, which the delivery sweep
+// sends once its claim lapses. A read that fails is answered as every other failure of a handler
+// is (writeHandlerError). For any other err it writes nothing and answers false, and the caller
+// refuses the Retry. retry names the Retry in the WARN line.
 func answerCommittedAttemptCut[T any](
 	s *server, w http.ResponseWriter, r *http.Request, err error,
 	retry string, id slog.Attr, load func(attempt int) (T, error),
@@ -598,7 +659,8 @@ func answerCommittedAttemptCut[T any](
 		s.writeHandlerError(w, r, loadErr)
 		return true
 	}
-	slog.Warn("dispatch: a bound of the server's ended "+retry+" after its attempt committed; the delivery sweep sends its attempt",
+	slog.Warn("dispatch: a bound of the server's ended "+retry+" after its attempt committed; the server finishes a settle the bound ended "+
+		"in the background, and the delivery sweep sends an attempt it left unsent",
 		id, "attempt", attempt)
 	WriteJSON(w, http.StatusCreated, stored)
 	return true

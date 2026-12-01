@@ -283,8 +283,9 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 // live is in flight and left to its sender, and an attempt that settled owes nothing. The send
 // runs on past the request, as the original's does, and a listener it cannot reach is recorded on
 // the attempt, never returned. A bound of the server's that ends the send while the repeat waits
-// (cutByABound) leaves the attempt pending for the delivery sweep, and the repeat is answered the
-// message as it is stored, as createStoredMessage's caller is (storedMessageSendCut).
+// (cutByABound) leaves the attempt pending for the delivery sweep, or its settle to the server's
+// background work where the bound ended that, and the repeat is answered the message as it is
+// stored, as createStoredMessage's caller is (storedMessageSendCut).
 func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, delivery string) error {
 	owed, err := s.owedMessageAttempts(ctx, []string{message.ID})
 	attempt := owed[message.ID]
@@ -301,15 +302,18 @@ func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, d
 
 // storedMessageSendCut reports whether err, the error of a send of message, which committed before
 // the send began, is a bound of the server's that ended the send while its caller waited
-// (cutByABound), and logs the message when it is. The attempt the send owned is still pending, and
-// the delivery sweep sends it once it is owed (resumeOwedDeliveries), so the caller is answered the
-// message as it is stored: a 503 would have it make again a write that committed. The line names
-// nothing of err, whose chain can carry the caller's identity (writeHandlerError's WARN line).
+// (cutByABound), and logs the message when it is. A bound that ended the send before its frame
+// went out leaves the attempt pending, and the delivery sweep sends it once it is owed
+// (resumeOwedDeliveries); one that ended the send's settle leaves that settle to the server's
+// background work (settleDeliveryAttempt). So the caller is answered the message as it is stored:
+// a 503 would have it make again a write that committed. The line names nothing of err, whose
+// chain can carry the caller's identity (writeHandlerError's WARN line).
 func (s *server) storedMessageSendCut(call context.Context, message model.Message, err error) bool {
 	if !s.cutByABound(call, err) {
 		return false
 	}
-	slog.Warn("dispatch: a bound of the server's ended the send of a stored message; the delivery sweep sends its attempt",
+	slog.Warn("dispatch: a bound of the server's ended the send of a stored message; the server finishes a settle the bound ended "+
+		"in the background, and the delivery sweep sends an attempt it left unsent",
 		"message", message.ID)
 	return true
 }
@@ -400,8 +404,9 @@ func planMessageNode(
 // recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
 // however this request ends, then sends a targeted message's first attempt. A bound of the
 // server's that ends that send while the caller waits (cutByABound) answers the message as it is
-// stored, its attempt 1 still pending, which the delivery sweep sends once it is owed
-// (storedMessageSendCut); a bound that ends the write before its commit is refused as any other
+// stored (storedMessageSendCut): its attempt 1 pending, which the delivery sweep sends once it is
+// owed, or, where the bound ended the send's settle, settled by the server's background work once
+// it can take the owner lock; a bound that ends the write before its commit is refused as any other
 // error is. connectedOnly is the request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
@@ -623,7 +628,9 @@ func (s *server) createStoredMessage(
 		// owning attempt 1 - a repeat of a keyed send that found this message committed
 		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
 		// message is stored, so it is answered with the attempts as that sender has left them. So
-		// is a send a bound of the server's ended, whose attempt 1 the delivery sweep sends.
+		// is a send a bound of the server's ended: the delivery sweep sends an attempt 1 it left
+		// unsent, and the server's background work finishes a settle it ended
+		// (settleDeliveryAttempt).
 		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
 		switch {
 		case errors.Is(err, errAttemptNotPending) || err != nil && s.storedMessageSendCut(ctx, message, err):

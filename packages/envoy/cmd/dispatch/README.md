@@ -1510,7 +1510,9 @@ What the two processes share, and what each keeps to itself:
 
 - A delivery a process left behind is sent by another.
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
-  A send that a bound of the server's ends while its caller waits - its wait for a write slot past 15 seconds, the 45-second write-request bound, a keyed run's ten minutes or the shutdown - is answered `201` with the stored message and its attempt still pending, which the delivery sweep sends once it is owed, rather than a `503` that would have the caller store the message again.
+  A send that a bound of the server's ends while its caller waits - its wait for a write slot past 15 seconds, the 45-second write-request bound, a keyed run's ten minutes or the shutdown - is answered `201` with the message as it is stored, rather than a `503` that would have the caller store the message again.
+  An attempt that the bound ended before its frame went out stays pending, and the delivery sweep sends it once it is owed.
+  An attempt whose settle the bound ended, after its frame went out, is settled by the server in the background once it can take its owner's lock, so it records what the send did, and it carries its one receipt even where the session replied in the meantime.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
@@ -5353,7 +5355,8 @@ and the first attempt of a keyed send whose process died between committing its 
 An attempt that cannot be sent never takes a place in a send batch.
 A send to one session answers once its own attempt has settled, which keeps a person's sends to one session in the order they pressed them;
 a broadcast answers once its messages are committed, with its deliveries behind the answer.
-A send whose message is stored and that a bound of the server's ends while its caller waits answers the message with its attempt still pending, for the delivery sweep to send.
+A send whose message is stored and that a bound of the server's ends while its caller waits answers the message as it is stored:
+an attempt that the bound ended before its frame went out stays pending, for the delivery sweep to send, and one whose settle the bound ended is settled by the server in the background.
 
 The layer reads a keyed body before its handler runs, spooling at most the route's own limit:
 26 MiB for the upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts`, `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`), 1,576,960 bytes for the handoff write (`POST /api/v1/issues/{key}/handoffs/{phase}`, `POST /api/v2/issues/{key}/handoffs`), 1 MiB for every other.
@@ -8393,7 +8396,7 @@ Each item below names a status and code, then its meaning.
   A caller that closes its request while it waits is answered this code too, and its line reads `499`, as for any request its client closed.
   Refused at its entry, the request wrote nothing.
   Refused at one of its transactions, it keeps what its earlier transactions committed: a status change runs each step in a transaction of its own and lists the steps that committed in its refusal's `changed`.
-  A message's send that finds no slot by that bound after its message was stored is answered `201` with the message and its attempt still pending instead, which the delivery sweep sends.
+  A message's send that finds no slot by that bound after its message was stored is answered `201` with the message instead: an attempt that found none before its frame went out stays pending for the delivery sweep to send, and one whose settle found none is settled by the server in the background.
   The caller sends the request again.
 
 - `503 BODY_STALLED`
@@ -8555,7 +8558,8 @@ Each item below names a status and code, then its meaning.
 
   The document service could not serve the call in time: a room or store that could not serve the document, whatever failed it, so a retry once the room is evicted meets the document itself.
   A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's write still waiting for an owner's lock or its project's document lock before its document work, or still running its document operations, 45 seconds after its request arrived (`docs.WriteRequestBound`), which ends that wait or those operations there, so the transaction they run in commits nothing; a request that committed an earlier transaction keeps it.
-  A message stored before its send is not refused when one of these bounds ends that send: it is answered `201` with its attempt still pending, which the delivery sweep sends, and a Retry of a delivery (`POST /api/v1/messages/{id}/deliveries`, `POST /api/v1/comments/{id}/deliveries`) follows the same rule - one ended before its attempt commits stores nothing and is answered this code, while one ended after its attempt commits is answered `201` with the stored attempt still pending, which the delivery sweep sends once it is owed.
+  A message stored before its send is not refused when one of these bounds ends that send: it is answered `201` with the message as it is stored, and a Retry of a delivery (`POST /api/v1/messages/{id}/deliveries`, `POST /api/v1/comments/{id}/deliveries`) follows the same rule - one ended before its attempt commits stores nothing and is answered this code, while one ended after its attempt commits is answered `201` with the stored attempt.
+  Either way, an attempt that the bound ended before its frame went out stays pending, and the delivery sweep sends it once it is owed, while one whose settle the bound ended is settled by the server in the background once it can take its owner's lock.
   None of these is a fault of the server's, which `500 INTERNAL` would name.
   The call is sent again, never rebuilt.
 

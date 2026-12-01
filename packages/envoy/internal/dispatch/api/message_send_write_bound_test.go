@@ -29,7 +29,10 @@ import (
 // ended before its attempt commits (recordPendingMessageDelivery, claimCommentDeliveryAttempt),
 // it is refused 503 DOC_SERVICE_UNAVAILABLE with the database unchanged; ended after its attempt
 // committed and was sent (completeMessageDelivery, completeCommentDelivery), it is answered 201
-// with the attempt as stored, still pending, which the delivery sweep sends once it is owed.
+// with the attempt as stored, still pending, and the server finishes that settle in the
+// background once the lock is free (settleDeliveryAttempt): the attempt reads sent with its one
+// receipt, and one its session answered meanwhile carries the one receipt that reply left owed,
+// which nothing else appends.
 //
 // In each row another transaction holds the issue's owner lock past the bound, and the request
 // is marked as begun the bound less left ago (markedSince), so it queues on the lock with that
@@ -179,10 +182,13 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("let go of %s's owner lock: %v", issue, err)
 		}
+		// The server finishes the settle the bound ended once the lock is free.
+		awaitBackgroundWrites(t, rig.served)
 		if want := []string{"s1", "s1"}; !slices.Equal(rig.sent.targets(), want) {
 			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", rig.sent.targets(), want)
 		}
-		requireIssueMessageAttempts(t, rig.database, issue, []string{message.ID + " 1 sent", message.ID + " 2 pending"})
+		requireIssueMessageAttempts(t, rig.database, issue, []string{message.ID + " 1 sent", message.ID + " 2 sent"})
+		requireMessageAttemptReceipt(t, rig.database, message.ID, 2, "sent/")
 	})
 
 	t.Run("retryCommentMention: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
@@ -214,10 +220,67 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("let go of %s's owner lock: %v", issue, err)
 		}
+		// The server finishes the settle the bound ended once the lock is free.
+		awaitBackgroundWrites(t, rig.served)
 		if want := []string{"s1", "s1"}; !slices.Equal(rig.sent.targets(), want) {
 			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", rig.sent.targets(), want)
 		}
-		requireIssueCommentAttempts(t, rig.database, issue, []string{comment.ID + " session:s1 1 sent", comment.ID + " session:s1 2 pending"})
+		requireIssueCommentAttempts(t, rig.database, issue, []string{comment.ID + " session:s1 1 sent", comment.ID + " session:s1 2 sent"})
+		requireCommentAttemptReceipt(t, rig.database, comment.ID, "session:s1", 2, "sent///s1")
+	})
+
+	t.Run("retryMessageDelivery: a Retry whose settle the bound ends, and whose session replies before that settle is finished", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldSendRig(t)
+		issue := createTestIssue(t, rig.handler, "SEND", "A message Retry answered after the bound ended its settle")
+		message := createIssueMessage(t, rig.handler, issue, send, "alice")
+		response, holder := rig.answerCutSettle(t, "the message Retry", "POST /api/v1/messages/{id}/deliveries", issue, left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
+		}
+		if attempt := decodeBody[model.MessageDelivery](t, response); attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != "pending" {
+			t.Errorf("the message Retry answered %+v, want message %s attempt 2 pending", attempt, message.ID)
+		}
+		// The reply route's body branch writes the attempt so (answerMessageDelivery); the reply
+		// is a message, and the message's own id is one.
+		commitReplyUnderTheLock(t, holder, `
+			update message_deliveries set reply_id = $3, state = 'sent', error = null
+			where message_id = $1 and attempt = $2
+		`, message.ID, 2, message.ID)
+		awaitBackgroundWrites(t, rig.served)
+		requireMessageAttemptReceipt(t, rig.database, message.ID, 2, "sent/")
+		if replied := readMessageDelivery(t, rig.database, message.ID, 2); replied.ReplyID == nil || *replied.ReplyID != message.ID {
+			t.Errorf("attempt 2 holds the reply %v, want the session's %s", replied.ReplyID, message.ID)
+		}
+	})
+
+	t.Run("retryCommentMention: a Retry whose settle the bound ends, and whose session replies before that settle is finished", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldSendRig(t)
+		issue := createTestIssue(t, rig.handler, "SEND", "A mention Retry answered after the bound ended its settle")
+		comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue, map[string]any{
+			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+		}))
+		settledCommentDeliveries(t, rig.database, comment.ID)
+		response, holder := rig.answerCutSettle(t, "the comment mention Retry", "POST /api/v1/comments/{id}/deliveries", issue, left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+				"target": "session:s1", "delivery": "steer",
+			}, "alice"))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the mention Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
+		}
+		if attempt := decodeBody[model.CommentDelivery](t, response); attempt.CommentID != comment.ID || attempt.Attempt != 2 || attempt.State != "pending" {
+			t.Errorf("the mention Retry answered %+v, want comment %s attempt 2 pending", attempt, comment.ID)
+		}
+		// The reply route's body branch writes the attempt so (replyComment); the reply is a
+		// comment, and the comment's own id is one.
+		commitReplyUnderTheLock(t, holder, `
+			update comment_deliveries set reply_id = $4, state = 'sent', error = null
+			where comment_id = $1 and target = $2 and attempt = $3
+		`, comment.ID, "session:s1", 2, comment.ID)
+		awaitBackgroundWrites(t, rig.served)
+		requireCommentAttemptReceipt(t, rig.database, comment.ID, "session:s1", 2, "sent//"+comment.ID+"/s1")
 	})
 }
 
@@ -392,6 +455,40 @@ func requireIssueCommentAttempts(t *testing.T, database *store.Store, issue stri
 	}
 	if !slices.Equal(stored, want) {
 		t.Errorf("%s stores the comments and attempts %q, want %q", issue, stored, want)
+	}
+}
+
+// requireMessageAttemptReceipt fails t unless attempt of message reads want (messageAttemptRow)
+// and carries exactly one message.delivery receipt, which reads as the row does.
+func requireMessageAttemptReceipt(t *testing.T, database *store.Store, message string, attempt int, want string) {
+	t.Helper()
+	if row, receipts := messageAttemptRow(t, database, message, attempt), messageDeliveryReceipts(t, database, message, attempt); row != want || receipts != row {
+		t.Errorf("attempt %d of %s reads %q with the receipts %q, want %q with that one receipt", attempt, message, row, receipts, want)
+	}
+}
+
+// requireCommentAttemptReceipt fails t unless attempt of comment's mention of target reads want
+// (commentAttemptRow) and carries exactly one comment.delivery receipt, which reads as the row
+// does.
+func requireCommentAttemptReceipt(t *testing.T, database *store.Store, comment, target string, attempt int, want string) {
+	t.Helper()
+	if row, receipts := commentAttemptRow(t, database, comment, target, attempt), commentDeliveryReceipts(t, database, comment, target, attempt); row != want || receipts != row {
+		t.Errorf("attempt %d of %s for %s reads %q with the receipts %q, want %q with that one receipt", attempt, comment, target, row, receipts, want)
+	}
+}
+
+// commitReplyUnderTheLock writes the session's reply to an attempt with reply, the statement a
+// reply route's body branch writes it with, in holder, the transaction that holds the issue's
+// owner lock, and commits it. The settle the server finishes in the background takes that lock
+// before it reads the attempt, so the reply commits after the bound ended the settle and before
+// the settle reads the row, whichever of the two goroutines runs first.
+func commitReplyUnderTheLock(t *testing.T, holder pgx.Tx, reply string, args ...any) {
+	t.Helper()
+	if _, err := holder.Exec(context.Background(), reply, args...); err != nil {
+		t.Fatalf("write the session's reply under the issue's owner lock: %v", err)
+	}
+	if err := holder.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the session's reply: %v", err)
 	}
 }
 
