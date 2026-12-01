@@ -126,15 +126,7 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		return result, nil
 	}
 
-	headTree, err := r.Tree(ctx, headSide)
-	if err != nil {
-		return result, err
-	}
-	baseTree, err := r.Tree(ctx, baseSide)
-	if err != nil {
-		return result, err
-	}
-	if err := co.WriteConflict(ctx, vcs.Conflict{Tree: merged.Tree, Base: baseTree, Head: head, HeadTree: headTree, Upstream: upstream, Stages: merged.Stages}); err != nil {
+	if err := co.WriteConflict(ctx, vcs.Conflict{Tree: merged.Tree, Head: head, Upstream: upstream, Stages: merged.Stages}); err != nil {
 		return result, err
 	}
 	result.Conflicted = merged.Conflicted

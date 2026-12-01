@@ -54,9 +54,7 @@ func conflictOf(t *testing.T, co vcs.Checkout, h history) vcs.Conflict {
 	}
 	return vcs.Conflict{
 		Tree:     result.Tree,
-		Base:     rev(t, h.dir, h.base+"^{tree}"),
 		Head:     h.head,
-		HeadTree: rev(t, h.dir, h.head+"^{tree}"),
 		Upstream: h.upstream,
 		Stages:   result.Stages,
 	}
