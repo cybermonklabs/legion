@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -232,8 +233,10 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 
 // No sentinel survives into a snippet's tree, wherever in the markdown the query matched: every
 // attribute a reading fills from the text - an address, a caption, a title, a code block's
-// language, inline HTML, a footnote's label - is shown the reader as something other than marked
-// words, so the highlight is taken out of it rather than drawn.
+// language, a footnote's label - is shown the reader as something other than marked words, so the
+// highlight is taken out of it rather than drawn. An html node's value, inline HTML's included, is
+// cut around the marked word instead, since the web draws an html node as its text
+// (TestASnippetMarksAMatchInsideHTML), and no sentinel reaches it either.
 func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -252,4 +255,86 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 			t.Errorf("a sentinel of %q reached the tree: %s", markdown, tree)
 		}
 	}
+}
+
+// A match inside HTML is marked in the snippet's tree as it is in the HTML snippet. The display
+// read draws a block of HTML as an html node holding the HTML in its value, which the web draws
+// as its text, so the walk cuts that value around the marked word; taking the sentinels out of it,
+// as out of an address, marked nothing. For zqai in the <details> body PostgreSQL 18.7 answers the
+// headline below with headlineOptions (each tag written as a space), and SearchSnippet sets the
+// tags back, so the snippet is the whole body, one block of HTML. A block of HTML the headline
+// holds as it stands, read alone, is the same shape. The reader sees, html values and text
+// together, the source without the sentinels, and the matched word alone marked.
+func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	const details = "<details>\n<summary>Notes</summary>\nThe <b>zqai</b> rig\n</details>"
+	for _, test := range []struct{ name, snippet, text string }{
+		{
+			name:    "a block of HTML set back into its headline",
+			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop),
+			text:    details,
+		},
+		{
+			name:    "a block of HTML read alone",
+			snippet: "<p>" + start + "zqai" + stop + " rig</p>",
+			text:    "<p>zqai rig</p>",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree := DisplaySnippetJSON(test.snippet, start, stop)
+			if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
+				t.Errorf("a sentinel of %q reached the tree: %s", test.snippet, tree)
+			}
+			text, highlighted := readHTMLSnippet(t, tree)
+			if text != test.text {
+				t.Errorf("the snippet %q reads %q, want %q: %s", test.snippet, text, test.text, tree)
+			}
+			if want := []string{"zqai"}; !slices.Equal(highlighted, want) {
+				t.Errorf("the snippet %q highlights %q, want %q: %s", test.snippet, highlighted, want, tree)
+			}
+		})
+	}
+}
+
+// readHTMLSnippet is what a reader sees in a snippet tree: every text node's text and every html
+// node's value in document order, and the text of each node carrying DisplayHighlightMark.
+func readHTMLSnippet(t *testing.T, tree []byte) (string, []string) {
+	t.Helper()
+	type node struct {
+		Type  string `json:"type"`
+		Text  string `json:"text"`
+		Attrs struct {
+			Value string `json:"value"`
+		} `json:"attrs"`
+		Marks []struct {
+			Type string `json:"type"`
+		} `json:"marks"`
+		Content []node `json:"content"`
+	}
+	var root node
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the snippet tree %s: %v", tree, err)
+	}
+	var text strings.Builder
+	var highlighted []string
+	var walk func(node)
+	walk = func(current node) {
+		switch current.Type {
+		case "html":
+			text.WriteString(current.Attrs.Value)
+		case "text":
+			text.WriteString(current.Text)
+		}
+		for _, mark := range current.Marks {
+			if mark.Type == DisplayHighlightMark {
+				highlighted = append(highlighted, current.Text)
+			}
+		}
+		for _, child := range current.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	return text.String(), highlighted
 }

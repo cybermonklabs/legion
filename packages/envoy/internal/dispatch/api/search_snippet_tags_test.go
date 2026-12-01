@@ -175,3 +175,46 @@ func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 		})
 	}
 }
+
+// A match inside a block of HTML is marked in a document hit's snippet tree as in its snippet.
+// For zqai in the <details> body below ts_headline writes each tag as a space, and SearchSnippet
+// sets the tags back, so the snippet is the whole body, which the display read draws as one html
+// node; the tree marks the word only because the highlight walk cuts that node's value around it,
+// the web drawing an html node as its text. The headline is the database's, cut as the search
+// cuts it, and the row is a search row of a document hit (searchRowShape), so the scan reads it
+// as a search answers it.
+func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const source = "<details>\n<summary>Notes</summary>\nThe <b>zqai</b> rig\n</details>"
+	var headline string
+	if err := database.Pool.QueryRow(ctx,
+		`select ts_headline('english', search_text($1), websearch_to_tsquery('english', $2), $3)`,
+		source, "zqai", headlineOptions).Scan(&headline); err != nil {
+		t.Fatalf("cut the headline of %q: %v", source, err)
+	}
+	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source)
+	if err != nil {
+		t.Fatalf("query the headline row: %v", err)
+	}
+	defer rows.Close()
+	response, err := scanSearchRows(rows, "zqai", 20, 0, true)
+	if err != nil {
+		t.Fatalf("scan the headline row: %v", err)
+	}
+	if len(response.Results) != 1 {
+		t.Fatalf("scanned %d results, want the one row: %+v", len(response.Results), response.Results)
+	}
+	result := response.Results[0]
+	if !strings.Contains(result.Snippet, "<mark>zqai</mark>") {
+		t.Errorf("the headline %q became the snippet %q, which does not mark zqai", headline, result.Snippet)
+	}
+	tree := json.RawMessage(result.SnippetTree)
+	if highlighted, want := highlightedText(t, tree), []string{"zqai"}; !slices.Equal(highlighted, want) {
+		t.Errorf("the headline %q became a snippet tree that highlights %q, want %q: %s", headline, highlighted, want, tree)
+	}
+	if strings.Contains(string(tree), markStart) || strings.Contains(string(tree), markEnd) {
+		t.Errorf("a sentinel reached the snippet tree: %s", tree)
+	}
+}

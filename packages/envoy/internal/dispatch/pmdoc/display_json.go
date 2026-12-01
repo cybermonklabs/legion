@@ -196,14 +196,22 @@ func DisplaySnippetJSON(markdown, start, stop string) json.RawMessage {
 	return encoded
 }
 
-// highlightSnippet rewrites node's text children into the runs the sentinels cut them into, the
-// runs between a start and a stop carrying DisplayHighlightMark, and answers whether the walk is
-// inside a highlight when it leaves. The state carries across nodes in document order, since a
-// headline may start a highlight in one text node and stop it in the next.
+// highlightSnippet rewrites node's text children, and the value of each html child that holds a
+// sentinel, into the runs the sentinels cut them into, the runs between a start and a stop
+// carrying DisplayHighlightMark, and answers whether the walk is inside a highlight when it
+// leaves. The state carries across nodes in document order, since a headline may start a
+// highlight in one text node and stop it in the next.
 //
-// Only text carries a highlight, so the walk takes the sentinels out of every attribute of every
-// node it passes and of every mark on it (withoutSentinels), and those leave the state where it
-// was. ts_headline marks the words of an address as it marks any other words: a document stores
+// An html node's value is cut around the marked word rather than cleaned, since the web draws an
+// html node as its text: the value is words the reader sees. For zqai in the body
+// `<details>\n<summary>Notes</summary>\nThe <b>zqai</b> rig\n</details>` ts_headline answers
+// `Notes \nThe  zqai` with zqai between the sentinels, SearchSnippet sets the tags back, and the
+// display read draws the whole snippet as one html node (measured on PostgreSQL 18.7 with
+// headlineOptions), so a cleaned value would have marked nothing (appendHTMLHighlightRuns).
+//
+// Only text carries a highlight, so the walk takes the sentinels out of every other attribute of
+// every node it passes and of every mark on it (withoutSentinels), and those leave the state where
+// it was. ts_headline marks the words of an address as it marks any other words: a document stores
 // the autolink `<dispatch://CORE-1>` as `[dispatch://CORE-1](dispatch://CORE-1)` (text's
 // referenceEnd), and a search for CORE answers `<b>CORE</b>-1](dispatch://<b>CORE</b>-1)`, which
 // SearchSnippet widens back to the whole link (measured on PostgreSQL 18 with headlineOptions).
@@ -227,6 +235,10 @@ func highlightSnippet(node *Node, start, stop string, inside bool) bool {
 		if child == nil {
 			continue
 		}
+		if value, _ := child.Attrs["value"].(string); child.Type == "html" && holdsSentinel(value, start, stop) {
+			rewritten, inside = appendHTMLHighlightRuns(rewritten, child, value, start, stop, inside)
+			continue
+		}
 		if child.Type != "text" {
 			inside = highlightSnippet(child, start, stop, inside)
 			rewritten = append(rewritten, child)
@@ -242,11 +254,12 @@ func highlightSnippet(node *Node, start, stop string, inside bool) bool {
 
 // withoutSentinels is attrs with start and stop taken out of every string value and every string
 // of a list value, which are the shapes of every attribute the schema carries that text can
-// reach: a link's href and title, an image's src, alt and title, a code block's language, an
-// inline HTML node's value, a footnote's label, and a typed block's string and list attributes.
-// It answers whether it took anything out. The answer is a map of its own where it did and attrs
-// itself where it did not, since one link's attributes are shared by every text node the link
-// spans, so attrs is never written to.
+// reach: a link's href and title, an image's src, alt and title, a code block's language, a
+// footnote's label, and a typed block's string and list attributes. An html node's value that
+// holds a sentinel is cut around the marked word instead (appendHTMLHighlightRuns), since the web
+// draws an html node as its text. It answers whether it took anything out. The answer is a map of
+// its own where it did and attrs itself where it did not, since one link's attributes are shared
+// by every text node the link spans, so attrs is never written to.
 func withoutSentinels(attrs Attrs, start, stop string) (Attrs, bool) {
 	var cleaned Attrs
 	for name, value := range attrs {
@@ -337,6 +350,43 @@ func appendHighlightRuns(into []*Node, text *Node, start, stop string, inside bo
 				run.Marks = highlighted(text.Marks)
 			}
 			into = append(into, run)
+		}
+		if sentinel == "" {
+			break
+		}
+		inside = sentinel == start
+		rest = rest[next+len(sentinel):]
+	}
+	return into, inside
+}
+
+// appendHTMLHighlightRuns appends the runs value, html's value, is cut into at its sentinels, as
+// appendHighlightRuns cuts a text node's: a run outside a highlight stays an html node with the
+// run as its value, keeping html's other attributes and its marks, and a run inside one becomes a
+// text node carrying html's marks and DisplayHighlightMark. The web draws an html node as its
+// text, so the reader sees the value's characters as before, the matched word marked. The
+// sentinels are dropped, a run with nothing in it is never appended, and html's other attributes
+// and its marks lose their sentinels as every attribute does (withoutSentinels).
+func appendHTMLHighlightRuns(into []*Node, html *Node, value, start, stop string, inside bool) ([]*Node, bool) {
+	// attrs's value is the stripped one, which each html run sets over with its own.
+	attrs, _ := withoutSentinels(html.Attrs, start, stop)
+	marks := marksWithoutSentinels(html.Marks, start, stop)
+	for rest := value; rest != ""; {
+		next, sentinel := len(rest), ""
+		if at := strings.Index(rest, start); at >= 0 {
+			next, sentinel = at, start
+		}
+		if at := strings.Index(rest, stop); at >= 0 && at < next {
+			next, sentinel = at, stop
+		}
+		if next > 0 {
+			if inside {
+				into = append(into, &Node{Type: "text", Text: rest[:next], Marks: highlighted(marks)})
+			} else {
+				run := &Node{Type: "html", Attrs: maps.Clone(attrs), Marks: marks}
+				run.Attrs["value"] = rest[:next]
+				into = append(into, run)
+			}
 		}
 		if sentinel == "" {
 			break
