@@ -2,11 +2,11 @@ import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
-import { issueQuery, userStateQuery } from "../../api/queries";
+import { userStateQuery } from "../../api/queries";
 import type { IssueRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
-
+import { useIssueRead } from "./issue-page-read";
 export function useIssueDetail(route: IssueRoute) {
   const { search } = useLocation();
   const artifactRoute = route.kind === "artifact" ? route : undefined;
@@ -15,7 +15,7 @@ export function useIssueDetail(route: IssueRoute) {
   const commentId = queryItem?.kind === "comment" ? queryItem.id : undefined;
   const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
-  const issue = useQuery(issueQuery(route.key));
+  const issue = useIssueRead(route.key);
   const state = useQuery(userStateQuery());
   const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(route, issue.data);
   const conversationFocusItemId =

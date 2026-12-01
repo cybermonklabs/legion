@@ -5,7 +5,6 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
   issueCoverageQuery,
-  issueQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -13,6 +12,7 @@ import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { useIssueRead } from "../issue/issue-page-read";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -60,7 +60,7 @@ function threadReads(
  * opens it.
  */
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+  const issue = useIssueRead(issueKey, EVENT_FRESH);
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });

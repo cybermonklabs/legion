@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 
-import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -23,6 +22,7 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { useIssueRead } from "../issue/issue-page-read";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -206,7 +206,7 @@ export function DecisionList({
   onSelect(id: string, blockId: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const issue = useIssueRead(issueKey, { enabled: false });
   const decisionsRead = useQuery(issueDecisionsQuery(issueKey, false));
   const decisionsDocument = isClosed
     ? undefined

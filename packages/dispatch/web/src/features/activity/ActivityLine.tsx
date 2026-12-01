@@ -1,10 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { issueQuery } from "../../api/queries";
 import type { Artifact, DispatchEvent } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
+import { useIssueRead } from "../issue/issue-page-read";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type SentencePart, SentenceParts } from "./SentenceParts";
@@ -62,7 +61,7 @@ function SavedVersionLine({
   event: ArtifactVersionEvent;
   issueKey: string;
 }): ReactNode {
-  const issue = useQuery(issueQuery(issueKey));
+  const issue = useIssueRead(issueKey);
   const artifact: Artifact | undefined = issue.data?.artifacts?.find(
     ({ id }) => id === event.payload.artifact_id
   );

@@ -27,6 +27,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
+import { issuePageQueryKey } from "../../api/issue-cache";
 import type {
   Agent,
   ArtifactText,
@@ -1861,7 +1862,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   // Pre-warm CORE-2 so switching to it is an instant cache hit with no
   // pending/loading transition — the scenario where a stale-state leak would
   // otherwise go unnoticed by a naive loading-gate remount.
-  queryClient.setQueryData(["issue", "CORE-2"], secondIssue);
+  queryClient.setQueryData(issuePageQueryKey("CORE-2", "stored_or_live"), secondIssue);
   // The signed-in reader, as `renderIssuePage` caches it: Details keeps its open state per login.
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
 
@@ -2542,7 +2543,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   try {
     expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
     act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+      queryClient.setQueryData<IssueDetails>(issuePageQueryKey("CORE-1", "stored_or_live"), {
         ...waitingIssue,
         open_asks: [
           {

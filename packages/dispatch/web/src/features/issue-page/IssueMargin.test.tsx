@@ -2936,7 +2936,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
+    const toggle = await screen.findByRole("button", { name: referencedByControlName(3) });
     expect(toggle, "Referenced by's control is not in the page's ink").toHaveClass(pageInkText);
     for (const token of linkText.split(" ")) {
       expect(toggle, "Referenced by's control is in the application's link blue").not.toHaveClass(
@@ -2955,9 +2955,13 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
       list.id
     );
     expect(
-      await screen.findByRole("button", { name: referencedByControlName(0) }),
-      "Referenced by's control does not read the rows of the list it opened"
-    ).toBe(toggle);
+      await within(list).findByText("Nothing references this yet."),
+      "the empty list did not settle"
+    ).toBeInTheDocument();
+    expect(
+      toggle,
+      "opening the list overwrote the issue's count on Referenced by's control"
+    ).toHaveAccessibleName(referencedByControlName(3));
   } finally {
     unmount();
     getReferences.mockRestore();
@@ -2986,9 +2990,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
 
@@ -3108,7 +3110,7 @@ function referencedByDetails() {
     listKey,
     open: async () => {
       const control = await screen.findByRole("button", {
-        name: referencedByControlName(undefined),
+        name: referencedByControlName(3),
       });
       await user.click(control);
       const list = await screen.findByRole("region", { name: "Referenced by" });
@@ -3297,7 +3299,7 @@ test("in Details, a refresh that fails over the list Referenced by holds keeps t
   try {
     details.answerList(() => Promise.resolve(WAITER_REFERENCES));
     await details.user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
+      await screen.findByRole("button", { name: referencedByControlName(3) })
     );
     const list = await screen.findByRole("region", { name: "Referenced by" });
     await within(list).findAllByRole("link");
@@ -3342,13 +3344,11 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
     drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
-    await screen.findByText(referencedByControlName(0));
+    await screen.findByRole("button", { name: referencedByControlName(0) });
 
     getReferences.mockResolvedValue(NOTHING_REFERENCES);
     act(() => retry.focus());
@@ -3430,9 +3430,7 @@ test("closing References or Details takes an open Referenced by list, and its re
     ).filter((observer) => observer.options.enabled !== false).length;
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     const list = await screen.findByRole("region", { name: "Referenced by" });
     expect(listReaders(), "the open Referenced by list does not read what references it").toBe(1);
 
@@ -3497,9 +3495,7 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, client);
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     await waitFor(() => {
       expect(titleReads(titles, blocker)).toBe(1);
       expect(blocksReads(getReferences, reference)).toBe(1);
@@ -7816,7 +7812,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     {
       after: { issue: { ...issue, referenced_by_count: 0 } },
       before: { issue: { ...issue, referenced_by_count: 3 } },
-      focused: () => screen.findByRole("button", { name: referencedByControlName(undefined) }),
+      focused: () => screen.findByRole("button", { name: referencedByControlName(3) }),
     },
   ],
   [

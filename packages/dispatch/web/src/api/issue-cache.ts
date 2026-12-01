@@ -1,6 +1,43 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
+
+/** The two count forms the issue pages send to `GET /api/v1/issues/{key}`: the new page asks for
+ *  the stored count or null (`stored`), and today's page asks for the stored count or the live
+ *  one (`stored_or_live`). Every other surface omits the option and keeps the live count. */
+export const ISSUE_PAGE_COUNT_FORMS = ["stored", "stored_or_live"] as const;
+export type IssuePageCountForm = (typeof ISSUE_PAGE_COUNT_FORMS)[number];
+
+/** Query key for one issue page's own count-form read (`issuePageQuery`). Kept apart from the
+ *  shared live-count entry `["issue", key]` so the pages and the Inbox never overwrite each
+ *  other's `referenced_by_count`. */
+export function issuePageQueryKey(
+  key: string | undefined,
+  form: IssuePageCountForm
+): readonly ["issue", string | undefined, "page", IssuePageCountForm] {
+  return ["issue", key, "page", form] as const;
+}
+
+/** Every cache key that holds `IssueDetails` for `key`: the shared live-count entry and both
+ *  issue pages' entries. Writers and cache readers iterate this list so no page entry is left
+ *  stale and each entry keeps its own `referenced_by_count`. */
+export function issueDetailKeys(key: string): readonly QueryKey[] {
+  return [["issue", key], ...ISSUE_PAGE_COUNT_FORMS.map((form) => issuePageQueryKey(key, form))];
+}
+
+/** Whether `queryKey` names an `IssueDetails` entry: either `["issue", key]` or
+ *  `["issue", key, "page", form]`, never a sub-resource such as `coverage` or `references`. */
+export function isIssueDetailKey(queryKey: QueryKey): boolean {
+  const [head, second, third, fourth] = queryKey;
+  return (
+    head === "issue" &&
+    typeof second === "string" &&
+    (queryKey.length === 2 ||
+      (queryKey.length === 4 &&
+        third === "page" &&
+        (fourth === "stored" || fourth === "stored_or_live")))
+  );
+}
 
 /** The issue's primary document (its spec), or undefined until the details have loaded. It is
  *  the details' own row, so its approval carries the tree of its review reason. */
@@ -66,16 +103,23 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
  * event refetches them.
  */
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
-  queryClient.setQueryData<IssueDetails>(["issue", next.key], (current) => {
-    if (current === undefined) {
-      return undefined;
-    }
-    const reach =
-      current.route === next.route
-        ? {}
-        : { route_status: null, route_holder: null, route_status_reason: null };
-    return { ...current, ...next, ...reach };
-  });
+  for (const queryKey of issueDetailKeys(next.key)) {
+    queryClient.setQueryData<IssueDetails>(queryKey, (current) => {
+      if (current === undefined) {
+        return undefined;
+      }
+      const reach =
+        current.route === next.route
+          ? {}
+          : { route_status: null, route_holder: null, route_status_reason: null };
+      return {
+        ...current,
+        ...next,
+        ...reach,
+        referenced_by_count: current.referenced_by_count,
+      };
+    });
+  }
 }
 
 /**

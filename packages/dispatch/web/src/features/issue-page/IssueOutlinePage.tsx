@@ -1,9 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import { issueQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -13,6 +11,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { IssuePageReadProvider, useIssueRead } from "../issue/issue-page-read";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -39,7 +38,9 @@ export function IssueOutlinePage(): ReactNode {
       ) : (
         // key={route.key}: a move to another issue starts every slot fresh, as today's page
         // keys `IssueDetail`.
-        <IssueOutline key={route.key} route={route} />
+        <IssuePageReadProvider form="stored" issueKey={route.key} key={route.key}>
+          <IssueOutline route={route} />
+        </IssuePageReadProvider>
       )}
     </div>
   );
@@ -55,7 +56,7 @@ export function IssueOutlinePage(): ReactNode {
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const issue = useQuery(issueQuery(route.key));
+  const issue = useIssueRead(route.key);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);

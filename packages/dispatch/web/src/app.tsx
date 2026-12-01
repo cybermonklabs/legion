@@ -31,6 +31,7 @@ import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
+import { type IssuePageRead, IssuePageReadContext } from "./features/issue/issue-page-read";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
@@ -619,9 +620,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // disagree, which is every width from 768 to 959 px at a 20 px default font. Every other page,
   // and every other reader's issue page, keeps the shell below exactly as it was.
   const [issuePageChoice] = useIssuePageChoice();
+  const newIssuePage = issuePageChoice === "outline";
+  const marginIssueKey = unknownToShell(location.pathname, newIssuePage)
+    ? undefined
+    : parseIssuePath(location.pathname, location.search)?.key;
+  const marginIssuePageRead = useMemo<IssuePageRead | undefined>(
+    () =>
+      marginIssueKey === undefined
+        ? undefined
+        : { form: newIssuePage ? "stored" : "stored_or_live", key: marginIssueKey },
+    [marginIssueKey, newIssuePage]
+  );
   const issueFrame =
-    issuePageChoice === "outline" &&
-    parseIssuePath(location.pathname, location.search) !== undefined;
+    newIssuePage && parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   // Whether Details is open, held for the issue it was opened on: every load opens it closed, and
@@ -1206,12 +1217,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <MountedLiveViews front={frontLiveView} />
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
+          <IssuePageReadContext.Provider value={marginIssuePageRead}>
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          </IssuePageReadContext.Provider>
         </ErrorBoundary>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />

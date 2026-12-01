@@ -16,7 +16,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { issuePageQuery, whoAmIQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -112,7 +112,10 @@ export function useRecordRecents(): void {
     : parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;
   const documentRoute = documentRouteOf(address.pathname, address.search);
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  const issue = useQuery({
+    ...issuePageQuery(issueKey, newPage ? "stored" : "stored_or_live"),
+    enabled: issueKey !== undefined,
+  });
   const artifact = useProjectArtifact(documentRoute);
   const issueTitle = issue.data?.title;
   const documentName = artifact.data?.name;

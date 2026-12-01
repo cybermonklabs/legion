@@ -322,7 +322,7 @@ function stubDetailsReads(details: IssueDetails): () => void {
   };
 }
 
-test("Details' Referenced by reads no count until its list is read, then the rows it lists", async () => {
+test("Details' Referenced by draws the issue's count without reading the list, and keeps the list's row count apart", async () => {
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 5 });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
@@ -335,21 +335,24 @@ test("Details' Referenced by reads no count until its list is read, then the row
   const { unmount } = renderDetails(drawer);
 
   try {
-    const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
+    const toggle = await screen.findByRole("button", { name: referencedByControlName(5) });
     await waitFor(() =>
       expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "blocked_by" })
     );
-    expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
+    expect(toggle).toHaveAccessibleName(referencedByControlName(5));
     expect(listReads(), "Details read the list before the reader opened it").toBe(0);
 
     await user.click(toggle);
-    expect(
-      await screen.findByRole("button", { name: referencedByControlName(1) }),
-      "Referenced by's control does not read the rows its list shows"
-    ).toBe(toggle);
+    const list = await screen.findByRole("region", { name: "Referenced by" });
+    expect(await within(list).findByRole("link", { name: "Comment · CORE-2" })).toBeInTheDocument();
     expect(listReads()).toBe(1);
-    const list = screen.getByRole("region", { name: "Referenced by" });
-    expect(within(list).getByRole("link", { name: "Comment · CORE-2" })).toBeInTheDocument();
+    expect(
+      toggle,
+      "opening the list overwrote the issue's count on Referenced by's control"
+    ).toHaveAccessibleName(referencedByControlName(5));
+    expect(within(list).getByTestId("referenced-by-list-count")).toHaveTextContent(
+      "1 reference listed"
+    );
   } finally {
     unmount();
     getReferences.mockRestore();
@@ -463,14 +466,11 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
   const { unmount } = renderDetails(drawer);
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(45) }));
+    const list = await screen.findByRole("region", { name: "Referenced by" });
+    expect(await within(list).findByTestId("referenced-by-list-count")).toHaveTextContent(
+      "45 references listed"
     );
-    expect(
-      await screen.findByRole("button", { name: referencedByControlName(45) }),
-      "Referenced by's control does not count every row of the list"
-    ).toBeInTheDocument();
-    const list = screen.getByRole("region", { name: "Referenced by" });
     const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
     expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20);
     const notes = rows()[19]?.parentElement;

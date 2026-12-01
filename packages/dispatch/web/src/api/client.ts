@@ -1393,8 +1393,19 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string) {
-    return this.read("/api/v1/issues/{key}", { key });
+  getIssue(
+    key: string,
+    options?: {
+      referencedByCount?: NonNullable<Query<"/api/v1/issues/{key}", "get">["referenced_by_count"]>;
+      signal?: AbortSignal;
+    }
+  ) {
+    const query =
+      options?.referencedByCount === undefined
+        ? undefined
+        : { referenced_by_count: options.referencedByCount };
+    const init = options?.signal === undefined ? {} : { signal: options.signal };
+    return this.read("/api/v1/issues/{key}", { key }, query, init);
   }
 
   /** What a reference to the issue or one of its documents shows: title, status and each

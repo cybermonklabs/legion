@@ -12,6 +12,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { issuePageQueryKey } from "../../api/issue-cache";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
@@ -359,7 +360,9 @@ test("IssuePage ignores a stale route refetch after a newer successful save", as
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
     );
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.route).toBe("role:a")
+      expect(
+        queryClient.getQueryData<IssueDetails>(issuePageQueryKey("CORE-1", "stored_or_live"))?.route
+      ).toBe("role:a")
     );
     route = await openRouteEditor();
     saveRoute = screen.getByRole("button", { name: "Save route" });
@@ -376,7 +379,9 @@ test("IssuePage ignores a stale route refetch after a newer successful save", as
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "" }, keyedAttempt)
     );
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.route).toBe("")
+      expect(
+        queryClient.getQueryData<IssueDetails>(issuePageQueryKey("CORE-1", "stored_or_live"))?.route
+      ).toBe("")
     );
 
     await act(async () => {
@@ -1985,7 +1990,10 @@ test("IssuePage keeps a parent draft cleared while its write is out as that writ
       firstSave.resolve(narrowIssue({ ...issue, parent: "CORE-9" }));
     });
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.parent).toBe("CORE-9")
+      expect(
+        queryClient.getQueryData<IssueDetails>(issuePageQueryKey("CORE-1", "stored_or_live"))
+          ?.parent
+      ).toBe("CORE-9")
     );
     expect(parent.value).toBe("");
     await user.click(screen.getByRole("button", { name: "Save parent" }));
