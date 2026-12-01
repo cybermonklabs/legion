@@ -3115,12 +3115,18 @@ func TestDispatchPodWithAzureFederationMatchesGolden(t *testing.T) {
 // deployment, its quota, its query deployment, and its size, text version and floor, and the next
 // embedder signs in with the current embedder's keyless sign-in, which renders as without it.
 func TestDispatchPodWithNextEmbedderMatchesGolden(t *testing.T) {
+	m, err := runDispatch(t, dispatchNextEmbedderArgs(), true)
+	require.NoError(t, err)
+	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-next-embedder.golden")
+}
+
+// dispatchNextEmbedderArgs is the fixture of dispatch-pod-with-next-embedder.golden: the current
+// Azure embedder with the keyless sign-in, and a next Azure embedder with every input set.
+func dispatchNextEmbedderArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	setAzureFederation(args)
 	setNextAzureEmbedder(args)
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-next-embedder.golden")
+	return args
 }
 
 // dispatchHasAVertexClient is cmd/dispatch's constant of the same name (settings_test.go): whether

@@ -140,6 +140,38 @@
             "value": "example-embed-deployment"
           },
           {
+            "name": "DISPATCH_NEXT_EMBEDDER",
+            "value": "azure"
+          },
+          {
+            "name": "DISPATCH_NEXT_AZURE_EMBED_ENDPOINT",
+            "value": "https://example-next-resource.services.ai.azure.com/models"
+          },
+          {
+            "name": "DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT",
+            "value": "example-next-embed-deployment"
+          },
+          {
+            "name": "DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE",
+            "value": "200000"
+          },
+          {
+            "name": "DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT",
+            "value": "example-next-embed-query-deployment"
+          },
+          {
+            "name": "DISPATCH_NEXT_EMBED_SIZE",
+            "value": "1024"
+          },
+          {
+            "name": "DISPATCH_NEXT_EMBED_TEXT_VERSION",
+            "value": "2"
+          },
+          {
+            "name": "DISPATCH_NEXT_EMBED_FLOOR",
+            "value": "0.31"
+          },
+          {
             "name": "DISPATCH_AZURE_TENANT_ID",
             "value": "example-azure-tenant-id"
           },
