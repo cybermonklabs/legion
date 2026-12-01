@@ -175,8 +175,15 @@ func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
 
 // headlineTagEnd is where the tag the default parser reads at source[at], a `<`, ends: the
 // offset past its last byte, or -1 when the parser reads no tag there and the `<` is blank text.
-// It is TPS_InTagFirst and the states that state pushes. Each of them pops at the end of the text,
-// so a tag the text ends inside is no tag.
+// It is TPS_InTagFirst and the states that state pushes. Each of them pops at the end of the
+// text, so a tag the text ends inside is no tag, with one exception: a text that ends right after
+// a character a backslash escapes in a quoted value (`<a t="\x`). TPS_InTagBackSleshed merges
+// back to TPS_InTagEscapeK or TPS_InTagEscapeKK with its place in their tests kept, so their next
+// test starts past their end-of-text test and their default A_NEXT matches at the end of the
+// text: TParserGet answers false, and the parser reads no token at all from that `<` on
+// (measured: ts_debug('english', E'a b <a t="\\x') reads only `a`, ` `, `b` and ` `). The port
+// answers no tag there too, and the snippet does not change for it, since the headline ends
+// before that `<`.
 func headlineTagEnd(source string, at int) int {
 	next := at + 1
 	if next >= len(source) {
@@ -215,12 +222,12 @@ func headlineTagEnd(source string, at int) int {
 }
 
 // headlineTagName is where a tag ends read from offset inside its name (TPS_InTagName). The name
-// runs on over letters, digits, `:`, `_`, `.` and `-`; `>` ends the tag, `/` ends it only right
-// before its `>` (TPS_InTagBeginEnd: `<br/>`), and whitespace starts its attributes (TPS_InTag).
-// Anything else is no tag. Above ASCII a letter or digit is a character of glibc's alpha class,
-// Unicode's Alphabetic (unicode.Letter, unicode.Other_Alphabetic and unicode.Nl) and its digits
-// (unicode.Digit), and whitespace is one of glibc's space class (glibcSpace), as the ctype note
-// at the top of this file says.
+// runs on over letters, digits and the punctuation TPS_InTagName takes; `>` ends the tag, `/`
+// ends it only right before its `>` (TPS_InTagBeginEnd: `<br/>`), and whitespace starts its
+// attributes (TPS_InTag). Anything else is no tag. Above ASCII a letter or digit is a character
+// of glibc's alpha class, Unicode's Alphabetic (unicode.Letter, unicode.Other_Alphabetic and
+// unicode.Nl) and its digits (unicode.Digit), and whitespace is one of glibc's space class
+// (glibcSpace), as the ctype note at the top of this file says.
 func headlineTagName(source string, offset int) int {
 	for offset < len(source) {
 		char := source[offset]
@@ -254,9 +261,9 @@ func headlineTagName(source string, offset int) int {
 
 // headlineTagBody is where a tag ends read from offset inside its attributes (TPS_InTag), which
 // is also where `<!D` and `<?x` go on. Attributes run on over ASCII letters and digits, the
-// characters `= - _ # / : . & ? % ~`, whitespace (C's isspace, which snippetSpace is, and above
-// ASCII glibc's space class, glibcSpace), and quoted values; `>` ends the tag, and anything else,
-// any other non-ASCII character among them, is no tag.
+// punctuation TPS_InTag takes, whitespace (C's isspace, which snippetSpace is, and above ASCII
+// glibc's space class, glibcSpace), and quoted values; `>` ends the tag, and anything else, any
+// other non-ASCII character among them, is no tag.
 func headlineTagBody(source string, offset int) int {
 	for offset < len(source) {
 		char := source[offset]
@@ -282,10 +289,9 @@ func headlineTagBody(source string, offset int) int {
 	return -1
 }
 
-// glibcSpace reports whether char, a character above ASCII, is one of glibc's space class above
-// ASCII, which the parser reads as whitespace under en_US.UTF8 (the ctype note at the top of this
-// file): U+1680, U+2000 to U+2006, U+2008 to U+200A, U+2028, U+2029, U+205F and U+3000. Inside
-// ASCII whitespace is C's isspace, which snippetSpace is.
+// glibcSpace reports whether char, a character above ASCII, is one of glibc's space class, which
+// the parser reads as whitespace under en_US.UTF8 (the ctype note at the top of this file).
+// Inside ASCII whitespace is C's isspace, which snippetSpace is.
 func glibcSpace(char rune) bool {
 	switch char {
 	case '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2008',

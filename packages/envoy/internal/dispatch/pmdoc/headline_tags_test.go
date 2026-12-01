@@ -110,6 +110,33 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 			want:     "if 2 < 3 then <b>" + snippetStart + "zqai" + snippetStop + "</b> kept now",
 			checks:   []func(*testing.T, string){readsText("if 2 < 3 then zqai kept now"), readsHTML("<b>", "</b>")},
 		},
+		{
+			// The window cuts a long body inside its prose, so the snippet is balanced: the `_`
+			// inside the comment is the tag's, which the balancer never reads as a delimiter.
+			name: "a comment holding a delimiter in a long body cut",
+			source: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+				"alpha zqai <!-- see _config here --> kept beta gamma sixteen seventeen eighteen nineteen twenty " +
+				"twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight " +
+				"twentynine thirty",
+			headline: "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
+				snippetStop + "   kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone twentytwo " +
+				"twentythree twentyfour twentyfive",
+			want: "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
+				snippetStop + " <!-- see _config here --> kept beta gamma sixteen seventeen eighteen nineteen " +
+				"twenty twentyone twentytwo twentythree twentyfour twentyfive",
+			checks: []func(*testing.T, string){readsHTML("<!-- see _config here -->")},
+		},
+		{
+			// The body holds no match for the query, so ts_headline writes its first words from
+			// its first token, the comment, whose space starts the headline: the snippet starts
+			// at the comment's start, not inside it.
+			name: "a comment that starts a long body holding no match",
+			source: "<!-- note --> one two three four five six seven eight nine ten eleven twelve thirteen " +
+				"fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree " +
+				"twentyfour twentyfive twentysix twentyseven",
+			headline: "  one two three four five six seven eight nine ten eleven twelve",
+			want:     "<!-- note --> one two three four five six seven eight nine ten eleven twelve",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
@@ -217,6 +244,9 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 		{source: `a <a href="x"`},
 		{source: "a <!-- c"},
 		{source: `a <a t="x\`},
+		// The parser reads no token at all from a `<` whose quoted value the text ends right
+		// after an escaped character in: ts_debug reads only `a`, ` `, `b` and ` ` here.
+		{source: `a b <a t="\x`},
 		// Outside ASCII: a letter continues a name but starts none, one of glibc's spaces stands
 		// where whitespace does, and an attribute holds any other character only in quotes.
 		{source: "a <aé> b", tags: []string{"<aé>"}},
@@ -244,6 +274,32 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 			t.Errorf("a comment of %d bytes reads as the tags %+v, want one kept=%v", test.bytes, tags, test.kept)
 		}
 	}
+}
+
+// The balancer reads a tag the text-search parser reads as the source's own text in a cut:
+// ts_headline wrote it as a space and SearchSnippet set it back as the source has it, so no byte
+// of it is a delimiter, a link's syntax or a backtick, and each tag below comes back as it stands.
+func TestATagInACutFragmentIsLeftByteForByte(t *testing.T) {
+	t.Parallel()
+	for _, fragment := range []string{
+		// A run of `_`, `*` or `~` inside a comment or a quoted value.
+		"fifteen alpha zqai <!-- see _config here --> kept beta",
+		"fifteen alpha zqai <!-- **note: keep --> kept beta",
+		`fifteen alpha zqai <img alt="*star" src=x> kept beta`,
+		`fifteen alpha zqai <a title="~~old" href=x> kept beta`,
+		// A link's opening bracket, an open link's tail and a closed link's tail inside a tag.
+		"fifteen alpha zqai <!-- [draft --> kept beta",
+		`fifteen alpha zqai <a title="[x](y">`,
+		`<a title="x](y)" href=z> kept beta gamma`,
+		// A backtick inside a tag: at the fragment's end it is no span the cut opened, and before a
+		// code span it opens no span of its own.
+		"fifteen alpha zqai <!-- a ` -->",
+		"<img alt=\"`\" src=x> and `code` here",
+	} {
+		balanced(t, fragment, fragment)
+	}
+	// A delimiter the cut left outside a tag still goes.
+	balanced(t, `report back** <img alt="*star" src=x> eleven`, `report back <img alt="*star" src=x> eleven`)
 }
 
 // readsHTML checks that the snippet's display read holds tags, in order, as its HTML nodes, which
