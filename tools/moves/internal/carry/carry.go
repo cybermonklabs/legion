@@ -77,6 +77,16 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if o.Base != "" {
+		held, err := r.Run(ctx, nil, "log", "--oneline", "--no-decorate", upstream+".."+base)
+		if err != nil {
+			return Result{}, err
+		}
+		_, _ = fmt.Fprintf(stdout, "legion-carry: --base %s: these commits of the base, which %s does not hold, are treated as already in %s:\n", short(base), target, target)
+		for line := range strings.Lines(string(held)) {
+			_, _ = fmt.Fprintf(stdout, "  %s", line)
+		}
+	}
 	if base == upstream {
 		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", short(head), target, short(upstream))
 		return Result{}, nil
@@ -125,7 +135,6 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		}
 		return result, nil
 	}
-
 	if err := co.WriteConflict(ctx, vcs.Conflict{Tree: merged.Tree, Head: head, Upstream: upstream, Stages: merged.Stages}); err != nil {
 		return result, err
 	}
@@ -135,15 +144,14 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	for _, p := range merged.Conflicted {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", p)
 	}
-	_, _ = fmt.Fprintf(stdout, "In each conflict's markers the first side (<<<<<<<) is %s (%s), the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied.\nNext: %s\n",
-		target, short(upstream), co.Next(vcs.Conflicted, merged.Conflicted))
+	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, merged.Conflicted))
 	return result, nil
 }
 
-// mergeBase is B: the explicit base where one is given, which must be an ancestor of H (a
-// stacked branch whose parent squash-merged names the parent's last head it holds), else the one
-// merge base of H and U. A criss-cross history's several merge bases are refused: choosing one
-// can silently drop changes.
+// mergeBase is B: the explicit base where one is given, which must be an ancestor of H past which
+// H's first-parent history adds at least one commit (a stacked branch whose parent squash-merged
+// names the parent's last head it holds), else the one merge base of H and U. A criss-cross
+// history's several merge bases are refused: choosing one can silently drop changes.
 func mergeBase(ctx context.Context, co vcs.Checkout, explicit, head, upstream string) (string, error) {
 	r := co.Repo()
 	if explicit != "" {
@@ -159,6 +167,15 @@ func mergeBase(ctx context.Context, co vcs.Checkout, explicit, head, upstream st
 		if !ancestor {
 			return "", &refuse.Refusal{Kind: "base-not-ancestor", Subject: short(base), Reason: fmt.Sprintf("--base %s is not in the branch's history (%s)", short(base), short(head)),
 				Next: "name the last commit of the parent branch that this branch holds, by its SHA"}
+		}
+		own, err := r.Line(ctx, "rev-list", "--first-parent", "--count", base+".."+head)
+		if err != nil {
+			return "", err
+		}
+		if own == "0" {
+			return "", &refuse.Refusal{Kind: "base-holds-branch", Subject: short(base),
+				Reason: fmt.Sprintf("--base %s holds every commit of the branch's first-parent history up to %s, so the carry would merge nothing of the branch and drop its work", short(base), short(head)),
+				Next:   "name the last commit of the parent branch that this branch holds, which the branch's own commits follow (`git log --first-parent --oneline` lists them)"}
 		}
 		return base, nil
 	}

@@ -20,38 +20,56 @@ import (
 )
 
 // Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
-// workspace is the store jj names (`jj git root`), since jj keeps each of its commits there.
+// workspace is the store jj names (`jj git root`), since jj keeps each of its commits there. JJ
+// says the checkout is a jj workspace.
 type Repo struct {
 	Dir, GitDir string
+	JJ          bool
 }
 
-// Open finds the checkout that holds dir: the jj workspace when `jj root` answers for dir, else
-// the git checkout. jj is asked first because a colocated jj workspace is a git checkout too.
+// Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
+// answers for dir and its root is the git toplevel or lies below it (a colocated workspace is a
+// git checkout too); a git checkout nested inside a jj workspace, such as a git worktree made
+// there, is that git checkout.
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
+	cmd.Dir = abs
+	cmd.Env = environment(nil)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, gitErr := cmd.Output()
+	var lines []string
+	if gitErr == nil {
+		if lines = strings.Split(strings.TrimSpace(string(out)), "\n"); len(lines) != 2 {
+			return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+		}
+	}
+	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" && (gitErr != nil || within(root, lines[0])) {
 		store, err := jjLine(ctx, root, "git", "root")
 		if err != nil {
 			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
 		}
-		return &Repo{Dir: root, GitDir: store}, nil
+		return &Repo{Dir: root, GitDir: store, JJ: true}, nil
 	}
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
-	cmd.Dir = abs
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, err, strings.TrimSpace(stderr.String()))
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != 2 {
-		return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+	if gitErr != nil {
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, gitErr, strings.TrimSpace(stderr.String()))
 	}
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
+}
+
+// within reports whether directory inner is outer or lies below it, symbolic links resolved.
+func within(inner, outer string) bool {
+	if resolved, err := filepath.EvalSymlinks(inner); err == nil {
+		inner = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(outer); err == nil {
+		outer = resolved
+	}
+	return inner == outer || strings.HasPrefix(inner, outer+string(filepath.Separator))
 }
 
 func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
@@ -66,28 +84,28 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// inheritedGit is the part of the caller's environment that would point git at another store,
-// index or configuration than this Repo's: the runner sets each of these itself or leaves it out.
-var inheritedGit = []string{
-	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-	"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-}
+// keptGit are the prefixes of the caller's GIT_* variables a git command of the carry keeps: how
+// to reach a remote (a lazy fetch in a partial clone), tracing, and an identity. Every other GIT_*
+// variable could point git at another store, index or configuration, or change what a pathspec
+// or an object name means (GIT_LITERAL_PATHSPECS, GIT_REPLACE_REF_BASE), so it is dropped.
+var keptGit = []string{"GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_TRACE", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
-// environment is what every git command of the carry runs with. No system or global
-// configuration and no system or global attributes file, so a merge driver, a rename setting or
-// a conflict style of the person's own cannot change what the carry computes; C messages, so
-// what git prints parses the same everywhere. The repository's own configuration and
-// .gitattributes still apply: they are the repository's, and reviewed.
+// environment is what every git command of the carry runs with: the caller's environment with
+// only the GIT_* variables keptGit names; no system or global configuration and no system or
+// global attributes file, so a merge driver, a rename setting or a conflict style of the person's
+// own cannot change what the carry computes; no replace refs; and C messages, so what git prints
+// parses the same everywhere. The repository's own configuration and .gitattributes still apply:
+// they are the repository's, and reviewed.
 func environment(extra []string) []string {
-	env := make([]string, 0, len(os.Environ())+len(extra)+4)
+	env := make([]string, 0, len(os.Environ())+len(extra)+5)
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(inheritedGit, name) || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		if strings.HasPrefix(name, "GIT_") && !slices.ContainsFunc(keptGit, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C")
+	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "LC_ALL=C")
 	return append(env, extra...)
 }
 

@@ -3,6 +3,7 @@ package carry_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +72,26 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 			refused(t, runCarry(t, carry.Options{Dir: h.dir, Target: "main"}), tc.kind, h.dir, head, status)
 		})
 	}
+
+	// A git rebase stopped in a colocated jj workspace is refused before any jj command runs,
+	// and git's rebase state is still there afterwards.
+	t.Run("a git rebase stopped in a colocated jj workspace", func(t *testing.T) {
+		testrepo.RequireJJ(t)
+		h := newRename(t, branchWork())
+		ws := filepath.Join(t.TempDir(), "ws")
+		testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--colocate", h.dir, ws)
+		testrepo.JJ(t, ws, "new", h.head)
+		if _, err := testrepo.Try(ws, "git", "-c", "sequence.editor=true", "rebase", "-i", "--exec", "false", h.base); err == nil {
+			t.Fatal("the rebase did not stop")
+		}
+		o := runCarry(t, carry.Options{Dir: ws})
+		if o.code != 1 || !strings.Contains(o.printed, "REFUSED [rebase-in-progress]") {
+			t.Fatalf("want a rebase-in-progress refusal:\n%s", o)
+		}
+		if _, err := os.Stat(filepath.Join(ws, ".git", "rebase-merge")); err != nil {
+			t.Fatalf("git's rebase state is gone after the refusal: %v", err)
+		}
+	})
 }
 
 // A criss-cross history has two merge bases, and the carry refuses it, naming both.
@@ -139,6 +160,9 @@ func TestCarryRefusesTwoSidedConflictStagesIndex(t *testing.T) {
 	if !strings.Contains(o.stdout, "legion-carry: CONFLICT") || !strings.Contains(o.stdout, path) || !strings.Contains(o.stdout, "\nNext: ") {
 		t.Fatalf("the report names no CONFLICT, no %s or no Next line:\n%s", path, o)
 	}
+	if !strings.Contains(o.stdout, "the first side (<<<<<<<) is main") || !strings.Contains(o.stdout, "the last (>>>>>>>) your branch") {
+		t.Fatalf("the git report does not say which marker side is which:\n%s", o.stdout)
+	}
 	if len(o.result.Conflicted) != 1 || o.result.Conflicted[0] != path {
 		t.Fatalf("Conflicted = %v, want [%s]", o.result.Conflicted, path)
 	}
@@ -184,6 +208,18 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 			if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != path {
 				t.Fatalf("@'s conflicted paths are %q, want %s", got, path)
 			}
+			content := testrepo.Read(t, ws, path)
+			label := "legion-carry: the target, main@origin"
+			if !strings.Contains(o.stdout, "the target is the side labelled \""+label+"\"") || !strings.Contains(o.stdout, "your branch with the moves applied is the snapshot side (+++++++)") {
+				t.Fatalf("the jj report does not describe jj's sides:\n%s", o.stdout)
+			}
+			snapshot, branch, diff := strings.Index(content, "\n+++++++ "), strings.Index(content, "settled by the branch"), strings.Index(content, "\n%%%%%%% ")
+			if snapshot < 0 || branch < snapshot || diff < branch || !strings.Contains(content[diff:], label) {
+				t.Fatalf("%s's markers are not as the report describes them (the branch in the +++++++ snapshot, the target the %%%%%%%%%%%%%% diff labelled %q):\n%s", path, label, content)
+			}
+			if strings.Contains(o.stdout, "(<<<<<<<) is") {
+				t.Fatalf("the jj report claims which side git's <<<<<<< marker holds:\n%s", o.stdout)
+			}
 			noLeftovers(t, ws)
 			remote := t.TempDir()
 			testrepo.Git(t, remote, "init", "-q", "--bare")
@@ -191,6 +227,123 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 			testrepo.JJ(t, ws, "bookmark", "create", "carried", "-r", "@")
 			if out, err := testrepo.Try(ws, "jj", "git", "push", "--dry-run", "--remote", "pushable", "--bookmark", "carried"); err == nil || !strings.Contains(err.Error(), "conflict") {
 				t.Fatalf("jj git push --dry-run of the carried @ was not refused for its conflict: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// dirRenamedOnMain is the rename with main renaming the directory from to to after the move, and
+// the branch, holding branch, adding the file added under from: git's merge-tree, with
+// merge.directoryRenames=conflict, conflicts at to/<file> with the branch's version alone, and
+// jj's merge there is a clean add. settleConflict also makes both sides edit settle.go's line, as
+// twoSided does, a conflict inside the move.
+func dirRenamedOnMain(t *testing.T, from, to, added string, settleConflict bool) rename {
+	t.Helper()
+	branch := map[string]string{from + "/" + added: "package x\n\n// Added by the branch.\n"}
+	if settleConflict {
+		branch[oldDir+"/settle.go"] = strings.Replace(settleBase, `"settled"`, `"settled by the branch"`, 1)
+	}
+	h := newRename(t, branch)
+	testrepo.Git(t, h.dir, "checkout", "-q", "main")
+	testrepo.Git(t, h.dir, "mv", from, to)
+	var files map[string]string
+	if settleConflict {
+		files = map[string]string{newDir + "/settle.go": strings.Replace(settleBase, `"settled"`, `"settled on main"`, 1)}
+	}
+	h.upstream = testrepo.Commit(t, h.dir, files, nil, "main renames "+from+" to "+to)
+	testrepo.Git(t, h.dir, "checkout", "-q", "branch")
+	return h
+}
+
+// jjCarry carries h in a new jj workspace cloned from it, with @ an empty commit on H.
+func jjCarry(t *testing.T, h rename, mode string) (string, outcome) {
+	t.Helper()
+	ws := filepath.Join(t.TempDir(), "ws")
+	testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, h.dir, ws)
+	testrepo.JJ(t, ws, "new", h.head)
+	return ws, runCarry(t, carry.Options{Dir: ws})
+}
+
+// renamedWithEdit is the rename with main renaming api/api.go to api/renamed.go and editing its
+// last line after the move, while the branch edits the same line in api/api.go: git's merge-tree
+// follows the rename and conflicts at api/renamed.go.
+func renamedWithEdit(t *testing.T) rename {
+	t.Helper()
+	h := newRename(t, map[string]string{"api/api.go": strings.Replace(apiBase, "asks.Followers()", "2 * asks.Followers()", 1)})
+	testrepo.Git(t, h.dir, "checkout", "-q", "main")
+	testrepo.Git(t, h.dir, "mv", "api/api.go", "api/renamed.go")
+	moved := testrepo.Read(t, h.dir, "api/renamed.go")
+	h.upstream = testrepo.Commit(t, h.dir, map[string]string{"api/renamed.go": strings.Replace(moved, "asks.Followers()", "asks.Followers() + 1", 1)}, nil, "main renames api.go and edits its last line")
+	testrepo.Git(t, h.dir, "checkout", "-q", "branch")
+	return h
+}
+
+// gitConflicted lists the paths git's index holds unmerged in dir.
+func gitConflicted(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	for line := range strings.Lines(testrepo.Git(t, dir, "ls-files", "--unmerged")) {
+		if _, p, ok := strings.Cut(strings.TrimRight(line, "\n"), "\t"); ok && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// A jj carry leaves exactly the paths git's carry leaves conflicted, and exits 2 where git does:
+// a one-stage file-location entry (a file the branch added under a directory main renamed, which
+// jj's merge alone would take clean), outside and inside the move's writes; the same beside a
+// content conflict in the move; and a conflict git finds through a rename, whose branch edit jj
+// keeps in the conflict. jj's merge decides no path's content.
+func TestCarryJJConflictsWhereGitDoes(t *testing.T) {
+	testrepo.RequireJJ(t)
+	testrepo.Isolate(t)
+	for _, tc := range []struct {
+		name    string
+		history func(t *testing.T) rename
+		want    []string
+		keep    map[string]string
+	}{
+		{"a file-location entry outside the move", func(t *testing.T) rename {
+			return dirRenamedOnMain(t, "internal/other", "internal/elsewhere", "p.go", false)
+		}, []string{"internal/elsewhere/p.go"}, map[string]string{"internal/elsewhere/p.go": "// Added by the branch."}},
+		{"a file-location entry inside the move's writes", func(t *testing.T) rename {
+			return dirRenamedOnMain(t, "api", "internal/dispatch/api", "new.go", false)
+		}, []string{"internal/dispatch/api/new.go"}, map[string]string{"internal/dispatch/api/new.go": "// Added by the branch."}},
+		{"a file-location entry beside a conflict in the move", func(t *testing.T) rename {
+			return dirRenamedOnMain(t, "internal/other", "internal/elsewhere", "p.go", true)
+		}, []string{"internal/dispatch/modules/asks/settle.go", "internal/elsewhere/p.go"}, map[string]string{newDir + "/settle.go": "settled by the branch"}},
+		{"a conflict through a rename", renamedWithEdit, []string{"api/renamed.go"}, map[string]string{"api/renamed.go": "2 * asks.Followers()"}},
+		{"an empty .gitkeep the branch adds under a directory main renamed", func(t *testing.T) rename {
+			h := newRename(t, map[string]string{"internal/other/.gitkeep": ""})
+			testrepo.Git(t, h.dir, "checkout", "-q", "main")
+			testrepo.Git(t, h.dir, "mv", "internal/other", "internal/elsewhere")
+			h.upstream = testrepo.Commit(t, h.dir, nil, nil, "main renames internal/other")
+			testrepo.Git(t, h.dir, "checkout", "-q", "branch")
+			return h
+		}, []string{"internal/elsewhere/.gitkeep"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.history(t)
+			for _, mode := range []string{"--colocate", "--no-colocate"} {
+				ws, j := jjCarry(t, h, mode)
+				if j.err != nil || j.code != 2 || !slices.Equal(j.result.Conflicted, tc.want) {
+					t.Fatalf("%s: want exit 2 with %v conflicted:\n%s", mode, tc.want, j)
+				}
+				if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != strings.Join(tc.want, "\n") {
+					t.Fatalf("%s: @'s conflicted paths are %q, want %v", mode, got, tc.want)
+				}
+				for p, text := range tc.keep {
+					if content := testrepo.Read(t, ws, p); !strings.Contains(content, text) {
+						t.Fatalf("%s: %s's conflict lost %q:\n%s", mode, p, text, content)
+					}
+				}
+				noLeftovers(t, ws)
+			}
+			g := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+			if g.err != nil || g.code != 2 || !slices.Equal(g.result.Conflicted, tc.want) || !slices.Equal(gitConflicted(t, h.dir), tc.want) {
+				t.Fatalf("git: want exit 2 with %v unmerged in the index, as jj left them:\n%s", tc.want, g)
 			}
 		})
 	}

@@ -53,10 +53,31 @@ func (g *gitCheckout) gitPath(ctx context.Context, name string) (string, error) 
 	return p, nil
 }
 
-// Refuse refuses a rebase in progress (ci-router-carry's rebasing(): a rebase-merge or
-// rebase-apply directory, or REBASE_HEAD), a merge, cherry-pick or revert in progress, and any
-// change of the tree, an untracked file included.
+// Refuse refuses a git operation in progress (inProgress) and any change of the tree, an
+// untracked file included.
 func (g *gitCheckout) Refuse(ctx context.Context) error {
+	if err := g.inProgress(ctx); err != nil {
+		return err
+	}
+	status, err := g.git(ctx, "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return err
+	}
+	if status = strings.TrimRight(status, "\n"); status != "" {
+		return &refuse.Refusal{
+			Kind:    "dirty-tree",
+			Subject: g.root,
+			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + status,
+			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", g.quotedRoot()),
+		}
+	}
+	return nil
+}
+
+// inProgress refuses a rebase in progress (ci-router-carry's rebasing(): a rebase-merge or
+// rebase-apply directory, or REBASE_HEAD), and a merge, cherry-pick or revert in progress. A
+// colocated jj workspace runs it too, before its first jj command.
+func (g *gitCheckout) inProgress(ctx context.Context) error {
 	root := g.quotedRoot()
 	rebasing := &refuse.Refusal{
 		Kind:    "rebase-in-progress",
@@ -88,18 +109,6 @@ func (g *gitCheckout) Refuse(ctx context.Context) error {
 		}
 		if in {
 			return &refuse.Refusal{Kind: op.kind, Subject: g.root, Reason: op.reason, Next: op.next}
-		}
-	}
-	status, err := g.git(ctx, "status", "--porcelain=v1", "--untracked-files=all")
-	if err != nil {
-		return err
-	}
-	if status = strings.TrimRight(status, "\n"); status != "" {
-		return &refuse.Refusal{
-			Kind:    "dirty-tree",
-			Subject: g.root,
-			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + status,
-			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", root),
 		}
 	}
 	return nil
@@ -261,8 +270,8 @@ func (g *gitCheckout) Next(o Outcome, paths []string) string {
 	case Staged:
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
-		return fmt.Sprintf("resolve the conflict markers in %s (stage 2 is your branch with the moves applied, stage 3 is %s), `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
-			strings.Join(paths, ", "), g.target, root, root, root)
+		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the markers in %s, `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
+			g.target, g.target, strings.Join(paths, ", "), root, root, root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
 	}

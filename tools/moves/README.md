@@ -17,14 +17,16 @@ Build it from `main`'s `tools/` module, not from the branch you carry, which may
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
+GOTOOLCHAIN=local go -C "$src/tools" mod download
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$HOME/.local/bin/legion-carry" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
-`GOPROXY=off` builds from the module cache alone, so a dependency update never changes a reviewed move.
+`go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
-It runs git without your global and system configuration, so no merge driver, rename setting or conflict style of yours changes the merge it computes.
-In a partial clone a blob it needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
+It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
+It writes the result into your checkout and commits it with your own configuration (`git status`, `git read-tree`, `git commit`, or jj's commands): your identity, signing, hooks and filters apply there.
+In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
 
@@ -43,14 +45,19 @@ In a partial clone a blob it needs is fetched with the repository's own configur
 
 - `id` is `<YYYYMMDDHHMMSS>-<slug>`: the UTC second you made the move, and a lower-case slug.
   The registry directory has the same name.
-  Maps apply in the order of `main`'s first-parent history, never by ID.
+  Maps apply in the order of `main`'s first-parent history, never by ID; maps one merge brings at once (a stacked parent's carry merge) keep the order of that merge's second parent's history, and one commit that adds two maps is refused (`unordered-move-map`).
+
 - `kind` is `file_rename`, `file_split` or `go_decl_extract`; anything else is refused.
+
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
+
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
   `writes` is the move's whole write set: the map test refuses any change outside it.
+
 - Paths are repository-relative, clean, and never leave the tree.
   A destination under its own source, overlapping sources and an unknown field are refused.
 
@@ -74,19 +81,28 @@ In a partial clone a blob it needs is fetched with the repository's own configur
 
 - The first source is the source package's directory.
   The first destination is the Go file that receives the moved declarations; its directory is the destination package, which the move makes where it does not exist yet.
+
 - Each further source is a `_test.go` file of the source directory that moves whole, to the destination at the same index, with its package clause renamed.
+
 - `source_package` and `dest_package` are the two import paths, and must be the ones the tree's `go.mod` gives the two directories.
+
 - `types`, `funcs` and `consts` name the top-level declarations that move, each copied byte for byte with its doc comment.
   A method a production file declares on a moved type moves with it, a branch's new one included; a `var` never moves, since an alias cannot keep its identity.
+
 - With `aliases: true` the source package keeps a `//go:fix inline` alias, constant or forwarding function for each exported name that moved, so its callers build unchanged.
   With `aliases: false` every reference to a moved name, in the source package and in every Go file importing it, is rewritten to the destination package.
+
 - A tree whose source package holds none of the names, or only the forwarders a move left, is returned as it is: the move is made, or the tree predates the names.
 
 ## Make a move
 
 1. Write the map and commit it alone.
+
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
-3. Regenerate generated files as you would for any change; a map has no `generated` field.
+
+3. Commit nothing else: the head must be exactly the map applied to its merge base.
+   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and in `symbols` for a module-relative name);
+   regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
@@ -111,7 +127,8 @@ The map test then holds the new head to the map applied to its merge base with `
 A move M and each `priority` pull request P it would break merge in this order: P first, then M.
 `legion-carry` does not run this check, and no required check runs it; whoever enqueues M (the merger, in a Legion tree) does:
 
-1. **Would P break?** List the open `priority` pull requests that are approved or in the merge queue:
+1. **Would P break?**
+   List the open `priority` pull requests that are approved or in the merge queue:
 
    ```bash
    gh api graphql -f query='{repository(owner:"cybermonklabs",name:"legion"){pullRequests(labels:["priority"],states:OPEN,first:100){nodes{number headRefOid reviewDecision isInMergeQueue}}}}'
@@ -127,11 +144,17 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
    `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
+
 2. **P merges** at whatever head its own review approves.
    Nothing pushes to P for the move, and P never contains M.
+
 3. **M takes `main`** with `legion-carry apply <id> origin/main`, committed as the merge of `main` into M (above).
+
 4. **M's reviewer approves the refreshed head by its SHA**: the refresh rewrote files P added.
-5. **Again**, steps 1 to 4, until no approved or queued priority pull request is broken by M. Then M enters the queue.
+
+5. **Again**, steps 1 to 4, until no approved or queued priority pull request is broken by M.
+   Then M enters the queue.
+
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
 One race is left: a P approved after M's last check and after M's merge group passed `priority-conflicts.sh` is overtaken.
@@ -154,10 +177,11 @@ With no map in B..U it makes an ordinary merge, so it serves every forward merge
 | --- | --- | --- |
 | 0 | Clean: the merge is made with parents H then U (under jj, `@-` is the merge) | Push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
-| 2 | Conflicts left for you | Resolve them. Under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target; the markers show the target's side first. Under jj `@` holds jj conflicts, which `jj git push` refuses. |
+| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` holds a jj conflict at each path, which `jj git push` refuses, and the target's side is labelled `legion-carry: the target, <target>`. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
-Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress, a criss-cross history with several merge bases, and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
+Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress (checked before any jj command in a colocated jj workspace), a criss-cross history with several merge bases, a `--base` the branch adds no commit past (`base-holds-branch`), maps whose order history does not give (`unordered-move-map`), and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
+A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 A `go_decl_extract` refuses before writing, listing every offending line in one refusal: a moved declaration that uses one the map leaves (`unmoved-dependency`), an unexported method or field of a moved type that the old package still uses (`private-method`), a test file of the old package that declares a method on a moved type (`test-method`), a moved name in a grouped `type (...)` or `const (...)` block beside one that stays (`grouped-declaration`), a moved declaration in a file with a build constraint (`build-constrained`) or in a cgo file, and a destination file or package that already holds other content or one of the moved names (`occupied-destination`).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
@@ -165,10 +189,13 @@ It never deletes such a ref with git and then imports: jj would abandon every co
 
 ## Open pull requests no Legion session holds
 
-After M merges, the move's implementer lists the open pull requests whose diff touches the map's `reads` or `writes`:
+After M merges, the move's implementer lists the open pull requests whose diff touches the map's `reads` or `writes`.
+`gh pr list --json files` returns at most the first 100 files of each pull request, so read every file of the larger ones page by page:
 
 ```bash
-gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json number,headRefName,headRefOid,author,files
+gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json number,headRefName,author,changedFiles,files > open.json
+jq -r '.[] | select(.changedFiles > 100) | .number' open.json |
+  while read -r n; do gh api --paginate "repos/cybermonklabs/legion/pulls/$n/files" --jq '.[].filename' > "files-$n.txt"; done
 ```
 
 Keep those whose branch is not a Legion tree's (`legion/<KEY>`), and post one comment on each:
@@ -186,11 +213,16 @@ Once none does, delete the whole `tools/moves/registry/<id>/` directory in a pul
 To check, with M the commit that added the map on `main`:
 
 ```bash
-gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json baseRefOid,headRefOid --jq '.[].headRefOid' |
-  while read -r head; do
-    git fetch -q origin "$head"
-    git merge-base --is-ancestor <M> "$(git merge-base "$head" origin/main)" || echo "predates the move: $head"
-  done
+set -o pipefail
+heads=$(gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json headRefOid --jq '.[].headRefOid') ||
+  { echo "UNKNOWN: gh could not list the open pull requests"; exit 1; }
+n=$(printf '%s\n' "$heads" | grep -c . || true)
+[ "$n" -gt 0 ] || { echo "UNKNOWN: gh listed no open pull request; check that it can read the repository"; exit 1; }
+for head in $heads; do
+  git fetch -q origin "$head" || { echo "UNKNOWN: cannot fetch $head"; exit 1; }
+  git merge-base --is-ancestor <M> "$(git merge-base "$head" origin/main)" || echo "predates the move: $head"
+done
+echo "checked $n open pull requests"
 ```
 
-No line printed means no open pull request predates the move.
+The map may go when the last line reads `checked <N> open pull requests` and no `predates the move` line came before it; an `UNKNOWN` line means nothing was checked.
