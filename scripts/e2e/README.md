@@ -9161,7 +9161,9 @@ and a `bash` call dispatched through `eval`, which has no `command`, is counted 
 
 ## test-daemon-image-boot.sh
 
-This fixture boots a published worker image's own daemon by digest on isolated non-empty state. The `daemon_boot` job in `release.yaml` runs the recipe's cases. The job publishes a result from their evidence.
+This fixture boots a published worker image's own daemon by digest on isolated non-empty state.
+The `daemon_boot` job in `release.yaml` runs the recipe's cases.
+The job publishes a result from their evidence.
 
 `LEGION_BOOT_IMAGE=<repository>@sha256:<digest> bash scripts/e2e/test-daemon-image-boot.sh <case>` runs one case and exits 0 when the case's expectation held.
 

@@ -36,7 +36,7 @@ def missing($stage; $what): why($stage; "\($what) not observed");
 | (($obstruction.kind // "") == "held-read-lock"
    and ($obstruction.installed // false)
    and (($obstruction.evidence // 0) >= 1)
-   and $obstruction.blockedWaitEvent == "Lock:advisory"
+   and $obstruction.blockedOnAdvisory == true
    and (($obstruction.blockedQuery // "") | contains("from outbox") and contains("next_at > $2"))) as $heldReadBlocked
 | (if ($ready.readyz // null) == 200 then null
    elif ($error | test("read held catch-ups")) then "held-restore"
@@ -132,7 +132,7 @@ def missing($stage; $what): why($stage; "\($what) not observed");
    elif ($expected | startswith("fail:boot:")) then
      $fixtureValid and $stage == "boot" and $bootStage == ($expected | ltrimstr("fail:boot:"))
      and ($obstruction.installed // false) and (($obstruction.evidence // 0) >= 1)
-     and ($bootStage != "held-restore" or (($obstruction.blockedQuery // "") != ""))
+     and ($bootStage != "held-restore" or $heldReadBlocked)
    elif $expected == "fail:task" then
      $fixtureValid and $stage == "task" and ($task.deliveryId // "") != "" and $task.delivered == true
      and $task.agentDeliveryId == $task.deliveryId and $task.confirmed == false and $task.retired == false

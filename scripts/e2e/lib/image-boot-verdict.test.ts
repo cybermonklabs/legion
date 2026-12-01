@@ -39,8 +39,21 @@ function healthy(): Record<string, unknown> {
     process: { starts: 1, restartCount: 0, running: true, exitCode: null, exitError: "" },
     seed: { heldRows: 6, issues: 6, project: "BOOTX" },
     obstruction: { kind: "none", installed: false, evidence: 0, blockedQuery: "" },
-    ready: { readyz: 200, operatorAuthorized: 200, operatorStranger: 403, stateStatus: 200, project: "BOOTX", schemaVersion: 80 },
-    restoration: { gateInstalled: false, gateReads: 0, placed: 4, released: 2, stillHeldUnplaced: 0 },
+    ready: {
+      readyz: 200,
+      operatorAuthorized: 200,
+      operatorStranger: 403,
+      stateStatus: 200,
+      project: "BOOTX",
+      schemaVersion: 80,
+    },
+    restoration: {
+      gateInstalled: false,
+      gateReads: 0,
+      placed: 4,
+      released: 2,
+      stillHeldUnplaced: 0,
+    },
     task: {
       claim: "bootx-controller",
       deliveryId: "d-1",
@@ -73,12 +86,16 @@ describe("image boot verdict", () => {
   });
 
   test("a running image that is not the digest asked for fails identity first", () => {
-    const verdict = judge(withPath(healthy(), ["image", "containerImageId"], `sha256:${"b".repeat(64)}`));
+    const verdict = judge(
+      withPath(healthy(), ["image", "containerImageId"], `sha256:${"b".repeat(64)}`)
+    );
     expect(verdict).toMatchObject({ verdict: "fail", stage: "identity", held: false });
   });
 
   test("a tag reference fails identity: only a digest names the subject", () => {
-    const verdict = judge(withPath(healthy(), ["image", "ref"], "ghcr.io/example/legion-worker:v1"));
+    const verdict = judge(
+      withPath(healthy(), ["image", "ref"], "ghcr.io/example/legion-worker:v1")
+    );
     expect(verdict).toMatchObject({ verdict: "fail", stage: "identity" });
   });
 
@@ -108,7 +125,11 @@ describe("image boot verdict", () => {
     let run = withPath(healthy(), ["ready", "readyz"], null);
     run = withPath(run, ["process", "running"], false);
     run = withPath(run, ["process", "exitCode"], 1);
-    run = withPath(run, ["process", "exitError"], "legion start: read held catch-ups: context deadline exceeded");
+    run = withPath(
+      run,
+      ["process", "exitError"],
+      "legion start: read held catch-ups: context deadline exceeded"
+    );
     const verdict = judge(run);
     expect(verdict).toMatchObject({ verdict: "fail", stage: "boot", bootStage: "held-restore" });
   });
@@ -117,31 +138,61 @@ describe("image boot verdict", () => {
     const run = healthy();
     run.expect = "fail:boot:held-restore";
     run.process = {
-      starts: 1, restartCount: 0, running: false, exitCode: 1,
+      starts: 1,
+      restartCount: 0,
+      running: false,
+      exitCode: 1,
       exitError: "legion start: list waiting notices: timeout: context deadline exceeded",
     };
     run.ready = { readyz: 0 };
     run.obstruction = {
-      kind: "held-read-lock", installed: true, evidence: 1, blockedWaitEvent: "Lock:advisory",
-      blockedQuery: "select id from outbox where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3 order by id",
+      kind: "held-read-lock",
+      installed: true,
+      evidence: 1,
+      blockedOnAdvisory: true,
+      blockedWaitEvent: "",
+      blockedQuery:
+        "select id from outbox where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3 order by id",
     };
-    expect(judge(run)).toMatchObject({ verdict: "fail", stage: "boot", bootStage: "held-restore", held: true });
-    expect(judge(withPath(run, ["obstruction", "blockedWaitEvent"], "Client:ClientRead")))
-      .toMatchObject({ verdict: "fail", stage: "boot", bootStage: "other", held: false });
+    expect(judge(run)).toMatchObject({
+      verdict: "fail",
+      stage: "boot",
+      bootStage: "held-restore",
+      held: true,
+    });
+    expect(judge(withPath(run, ["obstruction", "blockedOnAdvisory"], false))).toMatchObject({
+      verdict: "fail",
+      stage: "boot",
+      bootStage: "other",
+      held: false,
+    });
   });
 
   test("the old boot-list mirror timeout is admission only when the insert obstruction fired", () => {
     const run = healthy();
     run.expect = "fail:boot:admission";
     run.process = {
-      starts: 1, restartCount: 0, running: false, exitCode: 1,
-      exitError: "legion start: reconcile admission: mirror the boot listing of IB254389-900: put the Dispatch copy of IB254389-900: timeout: context deadline exceeded",
+      starts: 1,
+      restartCount: 0,
+      running: false,
+      exitCode: 1,
+      exitError:
+        "legion start: reconcile admission: mirror the boot listing of IB254389-900: put the Dispatch copy of IB254389-900: timeout: context deadline exceeded",
     };
     run.ready = { readyz: 0 };
     run.obstruction = { kind: "admission-insert-delay", installed: true, evidence: 1 };
-    expect(judge(run)).toMatchObject({ verdict: "fail", stage: "boot", bootStage: "admission", held: true });
-    expect(judge(withPath(run, ["obstruction", "evidence"], 0)))
-      .toMatchObject({ verdict: "fail", stage: "boot", bootStage: "other", held: false });
+    expect(judge(run)).toMatchObject({
+      verdict: "fail",
+      stage: "boot",
+      bootStage: "admission",
+      held: true,
+    });
+    expect(judge(withPath(run, ["obstruction", "evidence"], 0))).toMatchObject({
+      verdict: "fail",
+      stage: "boot",
+      bootStage: "other",
+      held: false,
+    });
   });
 
   test("an admission reconcile past its bound is named as the admission stage", () => {
@@ -150,7 +201,7 @@ describe("image boot verdict", () => {
     run = withPath(
       run,
       ["process", "exitError"],
-      'legion start: list Dispatch issues for admission: reconcile: context deadline exceeded'
+      "legion start: list Dispatch issues for admission: reconcile: context deadline exceeded"
     );
     const verdict = judge(run);
     expect(verdict).toMatchObject({ verdict: "fail", stage: "boot", bootStage: "admission" });
@@ -167,9 +218,16 @@ describe("image boot verdict", () => {
   });
 
   test("Ready does not compensate for an unreadable authenticated state response", () => {
-    for (const [field, value] of [["stateStatus", 503], ["project", "OTHER"], ["schemaVersion", null]] as const) {
-      expect(judge(withPath(healthy(), ["ready", field], value)))
-        .toMatchObject({ verdict: "fail", stage: "auth", held: false });
+    for (const [field, value] of [
+      ["stateStatus", 503],
+      ["project", "OTHER"],
+      ["schemaVersion", null],
+    ] as const) {
+      expect(judge(withPath(healthy(), ["ready", field], value))).toMatchObject({
+        verdict: "fail",
+        stage: "auth",
+        held: false,
+      });
     }
   });
 
@@ -199,8 +257,11 @@ describe("image boot verdict", () => {
   });
 
   test("partial restoration cannot count as observing every seeded row", () => {
-    expect(judge(withPath(healthy(), ["restoration", "placed"], 3)))
-      .toMatchObject({ verdict: "fail", stage: "restoration", held: false });
+    expect(judge(withPath(healthy(), ["restoration", "placed"], 3))).toMatchObject({
+      verdict: "fail",
+      stage: "restoration",
+      held: false,
+    });
   });
 
   test("an installed read gate that saw fewer held rows than were seeded fails restoration", () => {
@@ -225,7 +286,11 @@ describe("image boot verdict", () => {
 
   test("an unexpected outbound request fails the fixture stage", () => {
     const verdict = judge(
-      withPath(healthy(), ["fixture", "unexpectedRequests"], [{ host: "api.github.com", method: "GET", path: "/x" }])
+      withPath(
+        healthy(),
+        ["fixture", "unexpectedRequests"],
+        [{ host: "api.github.com", method: "GET", path: "/x" }]
+      )
     );
     expect(verdict).toMatchObject({ verdict: "fail", stage: "fixture" });
   });
@@ -244,11 +309,26 @@ describe("image boot verdict", () => {
     run = withPath(run, ["ready", "readyz"], null);
     run = withPath(run, ["process", "running"], false);
     run = withPath(run, ["process", "exitCode"], 1);
-    run = withPath(run, ["process", "exitError"], "legion start: read held catch-ups: context deadline exceeded");
-    run = withPath(run, ["obstruction"], { kind: "held-read-lock", installed: true, evidence: 0, blockedQuery: "" });
+    run = withPath(
+      run,
+      ["process", "exitError"],
+      "legion start: read held catch-ups: context deadline exceeded"
+    );
+    run = withPath(run, ["obstruction"], {
+      kind: "held-read-lock",
+      installed: true,
+      evidence: 0,
+      blockedQuery: "",
+    });
     expect(judge(run)).toMatchObject({ verdict: "fail", bootStage: "held-restore", held: false });
     run = withPath(run, ["obstruction", "evidence"], 1);
-    run = withPath(run, ["obstruction", "blockedQuery"], "select id from outbox where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3");
+    run = withPath(
+      run,
+      ["obstruction", "blockedQuery"],
+      "select id from outbox where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3"
+    );
+    expect(judge(run)).toMatchObject({ verdict: "fail", bootStage: "held-restore", held: false });
+    run = withPath(run, ["obstruction", "blockedOnAdvisory"], true);
     expect(judge(run)).toMatchObject({ verdict: "fail", bootStage: "held-restore", held: true });
   });
 
@@ -256,15 +336,29 @@ describe("image boot verdict", () => {
     let run = withPath(healthy(), ["expect"], "fail:boot:held-restore");
     run = withPath(run, ["ready", "readyz"], null);
     run = withPath(run, ["process", "exitCode"], 1);
-    run = withPath(run, ["process", "exitError"], "legion start: connect Envoy NATS: no servers available");
-    run = withPath(run, ["obstruction"], { kind: "held-read-lock", installed: true, evidence: 1, blockedQuery: "q" });
+    run = withPath(
+      run,
+      ["process", "exitError"],
+      "legion start: connect Envoy NATS: no servers available"
+    );
+    run = withPath(run, ["obstruction"], {
+      kind: "held-read-lock",
+      installed: true,
+      evidence: 1,
+      blockedQuery: "q",
+    });
     expect(judge(run)).toMatchObject({ verdict: "fail", bootStage: "other", held: false });
   });
 
   test("an expected failure hidden by a restart does not hold", () => {
     let run = withPath(healthy(), ["expect"], "fail:boot:held-restore");
     run = withPath(run, ["process", "restartCount"], 2);
-    run = withPath(run, ["obstruction"], { kind: "held-read-lock", installed: true, evidence: 1, blockedQuery: "q" });
+    run = withPath(run, ["obstruction"], {
+      kind: "held-read-lock",
+      installed: true,
+      evidence: 1,
+      blockedQuery: "q",
+    });
     expect(judge(run)).toMatchObject({ verdict: "fail", stage: "first-attempt", held: false });
   });
 
@@ -272,8 +366,17 @@ describe("image boot verdict", () => {
     let run = withPath(healthy(), ["expect"], "fail:boot:admission");
     run = withPath(run, ["ready", "readyz"], null);
     run = withPath(run, ["process", "exitCode"], 1);
-    run = withPath(run, ["process", "exitError"], "legion start: list Dispatch issues for admission: context deadline exceeded");
-    run = withPath(run, ["obstruction"], { kind: "admission-insert-delay", installed: true, evidence: 0, blockedQuery: "" });
+    run = withPath(
+      run,
+      ["process", "exitError"],
+      "legion start: list Dispatch issues for admission: context deadline exceeded"
+    );
+    run = withPath(run, ["obstruction"], {
+      kind: "admission-insert-delay",
+      installed: true,
+      evidence: 0,
+      blockedQuery: "",
+    });
     expect(judge(run)).toMatchObject({ bootStage: "admission", held: false });
     run = withPath(run, ["obstruction", "evidence"], 1);
     expect(judge(run)).toMatchObject({ bootStage: "admission", held: true });
@@ -281,7 +384,12 @@ describe("image boot verdict", () => {
 
   test("an expected admission failure does not hold when the image served", () => {
     let run = withPath(healthy(), ["expect"], "fail:boot:admission");
-    run = withPath(run, ["obstruction"], { kind: "admission-insert-delay", installed: true, evidence: 1, blockedQuery: "" });
+    run = withPath(run, ["obstruction"], {
+      kind: "admission-insert-delay",
+      installed: true,
+      evidence: 1,
+      blockedQuery: "",
+    });
     expect(judge(run)).toMatchObject({ verdict: "pass", held: false });
   });
 
@@ -298,10 +406,19 @@ describe("image boot verdict", () => {
     run = withPath(run, ["task", "confirmed"], false);
     run = withPath(run, ["task", "retired"], false);
     expect(judge(run)).toMatchObject({ stage: "task", held: true });
-    for (const [field, value] of [["delivered", false], ["agentDeliveryId", "d-other"]] as const) {
-      expect(judge(withPath(run, ["task", field], value))).toMatchObject({ stage: "task", held: false });
+    for (const [field, value] of [
+      ["delivered", false],
+      ["agentDeliveryId", "d-other"],
+    ] as const) {
+      expect(judge(withPath(run, ["task", field], value))).toMatchObject({
+        stage: "task",
+        held: false,
+      });
     }
-    expect(judge(withPath(run, ["fixture", "driverExit"], 1))).toMatchObject({ stage: "task", held: false });
+    expect(judge(withPath(run, ["fixture", "driverExit"], 1))).toMatchObject({
+      stage: "task",
+      held: false,
+    });
     run = withPath(run, ["ready", "readyz"], 503);
     expect(judge(run)).toMatchObject({ stage: "boot", held: false });
   });

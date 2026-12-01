@@ -1,8 +1,6 @@
 {
   "schema": "legion-daemon-boot-recipe/v1",
-  "cases": [
-    "released-image-serves-and-retires-task"
-  ],
+  "cases": ["released-image-serves-and-retires-task"],
   "files": [
     ".github/daemon-boot-recipe.json",
     ".github/scripts/daemon-boot.sh",

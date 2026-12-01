@@ -52,6 +52,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -674,15 +675,16 @@ func (f *imageBootFixture) observe() {
 		t.Fatalf("connect the observer: %v", err)
 	}
 	defer admin.Close(ctx)
-	obstruction := map[string]any{"blockedQuery": "", "blockedWaitEvent": ""}
+	obstruction := map[string]any{"blockedQuery": "", "blockedOnAdvisory": false, "blockedWaitEvent": ""}
 	sample := func() {
 		if !f.spec.blockRead || obstruction["blockedQuery"] != "" {
 			return
 		}
 		var query, event string
 		if err := admin.QueryRow(ctx, `select query, coalesce(wait_event_type, '') || ':' || coalesce(wait_event, '')
-			from pg_stat_activity where wait_event_type = 'Lock' and query like '%split_part(issue%' limit 1`).Scan(&query, &event); err == nil {
-			obstruction["blockedQuery"], obstruction["blockedWaitEvent"] = query, event
+			from pg_stat_activity where `+lockwaittest.WaitingOn("advisory")+`
+			and query like '%split_part(issue%' limit 1`).Scan(&query, &event); err == nil {
+			obstruction["blockedQuery"], obstruction["blockedOnAdvisory"], obstruction["blockedWaitEvent"] = query, true, event
 		}
 	}
 	status := f.awaitReady("boot-exited", sample)
