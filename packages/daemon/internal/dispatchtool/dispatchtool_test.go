@@ -1,6 +1,6 @@
 package dispatchtool
 
-//ci:reads packages/contracts/src/dispatch-tools.ts TestEventBodyMaxIsDispatchsOwn reads Dispatch's DISPATCH_EVENT_BODY_MAX, which EventBodyMax copies
+//ci:reads packages/contracts/src/dispatch-tools-constants.ts TestEventBodyMaxIsDispatchsOwn reads Dispatch's DISPATCH_EVENT_BODY_MAX, which EventBodyMax copies
 
 import (
 	"bytes"
