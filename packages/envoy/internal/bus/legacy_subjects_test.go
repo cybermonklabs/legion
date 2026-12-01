@@ -22,7 +22,6 @@ import (
 func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_forms"
 	legacyIssue := contracts.DispatchIssueTopicPrefix + "INFRA-12.>"
@@ -68,7 +67,10 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 
 // A topic registered in the new form takes the old form too, while the old form is read: a
 // session that follows an issue the way the rename names it still receives the events Dispatch
-// publishes in the form it publishes them in today.
+// publishes in the form it publishes them in today. The consumer carries the helper's ack wait
+// past the test binary's deadline (pastTheDeadline, checked by requireAckWait), so the old form's
+// message it holds unacked is not handed over again ahead of the next one however long the
+// machine takes.
 func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -78,6 +80,7 @@ func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 	if _, err := consumers.Ensure(ctx, session, []string{contracts.AgentSubject("INFRA", session), follow}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	pull := pullSession(t, consumers, session)
 	old := publishStored(t, owner, "notifications.dispatch.issue.INFRA-12.issue.updated", "old form")
 	if msg := next(t, pull); msg.StreamSeq != old {

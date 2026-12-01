@@ -222,7 +222,6 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const one, two = "ses_forging", "ses_forged"
 	agentOne, agentTwo := contracts.LegacyAgentSubject(one), contracts.LegacyAgentSubject(two)

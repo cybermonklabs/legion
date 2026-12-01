@@ -238,6 +238,10 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 // sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
 // test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
 // requests wait to the test's give-up and not the bus's ten seconds.
+// Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
+// comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
+// waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
+// that needs another ack wait sets its own before its consumer is made.
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -251,6 +255,7 @@ func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers
 }
 
@@ -297,19 +302,20 @@ func next(t *testing.T, pull *SessionPull) SessionMessage {
 }
 
 // pastTheDeadline is a span that ends after the test binary's deadline: the time left to that
-// deadline plus an hour, or a year when the binary has none (-timeout 0). A row that requires a
-// message back by its own cause -- a nak, a Release -- sets it as the consumers' ack wait before
-// the consumer is made (and checks it, requireAckWait): the server sends a message nobody
-// answered again once its ack wait has passed since it delivered it, as delivery 2, the same
-// count a nak gives, and on this consumer that cannot happen while the test runs. So a delivery
-// again read within the shared wait (next) came by the row's own cause, and a cause that returned
-// nothing fails the row at the shared wait's give-up. A row that holds a delivery unacked across a
-// marker sets it the same way, so the delivery is not handed over again ahead of the marker
-// however long the machine takes: the server's 60 s ack wait is a timer the row needs never to
-// fire, and a value that only far exceeds the row's work does not put it out of reach. A row that
-// needs each pull's one request to wait at the server while it runs sets it as the consumers'
-// pullExpires (TestInProgressExtendsTheAckWait). The time left is read only to set a
-// configuration; no verdict reads a clock.
+// deadline plus an hour, or a year when the binary has none (-timeout 0). The helpers that build
+// the session consumers of these rows (sessionConsumersOnStream, cutClients,
+// sessionConsumersLogging) set it as the consumers' ack wait before any consumer is made: the
+// server sends a message nobody answered again once its ack wait has passed since it delivered
+// it, as delivery 2, the same count a nak gives, and on these consumers that cannot happen while
+// the test runs. The server's own 60 s is a timer a correct row needs never to fire, between a
+// delivery and its ack, or while the row holds a delivery unacked and waits for a later one or
+// reads a delivery count; a value that only far exceeds the row's work does not put it out of
+// reach. So a delivery again read within the shared wait (next) came by the row's own cause -- a
+// nak, a Release, a restart -- and a cause that returned nothing fails the row at the shared
+// wait's give-up; a row that relies on it checks it (requireAckWait). A row that needs each
+// pull's one request to wait at the server while it runs sets it as the consumers' pullExpires
+// (TestInProgressExtendsTheAckWait). The time left is read only to set a configuration; no
+// verdict reads a clock.
 func pastTheDeadline(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, bounded := t.Deadline()
@@ -429,10 +435,18 @@ func requireDeliveredOnce(t *testing.T, consumers *SessionConsumers, sessionID s
 }
 
 // A consumer as Ensure creates it carries the session consumer settings, its reduced filters, and
-// replicas left to the stream's.
+// replicas left to the stream's. The row's SessionConsumers is its own, connected beside the
+// helper's (which owns the stream) with the ack wait ConnectSessionConsumers gives
+// (SessionConsumerAckWait), in place of the helpers' past the test binary's deadline, so the ack
+// wait it reads back is the one a deployment runs with.
 func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	t.Parallel()
-	_, consumers := sessionConsumersOnStream(t)
+	sessionConsumersOnStream(t)
+	consumers, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
 	ctx := context.Background()
 	start, err := consumers.Ensure(ctx, "ses_settings", []string{
 		contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>", "notifications.github.o.r.pull.*",
@@ -510,7 +524,6 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_fresh"
 	agent := contracts.LegacyAgentSubject(session)
@@ -592,7 +605,6 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_restart"
 	agent := contracts.LegacyAgentSubject(session)
@@ -665,7 +677,6 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_kept"
 	agent := contracts.LegacyAgentSubject(session)
@@ -736,7 +747,6 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_recreated"
 	agent := contracts.LegacyAgentSubject(session)
@@ -1101,7 +1111,10 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 // A pull's stall runs on its clock (pullClock), not the machine's: the first pull's is a fake
 // nothing moves, so no stall can end it however long the machine takes over 1,100 messages, and
 // the second's is a fake the row moves one heartbeat at a time, each move only once the pull has
-// heard the server at that clock's present.
+// heard the server at that clock's present. The consumer carries the helper's ack wait past the
+// test binary's deadline (pastTheDeadline, checked by requireAckWait): the server hands a batch
+// over at once, and the row reads and acks it one message at a time, so a message of the batch
+// is held unacked until its turn, however long the machine takes to reach it.
 func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1111,6 +1124,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	consumers.pullExpires, consumers.pullHeartbeat = time.Second, 400*time.Millisecond
 	consumers.pullClock = clocktest.New(time.Now())
 	var want []uint64
@@ -1207,7 +1221,6 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	disjoint := []string{contracts.LegacyAgentSubject("ses_filters"), "notifications.github.o.r.>"}
 	if _, err := consumers.create(ctx, "ses_disjoint", "s-ses_disjoint", disjoint, 0, true); err != nil {
@@ -1242,7 +1255,9 @@ func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 
 // A filter Ensure adds starts at the consumer's position, which an update keeps: a message stored on
 // the new subject before a message the consumer has since delivered is not delivered, one stored
-// after the update is.
+// after the update is. The consumer carries the helper's ack wait past the test binary's deadline
+// (pastTheDeadline, checked by requireAckWait), so the message it holds unacked is not handed over
+// again ahead of the one stored after the update however long the machine takes.
 func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1252,6 +1267,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	publishStored(t, owner, "notifications.github.o.r.push", "before the follow")
 	own := publishStored(t, owner, agent, "own")
 	pull := pullSession(t, consumers, session)
@@ -1428,7 +1444,6 @@ func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, se
 func TestNakWithDelayRedelivers(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_nak"
 	agent := contracts.LegacyAgentSubject(session)
@@ -1539,7 +1554,6 @@ func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID stri
 func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_released"
 	agent := contracts.LegacyAgentSubject(session)

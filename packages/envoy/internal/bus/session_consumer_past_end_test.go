@@ -31,6 +31,10 @@ const pastTheEnd = 1 << 20
 // as it writes them through the listener's JSON logger (ConnectSessionConsumers), and the
 // process's default logger is left alone. Both clients are built through answered, so their
 // JetStream requests wait to the test's give-up and not the bus's ten seconds.
+// Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
+// comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
+// waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
+// that needs another ack wait sets its own before its consumer is made.
 func sessionConsumersLogging(t *testing.T) (*Client, *SessionConsumers, *capturedLogs) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -45,6 +49,7 @@ func sessionConsumersLogging(t *testing.T) (*Client, *SessionConsumers, *capture
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers, logs
 }
 
