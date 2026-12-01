@@ -71,8 +71,6 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 // sessionResetBound, and removes it from the pool: the server ends the session, and the lock with
 // it.
 func (s *MergeReadSlot) close(ctx context.Context) {
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancel()
-	_ = s.conn.Hijack().Close(closing)
+	closeHijacked(ctx, s.conn)
 	s.release()
 }
