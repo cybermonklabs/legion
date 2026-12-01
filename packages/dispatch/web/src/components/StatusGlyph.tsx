@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 
 import { statusText } from "../features/project/board-model";
 import {
+  eachMark,
   GLYPH_BOX,
-  GLYPH_SHAPES,
   GLYPH_VIEW_BOX,
   type GlyphShape,
   type StatusGlyphText,
@@ -25,11 +25,7 @@ function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
 }
 
 /** Each mark's shapes as React draws them, read once. */
-const REACT_SHAPES: Readonly<Record<StatusGlyphText, readonly GlyphShape[]>> = {
-  "✓": reactShapes(GLYPH_SHAPES["✓"]),
-  "◐": reactShapes(GLYPH_SHAPES["◐"]),
-  "○": reactShapes(GLYPH_SHAPES["○"]),
-};
+const REACT_SHAPES = eachMark(reactShapes);
 
 /** A status's shape (`status-glyph.ts`), one em square. Given a `status`, the mark a reference to
  *  an issue draws: its group's shape in its group's colour, an image named by the status's words,

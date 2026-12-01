@@ -84,6 +84,13 @@ export const GLYPH_SHAPES: Readonly<Record<StatusGlyphText, readonly GlyphShape[
   "○": [RING],
 };
 
+/** Each mark's shapes, read by `of`, as a record by the character that names the mark. */
+export function eachMark<T>(
+  of: (shapes: readonly GlyphShape[]) => T
+): Readonly<Record<StatusGlyphText, T>> {
+  return { "✓": of(GLYPH_SHAPES["✓"]), "◐": of(GLYPH_SHAPES["◐"]), "○": of(GLYPH_SHAPES["○"]) };
+}
+
 export const GLYPH_VIEW_BOX = "0 0 16 16";
 
 /** The box of a mark and of a shape: one em square, on the middle of the line, never squeezed by
