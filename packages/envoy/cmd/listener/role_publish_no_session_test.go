@@ -73,22 +73,23 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 		name   string
 		role   string
 		holder string
-		// register leaves the holder's record as the row needs it.
-		register func(t *testing.T, d *listenerDeps, holder string)
+		// register leaves the holder's record as the row needs it. A record it writes into the
+		// session bucket itself is stamped from held, the clock the session registry judges it by.
+		register func(t *testing.T, d *listenerDeps, held *clocktest.Fake, holder string)
 		reason   roles.State
 		state    session.State
 	}{
 		{
 			name:     "nobody claims the role",
 			role:     "no-session-unclaimed",
-			register: func(*testing.T, *listenerDeps, string) {},
+			register: func(*testing.T, *listenerDeps, *clocktest.Fake, string) {},
 			reason:   roles.Unclaimed,
 		},
 		{
 			name:     "the holder is gone",
 			role:     "no-session-gone",
 			holder:   "ses_no_session_gone",
-			register: func(*testing.T, *listenerDeps, string) {},
+			register: func(*testing.T, *listenerDeps, *clocktest.Fake, string) {},
 			reason:   roles.Lapsed,
 			state:    session.Gone,
 		},
@@ -96,9 +97,9 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 			name:   "the holder is unresponsive",
 			role:   "no-session-unresponsive",
 			holder: "ses_no_session_unresponsive",
-			register: func(t *testing.T, d *listenerDeps, holder string) {
+			register: func(t *testing.T, d *listenerDeps, held *clocktest.Fake, holder string) {
 				t.Helper()
-				storeSessionHeartbeat(t, d.client, holder, time.Now().Add(-(session.LiveWindow + time.Minute)))
+				storeSessionHeartbeat(t, d.client, holder, held.Now().Add(-(session.LiveWindow + time.Minute)))
 			},
 			reason: roles.Lapsed,
 			state:  session.Unresponsive,
@@ -106,8 +107,8 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d, client := keptRoleDeps(t)
-			tc.register(t, d, tc.holder)
+			d, client, held := heldSessionKeptRoleDeps(t)
+			tc.register(t, d, held, tc.holder)
 			if tc.holder != "" {
 				if _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 					t.Fatalf("claim %s for %s: %v", tc.role, tc.holder, err)
