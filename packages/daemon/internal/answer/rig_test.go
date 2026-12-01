@@ -441,6 +441,25 @@ func withRoutes(routes func(api apiCase, baseURL string) string) rigOption {
 	}
 }
 
+// withProviders gives the engine answers.providers and answers.prices of its own in place of
+// newRig's, which name the rig's provider alone and price the rig's model alone: each provider of
+// providers at the stand-in's base URL with the rig's provider credential, and each model of prices
+// (`<provider>/<model>`, as answers.prices keys it) at the rig's model's price.
+func withProviders(providers []string, prices ...string) rigOption {
+	return func(r *rig) {
+		endpoint := r.answers.Providers[config.AnswerProvider(r.stand.api.provider)]
+		price := r.answers.Prices[r.stand.api.provider+"/"+r.stand.api.model]
+		r.answers.Providers = map[config.AnswerProvider]config.AnswerEndpoint{}
+		for _, provider := range providers {
+			r.answers.Providers[config.AnswerProvider(provider)] = endpoint
+		}
+		r.answers.Prices = map[string]config.AnswerPrice{}
+		for _, model := range prices {
+			r.answers.Prices[model] = price
+		}
+	}
+}
+
 // newRig makes the stand-in, the agent's session (agentSession) and the engine.
 func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 	t.Helper()

@@ -293,10 +293,17 @@ func (r *run) checkTools(state omprpc.State) ending {
 	return ending{}
 }
 
-// checkModel reads the session's model before the prompt: it must be on a provider
-// answers.providers names, with the output_tokens bound as its output limit (NoProvider), and
-// answers.prices must price it (NoPrice). The provider's key is Oh My Pi's to read at the model
-// call (keyCommand): one that cannot be read fails that call (ProviderError, result).
+// checkModel reads the session's model before the prompt, in this order: there must be one, on a
+// provider answers.providers names (NoProvider); answers.prices must price it (NoPrice); and the
+// routes must give it the output_tokens bound as its output limit (NoProvider). The provider is
+// read before the price because config's readAnswerPrices holds every price's provider to one
+// answers.providers names, so a model on any other provider is priced by nothing either, and what
+// it lacks is the provider. The price is read before the output limit because the routes give the
+// bound to each model a provider of answers.providers lists or overrides and to each model of it
+// answers.prices prices (routes): a model Oh My Pi serves as one of its built-in models that
+// answers.prices does not price keeps Oh My Pi's own output limit, and what it lacks is the price,
+// not a provider. The provider's key is Oh My Pi's to read at the model call (keyCommand): one that
+// cannot be read fails that call (ProviderError, result).
 func (r *run) checkModel(state omprpc.State) ending {
 	if state.Model == nil {
 		return faulted(NoProvider, "Oh My Pi resumed session %s on no model", r.req.Agent.Session)
@@ -305,12 +312,12 @@ func (r *run) checkModel(state omprpc.State) ending {
 	if _, ok := r.e.answers.Providers[provider]; !ok {
 		return faulted(NoProvider, "the session's model %s is on a provider answers.providers does not name", r.model)
 	}
-	if bound := r.e.answers.Bounds.OutputTokens; state.Model.MaxTokens != bound {
-		return faulted(NoProvider, "the routes give the session's model %s an output limit of %d, not the output_tokens bound %d", r.model, state.Model.MaxTokens, bound)
-	}
 	price, ok := r.e.answers.Prices[r.model]
 	if !ok {
 		return faulted(NoPrice, "answers.prices prices no %s", r.model)
+	}
+	if bound := r.e.answers.Bounds.OutputTokens; state.Model.MaxTokens != bound {
+		return faulted(NoProvider, "the routes give the session's model %s an output limit of %d, not the output_tokens bound %d", r.model, state.Model.MaxTokens, bound)
 	}
 	r.price = price
 	return ending{}

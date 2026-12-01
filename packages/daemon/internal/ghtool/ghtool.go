@@ -81,12 +81,14 @@ type Recorder interface {
 // host; Git the host's git, whose directory joins gh's on the call's PATH ("" for none); Legion
 // this binary, absolute, which the wrapper GH_PATH names runs as `legion gh`. StateDir is the
 // daemon's state directory, under whose answers/ each answer's directory lives. Credential is the
-// function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens and
-// every owner the role's App is installed on. Deployed is every role the deployment defines with
-// the App its github_app names (appauth.DeploymentApps), over which Open reads the App the agent's
-// role acts as (appauth.AppRoleFor): implement for an implementer or a merger, review for every
-// other role of Legion's, and a role of the deployment's as Deployed says. Calls records each
-// call, Log takes its line, Now is the clock.
+// function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens,
+// every owner the role's App is installed on and the roles the deployment defines: it mints the
+// bundle as the App the agent's role acts as (appauth.AppRoleFor), implement for an implementer or
+// a merger, review for every other role of Legion's, and a role of the deployment's as its
+// github_app names, and refuses a role that acts as no App before anything is minted. The App each
+// call's record and log line name is the one the bundle's default directory was minted as
+// (ghconfig.Rendered.App, Answer.app), so the App a call names is the App whose token it runs
+// with. Calls records each call, Log takes its line, Now is the clock.
 //
 // The last four are the leak guard's, which every call passes before gh is handed anything
 // (Answer.leakGuard). LeakCheck is the shared public leak check the guard runs, required and
@@ -118,7 +120,6 @@ type Host struct {
 	Legion                  string
 	StateDir                string
 	Credential              appauth.RoleCredential
-	Deployed                appauth.DeploymentApps
 	Calls                   Recorder
 	Log                     *slog.Logger
 	Now                     func() time.Time
@@ -136,8 +137,9 @@ type Host struct {
 type Answer struct {
 	host  Host
 	agent Agent
-	// app is the GitHub App the agent's role acts as (appauth.AppRoleFor over host.Deployed),
-	// which each call's record and log line name.
+	// app is the GitHub App the bundle's default directory was minted as (ghconfig.Rendered.App of
+	// the Dirs entry Default names, which host.Credential set), which each call's record and log
+	// line name.
 	app      appauth.AppRole
 	question string
 	// dir is <state_dir>/answers/<question>/gh, everything below it the answer's own.
@@ -186,16 +188,12 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	case agent.Repository.IsZero():
 		return nil, fmt.Errorf("the gh tool for %s's %s: the issue's repository is unknown", agent.Issue, agent.Role)
 	}
-	app, err := appauth.AppRoleFor(agent.Role, host.Deployed)
-	if err != nil {
-		return nil, fmt.Errorf("the gh tool for %s's %s: %w", agent.Issue, agent.Role, err)
-	}
 	dir, err := MakeAnswerDir(host.StateDir, question, "gh", "home", "work", filepath.Join("xdg", "config"), filepath.Join("xdg", "cache"),
 		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "leak-check-copies", "bin")
 	if err != nil {
 		return nil, err
 	}
-	a := &Answer{host: host, agent: agent, app: app, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
+	a := &Answer{host: host, agent: agent, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
 	a.owners = filepath.Join(a.dir, "owners")
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
@@ -214,6 +212,8 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	if _, err := ghconfig.WriteBundle(a.owners, bundle); err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: write the %s's github credential: %w", question, agent.Role, err)
 	}
+	written := bundle.Dirs[bundle.Default]
+	a.app = appauth.AppRole(written.App)
 	a.defaultDir = ghconfig.Dir(a.owners, bundle.Default)
 	// git asks the helper gh names after GH_PATH, `<GH_PATH> auth git-credential`, for a token:
 	// `legion gh auth git-credential` answers it from the directory of the owner in git's path, as
@@ -230,7 +230,6 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 			return nil, fmt.Errorf("the gh tool for %s: write the deployment's private-name rule file: %w", question, err)
 		}
 	}
-	written := bundle.Dirs[bundle.Default]
 	host.Log.Info("answers: github credential written", "question", question, "issue", agent.Issue, "role", agent.Role,
 		"app", written.App, "appID", agent.AppID, "expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
 	opened = true
