@@ -10,7 +10,7 @@
  * | The reader leaves a reply box, then opens it again        | typed     | -        | -     |
  * | The box at the foot and a reply box keep their own drafts | typed     | typed    | -     |
  * | Another record opens, then the record again               | typed     | typed    | typed |
- * | The window narrows below 1024 px, then widens             | -         | typed    | -     |
+ * | The frame narrows below 1024 px, then widens              | -         | typed    | -     |
  * | New thread opens, then the record again                   | -         | typed    | -     |
  * | The thread New thread sent, then a page holds it          | -         | typed    | -     |
  * | An edit goes for a reply box, then opens again            | -         | -        | typed |
