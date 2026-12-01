@@ -203,8 +203,7 @@ must find the artifact this job uploaded on the attempt before.
 
 Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
 it as `<job>-dashboard`. In the full lane its twelve consumers are six shards, three alone jobs,
-and the visual, multiprocess and embedder jobs. The last two previously built it inside their
-browser commands; the other ten had an explicit build step.
+and the visual, multiprocess and embedder jobs.
 
 The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
 other consumers need only the dashboard. Adding the frontend build after the Go build would
