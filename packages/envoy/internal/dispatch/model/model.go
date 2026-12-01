@@ -2424,6 +2424,32 @@ type ArtifactBlock struct {
 	DescendantIDs []string              `json:"-"`
 }
 
+// TextAsk is one entry of the asks member the text routes answer (GET
+// /api/v1/artifacts/{id}/text and its issue and project slug variants): an ask block of the
+// markdown they serve, in document order, with its answer as the ask's node holds it - its
+// answer_state, answered_by, answered_at, selected and answer tuples - and the asks row saying only
+// which ask indexes the block. A person's answer is held once, on the ask's node, so that markdown
+// holds none of it; each field carries the name
+// and the value the server-owned attribute of the block carried in the release before. State is
+// the block's ask's state, open where its node holds none; for a copy of an ask of another
+// document of the same owner, the source's, with CopiedFrom the source's id and
+// CopiedFromDocument its document's dispatch:// address; for a block of a closed issue's document
+// that no settlement has indexed, resolved; and absent for any other block no ask indexes yet, a
+// question nobody has opened, which the text routes showed with no state before they took the
+// attributes off. AnsweredBy (the answerer's login as the node's person holds it), AnsweredAt (RFC
+// 3339), Selected (empty where no option was chosen) and Answer (absent where the answer has no
+// words) are present on an answered ask alone.
+type TextAsk struct {
+	BlockID            string    `json:"block_id"`
+	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
+	AnsweredBy         string    `json:"answered_by,omitempty"`
+	AnsweredAt         string    `json:"answered_at,omitempty"`
+	Selected           *[]string `json:"selected,omitempty"`
+	Answer             *string   `json:"answer,omitempty"`
+	CopiedFrom         string    `json:"copied_from,omitempty"`
+	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
+}
+
 // BlockAttributeValue is one attribute a typed block carries: the name its type declares it
 // under, the value the block holds, as its opening line writes it with no escape and no quotes
 // (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
@@ -2828,9 +2854,20 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges) AskEventPayload {
 // AskAnsweredEventPayload is an ask.answered payload. PreviousAnswer is set only when a human
 // replaces their earlier answer; the asker and every follower receive it through the same event
 // path as the first answer.
+//
+// NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
+// answer's text names, each once and in the order the text names them, read by the rules of a
+// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// told, and a reference no route reads names nobody. The outbox sends the event to each of them
+// as it sends it to a follower (outbox.addAnswerParties). Only a person's answer records them
+// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
+// not one an approve-only token makes, so the review route's answer of an approval request, a
+// settlement's restored answer and a carried approval tell no party their text names. Absent when
+// the answer names nobody.
 type AskAnsweredEventPayload struct {
 	AskEventPayload
 	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`
+	NamedTargets   []string   `json:"named_targets,omitempty"`
 }
 
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,
@@ -4512,11 +4549,15 @@ type SetModelSteps struct {
 	Unknown int `json:"unknown"`
 }
 
-// ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project, newest
-// close first.
+// ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project the query
+// keeps, newest close first. Total and FinishedTotal are answered with ?limit= alone: Total counts
+// every issue the window and ?planned_or_rated= keep, those the limit leaves out among them, and
+// FinishedTotal every finished issue of the window; a read without ?limit= carries neither.
 type ProjectPlans struct {
-	Project string          `json:"project"`
-	Issues  []FinishedIssue `json:"issues"`
+	Project       string          `json:"project"`
+	Issues        []FinishedIssue `json:"issues"`
+	Total         *int            `json:"total,omitempty"`
+	FinishedTotal *int            `json:"finished_total,omitempty"`
 }
 
 // ReferencedBy identifies a post or artifact that mentions an artifact.

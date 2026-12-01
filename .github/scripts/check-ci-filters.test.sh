@@ -39,9 +39,11 @@
 # writes it, every output of the changes job must name that step and a filter the gates declare
 # (but for the list of matched filters, held to its one value), a step reading its filter out of
 # that list must read it in its one shape and is the gate on that filter, a hand-written read that
-# matches no file is refused, and every spec file the `references)` arm of
+# matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
-# dispatch_references filter matches. A script's go command is read under every step of each job
+# dispatch_references filter matches, and a job of any workflow that runs the results action must
+# run go test only as a line of the report rule's list.
+# A script's go command is read under every step of each job
 # that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
 # under that caller alone and reads its other jobs under every caller whose filter is not
 # EXCLUDED, every gated step that names a declared script must have a Run that cites it in a gate
@@ -55,7 +57,8 @@
 # filters in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
 # root package.json with one workspace, and a ci_job_reads.py that loads them - and symlinks the
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
-# (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the path model they
+# (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
+# (ci_report_rule.py), the path model they
 # import (workflow_paths.py), the generation's fail-open wrapper (ci-filters-generate.sh) and the
 # fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
@@ -214,10 +217,12 @@ ask() {
 # report step; its filter is kept by hand (.github/ci-gates/image.py). The lint job is the
 # fixture's always-run one:
 # no output of changes gates it, CI_OK_ALWAYS_RUN names it beside `changes`, and ci-ok holds it
-# to success. pr-title and ci-ok are the two jobs named for
-# a check main's ruleset requires: CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither
-# carries the report step and neither may carry the term that skips a job on a re-run attempt of
-# a merge-group run. Every job of the fixture is thus in exactly one of ci-ok's three classes.
+# to success. pr-title and ci-ok are two of the jobs named for a check main's ruleset requires:
+# CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither carries the report step and
+# neither may carry the term that skips a job on a re-run attempt of a merge-group run. The third,
+# private-names, is posted on a merge group alone: exempt too, with the name and `if:` of a
+# merge-group check, the attempt term among them. Every job of the fixture is thus in exactly one
+# of ci-ok's three classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
@@ -232,8 +237,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/ci-gates" "$root/mod/cmd/app" \
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
-  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py workflow_paths.py \
-    go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py; do
+  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
+    workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -299,7 +304,7 @@ env:
   CI_OK_SELECTED_BY: '{"app": "app", "image": "image"}'
   CI_OK_PULL_REQUEST_ONLY: '["image"]'
   CI_OK_ALWAYS_RUN: '["changes", "lint"]'
-  CI_OK_EXEMPT: '["ci-ok", "pr-title"]'
+  CI_OK_EXEMPT: '["ci-ok", "pr-title", "private-names"]'
 jobs:
   changes:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -369,6 +374,13 @@ jobs:
     steps:
       - name: Check the pull request's text
         run: echo text
+  private-names:
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}
+    if: github.event_name == 'merge_group' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the tree's names
+        run: echo names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs: [changes, app, image, lint]
@@ -2662,8 +2674,8 @@ YAML
 echo "case: a job CI_OK_EXEMPT names passes without the ci-ok report step"
 root=$(fixture ci-ok-exempt)
 cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"cancel\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it checked" "$(contains "$out" 'every ci.yaml filter is computed from what its job reads (1 gates)')"
@@ -2692,8 +2704,8 @@ echo "case: a merge-group-only job with no attempt-1 term"
 root=$(fixture rerun-guard-cancel)
 cancel_job "$root"
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: github.event_name == 'merge_group' && github.run_attempt == '1'" \
-  "    if: github.event_name == 'merge_group'"
+  $'  cancel:\n    if: github.event_name == \'merge_group\' && github.run_attempt == \'1\'' \
+  $'  cancel:\n    if: github.event_name == \'merge_group\''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the term it lacks" \
@@ -2886,7 +2898,7 @@ check "names the verdict and what a skip would hand the group" \
 
 echo "case: a job CI_OK_EXEMPT does not name the pr-title job"
 root=$(fixture pr-title-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "CI_OK_EXEMPT: '[\"ci-ok\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "asks it for the report step no exempt job carries" \
@@ -2897,7 +2909,7 @@ check "and asks the verdict to need it" \
 echo "case: the file has no pr-title job"
 root=$(fixture pr-title-absent)
 replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n    name: ${{ github.event_name == \'workflow_dispatch\' && \'pr-title (dispatch)\' || \'pr-title\' }}\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "CI_OK_EXEMPT: '[\"ci-ok\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
@@ -2914,8 +2926,8 @@ check "names the job it would judge nothing of" \
 echo "case: the ci-ok job needs a job CI_OK_EXEMPT names"
 root=$(fixture ci-ok-needs-exempt)
 cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"cancel\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
 replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, image, lint, cancel]"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -2924,13 +2936,37 @@ check "names the exempt job and why the verdict cannot read it" \
 
 echo "case: CI_OK_EXEMPT does not name the ci-ok job"
 root=$(fixture ci-ok-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "  CI_OK_EXEMPT: '[\"pr-title\"]'"
+replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says the verdict reports nothing to itself" \
   "$(contains "$out" "CI_OK_EXEMPT does not name ci-ok, which reports no verdict to itself")"
 check "and asks it for the report step no exempt job carries" \
   "$(contains "$out" "job ci-ok's last step is not \`uses: ./.github/actions/ci-ok-report\`")"
+
+echo "case: the private-names job, a required check posted on a merge group alone"
+names_name="    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}"
+names_if="    if: github.event_name == 'merge_group' && github.run_attempt == '1'"
+root=$(fixture merge-group-check-plain-name)
+replace "$root/.github/workflows/ci.yaml" "$names_name" "    name: private-names"
+run_check "$root"
+check "a plain name: fails" "$(is "$status" 1)"
+check "asks for the merge-group name" \
+  "$(contains "$out" "job private-names carries \`name: private-names\`, and private-names is a check main's ruleset requires that another workflow posts on a pull request's head")"
+root=$(fixture merge-group-check-no-attempt)
+replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: github.event_name == 'merge_group'"
+run_check "$root"
+check "an if: with no attempt term: fails" "$(is "$status" 1)"
+check "asks for the merge-group if:" \
+  "$(contains "$out" "job private-names carries \`if: github.event_name == 'merge_group'\`: give it \`if: github.event_name == 'merge_group' && github.run_attempt == '1'\`")"
+check "and the re-run attempt term" \
+  "$(contains "$out" "job private-names runs on merge_group and its if: has no \`github.run_attempt == '1'\`")"
+root=$(fixture merge-group-check-absent)
+replace "$root/.github/workflows/ci.yaml" $'  private-names:\n'"$names_name"$'\n'"$names_if"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the tree\'s names\n        run: echo names\n' ""
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'"
+run_check "$root"
+check "no private-names job: fails" "$(is "$status" 1)"
+check "names the check nothing would carry on a merge group" "$(contains "$out" "this file has no private-names job")"
 
 echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
@@ -3336,8 +3372,8 @@ echo "case: a called workflow a job with an EXCLUDED filter calls too is read un
 root=$(fixture called-workflow-excluded-caller)
 calls_workflow "$root"
 replace "$root/.github/workflows/suite.yaml" "        if: always()" "        if: always() && inputs.ci-ok-changes != ''"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"preview\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"preview\"]'"
 cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   preview:
     needs: changes
@@ -3368,8 +3404,8 @@ preview_not_true() {
   root=$(fixture "$1")
   calls_workflow "$root"
   replace "$root/.github/workflows/suite.yaml" "        if: always()" "        if: always() && inputs.ci-ok-changes != ''"
-  replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" \
-    "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"preview\"]'"
+  replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+    "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"preview\"]'"
   cat >> "$root/.github/workflows/ci.yaml" <<YAML
   preview:
     needs: changes
@@ -5982,7 +6018,7 @@ READS = (
     ("contracts", "packages/daemon/internal/intake/testdata/dispatch/server-started.json",
      "`packages/contracts/src/dispatch-api.test.ts#the envelope Dispatch publishes for an announcement carries a payload this schema reads`"),
     ("dispatch_ui", "packages/envoy/internal/dispatch/pmdoc/schema/block-node-types.json",
-     "`packages/proof-editor/tests/ask-concurrent-edit.test.ts#the server's block node types and the schema's typed blocks are the live schema's block group`"),
+     "`packages/proof-editor/tests/ask-concurrent-edit.test.ts#the server's block node types and the schema's typed blocks naming no parents are the live schema's block group`"),
     ("claude_envoy", "packages/envoy-client/test/stall-proxy.ts",
      "`packages/claude-envoy/tests/envoy-channel-stall.test.ts#startStallProxy`"),
     ("pi_legion", "packages/dispatch/e2e/harness-processes.ts", "packages/pi-legion's tsc program"),
@@ -6158,6 +6194,75 @@ mv "$root/.github/workflows/scan.yaml" "$root/.github/workflows/scan.yml"
 run_check "$root"
 check "and reads the .yml spelling GitHub reads too" \
   "$(contains "$out" "::error file=.github/workflows/scan.yml::")"
+
+echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
+# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
+# -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
+# results action runs go test only as a line of ci_report_rule.py's REPORT_FORMS, whole and word
+# for word. A job that does not run the action is not read, whatever it runs.
+root=$(fixture report-forms)
+cat > "$root/.github/workflows/results.yaml" <<'YAML'
+name: Results
+on: push
+jobs:
+  go-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the tests the checks name
+        run: |
+          set -o pipefail
+          # A comment that says go test -v is no command.
+          status=0
+          for dir in mod; do
+            names=TestA
+            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+          done
+          exit "$status"
+      - uses: ./.github/actions/dispatch-results
+        with:
+          report: ${{ runner.temp }}/spec-report/report.jsonl
+          project: ACME
+  no-report:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test -json -v ./mod/... | xargs echo
+YAML
+command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
+tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
+list="may run go test with: \`$command$tail\`"
+run_check "$root"
+check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
+  "$(is "$status" 0)"
+check "and says what it read" \
+  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
+check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
+# The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
+# test that is not on the list. Each is refused, naming the line and the list.
+for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
+  'go test -json -count=1 ./mod/...'; do
+  replace "$root/.github/workflows/results.yaml" "$command$tail" "$row$tail"
+  run_check "$root"
+  check "fails with $row" "$(is "$status" 1)"
+  check "naming the line and the list" \
+    "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`$row$tail\`, which is not on the list of lines a job that runs ./.github/actions/dispatch-results $list")"
+  replace "$root/.github/workflows/results.yaml" "$row$tail" "$command$tail"
+done
+# A second go test beside the listed line is refused too: the job runs go test only as a line of
+# the list.
+replace "$root/.github/workflows/results.yaml" "          exit \"\$status\"" \
+  $'          exit "$status"\n      - run: go test -json -v ./mod/... > /dev/null'
+run_check "$root"
+check "fails with a go test beside the listed line" \
+  "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
+replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
+# A job whose report another command makes runs no line of the list.
+replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
+run_check "$root"
+check "fails when no line of the job is on the list" "$(is "$status" 1)"
+check "naming the job and the list" \
+  "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
 # references_lane <root>: a dispatch-browser.yaml whose shard job's browser step runs, from web,
 # a .github/scripts/dispatch-browser-shard-suite.sh whose `references)` arm names the two spec

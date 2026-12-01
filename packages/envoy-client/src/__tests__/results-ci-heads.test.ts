@@ -420,3 +420,56 @@ test("a named read a pass and a fail count at prints both: the issue's pass as t
     ].join("\n")
   );
 });
+
+// A read at a commit (`--at`): `ci` is the read at that commit, and the check's line is the result
+// that read derived, or that read's reason for none, and never a result another head derived.
+
+/** The check's own line of a read at `at`. */
+function checkLineAt(at: string, changes: Partial<CheckBlock>): string | undefined {
+  return formatCheckResults(
+    {
+      issue: "DSP-1",
+      verification_artifact_id: "verification",
+      checks: [{ ...check, compared_with: [{ kind: "named", commit: at }], ...changes }],
+    },
+    { at }
+  ).split("\n")[2];
+}
+
+const derivedPassAtNewer: CheckResult = {
+  ...derivedPass,
+  id: "ci-run:10",
+  commit_sha: newer,
+  commit_stands: { answer: "other_commit" },
+  created_at: "2026-11-28T20:00:00Z",
+};
+
+test("a read at one head prints the result derived at that head, not the newer one of another head", () => {
+  expect(
+    checkLineAt(older, {
+      ci: passAtOlder,
+      pass_stands: { answer: "yes", roles: ["ci"], results: ["ci-run:9"] },
+      results: [derivedPassAtNewer, derivedPass],
+    })
+  ).toStartWith(`- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), `);
+});
+
+test("a read at a commit no head is at prints that commit's own empty read, not another head's result", () => {
+  const elsewhere = "dddddddddddddddddddddddddddddddddddddddd";
+  const absentAtElsewhere: CheckCI = {
+    run,
+    state: "no_result",
+    case: "absent",
+    detail: `No CI run named ${run} is on ${elsewhere} in ${repo}, the commit the read names.`,
+    line: `- Check gone (before_merge): CI run ${run} has no result (absent)`,
+    commit: elsewhere,
+    repo,
+  };
+  expect(
+    checkLineAt(elsewhere, {
+      ci: absentAtElsewhere,
+      pass_stands: { answer: "no" },
+      results: [{ ...derivedPass, commit_stands: { answer: "other_commit" } }],
+    })
+  ).toBe(`- gone (before_merge): no result: ${absentAtElsewhere.detail} The unit tests pass.`);
+});
