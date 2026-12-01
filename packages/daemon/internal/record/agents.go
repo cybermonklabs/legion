@@ -39,11 +39,13 @@ import (
 //     step (RoleName), where no agent of steps has that name and no other key holds it.
 //
 // An agent left with no name would share its name with another agent, or take a key's: this
-// release runs one agent of each role for an issue, so the caller refuses an owner's version with
-// one before it writes anything (UnnamedAgents). The project's default steps cannot be refused, so
-// their write stores such an agent with no name (workflow's defaultRows), as a row a daemon of the
-// release before wrote is stored: no start reads a step's name in this release, since each start
-// reaches the claim of its step's role, and pass 3 gives no step the empty name of such a row.
+// release runs one agent of each role for an issue, so the caller refuses, before it writes
+// anything, an owner's version in which such an agent has a step in a task the version writes anew
+// (UnnamedAgents, workflow's versionRefusal); a task the version keeps keeps its stored steps and
+// their names, one stored with no name among them. The project's default steps cannot be refused,
+// so their write stores such an agent with no name (workflow's defaultRows), as a row a daemon of
+// the release before wrote is stored: no start reads a step's name in this release, since each
+// start reaches the claim of its step's role, and pass 3 gives no step the empty name of such a row.
 //
 // On an issue whose plans name no key but the owner's, every step with no key is named for its
 // role: pass 3 finds the name its place had, which pass 4 gave it for its role, and pass 4 names
@@ -132,9 +134,10 @@ type UnnamedAgent struct {
 // otherwise its role's (RoleName) — and the key that holds that name: the key of the agent of
 // named that holds it, and otherwise the key whose earlier row, or the lasting record, holds it
 // (keyNamesHeld). This release runs one agent of each role for an issue, and a name a key held is
-// that key's alone, so a version with one is refused before any write. held is required, as it is
-// of NameAgents: a caller with no history passes none of its own, and one that forgets it would
-// read the names from the rows alone.
+// that key's alone, so a version with such an agent that has a step in a task it writes anew is
+// refused before any write (workflow's versionRefusal, which takes a task the version keeps with
+// its stored names). held is required, as it is of NameAgents: a caller with no history passes
+// none of its own, and one that forgets it would read the names from the rows alone.
 func UnnamedAgents(earlier, named []PlanStep, held []KeyName) []UnnamedAgent {
 	keyNames, holders := keyNamesHeld(earlier, held)
 	var unnamed []UnnamedAgent

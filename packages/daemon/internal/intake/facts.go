@@ -1605,8 +1605,9 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
 // (plan.RunningChange; StartedBeforePlans for an issue that ran before Legion took plans; or
-// AgentUnnamed for a version in which an agent would need a name, its key's or its role's, that
-// another agent of the plan holds from an earlier version, refused before anything is written),
+// AgentUnnamed for a version in which the agent of a step of a task the version writes anew would
+// need a name, its key's or its role's, that another agent of the plan holds from an earlier
+// version, refused before anything is written),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -2324,9 +2325,11 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 // the key of another agent of the plan that holds the name, or the key whose rows held it in an
 // earlier version, "" for an agent with no key (record.NameAgents, record.UnnamedAgents). A name a
 // key held is that key's alone, and this release runs one agent of each role for an issue, so such
-// a version is refused as a plan before anything is written, never as an error of the write. The
-// key and the name are quoted as every reason of a plan quotes its words (plan.Quoted): a key a
-// release before the bound of a key (plan.MostKeyBytes) stored may hold any length.
+// a version is refused as a plan before anything is written, never as an error of the write: the
+// workflow refuses it where the agent has a step in a task the version writes anew, and a task the
+// version keeps keeps its steps and their names. The key and the name are quoted as every reason of
+// a plan quotes its words (plan.Quoted), within plan.MostQuotedBytes and with a URL's credentials
+// removed.
 func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
 	held := "another agent of this plan, with no key,"
 	if holder != "" {

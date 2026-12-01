@@ -233,7 +233,8 @@ Any other step may carry a key of at most 32 bytes after its role, as in
 `planner:a implementer:a tester reviewer`, which records that one agent works the steps of that
 key. To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
 no step of the type implementation in that task holds, since an agent passes no work that it
-wrote. This release stores each key and the name of its agent, but still runs each step in the
+wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
+key and the name of its agent, but still runs each step in the
 agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
 the name of its first step's role, so a later version that needs a name another agent or key
 holds is refused. The owner writes
@@ -244,7 +245,9 @@ starts: for a child, before `release_children` releases it, since a released chi
 first step in the same admission pass. Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the retro and the merge, so an issue with that plan runs no
-planner and no tester. Legion refuses a plan outside these rules with `PLAN_REFUSED` and its reasons: the
+planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
+rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
+take, a key's 32 bytes and a name another agent or key holds. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and

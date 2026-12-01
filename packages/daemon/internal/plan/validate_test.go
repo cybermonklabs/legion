@@ -228,8 +228,7 @@ func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 // A key names the agent of its steps, so it holds at most MostKeyBytes, the most an agent's name
 // holds (claim's role grammar): Validate takes a key of 32 bytes and refuses one of 33 with a
 // reason of its own, on a role of any kind, and no release takes a longer one, so the reason does
-// not say "yet". The fault: a key of any length taken, whose word then goes whole into each
-// worker's task text and into a refusal that names it.
+// not say "yet". The fault: a key of any length taken, though no agent's name can hold it.
 func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
 	t.Parallel()
 	d := Deployment{Roles: BuiltinRoles()}

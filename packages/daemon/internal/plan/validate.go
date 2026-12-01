@@ -44,8 +44,9 @@ const MostReasons = 20
 const MostQuotedBytes = 128
 
 // MostKeyBytes is the most bytes of a step's key: the most an agent's name holds (claim's role
-// grammar, `[a-z][a-z0-9-]{0,31}`), since a key names the agent of its steps, and the most of a
-// key a worker's task text and a refusal's reason carry.
+// grammar, `[a-z][a-z0-9-]{0,31}`), since a key names the agent of its steps. Validate refuses a
+// longer key; its reason quotes the key as every reason quotes a word of the plan (quoted), to
+// at most MostQuotedBytes, the other bound.
 const MostKeyBytes = 32
 
 // quoted is word as a reason quotes it, with the credentials of every URL it writes removed
@@ -65,8 +66,9 @@ func quoted(word string) string {
 }
 
 // Quoted is word as a reason of a plan's refusal quotes it (quoted), for a reason written outside
-// this package: intake's AgentUnnamed quotes a key and a name the store holds, which a release
-// before the bound of a key (MostKeyBytes) may have stored at any length.
+// this package: intake's AgentUnnamed quotes a key and a name the store holds through it, as every
+// reason of a plan quotes the plan's words, within MostQuotedBytes and with a URL's credentials
+// removed, so the one rule holds every word a refusal of a plan quotes.
 func Quoted(word string) string { return quoted(word) }
 
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a

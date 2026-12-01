@@ -133,9 +133,9 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 }
 
 // AgentUnnamed quotes the key that holds the name as every reason of a plan quotes its words
-// (plan.Quoted): a key stored before keys were bounded (plan.MostKeyBytes) may be of any length,
-// and the reason holds its first plan.MostQuotedBytes and the mark of the cut, never the key
-// whole. The fault: the key written whole into the answer and the task text.
+// (plan.Quoted): within plan.MostQuotedBytes, with the mark of a cut, so the rule that bounds every
+// other reason's quote bounds this one too. The key here, longer than a plan can name now
+// (plan.MostKeyBytes), shows the cut. The fault: the key written whole into the answer.
 func TestAnUnnamedAgentsReasonQuotesTheKeyWithinABound(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("k", 300)
