@@ -5,7 +5,7 @@ import { moveTheBox, placeInView } from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { inputMethodKey } from "../lib/input-method-key";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
 

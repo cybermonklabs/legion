@@ -16,6 +16,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -1009,7 +1010,7 @@ function clearOfHeads(element: HTMLElement): void {
 function bareKey(event: KeyboardEvent): string | undefined {
   if (
     event.defaultPrevented ||
-    event.nativeEvent.isComposing ||
+    inputMethodKey(event) ||
     event.altKey ||
     event.ctrlKey ||
     event.metaKey ||

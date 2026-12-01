@@ -10,6 +10,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  // biome-ignore lint/style/noRestrictedImports: user-event's paste carries text, never files, and the row below pastes a picture into the live composer
+  fireEvent,
   type RenderResult,
   render,
   screen,
@@ -1498,14 +1500,18 @@ async function caretAt(user: UserEvent, input: HTMLTextAreaElement, at: number):
 
 function commandOptions(): string[] {
   return within(screen.getByRole("listbox", { name: "Slash commands" }))
-    .getAllByRole("option")
+    .queryAllByRole("option")
     .map((option) => option.textContent ?? "");
 }
 
+/** The three delivery-mode rows this session's list leads with, in the "Send as" order. */
+const MODE_OPTIONS = ["Senddelivery mode", "Asidedelivery mode", "BTWdelivery mode"];
+
 // A message that starts with `/` is a command line at the session's terminal, so the composer
-// completes the session's own commands there: every runnable one first, a command only its
-// terminal runs after them (listed, so the person learns it will not run here), and as the
-// person types, names that start with what they typed before names that merely hold it.
+// completes the session's own commands there, behind the delivery modes the list always offers:
+// every runnable command first, one only its terminal runs after them (listed, so the person
+// learns it will not run here), and as the person types, names that start with what they typed
+// before names that merely hold it.
 test("the composer completes the session's slash commands, filtering as the person types", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
@@ -1514,6 +1520,7 @@ test("the composer completes the session's slash commands, filtering as the pers
   await type(user, input, "/");
   await waitFor(() =>
     expect(commandOptions()).toEqual([
+      ...MODE_OPTIONS,
       "/compactCompact the session's context",
       "/jobsShow background jobs",
       "/recompile",
@@ -1565,8 +1572,10 @@ test("arrow keys move through the commands, and after Escape Enter sends what wa
   const input = await renderWithCommands(COMMANDS);
 
   await type(user, input, "/");
-  await waitFor(() => expect(commandOptions()).toHaveLength(4));
-  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 4));
+  // Four steps down from the first mode row reaches the second command, so the arrows are shown
+  // crossing from the modes into the session's own commands.
+  await user.keyboard("{ArrowDown}".repeat(4));
   await waitFor(() =>
     expect(
       within(screen.getByRole("listbox", { name: "Slash commands" })).getByRole("option", {
@@ -1603,22 +1612,24 @@ test("a session with hundreds of commands shows fifty of them", async () => {
   const input = await renderWithCommands(many);
 
   await type(user, input, "/");
-  await waitFor(() => expect(commandOptions()).toHaveLength(50));
-  expect(commandOptions()[0]).toBe("/skill:s000");
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 50));
+  expect(commandOptions()[MODE_OPTIONS.length]).toBe("/skill:s000");
 });
 
-// Completion is offered only where the session has a list and takes the box as input it runs: a
-// session that sent no command list has nothing to complete, and a BTW is a side question the
-// session answers rather than input it runs. Neither mentions `/`.
-test("no completion is offered without a command list or in BTW", async () => {
+// A command completion is offered only where the session has a list and takes the box as input
+// it runs: a session that sent no command list has nothing to complete, and a BTW is a side
+// question the session answers rather than input it runs. Neither placeholder names commands.
+// The delivery modes are the list's own rows and are offered throughout, since picking one is
+// how a reader leaves BTW without reaching for the header, so both placeholders still name the
+// key that opens them. A query no mode and no command matches opens no list at all: an empty
+// listbox says nothing and would take the Enter meant for Send.
+test("no command completion is offered without a command list or in BTW", async () => {
   const user = userEvent.setup();
   const silent = await renderWithCommands();
-  expect(silent.placeholder).not.toContain("/");
-  await onFakeClock(async () => {
-    await type(userOnFakeClock(), silent, "/");
-    await jump(50);
-  });
-  expect(slashList()).not.toBeInTheDocument();
+  expect(silent.placeholder).toContain("/ for send modes");
+  expect(silent.placeholder).not.toContain("commands");
+  await type(user, silent, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -1626,7 +1637,10 @@ test("no completion is offered without a command list or in BTW", async () => {
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
   await waitFor(() => expect(input.placeholder).toContain("delivered as BTW"));
-  expect(input.placeholder).not.toContain("/");
+  expect(input.placeholder).toContain("/ for send modes");
+  expect(input.placeholder).not.toContain("commands");
+  await type(user, input, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
   await onFakeClock(async () => {
     await type(userOnFakeClock(), input, "/co");
     await jump(50);
@@ -1689,14 +1703,16 @@ async function typeAfresh(
 // The menu belongs to the `/` the caret sits in, wherever that is: a person naming a skill
 // halfway through a sentence gets the same help as one typing a command line. A `/` inside a
 // word is part of that word - a path, a date - and completing it would wreck what was typed.
+// The delivery modes lead every list the `/` opens, wherever that `/` sits: picking one is how
+// a reader sets "Send as" without reaching for the row under the box.
 test("the menu opens for a / at the start, after a space and after a line break, never inside a word", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(SKILLS);
   const whole = [`/compactCompact the session's context`, `/skill:asd-ste100${ASD_DESCRIPTION}`];
 
-  expect(await optionsFor(user, input, "/")).toEqual(whole);
-  expect(await optionsFor(user, input, "please read /")).toEqual(whole);
-  expect(await optionsFor(user, input, "please read\n/")).toEqual(whole);
+  expect(await optionsFor(user, input, "/")).toEqual([...MODE_OPTIONS, ...whole]);
+  expect(await optionsFor(user, input, "please read /")).toEqual([...MODE_OPTIONS, ...whole]);
+  expect(await optionsFor(user, input, "please read\n/")).toEqual([...MODE_OPTIONS, ...whole]);
   expect(await optionsFor(user, input, "please read /asd")).toEqual([
     `/skill:asd-ste100${ASD_DESCRIPTION}`,
   ]);
@@ -1760,6 +1776,56 @@ test("a row shows its whole description rather than cutting it", async () => {
   expect(description.className).not.toContain("truncate");
   expect(description.className).not.toContain("line-clamp");
   expect(description).not.toHaveAttribute("title");
+});
+
+// Picking a mode from the list is the header's "Send as" pick: it sets the mode, writes nothing
+// into the message, and keeps whatever was typed after the name.
+test("picking a delivery mode from the slash list sets Send as and writes no text", async () => {
+  const user = userEvent.setup();
+  const input = await renderWithCommands(COMMANDS);
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+
+  await type(user, input, "/bt");
+  await waitFor(() => expect(commandOptions()).toEqual(["BTWdelivery mode"]));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(mode.value).toBe("btw"));
+  expect(input.value).toBe("");
+  expect(screen.queryByRole("listbox", { name: "Slash commands" })).not.toBeInTheDocument();
+});
+
+// The highlight is the reader's until they move it. The page renders again at every frame of the
+// stream, and a list the popover is handed anew puts its highlight back on its first row, so a
+// reader arrowing down while the session wrote was sent back to Send. The session sent no
+// commands, so both lists the popover is handed - the modes and the commands - are the view's own.
+test("a frame of the stream leaves the / list's highlight on the row the reader moved to", async () => {
+  const user = userEvent.setup();
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
+  const list = screen.getByRole("listbox", { name: "Slash commands" });
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() =>
+    expect(within(list).getByRole("option", { selected: true }).textContent).toBe(
+      "Asidedelivery mode"
+    )
+  );
+  view.frame(assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Still reading the diff."));
+  await within(screen.getByTestId("agent-thread")).findByText("Still reading the diff.");
+  expect(within(list).getByRole("option", { selected: true }).textContent).toBe(
+    "Asidedelivery mode"
+  );
+
+  // Enter picks the row the reader moved to.
+  await user.keyboard("{Enter}");
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+  await waitFor(() => expect(mode.value).toBe("aside"));
 });
 
 /** The models a session lists, in its own order: two providers interleaved, and a custom
@@ -2603,6 +2669,68 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
   expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
 });
 
+// A picture still uploading is not in the draft yet, so a message sent then would go without it
+// and the picture's line would land in the next, empty draft. Send names the upload and takes no
+// press, and Enter - the send's own key in this one box - is refused by the form it submits
+// rather than handed back to the box, so the reader gets the reason the send waits instead of a
+// stray line break in their message. The message once the upload lands carries the picture.
+test("the live view's send waits for a pasted picture still uploading, by Send and by Enter", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  spies.push(
+    spyOn(api, "uploadArtifact").mockImplementation(async () => {
+      await landed;
+      return {
+        artifact: { kind: "image", name: "shot.png", slug: "shot-png" },
+        version: { number: 1 },
+      } as never;
+    })
+  );
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, "Look");
+  const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+  // user-event's paste carries text, never files.
+  fireEvent.paste(input, { clipboardData: { files: [file] } });
+
+  const send = (await within(composer()).findByRole("button", {
+    name: "Uploading file…",
+  })) as HTMLButtonElement;
+  expect(heldNotDisabled(send, "Send")).toBe(true);
+  await onFakeClock(async () => {
+    // The presses are the fake clock's user, so user-event's own waits move the held clock.
+    const user = userOnFakeClock();
+    await user.click(send);
+    await user.click(input);
+    await user.keyboard("{Enter}");
+    await jump(50);
+  });
+  expect(createAgentMessage).not.toHaveBeenCalled();
+  // The key the send owns is refused, not given to the box: nothing is typed into the draft.
+  expect(composerInput().value).toBe("Look");
+  // And what holds the send is on screen under the box the picture was pasted into.
+  expect(within(composer()).getByRole("status").textContent).toBe("Uploading file…");
+
+  land();
+  const body = `Look ![shot.png](dispatch://agent/${SESSION}/artifact/shot-png@v1)`;
+  await waitFor(() => expect(composerInput().value).toBe(body));
+  await user.click(composerInput());
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(createAgentMessage).toHaveBeenCalledWith(
+      SESSION,
+      { body, delivery: "steer" },
+      keyedAttempt
+    )
+  );
+});
+
 // A send Dispatch refuses is not lost: the message is held on screen with the reason, for Retry or
 // Discard, and the box is free for the next one.
 test("a refused send keeps the message on screen and says why", async () => {
@@ -2968,7 +3096,8 @@ test("the list keeping its highlighted command in view is the page's own move", 
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
   await type(user, input, "/");
-  await waitFor(() => expect(commandOptions()).toHaveLength(4));
+  // The list opens with the delivery modes' rows above the session's own commands.
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 4));
   const list = screen.getByRole("listbox", { name: "Slash commands" });
   let scrolled = 0;
   list.style.overflowY = "auto";

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderHook } from "@testing-library/react";
 
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import {
   appKeymap,
   createKeymap,
@@ -580,7 +581,10 @@ test("a key pressed on a button or a checkbox inside an open panel that keeps th
   }
 });
 
-test("an already-handled key (defaultPrevented) or one mid-IME-composition is left alone", () => {
+// An input method's key acts on nothing of the page's: one pressed in a composition, marked
+// `isComposing`, and the one that ends it, which Safari sends unmarked with keyCode 229 (WebKit bug
+// 165004). The registry leaves both alone, and the same key unmarked fires its binding.
+test("an already-handled key (defaultPrevented) or an input method's, marked composing or sent with keyCode 229, is left alone", () => {
   const { keymap, press } = harness();
   const next = binding("next", "j");
   keymap.register("global", [next.definition]);
@@ -592,10 +596,17 @@ test("an already-handled key (defaultPrevented) or one mid-IME-composition is le
   } finally {
     document.body.removeEventListener("keydown", swallow);
   }
-  expect(press("j", { isComposing: true })).toBe(false);
-  expect(next.fired()).toBe(0);
-  press("j");
-  expect(next.fired()).toBe(1);
+  // The registry hears the page's keys on the window, as `KeymapProvider` binds it.
+  const hear = (event: KeyboardEvent) => keymap.handleKeyDown(event);
+  window.addEventListener("keydown", hear);
+  try {
+    expect(
+      pressAsInputMethod(document.body, "j", { beforePlain: () => expect(next.fired()).toBe(0) })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(next.fired()).toBe(1);
+  } finally {
+    window.removeEventListener("keydown", hear);
+  }
 });
 
 test("project and board are page scopes: their bindings are described under their own scope and the innermost wins", () => {

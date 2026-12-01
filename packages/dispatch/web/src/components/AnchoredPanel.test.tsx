@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
-// biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, and the Escape that ends an IME composition is a key marked as the input method's; user-event has no form for either.
+// biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, which user-event has no form for.
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
+import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../features/shell/keymap";
@@ -284,23 +285,24 @@ test("a panel tells its host what dismissed it: Escape, Tab past its end, a pres
   }
 });
 
-// Safari sends the Escape that ends an input method's composition after the composition's end,
-// unmarked - `isComposing` false - with keyCode 229 (WebKit bug 165004): that Escape cancels what
-// the reader was composing and is the input method's, so the panel stays open and its host is
+// The Escape that ends an input method's composition cancels what the reader was composing and is
+// the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the
+// composition's end, as Safari sends it (WebKit bug 165004): the panel stays open and its host is
 // told of no dismissal. A plain Escape after it closes the panel.
-test("an Escape that ends an IME composition in Safari, at keyCode 229, leaves the panel open", async () => {
+test("an input method's Escape in the panel, marked composing or sent with keyCode 229, leaves the panel open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const dismissals: PanelDismissal[] = [];
   const view = render(<DismissedPanel dismissals={dismissals} />);
   try {
     await user.click(screen.getByRole("button", { name: "Open" }));
-    const inside = screen.getByRole("button", { name: "Inside" });
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(inside, { isComposing: false, key: "Escape", keyCode: 229 });
-    expect(screen.queryByRole("dialog", { name: "Panel" }), "Escape at keyCode 229").not.toBeNull();
-    expect(dismissals).toEqual([]);
-
-    await user.keyboard("{Escape}");
+    expect(
+      pressAsInputMethod(screen.getByRole("button", { name: "Inside" }), "Escape", {
+        beforePlain: () => {
+          expect(screen.queryByRole("dialog", { name: "Panel" })).not.toBeNull();
+          expect(dismissals).toEqual([]);
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
     expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
     expect(dismissals).toEqual(["escape"]);
   } finally {

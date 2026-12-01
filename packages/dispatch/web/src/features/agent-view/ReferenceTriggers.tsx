@@ -18,6 +18,7 @@ import {
 } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   card,
   cardHoverBorder,
@@ -30,7 +31,6 @@ import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
-  isCompositionKey,
   orderedRows,
   REF_PICKER_HEADINGS,
   REF_PICKER_TRIGGERS,
@@ -313,7 +313,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   useEffect(() => {
     keys.current = (event) => {
       // A composition's keys are the input method's: its arrows move between the word's segments.
-      if (isCompositionKey(event.nativeEvent)) {
+      if (inputMethodKey(event)) {
         // assistant-ui skips a key marked `isComposing` itself, but not Safari's confirming
         // Enter, which carries only the IME key code 229. Its default is prevented, so the
         // library's own key handler never runs: Radix's `composeEventHandlers` skips it after a
