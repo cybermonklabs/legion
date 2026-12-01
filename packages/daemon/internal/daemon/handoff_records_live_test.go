@@ -45,7 +45,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -100,7 +99,7 @@ type handoffRecordsLive struct {
 	// `completion head` step's, on Dispatch alone too: the records of the first name a head, the
 	// records of the second name none.
 	a6, a3, a7, renew, a10, headNamed, headNone string
-	// claimants is each registered claim, by token.
+	// claimants is each claim's latest registered claimant (its latest launch's pane), by token.
 	claimants map[claim.Token]*handoffClaimant
 	// a10Existing is the record the A10 completion names while Dispatch is stopped.
 	a10Existing handoffWritten
@@ -931,63 +930,62 @@ func digest(b []byte) string {
 type handoffClaimant struct {
 	r          *handoffRecordsLive
 	token      claim.Token
-	role       claim.Role
 	issue      string
 	session    string
 	generation uint64
 	secret     string
 	sh         *shim
 	mu         sync.Mutex
-	turn       bool
+	turnSince  time.Time
 	prompts    chan shimwire.Prompt
 }
 
 // claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
 func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *handoffClaimant {
 	r.t.Helper()
-	return r.ready(role, issue, session, nil)
+	launch := r.awaitClaimantLaunch(r.token(issue, role), 0)
+	return r.registerClaimant(launch, session)
 }
 
-// relaunched waits for the daemon to launch c's claim again, at a generation above c's, and brings
-// that launch to ready on c's session, as the pane the relaunch starts on the claim's recorded
-// session does. The daemon hands the claim's next task to that launch, and nothing more to c.
-func (r *handoffRecordsLive) relaunched(c *handoffClaimant) *handoffClaimant {
+// relaunchClaimant waits for a newer launch, closes the old pane's stream, and registers the
+// new pane on the same session.
+func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handoffClaimant {
 	r.t.Helper()
-	return r.ready(c.role, c.issue, c.session, c)
+	launch := r.awaitClaimantLaunch(previous.token, previous.generation)
+	// The fake runtime records the replacement but does not close the old pane's connection.
+	_ = previous.sh.conn.Close()
+	testwait.Eventually(r.t, "the old shim of "+string(previous.token)+" to disconnect", func() bool {
+		return !r.built.connected(previous.token)
+	})
+	return r.registerClaimant(launch, previous.session)
 }
 
-// ready waits for the daemon's newest launch of role's claim on issue to stand at a generation
-// above replaced's, any launch where replaced is nil, and brings that launch to ready as session.
-// A launch that replaces a claimant replaces its process too: that pane's end closes its
-// connection, and the new pane's shim says hello until the daemon takes it (redialShim).
-func (r *handoffRecordsLive) ready(role claim.Role, issue, session string, replaced *handoffClaimant) *handoffClaimant {
-	t := r.t
-	t.Helper()
-	token := r.token(issue, role)
-	var after uint64
-	if replaced != nil {
-		after = replaced.generation
-	}
-	launch := testwait.Until(t, fmt.Sprintf("a launch of %s above generation %d", token, after), func() (runtime.SpawnSpec, bool) {
-		calls := r.rt.Calls()
-		for i := len(calls) - 1; i >= 0; i-- {
-			if (calls[i].Method == "Spawn" || calls[i].Method == "Resume") && calls[i].Spec.Claim == token {
-				return calls[i].Spec, calls[i].Spec.Generation > after
+// awaitClaimantLaunch waits for the fake runtime to record a launch of token whose generation is
+// greater than after, and answers the latest such launch.
+func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64) runtime.SpawnSpec {
+	r.t.Helper()
+	return testwait.Until(r.t, fmt.Sprintf("a launch of %s after generation %d", token, after), func() (runtime.SpawnSpec, bool) {
+		for _, call := range slices.Backward(launchesSince(r.rt, token, 0)) {
+			if call.Spec.Generation > after {
+				return call.Spec, true
 			}
 		}
 		return runtime.SpawnSpec{}, false
 	})
+}
+
+// registerClaimant starts the launch's shim, registers its session, and reports ready.
+func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session string) *handoffClaimant {
+	t := r.t
+	t.Helper()
+	token := launch.Claim
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	var sh *shim
-	if replaced == nil {
-		sh = dialShim(t, address, launch.BootToken)
-	} else {
-		_ = replaced.sh.conn.Close()
-		sh = redialShim(t, address, launch.BootToken)
+	c := &handoffClaimant{
+		r: r, token: token, issue: launch.Issue, session: session, generation: launch.Generation,
+		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
 	}
-	c := &handoffClaimant{r: r, token: token, role: role, issue: issue, session: session, generation: launch.Generation, sh: sh, prompts: make(chan shimwire.Prompt, 8)}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
 	})
@@ -1010,36 +1008,8 @@ func (r *handoffRecordsLive) ready(role claim.Role, issue, session string, repla
 		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
 	}
 	r.claimants[token] = c
-	r.note("%s's %s is registered and ready as session %s at launch generation %d", issue, role, session, launch.Generation)
+	r.note("%s's %s is registered and ready as session %s", launch.Issue, launch.Role, session)
 	return c
-}
-
-// redialShim is the shim of a pane started in place of one whose connection was still open: it
-// dials the worker stream and says hello with bootToken until the daemon acks one, as the real
-// shim retries a hello whose stream the daemon closes before its ack (internal/shim's run). The
-// listener frees the claim only once the replaced connection's reader sees its close, so a hello
-// sent just after that close can still be refused.
-func redialShim(t *testing.T, address, bootToken string) *shim {
-	t.Helper()
-	return testwait.Until(t, "the daemon to ack the hello of a launch that replaced a live connection", func() (*shim, bool) {
-		conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
-		if err != nil {
-			t.Fatalf("dial the worker stream %s: %v", address, err)
-		}
-		s := newTestShim(t, conn)
-		s.send(shimwire.Hello2{BootToken: bootToken})
-		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatalf("set the read deadline: %v", err)
-		}
-		line, err := s.lines.ReadBytes('\n')
-		if err != nil {
-			return nil, false
-		}
-		if frame, err := shimwire.Decode(line); err != nil || frame.FrameType() != shimwire.TypeHelloAck {
-			t.Fatalf("the daemon answered the hello with %q, want hello_ack", line)
-		}
-		return s, true
-	})
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes or the test ends
@@ -1063,14 +1033,14 @@ func (c *handoffClaimant) serve() {
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn
+			streaming := !c.turnSince.IsZero()
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
-			c.turn = true
+			c.turnSince = time.Now()
 			c.mu.Unlock()
 			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
 			select {
@@ -1091,30 +1061,26 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn ends the turn the last prompt started, when one is running, as Oh My Pi ends one: the
-// turn's activity report, no background work running, posted to the claim-activity route while the
-// turn is still open, so a get_state meanwhile still reads it streaming, then the agent_end. Since
-// #6270 the daemon holds another role's phase task out of the working copy the two share after a
-// claim's turn ends until that claim's report says what the turn left running, or until the grace
-// it gives the report runs out (internal/daemon's awaitsTurnReport and turnEndReportGrace). That
-// grace ends on a timer of the machines' clock, which this rig's never fires (stillClock), so a
-// turn ended with no report would hold the next role's task past every wait of the proof.
-//
-// The route reads the claim from its machine (api's authenticated, supervise.Machine.Claim), which
-// waits out the decision in flight, and such a decision can wait for an answer only serve writes,
-// which takes c.mu, so the post holds no lock. It runs on the step's goroutine and fails the test
-// on any answer but 204.
+// endTurn waits for the daemon to record the turn's start before posting its report. It logs
+// a refused report and still sends agent_end because the plugin reports activity on a
+// best-effort basis.
 func (c *handoffClaimant) endTurn() {
 	c.r.t.Helper()
 	c.mu.Lock()
-	running := c.turn
+	since := c.turnSince
 	c.mu.Unlock()
-	if !running {
+	if since.IsZero() {
 		return
 	}
-	c.r.d.reportTurnEnd(c.token, c.session, c.secret)
+	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
+	testwait.WithinPolling(c.r.t, bound, testwait.Poll, "the daemon to record the start of "+string(c.token)+"'s turn", func() bool {
+		return c.r.turnStartRecorded(c.token, since)
+	})
+	if err := c.r.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
+		c.r.t.Logf("the turn-end report of %s was not sent: %v", c.token, err)
+	}
 	c.mu.Lock()
-	c.turn = false
+	c.turnSince = time.Time{}
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 }

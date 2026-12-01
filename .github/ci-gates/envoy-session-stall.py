@@ -13,29 +13,40 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     script_run("packages/envoy-client/test/dispatch-stack.ts",
                'packages: ["./cmd/dispatch"],',
                f"the packages that rig hands buildGoBinaries, run by "
-               f"{at(STALL_LEGS, 'Design-gate advice of the real CLI against a real Dispatch', STALL_FILE)} and "
-               f"{at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)}",
+               f"{at(STALL_LEGS, 'Design-gate advice of the real CLI against a real Dispatch', STALL_FILE)}, "
+               f"{at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)} and {at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
                ENVOY, ["./cmd/dispatch"], mode="build"),
     script_run("packages/envoy-client/test/ci-results-stack.ts",
                'packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],',
                f"the secrets brokers, cluster token issuer and the airlock's authority and fronts that rig hands "
-               f"buildGoBinaries, run by {at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)} and "
-               f"{at(STALL_LEGS, CI_RESULTS_REFUSAL_STEP, STALL_FILE)}",
+               f"buildGoBinaries, run by {at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)}, "
+               f"{at(STALL_LEGS, CI_RESULTS_REFUSAL_STEP, STALL_FILE)} and {at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
                ENVOY, ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"], mode="build"),
     script_run("packages/envoy-client/test/ci-results-stack.ts",
                'const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {',
                f"buildAgentSecrets, the results-grant producer that rig builds as agent-secrets, run by "
-               f"{at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)} and {at(STALL_LEGS, CI_RESULTS_REFUSAL_STEP, STALL_FILE)}",
+               f"{at(STALL_LEGS, CI_RESULTS_STEP, STALL_FILE)}, {at(STALL_LEGS, CI_RESULTS_REFUSAL_STEP, STALL_FILE)} and {at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
                ENVOY, ["./cmd/cipher"], mode="build"),
+    script_run("packages/envoy-client/src/__tests__/ci-report.live.test.ts",
+               'packages: ["./cmd/ci-report", "./cmd/spec-check"],',
+               f"the last step of the fixture CI job, and the graph logic's command that derives a check's "
+               f"state from what it stored, which that test hands buildGoBinaries, run by "
+               f"{at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
+               ENVOY, ["./cmd/ci-report", "./cmd/spec-check"], mode="build"),
+    script_run("packages/envoy-client/src/__tests__/ci-report-long-output.live.test.ts",
+               'packages: ["./cmd/ci-report"],',
+               f"ci-report, which that test hands buildGoBinaries to store a long output's text, run by "
+               f"{at(STALL_LEGS, CI_REPORT_STEP, STALL_FILE)}",
+               ENVOY, ["./cmd/ci-report"], mode="build"),
     script_run("packages/envoy-client/src/__tests__/nats-credential.test.ts",
                'packages: ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"],',
                f"the packages that test hands buildGoBinaries, run by "
                f"{at(STALL_LEGS, 'Broker credential tests on a hub behind the auth service', STALL_FILE)}",
                ENVOY, ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"], mode="build"),
     step_run(STALL_LEGS, "Build once the Go commands the suites below build",
-             "go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher",
+             "go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check",
              ENVOY, ["./cmd/dispatch", "./internal/testnats/cmd/calloutd", "./cmd/cipherd", "./cmd/dev-oidc-issuer",
-                     "./cmd/dev-proxy-stands", "./cmd/cipher"], workflow=STALL_FILE, mode="build"),
+                     "./cmd/dev-proxy-stands", "./cmd/cipher", "./cmd/ci-report", "./cmd/spec-check"], workflow=STALL_FILE, mode="build"),
     ceiling_run(STALL_LEGS, STALL_FILE),
 ], reads=reads(
     ("packages/envoy-client/**", f"{at(STALL_LEGS, STALL_CLIENT, STALL_FILE)}: src/__tests__/nats-stall.test.ts and test/*.ts, which the other two import"),

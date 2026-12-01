@@ -142,6 +142,7 @@ func (r *retroLive) seedRoot() {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)
 	}
+	r.board.approve("spec-"+key, approved, 1)
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", key, err)
 	}
@@ -215,11 +216,9 @@ func (r *retroLive) todoDropsHeldTask() {
 
 // ---- the processes the driver plays --------------------------------------------------------------
 
-// retroAgent is one claim's process as the driver plays it: the worker stream connection its shim
-// holds, the session its registration named and the capability secret that registration returned,
-// and every prompt the daemon sent it. An architect's turns end as soon as a task starts them, as
-// Oh My Pi runs a task the daemon sends a session in no turn; every other role's turn runs until the
-// driver ends it.
+// retroAgent plays a registered claim over its shim connection and keeps the prompts it receives.
+// An architect works a prompt on its own when the driver has no turn running. For other roles,
+// the driver ends the turns.
 type retroAgent struct {
 	r       *retroLive
 	token   claim.Token
@@ -228,13 +227,17 @@ type retroAgent struct {
 	session string
 	secret  string
 	sh      *shim
-	// writing serialises the frames serve and a step write; mu guards the rest.
+	// writing serialises frames from the reader, the architect's turns and the driver.
 	writing sync.Mutex
 	mu      sync.Mutex
 	prompts []shimwire.Prompt
 	open    []string
-	inTurn  bool
-	taken   int
+	// openSince is the time before the first pending prompt's agent_start was written.
+	openSince  time.Time
+	inTurn     bool
+	aloneTurns aloneTurnQueue
+	closed     bool
+	taken      int
 }
 
 // register brings the launched claim of role on issue, an issue of T's tree, to ready, as its
@@ -282,10 +285,10 @@ func (r *retroLive) register(issue string, role claim.Role) *retroAgent {
 	return a
 }
 
-// serve reads every frame the daemon sends the shim until the connection closes or the test ends
-// it: it answers the protocol negotiation and the state probe (idle, or streaming while a turn
-// runs), and takes each prompt, answering it, naming the model, starting the turn as Oh My Pi does
-// and recording it for the step to read.
+// serve reads the shim connection and answers protocol negotiations and state probes. It
+// acknowledges prompts and starts the turns the driver ends. It runs each prompt an idle
+// architect takes (turnAlone) on a goroutine of its own, so the reader can still answer
+// while an activity report waits on the daemon.
 func (a *retroAgent) serve() {
 	reader := a.sh.lines
 	for {
@@ -304,7 +307,7 @@ func (a *retroAgent) serve() {
 			}
 		case shimwire.GetState:
 			a.mu.Lock()
-			streaming := len(a.open) > 0 || a.inTurn
+			streaming := len(a.open) > 0 || a.inTurn || a.aloneTurns.streaming()
 			a.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
@@ -316,21 +319,80 @@ func (a *retroAgent) serve() {
 			}
 			a.mu.Lock()
 			a.prompts = append(a.prompts, f)
-			alone := a.role == claim.RoleArchitect && !a.inTurn
-			if !alone {
-				a.open = append(a.open, f.ID)
+			if a.role == claim.RoleArchitect && !a.inTurn {
+				a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
+					a.turnAlone(f, beforeEnd)
+				})
+				a.mu.Unlock()
+				continue
 			}
+			if len(a.open) == 0 {
+				a.openSince = time.Now()
+			}
+			a.open = append(a.open, f.ID)
 			a.mu.Unlock()
 			a.answer()
 			if !a.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
 				return
 			}
-			if alone {
-				a.send(shimwire.AgentEnd{})
-				a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
-			}
 		}
 	}
+}
+
+// turnAlone plays one architect turn. Its report waits until the daemon records the start. The
+// state probe stops reading the turn streaming before its agent_end is written, so a probe the
+// daemon sends once it has read that end does not find a turn it never sees end.
+func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
+	if a.connectionEnded() {
+		return
+	}
+	a.answer()
+	since := time.Now()
+	if !a.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}) || !a.awaitTurnStart(since) {
+		return
+	}
+	a.reportActivity()
+	beforeEnd()
+	a.send(shimwire.AgentEnd{})
+	a.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+}
+
+// awaitTurnStart waits for the store to hold a start of the claim's turn at or after since, or
+// returns false if the test ends the connection. It reads the store, whose read returns its error,
+// since an architect's prompt turn (turnAlone) waits here on a goroutine that is not the test's.
+func (a *retroAgent) awaitTurnStart(since time.Time) bool {
+	if !testwait.Holds(retroWait, retroPoll, func() bool {
+		if a.connectionEnded() {
+			return true
+		}
+		return a.r.turnStartRecorded(a.token, since)
+	}) {
+		a.r.t.Errorf("the daemon did not record the start of %s's turn within %s", a.token, retroWait)
+		return false
+	}
+	return !a.connectionEnded()
+}
+
+// reportActivity posts the turn-end report unless the connection has ended (connectionEnded).
+// It logs a refused report and continues because the plugin reports activity on a best-effort
+// basis.
+func (a *retroAgent) reportActivity() {
+	if a.connectionEnded() {
+		return
+	}
+	if err := a.r.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil && !a.connectionEnded() {
+		a.r.t.Logf("the turn-end report of %s was not sent: %v", a.token, err)
+	}
+}
+
+// connectionEnded says whether the proof closed the connection or began its cleanup.
+func (a *retroAgent) connectionEnded() bool {
+	if a.sh.ending() {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closed
 }
 
 // send writes one frame to the daemon, and says whether the connection took it.
@@ -352,17 +414,19 @@ func (a *retroAgent) answer() {
 	a.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn ends every turn a prompt started: the turn-end activity report, the agent_end, and the
-// result of each prompt.
+// endTurn reports the end of the running prompt turn and sends its end and prompt results.
 func (a *retroAgent) endTurn() {
+	a.mu.Lock()
+	running, since := len(a.open) > 0, a.openSince
+	a.mu.Unlock()
+	if !running || !a.awaitTurnStart(since) {
+		return
+	}
+	a.reportActivity()
 	a.mu.Lock()
 	open := a.open
 	a.open = nil
 	a.mu.Unlock()
-	if len(open) == 0 {
-		return
-	}
-	a.r.d.reportTurnEnd(a.token, a.session, a.secret)
 	a.send(shimwire.AgentEnd{})
 	for _, id := range open {
 		a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
@@ -412,25 +476,32 @@ func (a *retroAgent) grant() string {
 	return granted.GrantID
 }
 
-// beginOwnTurn starts a turn of the agent's own, one no prompt of the daemon's started, and returns
-// once the daemon holds the claim working; the agent reports it streaming until endOwnTurn.
+// beginOwnTurn waits for every prompt turn the architect works alone to finish writing its
+// frames. It starts a turn no prompt of the daemon's started and returns once the
+// store records its start. The agent reports it streaming until endOwnTurn.
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
-	a.mu.Lock()
-	a.inTurn = true
-	a.mu.Unlock()
-	a.send(shimwire.AgentStart{})
-	a.r.until(string(a.token)+" in state "+string(supervise.StateWorking), func() bool {
-		return a.r.d.claim(a.token).State == string(supervise.StateWorking)
+	a.r.until("no prompt turn running on "+string(a.token), func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.aloneTurns.open() != nil {
+			return false
+		}
+		a.inTurn = true
+		return true
 	})
+	since := time.Now()
+	a.send(shimwire.AgentStart{})
+	if !a.awaitTurnStart(since) {
+		a.r.t.Fatalf("the turn of %s did not start", a.token)
+	}
 }
 
-// endOwnTurn ends the turn beginOwnTurn started, its model having answered: whatever the daemon
-// holds for the claim may be sent once it ends.
+// endOwnTurn answers with the model, reports activity and ends the turn beginOwnTurn started.
 func (a *retroAgent) endOwnTurn() {
 	a.r.t.Helper()
 	a.answer()
-	a.r.d.reportTurnEnd(a.token, a.session, a.secret)
+	a.reportActivity()
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()

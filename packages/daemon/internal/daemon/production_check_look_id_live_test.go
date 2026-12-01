@@ -42,6 +42,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -309,9 +310,10 @@ func (r *lookIDLive) workNoLooksTask(a *lookIDAgent, prompt shimwire.Prompt) {
 // own log kept in memory as it is written.
 type lookIDFixture struct {
 	liveIssueProof
-	r    *lookIDLive
-	root string
-	seq  int
+	r        *lookIDLive
+	root     string
+	rootGate record.DesignGate
+	seq      int
 	// logged is the running daemon's own log, kept in memory as it is written.
 	logged *recordingLog
 	// implementer is the implementer that walked the checked issue to testing (toTesting), whose
@@ -331,22 +333,28 @@ func (r *lookIDLive) fixture() *lookIDFixture {
 	f.cfg.Projects = map[string]config.Project{f.cfg.Project: {ProductionCheck: claim.RoleTester}}
 	f.cfg.ProductionCheckBound = 336 * time.Hour
 	f.serveGitHub(&liveGitHub{sha: lookIDHead})
-	board := httptest.NewServer(lookIDDispatch{f.board})
+	f.rootGate = openSpecGate(f.root, 1)
+	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
 	return f
 }
 
-// lookIDDispatch is the fixture's Dispatch: liveDispatch, which also answers the read of a
-// document's reviews as it answers the read of its changes, as Dispatch answers for a document it
-// does not hold (404 ARTIFACT_NOT_FOUND): the board keeps no document. The design news of the
-// root's spec gate, approved (seedRoot), reads the reviews of that document at the minute's tick,
-// which the daemon then records unreadable at once.
+// lookIDDispatch serves the root's approved spec and returns not found for artifact reviews.
+// The design gate reads the approval, and design news records the reviews as unreadable.
+// The embedded board serves the other routes.
 type lookIDDispatch struct {
 	*liveDispatch
+	gate record.DesignGate
 }
 
 func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+b.gate.ArtifactID {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"approval":{"state":"approved","version":%d,"latest_version":%d}}`,
+			*b.gate.ApprovedVersion, b.gate.LatestVersion)
+		return
+	}
 	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, "/reviews") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -368,7 +376,7 @@ func (f *lookIDFixture) seedRoot(ctx context.Context, tx pgx.Tx) error {
 	}); err != nil {
 		return err
 	}
-	if err := f.records.PutGate(ctx, tx, openSpecGate(f.root, 1)); err != nil {
+	if err := f.records.PutGate(ctx, tx, f.rootGate); err != nil {
 		return err
 	}
 	return f.admit(ctx, tx, f.root)
@@ -868,10 +876,30 @@ func (a *lookIDAgent) begin(prompt string) {
 	a.startTurn(prompt)
 }
 
-// finish is the agent ending its turn: the agent_end, and behind it the result of the prompt the
-// turn was, where it was one's.
+// finish attempts the agent's activity report and logs any failure to post it. It sends
+// agent_end and any prompt result without waiting for the daemon to record the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
+	d := a.f.d
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: a.token,
+		SessionID:  a.session,
+		Secret:     a.secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
+	})
+	if err != nil {
+		a.f.t.Fatalf("encode the turn's report of %s: %v", a.token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
+	} else {
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			body, _ := io.ReadAll(response.Body)
+			a.f.t.Logf("the turn's report of %s was not sent: %d %s", a.token, response.StatusCode, body)
+		}
+	}
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()

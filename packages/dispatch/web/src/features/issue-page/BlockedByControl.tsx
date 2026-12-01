@@ -3,14 +3,9 @@ import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  pageFailedText,
-  pageField,
-  pageHeaderControl,
-  pageInkText,
-  pageQuietText,
-} from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
