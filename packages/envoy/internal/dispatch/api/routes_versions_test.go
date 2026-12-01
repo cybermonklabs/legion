@@ -17,11 +17,12 @@ import (
 // holds and how a row is added to it).
 const v1OnlyRoutesList = "testdata/v1-only-routes.txt"
 
-// v2RouteBound is R2's bound: the /api/v2 routes that answer the 184 rows of c8a44f97 the parent
-// maps number at most 137.
+// v2RouteBound is R2's bound: the 184 rows of c8a44f97 mapped to /api/v2 name at most 137 distinct
+// /api/v2 routes.
 const v2RouteBound = 137
 
-// c8a44f97Rows is how many rows of c8a44f97's routes.txt the parent maps.
+// c8a44f97Rows is how many rows of c8a44f97's routes.txt are mapped to /api/v2: all but the five
+// marked OfINFRA979, which both versions serve.
 const c8a44f97Rows = 184
 
 // v1RowsMainRemoved names each of those rows a pull request merged into main took out of /api/v1
@@ -114,9 +115,9 @@ func successorBoundFault(rows []routeDecl, frozen map[string]bool) error {
 }
 
 // handlerResolvedSuccessors are the rows whose successor's path needs a value the v1 request does
-// not carry, which the v1 handler resolves while it answers (decision 9 of the plan of
-// dispatch://INFRA-4071): rows 6, 17, 89, 91, 92, 161, 164 and 165 of the route map, which need
-// an artifact id or an issue key, and row 178, which answers one link per project it lists.
+// not carry, which the v1 handler resolves while it answers: rows 6, 17, 89, 91, 92, 161, 164 and
+// 165 of the route map, which need an artifact id or an issue key, and row 178, which answers one
+// link per project it lists.
 var handlerResolvedSuccessors = map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "id",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                 "key",
@@ -140,13 +141,14 @@ func wildcardsOf(pattern string) []string {
 	return names
 }
 
-// TestEveryV1RowNamesItsV2Route holds the map the table records (R2, c-map): every row /api/v1
-// alone serves names the /api/v2 route that answers it, or its deletion with the route that
-// answers for it, and a row that names neither fails it, as it fails the table's build
-// (TestAV1RowWithNoSuccessorFailsTheBuild); the INFRA-979 tree's rows are served in both versions
-// instead; every value the successor's path needs is one the v1 request or its handler gives; the
-// rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a table that names 138 fails;
-// and every successor is a route /api/v2 serves (successors-are-mounted).
+// TestEveryV1RowNamesItsV2Route holds the map the table records of each v1 row to its /api/v2
+// route (R2): every row /api/v1 alone serves names the /api/v2 route that answers it, or its
+// deletion with the route that answers for it, and a row that names neither fails it, as it fails
+// the table's build (TestAV1RowWithNoSuccessorFailsTheBuild); the rows marked OfINFRA979 are
+// served in both versions instead; every value the successor's path needs is one the v1 request
+// or its handler gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a
+// table that names 138 fails; and every successor is a route /api/v2 serves
+// (successors-are-mounted).
 func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	t.Parallel()
 	served := &server{}
@@ -248,9 +250,6 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		t.Logf("routes /api/v1 serves: %d; routes /api/v2 serves: %d", len(servedAt(apiV1, routes)), len(servedAt(apiV2, routes)))
 		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes the v1 rows name: %d",
 			ofC8a44f97, len(successorsOfC8a44f97(rows, frozen)), v2RouteBound, len(every))
-		// The parent maps c8a44f97Rows rows of c8a44f97, and main took the ones v1RowsMainRemoved
-		// names out of /api/v1: no route file and no line of the frozen list holds them, and every
-		// other row of c8a44f97 is still a route file.
 		for _, row := range rows {
 			if why, removed := v1RowsMainRemoved[row.Method+" "+row.Pattern]; removed {
 				t.Errorf("a route file declares %s %s, which main removed from /api/v1 (%s)", row.Method, row.Pattern, why)
@@ -262,7 +261,7 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 			}
 		}
 		if want := c8a44f97Rows - len(v1RowsMainRemoved); ofC8a44f97 != want {
-			t.Errorf("the route files declare %d rows of c8a44f97, and the parent maps %d, less the %d main removed (v1RowsMainRemoved): %d",
+			t.Errorf("the route files declare %d rows of c8a44f97, and %d are mapped to /api/v2, less the %d main removed (v1RowsMainRemoved): %d",
 				ofC8a44f97, c8a44f97Rows, len(v1RowsMainRemoved), want)
 		}
 		if err := successorBoundFault(rows, frozen); err != nil {
@@ -377,10 +376,11 @@ func TestAV1RowWithNoSuccessorFailsTheBuild(t *testing.T) {
 	})
 }
 
-// TestAV1OnlyRowOutsideTheFrozenListFails: a row /api/v1 alone serves is one of c8a44f97's, or one
-// other work added before /api/v2's change merged, which the frozen list holds (R2, c-map). A row
-// added after it is a routeRow, which both versions serve; a made-up route file the list does not hold
-// fails the check whatever successor it names, and so does a line of the list that is no row.
+// TestAV1OnlyRowOutsideTheFrozenListFails holds that the v1 rows and the frozen list agree: a row
+// /api/v1 alone serves is one of c8a44f97's, or one other work added before /api/v2's change
+// merged, which the frozen list holds (R2). A row added after it is a routeRow, which both
+// versions serve; a made-up route file the list does not hold fails the check whatever successor
+// it names, and so does a line of the list that is no row.
 func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
 	t.Parallel()
 	frozen := readV1OnlyRoutes(t)
@@ -489,8 +489,7 @@ func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 }
 
 // conditionCodeConflicts names every /api/v2 route that declares a refusal condition with another
-// code than a route before it declared it with: one condition is one code across the table
-// (decision 4 of the plan of dispatch://INFRA-4071).
+// code than a route before it declared it with: one condition is one code across the table.
 func conditionCodeConflicts(routes []apiRoute) []string {
 	declared := map[apicode.Condition]apicode.Code{}
 	declaredBy := map[apicode.Condition]string{}

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -21,7 +20,7 @@ func successorLinkOf(target string) string {
 }
 
 // unfilledLinkOf is the Link of an answer that holds no value for its successor's path: /api/v2,
-// with the successor's route in its title (departure 3 of the plan of dispatch://INFRA-4071).
+// with the successor's route in its title.
 func unfilledLinkOf(route string) string {
 	return `</api/v2>; rel="successor-version"; title="` + route + `"`
 }
@@ -107,7 +106,7 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 // A slug row's successor is under the artifact the slug names, or the issue the document belongs
 // to, which the v1 request does not carry: its handler records the value it resolved and the
 // answer links that route, a keyed write's included. A request refused before the handler
-// resolves one links /api/v2 and names the route in its title (departure 3).
+// resolves one links /api/v2 and names the route in its title.
 func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -225,10 +224,12 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.handler.ServeHTTP(sink, request)
+	// ServeHTTP has returned on this goroutine, and Flush sends on the buffered channel, when it
+	// has room, before it returns, so the handler's first flush is already there to read.
 	select {
 	case <-sink.flushed:
-	case <-time.After(time.Second):
-		t.Fatal("the stream never flushed the connection through the /api/v1 wrapper")
+	default:
+		t.Fatal("the stream returned without flushing the connection through the /api/v1 wrapper")
 	}
 	if !strings.Contains(sink.text(), `data: {"text":"Everybody."}`) {
 		t.Errorf("the stream wrote %q, want its frame", sink.text())
