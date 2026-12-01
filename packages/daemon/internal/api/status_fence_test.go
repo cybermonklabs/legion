@@ -495,11 +495,12 @@ func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 }
 
 // wireDispatch is Dispatch's issue routes over HTTP, for the real client (dispatch.HTTPClient), which
-// a fake's SetStatusAt cannot show: GET /api/v1/issues/<KEY> answers the issue it holds, and PATCH
-// /api/v1/issues/<KEY> answers 409 ISSUE_CHANGED where the body's expected_sequence is absent or is
-// not the issue's last_seq, and otherwise the issue as the write left it, its sequence moved on by
-// the write's one event. It keeps the expected_sequence each PATCH carried, -1 for one that carried
-// none. It holds its state under its own lock, since its handler runs on the server's goroutines.
+// a fake's SetStatusAt cannot show: GET /api/v2/issues/<KEY>?exclude=artifacts, the issue row read,
+// answers the issue it holds, and PATCH /api/v1/issues/<KEY> answers 409 ISSUE_CHANGED where the
+// body's expected_sequence is absent or is not the issue's last_seq, and otherwise the issue as the
+// write left it, its sequence moved on by the write's one event. It keeps the expected_sequence each
+// PATCH carried, -1 for one that carried none. It holds its state under its own lock, since its
+// handler runs on the server's goroutines.
 type wireDispatch struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -521,9 +522,13 @@ func newWireDispatch(t *testing.T, issues ...dispatch.Issue) *wireDispatch {
 func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key, found := strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
+	route := "/api/v1/issues/"
+	if r.Method == http.MethodGet {
+		route = "/api/v2/issues/"
+	}
+	key, found := strings.CutPrefix(r.URL.Path, route)
 	issue, known := d.issues[key]
-	if !found || !known {
+	if !found || !known || (r.Method == http.MethodGet && r.URL.RawQuery != "exclude=artifacts") {
 		wireAnswer(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "error": "issue not found"})
 		return
 	}
