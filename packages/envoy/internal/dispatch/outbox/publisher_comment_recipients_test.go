@@ -562,8 +562,15 @@ func (issue threadRuleIssue) inAskThread(t *testing.T, database *store.Store, br
 	t.Helper()
 	askID := seedAsk(t, database, "T-1", issue.b, "Ship it?")
 	if unfollow {
-		if _, err := asks.Unfollow(context.Background(), database.Pool, askID, issue.b.ID); err != nil {
+		tx, err := database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatalf("begin the unfollow of ask %s for %s: %v", askID, issue.b.ID, err)
+		}
+		if _, err := asks.Unfollow(context.Background(), tx, askID, issue.b.ID, issue.b, time.Now()); err != nil {
 			t.Fatalf("unfollow ask %s for %s: %v", askID, issue.b.ID, err)
+		}
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatalf("commit the unfollow of ask %s for %s: %v", askID, issue.b.ID, err)
 		}
 	}
 	return issue.replyAndEdit(t, database, broker, model.Comment{ID: "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b", AskID: &askID})
