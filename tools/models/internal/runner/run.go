@@ -217,47 +217,54 @@ func checksFor(model selection.Model, depth manifest.Depth) modelChecks {
 
 func (s *session) runChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
-	workers := 1
-	tasks := make(faultTasks)
 	if m.Kind == "quint" {
-		var err error
-		if workers, err = s.quintChecks(ctx, model, depth, checks, tasks); err != nil {
+		if err := s.quintChecks(ctx, model, depth, checks); err != nil {
 			return err
 		}
-	} else {
-		// The faults patch and rebuild a copy of the warm Lean tree, so it outlives them.
-		tree, err := s.leanChecks(ctx, model, depth, checks, tasks)
-		if tree != "" {
-			defer os.RemoveAll(tree)
-		}
-		if err != nil {
+		return ctx.Err()
+	}
+	// The faults patch and rebuild a copy of the warm Lean tree, so it outlives them.
+	tasks := make(faultTasks)
+	tree, err := s.leanChecks(ctx, model, depth, checks, tasks)
+	if tree != "" {
+		defer os.RemoveAll(tree)
+	}
+	if err != nil {
+		return err
+	}
+	if err := interruptErr(ctx); err != nil {
+		return err
+	}
+	if len(tasks) != 0 {
+		_ = s.stage("faults", func() error { s.runFaults(ctx, m, tasks, 1, nil); return nil })
+	}
+	return ctx.Err()
+}
+
+// quintChecks typechecks a Quint model, then runs its scripted tests, simulation, exhaustive stage
+// (with its families), Go tests and planted faults side by side on the model's one --jobs pool,
+// and records them in that order. A fault waits only for the baselines it is checked against: a
+// Quint fault starts once the simulate and exhaustive stages have ended, beside the Go tests, and
+// a Go fault once the Go stage has.
+func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
+	m := model.Model
+	if slices.Contains(model.Stages, "typecheck") {
+		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return err
 		}
 	}
 	if err := interruptErr(ctx); err != nil {
 		return err
 	}
-	if len(tasks) != 0 {
-		_ = s.stage("faults", func() error { s.runFaults(ctx, m, tasks, workers); return nil })
-	}
-	return ctx.Err()
-}
-
-// quintChecks typechecks a Quint model, then runs its scripted tests, simulation, exhaustive stage
-// (with its families) and Go tests side by side on the model's one --jobs pool, and records them in
-// that order. It returns the TLC workers each planted fault's check takes.
-func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, tasks faultTasks) (int, error) {
-	m := model.Model
-	if slices.Contains(model.Stages, "typecheck") {
-		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
-			return 0, err
-		}
-	}
-	if err := interruptErr(ctx); err != nil {
-		return 0, err
-	}
 	stages := sync.OnceValues(func() (*searchStages, error) { return s.quintSearch(ctx, model, depth) })
 	goTasks := make(faultTasks)
+	// searched ends when the simulate and exhaustive stages have both ended, families aside; an
+	// error either returns leaves the faults unstarted. goTested closes when the Go stage ends.
+	var searched sync.WaitGroup
+	searched.Add(2)
+	simulated, exhausted := sync.OnceFunc(searched.Done), sync.OnceFunc(searched.Done)
+	var simulateErr, exhaustiveErr error
+	goTested := make(chan struct{})
 	err := s.overlap(
 		func(c *session) error {
 			if !slices.Contains(model.Stages, "test") {
@@ -266,6 +273,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			return c.stage("test", func() error { return c.quintTest(ctx, m, depth) })
 		},
 		func(c *session) error {
+			defer simulated()
 			run := func() error {
 				st, err := stages()
 				if err != nil || st == nil {
@@ -274,23 +282,29 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return st.simulate(ctx, c)
 			}
 			if !slices.Contains(model.Stages, "simulate") {
-				return run()
+				simulateErr = run()
+			} else {
+				simulateErr = c.stage("simulate", run)
 			}
-			return c.stage("simulate", run)
+			return simulateErr
 		},
 		func(c *session) error {
+			defer exhausted()
 			run := func() error {
 				st, err := stages()
 				if err != nil {
+					exhaustiveErr = err
 					return err
 				}
 				var tlc *search
 				if st != nil {
 					if err := st.exhaustiveStage(ctx, c); err != nil {
+						exhaustiveErr = err
 						return err
 					}
 					tlc = on(st.tlc, c)
 				}
+				exhausted() // The faults need no family.
 				return c.families(ctx, model, tlc)
 			}
 			if !slices.Contains(model.Stages, "exhaustive") {
@@ -299,28 +313,56 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			return c.stage("exhaustive", run)
 		},
 		func(c *session) error {
+			defer close(goTested)
 			if !checks.goTests {
 				return nil
 			}
 			return c.stage("go-tests", func() error { return c.goTests(ctx, m, "", "", depth, false, goTasks) })
 		},
+		func(c *session) error {
+			searched.Wait()
+			if simulateErr != nil || exhaustiveErr != nil {
+				return nil // The stage that failed returns its error.
+			}
+			if err := interruptErr(ctx); err != nil {
+				return err
+			}
+			st, _ := stages()
+			tasks, workers := make(faultTasks), 1
+			if st != nil {
+				st.faults(c, tasks)
+				if st.tlc != nil && !st.tlc.unavailable() {
+					workers = st.tlc.workers
+				}
+			}
+			// A Go fault's task exists once its Go test has passed; until the Go stage ends the
+			// fault waits in the pool, behind every Quint fault.
+			waits := map[string]bool{}
+			if checks.goTests {
+				for _, f := range m.Faults {
+					if _, quint := tasks[f.Name]; quint || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates && p.GoTest != "" }) {
+						continue
+					}
+					waits[f.Name] = true
+					tasks[f.Name] = func(ctx context.Context) []report.Row {
+						<-goTested
+						if task := goTasks[f.Name]; task != nil {
+							return task(ctx)
+						}
+						return nil
+					}
+				}
+			}
+			if len(tasks) == 0 {
+				return nil
+			}
+			return c.stage("faults", func() error { c.runFaults(ctx, m, tasks, workers, waits); return interruptErr(ctx) })
+		},
 	)
-	st, _ := stages()
-	if st != nil {
+	if st, _ := stages(); st != nil {
 		s.removeTree(st.tree)
 	}
-	if err != nil {
-		return 0, err
-	}
-	workers := 1
-	if st != nil {
-		st.faults(s, tasks)
-		if st.tlc != nil && !st.tlc.unavailable() {
-			workers = st.tlc.workers
-		}
-	}
-	maps.Copy(tasks, goTasks)
-	return workers, nil
+	return err
 }
 
 // leanChecks builds a Lean model, then runs its axioms, Go tests and fuzz targets one after another,

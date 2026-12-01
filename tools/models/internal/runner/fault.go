@@ -19,17 +19,26 @@ func faultConcurrency(jobs, workers, tasks int) int {
 	return min(tasks, max(1, jobs/workers))
 }
 
-func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTasks, workers int) {
+// runFaults checks the planted faults that have a task, and records them in manifest order. It
+// starts the faults waits names after every other, so a fault that waits for a baseline holds no
+// pool worker another fault could have run in.
+func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTasks, workers int, waits map[string]bool) {
 	ordered := make([]faultTask, 0, len(tasks))
+	var ready, later []int
 	for _, f := range m.Faults {
 		if task := tasks[f.Name]; task != nil {
+			if waits[f.Name] {
+				later = append(later, len(ordered))
+			} else {
+				ready = append(ready, len(ordered))
+			}
 			ordered = append(ordered, task)
 		}
 	}
 	if len(ordered) == 0 {
 		return
 	}
-	runCheckPool(ctx, s.options.Jobs, workers, len(ordered), func(ctx context.Context, i int) []report.Row {
+	runCheckPoolInOrder(ctx, s.options.Jobs, workers, len(ordered), append(ready, later...), func(ctx context.Context, i int) []report.Row {
 		return ordered[i](ctx)
 	}, unfinishedRows, func(_ int, rows []report.Row, used report.Usage) {
 		for _, row := range rows {

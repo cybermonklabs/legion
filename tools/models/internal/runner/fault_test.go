@@ -46,7 +46,7 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 			return []report.Row{{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}}}
 		}
 	}
-	s.runFaults(ctx, *m, tasks, 1)
+	s.runFaults(ctx, *m, tasks, 1, nil)
 	first, second := s.results.Rows[0].Line(), s.results.Rows[1].Line()
 	stdout := fmt.Sprint(s.Stdout)
 	if !strings.Contains(first, "fault first ") || !strings.Contains(second, "fault second ") || stdout != first+"\n"+second+"\n" {
@@ -92,7 +92,7 @@ func TestInterruptKillsBothRunningFaultCheckers(t *testing.T) {
 	}
 	tasks["never"] = func(context.Context) []report.Row { t.Error("started a queued fault after cancellation"); return nil }
 	done := make(chan struct{})
-	go func() { s.runFaults(ctx, *m, tasks, 1); close(done) }()
+	go func() { s.runFaults(ctx, *m, tasks, 1, nil); close(done) }()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	var pids []int
