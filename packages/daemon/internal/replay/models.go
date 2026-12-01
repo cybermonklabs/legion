@@ -219,7 +219,9 @@ func FitLoadModels(w Window) (LoadModels, error) {
 // as though w held no record of that signal, so the reader reads it unrecorded everywhere
 // (ModelReader.Kills, ModelReader.Queue), and LoadModels.unread keeps the refusal by the signal.
 // FitLoadModels refuses it, and a run refuses it where its limits or its back-off need that signal
-// (setupSignals).
+// (setupSignals). ReadWindow refuses a queue line it cannot read when it loads the window, so of a
+// window on disk only a kills' line reaches this; a queue line reaches it only from a window built
+// in memory.
 func fitLoadModels(w Window, t Trace) (LoadModels, error) {
 	unread := map[string]error{}
 	kills, err := launcherKills(w.Launcher)

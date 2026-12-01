@@ -845,7 +845,10 @@ func TestASignalWhoseModelGivesNoLimitHasNone(t *testing.T) {
 // limit, each pass reads that signal unrecorded — the approvals of the ask event from its moment
 // on, and recorded before it — and every pass reads the kills recorded where their line is not the
 // one refused, so the models still read the rest. Under signals with a limit on that signal, and
-// for the launcher line under signals-backoff with no limit, the same window is refused.
+// for the launcher line under signals-backoff with no limit, the same window is refused. The queue
+// line and the settings event go into the window built in memory, since ReadWindow refuses either
+// when it loads a window from disk: those rows hold Run's rule for a caller that hands it a window
+// not read from disk.
 func TestAnInputTheRunCannotReadLeavesItsSignalUnrecordedWhereNoLimitNeedsIt(t *testing.T) {
 	t.Parallel()
 	whole := []Span{{From: clock(9, 0), To: clock(12, 0)}}

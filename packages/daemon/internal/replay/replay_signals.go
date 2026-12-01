@@ -188,7 +188,9 @@ type standingDeadline struct {
 // run reads that signal unrecorded, as the daemon's signal that it cannot compute holds nothing,
 // and, where it admits by signals and so reads the signal, names the refusal under unreadable. An
 // event the copy of Dispatch cannot read for the approvals does the same from the event on
-// (shadow.unreadApprovals).
+// (shadow.unreadApprovals). ReadWindow refuses a queue line or a settings event it cannot read when
+// it loads the window, so of a window on disk only a kills' line and an event of the copy of
+// Dispatch reach this rule; the other two reach it only from a window built in memory.
 func (d *driver) setupSignals() error {
 	cfg, w := d.cfg, d.window
 	s := &runSignals{mode: d.rule.Signals, limits: maps.Clone(cfg.Limits), inForce: map[string]float64{}, unlimited: map[string]string{},
@@ -484,10 +486,9 @@ func (d *driver) pushDeadline(crossing signals.Crossing) *standingDeadline {
 // scheduleInput keeps the item of the first moment after at at which a modelled input that a limit
 // or the back-off reads changes with no pass, as the models stand: a kill, where the kills' limit
 // is in force or the back-off folds them; and a pull request entering or leaving the merge queue,
-// where the queue's limit is in force. A series with no limit in force has no such moment.
-// At that moment the run computes its deadline again as a writer that runs no pass
-// (recomputeDeadline; admit's commitDeadline states the rule): the replay leaves each memory kill's
-// fact out (assumption 31), as it leaves every other modelled event.
+// where the queue's limit is in force. At that moment the run computes its deadline again as a
+// writer that runs no pass (recomputeDeadline; admit's commitDeadline states the rule): the replay
+// leaves each memory kill's fact out (assumption 31), as it leaves every other modelled event.
 func (d *driver) scheduleInput(at time.Time) {
 	s := d.sig
 	var next time.Time

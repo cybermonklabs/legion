@@ -698,7 +698,7 @@ func newReplayRunCommand(stdout, stderr io.Writer) *cobra.Command {
 			fmt.Fprintf(stdout, "legion replay run: the %s model gives no limit for its signal, so %s has no limit in this run\n", result.Unlimited[name], name)
 		}
 		for _, name := range slices.Sorted(maps.Keys(result.Unreadable)) {
-			fmt.Fprintf(stdout, "legion replay run: %s reads unrecorded in this run, since the run could not read its input: %s\n", name, result.Unreadable[name])
+			fmt.Fprintf(stdout, "legion replay run: %s reads unrecorded in this run, since the run could not read its input: %s\n", name, terminalText(result.Unreadable[name]))
 		}
 		if rule.Signals != signals.Off {
 			if len(limits) == len(result.Unlimited) {

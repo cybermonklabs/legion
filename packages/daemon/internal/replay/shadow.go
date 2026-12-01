@@ -305,10 +305,12 @@ func (s *shadow) noteApprovals(iss *shadowIssue, e envelope) error {
 }
 
 // unreadApprovals is an input of the approvals signal that the run cannot read, err its reader's
-// refusal: a settings event (setupSignals) or an event of the copy (noteApprovals). It is the run's
-// refusal where the run limits the approvals (needsApprovals). Otherwise the copy reads them no
-// more, and the run reads them unrecorded from then on (driver.signalValue) and names err under
-// unreadable (approvalsUnread), as the daemon's signal that it cannot compute holds nothing.
+// refusal: a settings event (setupSignals), which reaches it only from a window built in memory,
+// since ReadWindow refuses one it cannot read when it loads the window, or an event of the copy
+// (noteApprovals). It is the run's refusal where the run limits the approvals (needsApprovals).
+// Otherwise the copy reads them no more, and the run reads them unrecorded from then on
+// (driver.signalValue) and names err under unreadable (approvalsUnread), as the daemon's signal
+// that it cannot compute holds nothing.
 func (s *shadow) unreadApprovals(err error) error {
 	if s.needsApprovals {
 		return err

@@ -2248,10 +2248,11 @@ Under `--token-limit`, the tokens model also limits the provider's headroom wher
 The models take the token limit only where the run limits the headroom, so a run that does not limit it, under `signals-backoff` too, models no minute against it and rests on no such minute.
 A model that fails its daily test gives no limit, with the token limit or without it.
 A signal with no record at a moment holds no start there (assumption 47).
-An input that the run cannot read is a line of the launcher's log or of a queue file that its reader refuses, a settings event that does not read, or an event of the copy of Dispatch whose ask or assignee the approvals cannot read.
+`replay.ReadWindow` refuses a line of a queue file or a settings event that does not read when it loads the window, so a run of a window on disk never meets either.
+An input that such a run cannot read is a kill line of the launcher's log that the kills' reader refuses, or an event of the copy of Dispatch whose ask or assignee the approvals cannot read.
 Where the run limits the signal that the input feeds, or the input is a line of the kills under `signals-backoff`, which folds them, the run is refused.
 Otherwise the run goes on, reads that signal unrecorded, so that it holds no start, and names it in `run.json` under `unreadable` with the reader's refusal, which `legion replay run` also prints.
-A line of a record leaves the signal unrecorded over the whole run, and an event of the copy of Dispatch leaves the approvals unrecorded from that event on.
+Such a kill line leaves the kills unrecorded over the whole run, and an event of the copy of Dispatch leaves the approvals unrecorded from that event on.
 Here the replay differs from the daemon, which reads these inputs as facts of its own: the replay takes a signal whose input it cannot read for a signal that the daemon cannot compute, which holds nothing.
 Under `signals-backoff` the pass also folds the setbacks: each kill, in time order, where the memory model limits its signal in the run.
 No refusal is a setback, and no signal reads one.
@@ -2265,7 +2266,7 @@ A turn of an issue that holds no slot runs no pass, and neither does a turn whil
 Under a rule that admits by no signal, a turn runs no pass, where the daemon with admission by signals off runs one where the idle share moves by its step, which decides what the pass before it decided.
 
 After every pass, the run computes the project's deadline: the earliest crossing of each signal that has a limit, with no event, and under `signals-backoff` the allowance's next rise (`signals.Earliest`).
-It does so again at each moment that a modelled input of a signal with a limit changes with no pass: a kill, where the kills have a limit in the run or `signals-backoff` folds them, and a pull request entering or leaving the merge queue, where the queue has a limit in the run.
+It does so again at each moment that a modelled input read by a limit or by `signals-backoff` changes with no pass: a kill, where the kills have a limit in the run or `signals-backoff` folds them, and a pull request entering or leaving the merge queue, where the queue has a limit in the run.
 It also does so at each start or end of a slot holder's turn that runs no pass.
 A kill runs no pass: the replay leaves the kill's fact out (assumption 31), and computes the deadline again only where the kills have a limit in the run or `signals-backoff` folds them.
 While the project is paused, none of these computes the deadline, and the resume's own pass computes it again, as the daemon's does ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).

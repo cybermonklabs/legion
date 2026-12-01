@@ -479,8 +479,8 @@ func (r *SignalRecord) waitingAsks(at time.Time) []string {
 // ask's row holds it, is named by the event or absent from it, and null names nobody.
 //
 // An issue's assignee is its issue events' assignee (issue.created, issue.updated, issue.closed).
-// It refuses an event that is not one JSON object of an event, and a settings event
-// ParseSettingsEvent refuses.
+// It refuses an event that is not one JSON object of an event, an event approvalEventOf refuses,
+// and a settings event ParseSettingsEvent refuses (defaultsOf).
 func (r *SignalRecord) readAsks() error {
 	r.assignees = make(map[string][]personAt)
 	byID := make(map[string]*askCourse)
@@ -495,16 +495,11 @@ func (r *SignalRecord) readAsks() error {
 		}
 	}
 	r.asks = slices.SortedFunc(maps.Values(byID), func(a, b *askCourse) int { return strings.Compare(a.id, b.id) })
-	for i, raw := range r.window.Settings {
-		event, err := ParseSettingsEvent(raw)
-		if err != nil {
-			return fmt.Errorf("replay: line %d of %s: %w", i+1, settingsFile, err)
-		}
-		if event.Type == intake.DefaultAssigneeEvent && event.Project == r.window.Project {
-			r.defaults = append(r.defaults, personAt{at: event.At, person: event.DefaultAssignee})
-		}
+	defaults, err := defaultsOf(r.window)
+	if err != nil {
+		return err
 	}
-	slices.SortStableFunc(r.defaults, func(a, b personAt) int { return a.at.Compare(b.at) })
+	r.defaults = defaults
 	return nil
 }
 
