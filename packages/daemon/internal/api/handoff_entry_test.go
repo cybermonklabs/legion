@@ -861,7 +861,7 @@ func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task stri
 }
 
 // A completion carries the entry its claim serves, the one value the entry fence reads, so the
-// workflow can hold a review step's commit to the entry that stands: a tester serving entry 1
+// workflow can judge it again under the fact's lock: a tester serving entry 1
 // reports entry 1, whether its row stands on 2 (a behind completion at the recorded head, which
 // the fence takes) or on 1.
 func TestACompletionCarriesTheEntryItsClaimServes(t *testing.T) {
