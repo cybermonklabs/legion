@@ -455,6 +455,40 @@ func TestFailedTranspileStopsProbingItsServerAtItsDeadline(t *testing.T) {
 	})
 }
 
+// A transpile whose command fails at its deadline takes no lock to learn how its server fared, even
+// where the lock is free: the deadline has passed, so the row gives the bound and the field that
+// raises it, not the exit of a server that crashed under the command. On the fake clock the
+// command runs its whole 1s bound and fails.
+func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q, servers := transpileFixture(t, 1, 0)
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			servers.first(t).kill()
+			time.Sleep(time.Until(c.Deadline)) // Its output is read once the deadline has passed.
+			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
+		}
+		dir := filepath.Join(s.work, "tree")
+		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", servers.first(t).port)
+		if err == nil || err.Error() != want || !ran.TimedOut() {
+			t.Fatalf("failed transpile: %v (%+v); want %q", err, ran, want)
+		}
+	})
+}
+
+// A start whose context has ended starts no launcher: its probe of the port, which the context cut
+// short, tells nothing of the port. A launcher it started would name its pid in the error.
+func TestStartApalacheStartsNothingAfterItsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	file(t, dir, "apalache-mc", "#!/bin/sh\nexec sleep 600\n")
+	ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	proc, err := startApalache(ended, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=1"}, Dir: dir}, 1)
+	if proc != nil || err == nil || err.Error() != "started nothing: context deadline exceeded" {
+		t.Fatalf("start after the deadline: %v, %v; want no process and %q", proc, err, "started nothing: context deadline exceeded")
+	}
+}
+
 // The probe of a real server dials within its context: one whose context has ended connects to
 // nothing, though the port accepts, so the start's probes and a failed transpile's end with the
 // transpile's bound.

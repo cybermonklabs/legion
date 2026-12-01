@@ -58,11 +58,15 @@ func (p apalacheProcess) Accepts(ctx context.Context) bool {
 }
 
 // startApalache starts the server on a port no other process accepts connections on, and waits
-// until it accepts one, it exits, or ctx ends.
+// until it accepts one, it exits, or ctx ends. Where ctx ends before the start, it starts nothing:
+// a probe that ctx cut short tells nothing of the port.
 func startApalache(ctx context.Context, command checker.Command, port int) (Server, error) {
 	addr := "localhost:" + strconv.Itoa(port)
 	if (apalacheProcess{addr: addr}).Accepts(ctx) {
 		return nil, errors.New("another process accepts connections there")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("started nothing: %w", err)
 	}
 	started, err := checker.Start(command)
 	if err != nil {
@@ -106,7 +110,8 @@ func newApalacheServer() *apalacheServer {
 	return a
 }
 
-// lock takes the server's lock, or returns ctx's error where ctx ends first.
+// lock takes the server's lock, or returns ctx's error where ctx has ended or ends first, also
+// where the lock is free.
 func (a *apalacheServer) lock(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -116,9 +121,12 @@ func (a *apalacheServer) lock(ctx context.Context) error {
 		a.free.Broadcast()
 	})
 	defer stop()
-	for a.busy {
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if !a.busy {
+			break
 		}
 		a.free.Wait()
 	}
