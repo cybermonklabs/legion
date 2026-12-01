@@ -272,10 +272,12 @@ func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 // of each start, the transition table and the pass's judgement all read one rule.
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
-// PhaseHeldLine is the line the engine writes once its fact commits at each move into held
-// (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its tree,
-// the phase it was held from, the role and the reason. A replay of a recorded window starts a
-// hold at this line (internal/replay's PhaseHeld).
+// PhaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
+// held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
+// tree, the phase it was held from, the role and the reason. The other two moves into held write
+// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), and a parent's
+// hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro). A replay
+// of a recorded window starts a hold at this line (internal/replay's PhaseHeld).
 const PhaseHeldLine = "workflow: a phase is held"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
@@ -1480,10 +1482,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
-	// The hold's beginning is kept beside it (record.Hold.Since), the time `legion state` and the
-	// tick's slots reading date a held holder's `stopped` by. This is the one move into held, so
-	// the row always dates the hold the issue stands in.
-	if err := e.store.MarkHoldBegan(ctx, tx, issue.Key, e.now()); err != nil {
+	// The hold's beginning is kept beside it (record.Hold.Since), as at each of the three moves
+	// into held (holdBegan): this failed claim's hold, the stop of a task and a parent's hold
+	// before its retro. The early return above keeps that moment: a second report of the same
+	// dead claim finds the issue held already and writes no new time.
+	if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
 		return intake.Result{}, err
 	}
 	// The hold's beginning is a line of its own once the fact commits, so a window of the daemon's
@@ -3166,7 +3169,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // stood in (nameMoveEnd, on the issue as it stood: before the phase write, and before the start
 // that follows ends that run and begins its own), the task's move with the issue's phase
 // (moveTask), and the issue's write and its mark of movement. A hold, where one is given, overlays
-// the phase the task's new place derives, which its From names.
+// the phase the task's new place derives, which its From names, and its beginning is recorded with
+// it (holdBegan).
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, trigger TriggerKind, to phase.Phase, status string,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, error) {
 	if err := e.status(ctx, tx, *issue, status, moveReason(trigger, issue.Phase, to, reason)); err != nil {
@@ -3211,6 +3215,13 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *
 	// movement there is (the rule, and what is left unmarked, in dispatchIssue).
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
+	}
+	// A hold the move writes, a parent's before its retro (holdBeforeRetro), begins now: it is
+	// one of the three moves into held, each of which dates its hold (holdBegan).
+	if hold != nil {
+		if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
+			return "", err
+		}
 	}
 	// The move out of admitted is where the run starts, for the issue and each issue above it
 	// (markRunStarted).

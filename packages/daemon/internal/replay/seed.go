@@ -322,8 +322,8 @@ func (s *seeder) issue(iss *IssueTrace) error {
 	if err := s.records.PutIssue(s.ctx, s.tx, *issue); err != nil {
 		return fmt.Errorf("replay: seed the record of %s: %w", iss.Key, err)
 	}
-	// The hold's beginning is the one column of the hold PutIssue keeps as stored: the move into
-	// held writes it beside the record (workflow's claimFailed).
+	// The hold's beginning is the one column of the hold PutIssue keeps as stored: each of the
+	// engine's three moves into held writes it beside the record (workflow's holdBegan).
 	if issue.Hold != nil && issue.Hold.Since != nil {
 		if err := s.records.MarkHoldBegan(s.ctx, s.tx, iss.Key, *issue.Hold.Since); err != nil {
 			return fmt.Errorf("replay: seed when the hold of %s began: %w", iss.Key, err)

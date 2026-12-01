@@ -569,9 +569,10 @@ type RepoNote struct {
 // when it began where the record holds that (Since). An issue whose phase is not held has none, so
 // ending a hold (Issue.Hold = nil) ends its reason.
 //
-// Since is read from issue_holds, which the engine's move into held writes (workflow's
-// claimFailed, Store.MarkHoldBegan), and never written by PutIssue: a hold that began before the
-// release that keeps the time, and one a test writes by hand, carries none.
+// Since is read from issue_holds, which each of the engine's three moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task and a
+// parent's hold before its retro. PutIssue never writes it: a hold that began before the release
+// that keeps the time, and one a test writes by hand, carries none.
 type Hold struct {
 	From   phase.Phase
 	Reason HoldReason
@@ -2582,10 +2583,12 @@ type Store interface {
 	// daemon does not run must do.
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
-	// replacing the time of any hold before it. It is the one writer of that row, and its one
-	// caller is the engine's move into held (workflow's claimFailed), the one path into held, in
-	// the transaction that writes the hold: PutIssue names the row nowhere, so no copy of an
-	// issue read before the hold can write its time away.
+	// replacing the time of any hold before it. It is the one writer of that row, and its callers
+	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), the stop of a task (stopTask) and a parent's hold before its retro
+	// (holdBeforeRetro), each in the transaction that writes the hold. A write that keeps an issue
+	// already held in held does not call it, so the hold keeps the moment it began. PutIssue names
+	// the row nowhere, so no copy of an issue read before the hold can write its time away.
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkTreeStalledTold records at as the movement the daemon has told root's tree stopped
 	// for (Issue.TreeStalledToldAt), the one writer of that column: the admission pass hands it

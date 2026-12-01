@@ -127,7 +127,8 @@ body: |-
     back with its issue and reason, and each issue of the line that the pass went past, with its
     reason. It also writes one `admission: slots reading` line at each controller tick, with that
     tick's slots reading, one `workflow: a phase is held` line at each move of a phase into held
-    and at each escalation of a hold, with the issue, its tree, the phase, the role and the reason,
+    after a failed claim and at each escalation of a hold, with the issue, its tree, the phase, the
+    role and the reason,
     and one `workflow: GitHub's merge state of a pull request was read` line at each read of a
     pull request's merge state that the record takes, a clean read included, with the pull request,
     the head GitHub answered for, the base and the base commit GitHub names.
