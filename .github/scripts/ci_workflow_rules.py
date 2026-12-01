@@ -3,9 +3,11 @@
 for the entries ci.yaml restores, which packages the daemon fill job's race build must compile
 and what ci-caches.yaml's browser-binaries fill must run, which workspaces
 ci_job_reads.py's WORKSPACES must name,
-and that no other workflow of this repository runs on a merge group. None of them
+that no other workflow of this repository runs on a merge group, and what
+.github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
+which calls it, and the program checks of .dispatch/spec must hold. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16 and 25, and
+engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27, and
 ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
 rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the cache
@@ -18,8 +20,9 @@ root manifest and the WORKSPACES table main() hands it, the race-fill rules over
 and the RACE_FILLS and RACE_FILL_SCRIPTS entries main() hands them the same way, and the
 binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry names and that
 table, since what this module imports is the engine's names, never the data's, and the
-merge-group rule over the workflow directory, which it reads itself. Rule 26, the report rule,
-is ci_report_rule.py's.
+merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
+ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself. Rule 26,
+the report rule, is ci_report_rule.py's.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
@@ -27,10 +30,11 @@ the repository root, the checks
 main's ruleset requires, the reader of a job's `uses:` and the three
 helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
 reader of the lines of a script that hold a go command, a step's label and the
-readers of what surrounds a step (its directory, its env, the steps before it), and the path
-model's reader of a workflow's `on:`. main()
-imports this module rather than the other way round, so the one import of the engine here is of
-a module Python has finished loading by then.
+readers of what surrounds a step (its directory, its env, the steps before it), the path
+model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
+rule's name of the results action. main()
+imports this module rather than the other way round, so the imports of the engine and of the
+report rule here are of modules Python has finished loading by then.
 """
 
 import json
@@ -38,10 +42,13 @@ import re
 from collections import defaultdict
 from functools import cache
 
+import yaml
+
 
 from ci_filter_coverage import (
     CACHE_WORKFLOW,
     CACHE_WORKFLOWS,
+    EXPRESSION,
     REPO,
     WORKFLOW,
     RepositoryInputError,
@@ -61,13 +68,19 @@ from ci_filter_coverage import (
     step_workdir,
     where_if,
 )
-from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events
+from ci_report_rule import RESULTS_ACTION, runs_results_action
+from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on a pull request, a merge group and a workflow_dispatch, and on no push, so an if:
-# testing for a push event, or comparing github.ref with a branch ref, holds its job or step back
-# on every run there is. Either way round, as a GitHub expression may be written; its strings are
+# ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
+# holds and `!= 'push'` always does). One comparing github.ref with a branch ref decides nothing on
+# a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
+# never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
+# the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
+# reads to tell whether the run is of main
+# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
 # a merge_group run does carry, among them - are left alone.
@@ -76,13 +89,13 @@ def comparison(left: str, right: str) -> str:
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
-PUSH_CONDITION = re.compile("|".join((comparison(r"github\.event_name", "'push'"),
-                                      comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
-# Where the work such a condition used to gate lives now.
+PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
+PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
+# Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
                 f"holds only the changes job's two entries, which must land once per commit; a job that must "
-                f"run at main's tip is started by the workflow_dispatch "
-                f".github/workflows/main-bypass-check.yaml sends")
+                f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
+                f"and in the daily scheduled run, which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
@@ -94,12 +107,12 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The five rules that walk the directory - the push-condition rule (through
+    in path order. The six rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
-    ci_filter_coverage, rule 21), the merge-group rule and the report rule (check_report_steps of
-    ci_report_rule, rule 26) - read this one answer, the filter-input rule and the report rule as
-    main() hands it to them: parsing each file for each of them is a second read of every workflow
-    in the repository."""
+    ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
+    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
+    read this one answer, the filter-input rule and the report rule as main() hands it to them:
+    parsing each file for each of them is a second read of every workflow in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
@@ -112,7 +125,7 @@ def ci_only_documents(documents: dict) -> dict:
     each workflow it calls that no other workflow of this repository calls and whose `on:`
     declares workflow_call and nothing else.
 
-    The rule below is about conditions that are dead because the workflow they are in has no
+    The rule below is about conditions that decide nothing because the workflow they are in has no
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
@@ -122,7 +135,7 @@ def ci_only_documents(documents: dict) -> dict:
     caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
     .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
     other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them is as dead as it would be in ci.yaml."""
+    in one of them decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
@@ -134,12 +147,14 @@ def ci_only_documents(documents: dict) -> dict:
 
 def check_push_conditions(documents: dict, problems: list) -> None:
     """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is
-    dead: the workflow has no push trigger, and on its three events github.ref is a pull request's
-    merge ref or the merge queue's own branch, never the ref such a condition names. Dead code
+    or on github.ref being a branch ref, is refused. A push condition decides nothing: the
+    workflow has no push trigger. A github.ref one decides nothing on a pull request or
+    in the queue, where github.ref is the pull request's merge ref or the queue's own branch and
+    never the ref the comparison names; on a dispatch, of a branch or a tag, and on the daily
+    scheduled run, the changes job's ref step, whose shell test reads case, is what an if: reads
+    to tell whether the run is of main (the comment above). Dead code
     that reads as live is worse than none - a step held back by `if: github.event_name ==
-    'push'`, or a job by `if: github.ref == 'refs/heads/main'`, runs in no run of this workflow
-    while its text says it runs on main - so a later pull
+    'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
     request may not bring one back. Read off the if: text, one comparison at a time: a committer
     who writes the same test as a function call is the review's to catch. Which files it reads,
     and why it is not every file ci.yaml calls, is ci_only_documents above; each refusal names
@@ -153,10 +168,16 @@ def check_push_conditions(documents: dict, problems: list) -> None:
                     where = where_if(job_id, step)
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
                             else f"{path} runs only as part of {WORKFLOW}, which runs")
+                    if PUSH_EVENT.fullmatch(found):
+                        why = f"{runs} on no push"
+                    else:
+                        why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
+                               f"merge ref or the queue's branch and never the ref the comparison names, and "
+                               f"on a dispatch and the daily scheduled run, where whether the run is of main "
+                               f"is read by the changes job's ref step, whose shell test reads case where "
+                               f"`==` does not")
                     problems.append(error(path, f"{where} has `if: {squash(condition)}`, which tests "
-                                                f"`{found}`: {runs} on a pull request, a merge group and a "
-                                                f"workflow_dispatch, never on a push to main, so nothing that condition "
-                                                f"gates ever runs; {PUSH_INSTEAD}"))
+                                                f"`{found}`: {why}; {PUSH_INSTEAD}"))
 
 
 # ------------------------------------------------------- the re-run of a merge-group run
@@ -176,7 +197,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
-# expression whose condition is its `if:`, so a skip posts that expression's text and no check of
+# expression that is the required check only where a group's first attempt runs it
+# (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
 # the required name, and a re-run attempt leaves the first attempt's check standing.
 RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
@@ -681,11 +703,15 @@ def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
     return around_reason(document, job_up_to(job, step, including=False), [step])
 
 
+def spelt(value) -> str:
+    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
+    str() would name True or False."""
+    return str(value).lower() if isinstance(value, bool) else str(value).strip()
+
+
 def if_spelt(step: dict) -> str:
-    """A step's `if:` as the workflow spells it: YAML reads an unquoted true or false as a
-    boolean, which str() would name True or False."""
-    given = step["if"]
-    return str(given).lower() if isinstance(given, bool) else str(given).strip()
+    """A step's `if:` as the workflow spells it."""
+    return spelt(step["if"])
 
 
 # The inputs of actions/setup-go that choose the Go a job builds with: go-version-file and
@@ -981,3 +1007,630 @@ def check_one_merge_group_workflow(problems: list) -> None:
                                     f"the queue refused to enqueue with `Required status check \"ci-ok\" is expected` while a "
                                     f"green ci-ok sat in another workflow's check suite. Run this work on pull_request, or "
                                     f"move it into {WORKFLOW}"))
+
+
+# ------------------------------------------------- the workflows that report CI results
+# Rule 27. .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name
+# one of its jobs and writes each result to Dispatch through the secrets broker. It is a reusable
+# workflow: .github/workflows/ci-results-push.yaml, which runs on a push of a branch, calls main's
+# copy of it at the depth ci, and its own schedule runs it on main at the depth deep. The two are
+# the workflows of this repository that read the repository secret CI_RESULTS_CONFIG, whose nine
+# members are private values, each job of ci-results.yaml that reports holds `id-token: write`,
+# which the broker trades for a result grant, and the log of a run of a public repository is
+# public. So the rule holds, letter by letter (RESULTS_WHY says why each), the parts of the two
+# files that keep each value out of the log and the secret away from a fork's code, and holds each
+# program check of the spec files to a job of ci-results.yaml that reports. A job reports when a
+# step of it runs the results action (ci_report_rule.RESULTS_ACTION); the letters b, e, g, j and l
+# hold each such job, p the caller's one job and the pair, a, d, f and k both files, and the others
+# the whole of ci-results.yaml, its spec files for m.
+CI_RESULTS = f"{WORKFLOW_DIR}/ci-results.yaml"
+CI_RESULTS_PUSH = f"{WORKFLOW_DIR}/ci-results-push.yaml"
+# The spec files: each regular file directly in this directory whose name ends in the suffix, as
+# specgraph's IsFile takes them for spec-check and for Dispatch's results route.
+SPEC_DIR = ".dispatch/spec"
+SPEC_SUFFIX = ".yaml"
+# Rules (a) and (k): the triggers of each file, and the one shape each has.
+RESULTS_TRIGGERS = (WORKFLOW_CALL, "schedule")
+PUSH_TRIGGERS = ("push",)
+RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**"]
+RESULTS_CRON = "23 3 * * *"
+# The call's one input, the depth, with its two keys (a description beside them is free), and the
+# depth of a run as the workflow reads it: a call that passes no depth gets the default, ci, and a
+# scheduled run has no inputs, so it reads deep.
+DEPTH_INPUT = "depth"
+DEPTH_KEYS = {"type": "string", "default": "ci"}
+DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
+# Rule (i).
+RESULTS_RUNNER = "ubuntu-24.04"
+# Rule (n).
+GO_CHECKS = "go-checks"
+GO_CHECKS_IF = f"{DEPTH} == 'ci'"
+# Rule (c)'s one admitted save: job formal-models' step corpus-save, the save of the fuzz corpus of
+# the checks of model properties.
+MODELS_JOB = "formal-models"
+CORPUS_SAVE = "corpus-save"
+CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
+CORPUS_FAMILY = "models-fuzz-corpus-"
+CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
+
+
+def mask_output(member: str) -> str:
+    """The expression that reads one member of the secret as an output of step mask."""
+    return "${{ steps.mask.outputs." + member + " }}"
+
+
+def by_event(schedule: str, push: str) -> str:
+    """The expression that reads, as an output of step mask, the member `schedule` on a scheduled
+    run and the member `push` on a push run."""
+    return ("${{ github.event_name == 'schedule' && steps.mask.outputs." + schedule
+            + " || steps.mask.outputs." + push + " }}")
+
+
+# Rule (e): each key that a value of the secret reaches, as (the step's id, its env or its with,
+# the key), with the one text it holds. The env of each step EXACT_ENV names holds its keys here
+# and no other.
+SECRET_NAME = "CI_RESULTS_CONFIG"
+SECRET_TEXT = "${{ secrets." + SECRET_NAME + " }}"
+RESULTS_KEYS = {
+    ("secrets", "env", "CI_RESULTS_CONFIG"): SECRET_TEXT,
+    ("mask", "env", "CI_RESULTS_CONFIG"): SECRET_TEXT,
+    ("tailnet", "with", "oauth-client-id"): by_event("tailnet_schedule_client_id", "tailnet_client_id"),
+    ("tailnet", "with", "audience"): by_event("tailnet_schedule_audience", "tailnet_audience"),
+    ("tailnet", "with", "tags"): mask_output("tailnet_tag"),
+    ("report", "env", "DISPATCH_URL"): mask_output("dispatch_url"),
+    ("report", "env", "AGENT_SECRETS_URL"): mask_output("broker_url"),
+    ("report", "env", "AGENT_SECRETS_MACHINE_AUDIENCE"): mask_output("broker_audience"),
+    ("report", "with", "project"): mask_output("project"),
+}
+EXACT_ENV = ("secrets", "mask", "report")
+# Rule (g): the inputs of step tailnet beside the three of rule (e), each with its one value.
+TAILNET_INPUTS = {"use-cache": "false", "log-mode": "quiet"}
+# Rule (j): the steps that run in this order with no other step between them (job formal-models
+# with its corpus-save), the steps that run after them in this order, and the one `if:` of each
+# step from tests on; corpus-save's is rule (c)'s.
+RESULTS_ORDER = ("checks", "tests", "upload", "secrets", "mask")
+MODELS_ORDER = ("checks", "tests", "upload", CORPUS_SAVE, "secrets", "mask")
+RESULTS_AFTER = ("tailnet", "report", "leave")
+RESULTS_IFS = {
+    "tests": "${{ steps.checks.outputs.count != '0' }}",
+    "upload": "${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}",
+    "secrets": "${{ !cancelled() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}",
+    "mask": "${{ !cancelled() && steps.secrets.outcome == 'success' }}",
+    "tailnet": "${{ !cancelled() && steps.mask.outcome == 'success' }}",
+    "report": "${{ !cancelled() && steps.tailnet.outcome == 'success' }}",
+    "leave": "${{ always() && steps.tailnet.outcome == 'success' }}",
+}
+# Rule (k): the call's one secret, which a caller must pass. Rule (p): the keys of the caller's one
+# job, each with the one value it holds, and a job's uses: that names ci-results.yaml, by its local
+# path or as this repository's file at any ref (GitHub reads the owner and the repository in any
+# case), which no workflow but the caller holds.
+RESULTS_SECRETS = {SECRET_NAME: {"required": True}}
+RESULTS_CALL = {
+    "permissions": {"contents": "read", "id-token": "write"},
+    "uses": f"cybermonklabs/legion/{CI_RESULTS}@main",
+    "secrets": {SECRET_NAME: SECRET_TEXT},
+}
+RESULTS_CALL_USES = re.compile(r"(?:\./|(?i:cybermonklabs/legion/))" + re.escape(CI_RESULTS) + r"(?:@.*)?", re.S)
+# Why each letter holds what it holds, as each refusal of it says.
+RESULTS_WHY = {
+    "a": (f"{CI_RESULTS} runs on a call and on the daily schedule on main, and {CI_RESULTS_PUSH}, which calls it, "
+          f"on a push of a branch alone: pull_request_target and workflow_run run this repository's workflow, with "
+          f"its secret, for a change a fork made, a push run of {CI_RESULTS} itself runs a branch's own copy, which "
+          f"writes no result (rule (p)), and every other trigger is one these rules have not read"),
+    "b": ("the results action trades the job's own GitHub OIDC token at the secrets broker for a result grant, and "
+          "a job without that permission gets no token"),
+    "c": (f"a cache entry is not masked, so a save can carry what a step of the job wrote, a member of the secret "
+          f"among it, into an entry that other runs restore. The one save admitted is job {MODELS_JOB}'s step "
+          f"{CORPUS_SAVE}: actions/cache/save pinned by a full commit SHA, under a key that starts with "
+          f"{CORPUS_FAMILY}, with `if: {CORPUS_SAVE_IF}`, after step upload and before step secrets, so it saves "
+          f"at the depth deep alone, the schedule's, which runs main's commit, before any step holds a value"),
+    "d": ("GitHub prints a variable's value unmasked, so each private value comes from the one secret, "
+          "CI_RESULTS_CONFIG, through step mask"),
+    "e": ("each private value reaches a step only as an output of step mask, which hides each of its forms in the "
+          "log first, and each key holds the one member it is for, on a scheduled run the schedule's tailnet "
+          "identity: a literal is a value in a public file, another member joins or reports with the wrong one, and "
+          "an expression that parses the secret fails with GitHub's words and names no member"),
+    "f": ("the runner prints each step's name, its run: script and, under debug logging, each expression it "
+          "evaluates, so the keys of rule (e), and the one value the call of rule (p) passes the secret by, are the "
+          "only places a value of the secret may reach; anywhere else it can reach the log, or a step that reads it "
+          "before step mask has run"),
+    "g": ("under debug logging the Tailscale action prints each command it runs and its output, the names of the "
+          "tailnet and its nodes among them, unless its log-mode is quiet, and any other input changes how the "
+          "runner joins"),
+    "h": ("a trace prints each command with its values filled in, and curl and wget can print a URL, a header or "
+          "an error that holds one"),
+    "i": ("the forms script that masks the secret parses it with the runner's jq, whose output its controls were "
+          "read against on ubuntu-24.04, and a GitHub-hosted runner ends with its job, so nothing a step wrote "
+          "outlives it"),
+    "j": ("steps tests and upload run before steps secrets and mask, so no step's process, env or file holds a "
+          "value while the tests run; step mask hides each value before any later step reads one; and with no "
+          "check to report each step from tests on is skipped, so such a push reads no secret"),
+    "k": (f"a call that passes no depth runs at the input's default, ci, and a scheduled run, which has no inputs, at "
+          f"the depth deep, so another input, key or default changes what a run runs, and the call must pass the one "
+          f"secret {SECRET_NAME}; the schedule is the one daily run on main; and the broker's ref pattern for a "
+          f"result grant matches refs/heads/main too, so branches-ignore with main is what keeps a push run of main "
+          f"out of {CI_RESULTS_PUSH}, with the merge queue's and Dependabot's branches, and a branches, tags, paths "
+          f"or paths-ignore key changes which pushes run with the secret"),
+    "l": ("a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
+          "reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
+          "the file"),
+    "m": ("Dispatch refuses a result of a check whose job is not the job of the run's check run, so a check whose "
+          "job is no job of the workflow never gets a result"),
+    "n": (f"{GO_CHECKS} runs at the depth ci alone, a push's, so the daily schedule on main, which runs at the depth "
+          f"deep, starts no run of it"),
+    "o": (f"{CI_RESULTS} and {CI_RESULTS_PUSH} are the two workflows that read the secret, and the rules above hold "
+          "those files alone: another workflow, a pull_request_target one among them, could hand a value to a "
+          "fork's code or print it unmasked"),
+    "p": (f"a run of a branch's own copy of the workflow writes no result, since the broker takes a result entry's "
+          f"workflow at the default branch (job_workflow_ref), so {CI_RESULTS_PUSH}'s one job calls main's copy, "
+          f"{RESULTS_CALL['uses']}, and neither file is there without the other; no other workflow calls it, since a "
+          f"call runs the called jobs on the caller's trigger, with the caller's permissions and whatever secrets it "
+          f"passes, inherit among them, so another caller could hand the jobs the secret on a trigger these rules "
+          f"have not read; the secret is passed by name alone, where inherit hands the called jobs every secret of "
+          f"the repository; the called jobs can hold no permission the caller's job does not grant, so it grants "
+          f"`contents: read` and `id-token: write` and no other; and with no with: the call runs at the depth ci, "
+          f"with no name: its check runs are named by the job ids, and with no if: every push it runs on reaches "
+          f"the call"),
+}
+# The contexts rules (d) and (f) look for in a GitHub expression (EXPRESSION): vars, secrets, and
+# the steps context, read as the step and the part of it that a reference names. A name inside a
+# quote, or after a dot (steps.secrets), is no context.
+VARS_CONTEXT = re.compile(r"(?<![\w.'\"-])vars(?![\w-])", re.I)
+SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
+STEPS_CONTEXT = re.compile(r"(?<![\w.'\"-])steps(?![\w-])\s*(?:\.\s*([\w-]+)|\[\s*'([^']*)'\s*\])?"
+                           r"\s*(?:\.\s*([\w-]+)|\[\s*'([^']*)'\s*\])?", re.I)
+# Rule (h): a trace that a set command turns on, in any of its spellings, a shell started with -x
+# (bash -x, sh -ex), and the two programs. TRACE_SHELL is a step's shell: that starts its shell
+# with a trace (bash -x {0}).
+TRACE = re.compile(r"(?<![\w-])set\b[^\n;&|#]*?(?:\s-[A-Za-z]*x[A-Za-z]*|\s-o\s+xtrace)(?![\w-])"
+                   r"|(?<![\w./-])(?:bash|sh)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*x[A-Za-z]*(?![\w-])")
+TRACE_SHELL = re.compile(r"(?<![\w-])-[A-Za-z]*x[A-Za-z]*(?![\w-])|(?<![\w-])-o\s+xtrace(?![\w-])")
+DOWNLOADER = re.compile(r"(?<![\w./-])(?:curl|wget)(?![\w.-])")
+
+
+def results_label(step: dict) -> str:
+    """A step of ci-results.yaml in a message: its id, else step_label's."""
+    return str(step.get("id") or step_label(step))
+
+
+def results_steps(job: dict) -> list:
+    """The steps of one job, each a mapping."""
+    return [step for step in job.get("steps") or [] if isinstance(step, dict)]
+
+
+def results_step(document: dict, job_id, index: int) -> dict:
+    """The step at `index` of a job's raw list of steps, as strings_of counts them; {} for an
+    entry that is no mapping."""
+    job = (document.get("jobs") or {}).get(job_id)
+    step = ((job.get("steps") or []) if isinstance(job, dict) else [])[index]
+    return step if isinstance(step, dict) else {}
+
+
+def reads_mask_outputs(expression: str) -> bool:
+    """Whether an expression reads an output of step mask: steps.mask, or steps.mask['...'], with
+    anything after it but its outcome or its conclusion, or the whole steps context."""
+    for found in STEPS_CONTEXT.finditer(expression):
+        step, part = found[1] or found[2], found[3] or found[4]
+        if step is None or step.lower() == "mask" and (part is None or part.lower() not in ("outcome", "conclusion")):
+            return True
+    return False
+
+
+def strings_of(node, path: tuple = ()):
+    """Each string of a parsed workflow, with the keys and indexes that lead to it."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from strings_of(value, path + (key,))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from strings_of(value, path + (index,))
+    elif isinstance(node, str):
+        yield path, node
+
+
+def results_place(file: str, document: dict, path: tuple) -> str:
+    """Where a string of one of rule 27's two files (file, parsed as document) stands, for a
+    message, given the keys and indexes that lead to it (path): its job and step, when it is in
+    one, and the keys that lead to it there."""
+    def keys(parts: tuple) -> str:
+        text = ""
+        for part in parts:
+            text += f"[{part}]" if isinstance(part, int) else ("." if text else "") + ("on" if part is True else str(part))
+        return text
+    if len(path) > 2 and path[0] == "jobs":
+        rest = path[2:]
+        if len(rest) > 2 and rest[0] == "steps" and isinstance(rest[1], int):
+            step = results_step(document, path[1], rest[1])
+            return f"{file} job {path[1]} step {results_label(step)}'s {keys(rest[2:])}"
+        return f"{file} job {path[1]}'s {keys(rest)}"
+    return f"{file}'s {keys(path)}"
+
+
+def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
+    """How a step saves a cache, or None where it saves none: actions/cache, whose post step
+    saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
+    saves the Go caches; and a local action whose steps save one, at any depth. A local action
+    this rule cannot read may save one, so it is named as one."""
+    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
+    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+    if action in ("actions/cache", "actions/cache/save"):
+        return action if action.endswith("/save") else f"{action}, whose post step saves"
+    if action == "actions/setup-go":
+        return None if spelt(given.get("cache", True)) == "false" else "actions/setup-go, whose cache input is not false"
+    if not str(step.get("uses", "")).startswith("./") or action in seen:
+        return None
+    document = next((load_repository_yaml(REPO / action / name) for name in ("action.yml", "action.yaml")
+                     if (REPO / action / name).is_file()), None)
+    if document is None:
+        return f"./{action}, which this rule cannot read, so it may save one"
+    runs = document.get("runs") if isinstance(document, dict) else None
+    for inner in results_steps(runs if isinstance(runs, dict) else {}):
+        found = cache_save(inner, seen | {action})
+        if found:
+            return f"./{action}, whose step {step_label(inner)} saves one: {found}"
+    return None
+
+
+def corpus_save_faults(steps: list, index: int) -> list:
+    """What keeps job formal-models' step corpus-save, steps[index], from being the one save rule
+    (c) admits; empty where nothing does."""
+    step = steps[index]
+    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+    ids = [str(s.get("id", "")) for s in steps]
+    faults = []
+    if not CORPUS_SAVE_USES.fullmatch(str(step.get("uses", "")).strip()):
+        faults.append("its uses: is not actions/cache/save pinned by a full commit SHA")
+    if not str(given.get("key", "")).startswith(CORPUS_FAMILY):
+        faults.append(f"its key does not start with {CORPUS_FAMILY}")
+    if "if" not in step or if_spelt(step) != CORPUS_SAVE_IF:
+        faults.append(f"its if: is not `{CORPUS_SAVE_IF}`")
+    if not ("upload" in ids[:index] and "secrets" in ids[index + 1:]):
+        faults.append("it does not stand after step upload and before step secrets")
+    return faults
+
+
+def program_checks(refuse) -> list:
+    """Each program check of the spec files, as (its file, its id, the job its test names): a
+    YAML document of a spec file with `type: check`, `procedure: program` and a test mapping that
+    names a job. A spec file this rule cannot parse as YAML is refused, naming it; the spec-check
+    job holds the tree's other rules. No spec directory holds no check."""
+    directory = REPO / SPEC_DIR
+    if not directory.is_dir():
+        return []
+    try:
+        paths = sorted(p for p in directory.iterdir()
+                       if p.name.endswith(SPEC_SUFFIX) and not p.is_symlink() and p.is_file())
+    except Exception as exc:
+        raise RepositoryInputError(SPEC_DIR, exc) from exc
+    found = []
+    for path in paths:
+        name = f"{SPEC_DIR}/{path.name}"
+        try:
+            documents = list(yaml.load_all(read_repository_text(path), Loader=UniqueKeyLoader))
+        except yaml.YAMLError as exc:
+            refuse("m", f"{name}:", f"cannot be read as YAML ({squash(str(exc))}), so whether its program checks "
+                                    f"name a job of {CI_RESULTS} is unknown", name)
+            continue
+        for document in documents:
+            test = document.get("test") if isinstance(document, dict) else None
+            if isinstance(test, dict) and "job" in test and document.get("type") == "check" \
+                    and document.get("procedure") == "program":
+                found.append((name, str(document.get("id", "")), str(test["job"])))
+    return found
+
+
+def results_shown(value) -> str:
+    """A parsed value of one of rule 27's two files in a message: a mapping or a list as JSON,
+    anything else as the workflow spells it."""
+    return json.dumps(value, default=str) if isinstance(value, (dict, list)) else spelt(value)
+
+
+def held_keys(value) -> str:
+    """What a key of one of rule 27's two files holds, for a message: a mapping's keys, else the
+    value itself, as JSON."""
+    return json.dumps(list(value) if isinstance(value, dict) else value, default=str)
+
+
+def same(value, wanted) -> bool:
+    """Whether a parsed value of one of rule 27's two files is exactly `wanted`, its types
+    included: a mapping with the same keys, each holding the same value; a list with the same
+    values in the same order; and anything else of wanted's own type and equal to it, so a
+    boolean is compared as a boolean, and a 1 is no true and no "1"."""
+    if isinstance(wanted, dict):
+        return (isinstance(value, dict) and set(value) == set(wanted)
+                and all(same(value[key], wanted[key]) for key in wanted))
+    if isinstance(wanted, list):
+        return isinstance(value, list) and len(value) == len(wanted) and all(map(same, value, wanted))
+    return type(value) is type(wanted) and value == wanted
+
+
+def results_expressions(file: str, document: dict, refuse, allowed) -> None:
+    """Rules (d) and (f) over one of rule 27's two files (file, parsed as document): no expression
+    of it, an `if:` read whole, reads the vars context, and none reads the secrets context or an
+    output of step mask but in a string that allowed(the keys and indexes that lead to it, its
+    text) admits."""
+    for path, text in strings_of(document):
+        # An if: is an expression whole where it holds no ${{ }}.
+        expressions = EXPRESSION.findall(text) or ([text] if path[-1:] == ("if",) else [])
+        admitted = allowed(path, text)
+        for expression in dict.fromkeys(squash(e) for e in expressions):
+            if VARS_CONTEXT.search(expression):
+                refuse("d", results_place(file, document, path), f"reads the vars context in `{expression}`", file)
+            if not admitted and SECRETS_CONTEXT.search(expression):
+                refuse("f", results_place(file, document, path), f"reads the secrets context in `{expression}`", file)
+            elif not admitted and reads_mask_outputs(expression):
+                refuse("f", results_place(file, document, path), f"reads an output of step mask in `{expression}`",
+                       file)
+
+
+def check_results_caller(caller: dict, refuse) -> None:
+    """Rule 27 over ci-results-push.yaml, parsed as caller: (a) it runs on a push alone; (k) its
+    push holds branches-ignore RESULTS_BRANCHES_IGNORE and no other key; (p) it holds exactly one
+    job, whose keys are exactly those of RESULTS_CALL, each with its one value there; and (d) and
+    (f) no expression of it reads the vars context, and none but the value its call passes the
+    secret by reads the secrets context or an output of step mask."""
+    file = CI_RESULTS_PUSH
+    triggers = events(caller)
+    for trigger in triggers:
+        if trigger not in PUSH_TRIGGERS:
+            refuse("a", file, f"runs on {trigger}", file)
+    push = triggers.get("push")
+    if "push" not in triggers:
+        refuse("k", f"{file}'s on", "has no push", file)
+    elif not isinstance(push, dict) or list(push) != ["branches-ignore"]:
+        refuse("k", f"{file}'s on.push", f"holds {held_keys(push)}, where it holds the one key branches-ignore", file)
+    elif not same(push["branches-ignore"], RESULTS_BRANCHES_IGNORE):
+        refuse("k", f"{file}'s on.push.branches-ignore", f"is {json.dumps(push['branches-ignore'], default=str)}, where "
+                                                         f"it is exactly {json.dumps(RESULTS_BRANCHES_IGNORE)}", file)
+
+    jobs = caller.get("jobs") if isinstance(caller.get("jobs"), dict) else {}
+    if len(jobs) != 1:
+        named = f" ({', '.join(map(str, jobs))})" if jobs else ""
+        refuse("p", file, f"holds {len(jobs)} jobs{named}, where it holds exactly one, the call", file)
+    keys = list(RESULTS_CALL)
+    for job_id, job in jobs.items():
+        where = f"{file} job {job_id}"
+        job = job if isinstance(job, dict) else {}
+        for key in job:
+            if key not in RESULTS_CALL:
+                refuse("p", where, f"has the key {key}, where its keys are exactly {', '.join(keys[:-1])} and "
+                                   f"{keys[-1]}", file)
+        for key, wanted in RESULTS_CALL.items():
+            if key not in job:
+                refuse("p", where, f"has no {key}, where it has exactly `{key}: {results_shown(wanted)}`", file)
+            elif not same(job[key], wanted):
+                refuse("p", where, f"has `{key}: {results_shown(job[key])}`, where it has exactly "
+                                   f"`{key}: {results_shown(wanted)}`", file)
+
+    results_expressions(file, caller, refuse, lambda path, text: (len(path) == 4 and path[0] == "jobs"
+                                                                  and path[2:] == ("secrets", SECRET_NAME)
+                                                                  and text == SECRET_TEXT))
+
+
+def check_results_workflow(document: dict, refuse) -> None:
+    """Rule 27 over ci-results.yaml, parsed as document, and over the program checks of the spec
+    files (m): each letter check_ci_results_workflow gives but p, each as that docstring says."""
+    jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
+    reporting = [job_id for job_id, job in jobs.items()
+                 if runs_results_action(results_steps(job))]
+
+    triggers = events(document)
+    for trigger in triggers:
+        if trigger not in RESULTS_TRIGGERS:
+            refuse("a", CI_RESULTS, f"runs on {trigger}")
+    call, schedule = triggers.get(WORKFLOW_CALL), triggers.get("schedule")
+    on_call = f"{CI_RESULTS}'s on.{WORKFLOW_CALL}"
+    if WORKFLOW_CALL not in triggers:
+        refuse("k", f"{CI_RESULTS}'s on", f"has no {WORKFLOW_CALL}")
+    elif not isinstance(call, dict) or set(call) != {"inputs", "secrets"}:
+        refuse("k", on_call, f"holds {held_keys(call)}, where it holds exactly the keys inputs and secrets")
+    else:
+        inputs = call["inputs"]
+        if not isinstance(inputs, dict) or list(inputs) != [DEPTH_INPUT]:
+            refuse("k", f"{on_call}.inputs", f"holds {held_keys(inputs)}, where it holds the one input {DEPTH_INPUT}")
+        elif not (isinstance(inputs[DEPTH_INPUT], dict)
+                  and same({key: value for key, value in inputs[DEPTH_INPUT].items() if key != "description"},
+                           DEPTH_KEYS)):
+            refuse("k", f"{on_call}.inputs.{DEPTH_INPUT}", f"is {json.dumps(inputs[DEPTH_INPUT], default=str)}, "
+                                                           f"where it is exactly {json.dumps(DEPTH_KEYS)}, with a "
+                                                           f"description or none")
+        if not same(call["secrets"], RESULTS_SECRETS):
+            refuse("k", f"{on_call}.secrets", f"is {json.dumps(call['secrets'], default=str)}, where it is exactly "
+                                              f"{json.dumps(RESULTS_SECRETS)}")
+    wanted_schedule = [{"cron": RESULTS_CRON}]
+    if "schedule" not in triggers:
+        refuse("k", f"{CI_RESULTS}'s on", "has no schedule")
+    elif not same(schedule, wanted_schedule):
+        refuse("k", f"{CI_RESULTS}'s on.schedule", f"is {json.dumps(schedule, default=str)}, where it is exactly "
+                                                   f"{json.dumps(wanted_schedule)}")
+
+    results_expressions(CI_RESULTS, document, refuse, lambda path, text: (
+        len(path) == 6 and path[0] == "jobs" and path[1] in reporting and path[2] == "steps"
+        and (str(results_step(document, path[1], path[3]).get("id", "")), path[4], path[5]) in RESULTS_KEYS))
+
+    for job_id, job in jobs.items():
+        steps = results_steps(job)
+        if job.get("runs-on") != RESULTS_RUNNER:
+            refuse("i", f"{CI_RESULTS} job {job_id}", f"runs on {json.dumps(job.get('runs-on'), default=str)}, where every job "
+                                                      f"runs on {RESULTS_RUNNER}")
+        for index, step in enumerate(steps):
+            where = f"{CI_RESULTS} job {job_id} step {results_label(step)}"
+            script = str(step.get("run", ""))
+            for found in dict.fromkeys(squash(m.group(0)) for m in (*TRACE.finditer(script),
+                                                                    *DOWNLOADER.finditer(script))):
+                refuse("h", where, f"runs `{found}` in its run")
+            if TRACE_SHELL.search(str(step.get("shell", ""))):
+                refuse("h", where, f"starts its shell with a trace (`shell: {spelt(step.get('shell'))}`)")
+            save = cache_save(step)
+            if save is None:
+                continue
+            if job_id == MODELS_JOB and step.get("id") == CORPUS_SAVE:
+                faults = corpus_save_faults(steps, index)
+                if faults:
+                    refuse("c", where, f"saves a cache ({save}), and {'; '.join(faults)}")
+                continue
+            refuse("c", where, f"saves a cache ({save})")
+
+    if GO_CHECKS in jobs:
+        given = jobs[GO_CHECKS].get("if")
+        if given is None or spelt(given) != GO_CHECKS_IF:
+            refuse("n", f"{CI_RESULTS} job {GO_CHECKS}", (f"has `if: {spelt(given)}`" if given is not None
+                                                          else "has no if:") + f", where it has `if: {GO_CHECKS_IF}`")
+
+    for job_id in reporting:
+        job, steps = jobs[job_id], results_steps(jobs[job_id])
+        where = f"{CI_RESULTS} job {job_id}"
+        permissions = job.get("permissions")
+        if not (isinstance(permissions, dict) and spelt(permissions.get("id-token")) == "write"):
+            refuse("b", where, "has no `id-token: write` in its permissions")
+        if "name" in job:
+            refuse("l", where, f"has `name: {spelt(job['name'])}`")
+        by_id = {}
+        for step in steps:
+            by_id.setdefault(str(step.get("id", "")), step)
+
+        for (step_id, block, key), wanted in RESULTS_KEYS.items():
+            if step_id not in by_id:
+                continue
+            given = by_id[step_id].get(block) if isinstance(by_id[step_id].get(block), dict) else {}
+            if key not in given:
+                refuse("e", f"{where} step {step_id}", f"has no {block} key {key}, which holds exactly `{wanted}`")
+            elif spelt(given[key]) != wanted:
+                refuse("e", f"{where} step {step_id}", f"has `{key}: {spelt(given[key])}` in its {block}, where its "
+                                                       f"{key} holds exactly `{wanted}`")
+        for step_id in EXACT_ENV:
+            env = by_id.get(step_id, {}).get("env")
+            keys = [key for (named, block, key) in RESULTS_KEYS if named == step_id and block == "env"]
+            for key in env if isinstance(env, dict) else ():
+                if key not in keys:
+                    refuse("e", f"{where} step {step_id}", f"has the env key {key}, where its env holds "
+                                                           f"{', '.join(keys)} and no other key")
+
+        if "tailnet" in by_id:
+            given = by_id["tailnet"].get("with") if isinstance(by_id["tailnet"].get("with"), dict) else {}
+            inputs = [key for (named, block, key) in RESULTS_KEYS if named == "tailnet"] + list(TAILNET_INPUTS)
+            for key in given:
+                if key not in inputs:
+                    refuse("g", f"{where} step tailnet", f"has the input {key}, where its inputs are exactly "
+                                                         f"{', '.join(inputs)}")
+            for key, value in TAILNET_INPUTS.items():
+                if key not in given:
+                    refuse("g", f"{where} step tailnet", f"has no input {key}, which is `{key}: '{value}'`")
+                elif spelt(given[key]) != value:
+                    refuse("g", f"{where} step tailnet", f"has `{key}: {spelt(given[key])}`, where it has "
+                                                         f"`{key}: '{value}'`")
+
+        order = MODELS_ORDER if job_id == MODELS_JOB else RESULTS_ORDER
+        ids = [str(step.get("id", "")) for step in steps]
+        missing = [step_id for step_id in order + RESULTS_AFTER if step_id not in ids]
+        for step_id in missing:
+            refuse("j", where, f"has no step {step_id}")
+        if not missing:
+            at = [ids.index(step_id) for step_id in order]
+            if at != list(range(at[0], at[0] + len(order))):
+                ran = ", ".join(results_label(step) for step in steps[min(at):max(at) + 1])
+                refuse("j", where, f"runs {ran}, where steps {', '.join(order)} run in that order with no other "
+                                   f"step between them")
+            after = sorted((ids.index(step_id), step_id) for step_id in ("mask",) + RESULTS_AFTER)
+            if [step_id for _, step_id in after] != ["mask", *RESULTS_AFTER]:
+                refuse("j", where, f"runs steps {', '.join(step_id for _, step_id in after)} in that order, where "
+                                   f"steps {', '.join(RESULTS_AFTER)} run after step mask, in that order")
+        for step_id, wanted in RESULTS_IFS.items():
+            if step_id not in by_id:
+                continue
+            if "if" not in by_id[step_id]:
+                refuse("j", f"{where} step {step_id}", f"has no if:, where it has `if: {wanted}`")
+            elif if_spelt(by_id[step_id]) != wanted:
+                refuse("j", f"{where} step {step_id}", f"has `if: {if_spelt(by_id[step_id])}`, where it has "
+                                                       f"`if: {wanted}`")
+
+    for name, check_id, job in program_checks(refuse):
+        if job not in reporting:
+            refuse("m", f"{name}:", f"check {check_id} names job {job}, which no job of {CI_RESULTS} that runs "
+                                    f"{RESULTS_ACTION} is (its jobs: {', '.join(reporting) or 'none'})", name)
+
+    # (h) for a shell that the file's or a job's defaults start every run: with.
+    for where, owner in ((CI_RESULTS, document), *((f"{CI_RESULTS} job {job_id}", job) for job_id, job in jobs.items())):
+        defaults = owner.get("defaults")
+        run = defaults.get("run") if isinstance(defaults, dict) else None
+        shell = run.get("shell") if isinstance(run, dict) else None
+        if shell is not None and TRACE_SHELL.search(str(shell)):
+            refuse("h", where, f"starts the shell of every run: with a trace (`defaults.run.shell: {spelt(shell)}`)")
+
+
+def check_ci_results_workflow(problems: list) -> None:
+    """Rule 27: .github/workflows/ci-results.yaml, the reusable workflow that reports, and
+    .github/workflows/ci-results-push.yaml, which calls it on a push, hold what keeps each value of
+    their secret out of the public log and the secret away from a fork's code, and each program
+    check of the spec files names a job of ci-results.yaml that reports, each letter as
+    RESULTS_WHY says why:
+
+    (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
+        push, and neither on any other trigger;
+    (b) each job that reports holds `id-token: write` in its own permissions;
+    (c) no step of any job saves a cache (cache_save), but job formal-models' step corpus-save in
+        the one shape RESULTS_WHY gives, which saves at the depth deep alone (CORPUS_SAVE_IF);
+    (d) no expression of either file, an `if:` read whole, reads the vars context;
+    (e) in each job that reports, each key of RESULTS_KEYS holds its one text, and the env of
+        steps secrets, mask and report holds those keys and no other;
+    (f) no other expression of ci-results.yaml, and no expression of ci-results-push.yaml but the
+        value its call passes the secret by, reads the secrets context or an output of step mask;
+    (g) step tailnet of each job that reports has rule (e)'s three inputs and TAILNET_INPUTS,
+        and no other;
+    (h) no run: of ci-results.yaml turns a trace on, or runs curl or wget, and no shell: or
+        defaults.run.shell of it starts its shell with a trace;
+    (i) each job of ci-results.yaml runs on ubuntu-24.04;
+    (j) in each job that reports, steps checks, tests, upload, secrets and mask (MODELS_ORDER
+        for formal-models) run in that order with no other step between them, steps tailnet,
+        report and leave after them in that order, and each step from tests on carries its one
+        `if:` of RESULTS_IFS;
+    (k) the `on:` of ci-results.yaml is exactly the call, whose inputs are the one input depth
+        with DEPTH_KEYS and a description or none and whose secrets are RESULTS_SECRETS, and the
+        one schedule RESULTS_CRON; that of ci-results-push.yaml is exactly the push with
+        branches-ignore RESULTS_BRANCHES_IGNORE; each of these shapes is compared with its types
+        (same), so a 1 is no true;
+    (l) no job that reports carries a `name:`;
+    (m) each program check of the spec files names, as its job, a job of ci-results.yaml that
+        reports;
+    (n) job go-checks carries `if: (inputs.depth || 'deep') == 'ci'` (GO_CHECKS_IF), so it runs
+        at the depth ci alone;
+    (o) no workflow file of the directory but those two names the secret CI_RESULTS_CONFIG;
+    (p) ci-results-push.yaml holds exactly one job, whose keys are exactly those of RESULTS_CALL,
+        each with its one value there, compared with its types (same): the permissions, the call
+        of main's copy of ci-results.yaml and the secret passed by name; neither file is there
+        without the other; and no job of another workflow file of the directory, ci-results.yaml
+        itself among them, calls ci-results.yaml (RESULTS_CALL_USES: its local path, or this
+        repository's file at any ref), whatever secrets it passes.
+
+    It reads the files through directory_workflows, and passes, reading nothing more, when the
+    directory holds neither; with one alone it is refused under (p), naming the one missing, and
+    the letters read the one there. Each refusal names its letter, the file and the job or step."""
+    workflows = directory_workflows()
+    document, caller = workflows.get(CI_RESULTS), workflows.get(CI_RESULTS_PUSH)
+    if document is None and caller is None:
+        return
+
+    def refuse(letter: str, where: str, what: str, file: str = CI_RESULTS) -> None:
+        problems.append(error(file, f"{where} {what}: rule 27 ({letter}) of check-ci-filters.sh refuses it, since "
+                                    f"{RESULTS_WHY[letter]}"))
+
+    if caller is None:
+        refuse("p", CI_RESULTS_PUSH, f"is missing, while {CI_RESULTS} is there")
+    else:
+        check_results_caller(caller, refuse)
+    if document is None:
+        refuse("p", CI_RESULTS, f"is missing, while {CI_RESULTS_PUSH} is there", CI_RESULTS_PUSH)
+    else:
+        check_results_workflow(document, refuse)
+
+    for name, workflow in workflows.items():
+        # (o) the secret's name in another workflow file.
+        if name not in (CI_RESULTS, CI_RESULTS_PUSH) and SECRET_NAME in read_repository_text(REPO / name):
+            refuse("o", name, f"names {SECRET_NAME}", name)
+        # (p) a call of ci-results.yaml from another workflow file.
+        jobs = workflow.get("jobs") if name != CI_RESULTS_PUSH and isinstance(workflow, dict) else None
+        for job_id, job in (jobs if isinstance(jobs, dict) else {}).items():
+            uses = str(job.get("uses", "")).strip() if isinstance(job, dict) else ""
+            if RESULTS_CALL_USES.fullmatch(uses):
+                refuse("p", f"{name} job {job_id}", f"calls `{uses}`, where no workflow but {CI_RESULTS_PUSH} calls "
+                                                    f"{CI_RESULTS}", name)
