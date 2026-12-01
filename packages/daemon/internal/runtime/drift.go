@@ -76,9 +76,9 @@ var driftDeclarations = []DriftDeclaration{
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{DriftAccount, false, "The ServiceAccount is the identity every call of the pod's roles carries, " +
 		"so a pod on another account holds a grant the deployment has moved away from."},
-	{DriftRoleOverlays, true, "A role's overlays are files its Oh My Pi reads when it starts: a running " +
-		"role keeps the files it started with, and a role started in the kept pod starts on the ones " +
-		"the pod was made with and can still push and answer."},
+	{DriftRoleOverlays, true, "A role's overlays are files its Oh My Pi reads when it starts. No running " +
+		"role is stopped for them, and a role started in the kept pod is told only the overlays the " +
+		"pod can be shown to hold, so it starts without the rest and can still push and answer."},
 	{DriftEnrollment, false, "The secrets broker's enrollment is the token a role's agent-secrets " +
 		"calls carry, and the shim refuses to start a role without its token file."},
 	{DriftExchangeIdentity, false, "The pod carries no identity the exchange trades while the " +
