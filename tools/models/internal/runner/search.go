@@ -2,14 +2,11 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -67,23 +64,6 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	q.bounds = b
 	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
-	if !q.unavailable() && ctx.Err() == nil {
-		config, err := os.CreateTemp(s.work, "tlc-config-*.json")
-		if err != nil {
-			return nil, err
-		}
-		err = json.NewEncoder(config).Encode(struct {
-			Workers json.Number `json:"workers"`
-			MaxHeap string      `json:"maxHeap"`
-		}{b.Workers, "-Xmx" + b.Heap})
-		if closeErr := config.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return nil, err
-		}
-		q.args = []string{s.env["QUINT"], "verify", "--backend=tlc", "--apalache-version", apalache, "--tlc-config", config.Name()}
-	}
 	return q, nil
 }
 
@@ -109,36 +89,31 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: limits + " main=" + q.file + " module=" + q.module}
 }
 
-func (q *search) capture(ctx context.Context, cwd, file, module string, flags []string, timeout string) (checker.Output, string) {
+// capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
+// transpiled TLA+ file in the exhaustive stage.
+func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
-	args := slices.Clone(q.args)
-	seed := ""
-	limit := checker.Timeout
 	if q.tlc() {
-		limit, _ = time.ParseDuration(timeout)
-		endpoint, release, err := tlcPorts.reserve(ctx)
+		m, err := q.session.transpiled(ctx, q, cwd, file, module)
 		if err != nil {
-			return checker.Output{Code: -1, Problem: limitDetail(ctx, err.Error())}, seed
+			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error()))}, ""
 		}
-		defer release()
-		args = append(args, endpoint)
-	} else {
-		seed = q.simulationSeed(q.bounds.Seed)
-		args = append(args, "--seed="+seed)
+		return q.runTLC(ctx, m, module, c.tlc, timeout), ""
 	}
-	args = append(args, "--verbosity=3", file)
+	seed := q.simulationSeed(q.bounds.Seed)
+	args := append(slices.Clone(q.args), "--seed="+seed, "--verbosity=3", file)
 	if module != "" {
 		args = append(args, "--main", module)
 	}
-	args = append(args, flags...)
-	return q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit}), seed
+	args = append(args, c.flags...)
+	return q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: checker.Timeout}), seed
 }
 
-func (q *search) run(ctx context.Context, tree string, flags []string, kind, own string) (checker.Output, string) {
+func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, flags, q.timeout(kind, own))
+	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own))
 }
 
 func (q *search) forProperty(p manifest.Property) *search {
@@ -203,7 +178,7 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		row.Verdict = q.javaRequired()
 		return row
 	}
-	out, seed := q.run(ctx, tree, flagsFor(p), kind, own)
+	out, seed := q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
 	v := verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
 	if v.Status == "" {
 		explored := v.Exploration
@@ -255,7 +230,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tree)
+	defer s.removeTree(tree)
 	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
 	var simulated, exhaustive map[string]report.Row
 	if sim != nil {

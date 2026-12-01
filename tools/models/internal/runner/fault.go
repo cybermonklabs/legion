@@ -95,7 +95,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 				row.Fault = f.Name
 				return faultTreeError(ctx, row, err)
 			}
-			defer os.RemoveAll(tree)
+			defer s.removeTree(tree)
 			break
 		}
 	}

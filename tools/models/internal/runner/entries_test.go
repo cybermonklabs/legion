@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,40 +30,38 @@ func TestTraceModuleFindsWitnessesWhileHoldsAndFaultsKeepTheirEntries(t *testing
 				if c.Args[0] == "git" {
 					return checker.Capture(ctx, c)
 				}
-				module := c.Args[slices.Index(c.Args, "--main")+1]
-				flags := strings.Join(c.Args[slices.Index(c.Args, "--main")+2:], " ")
-				calls = append(calls, c.Args[1]+" "+module+" "+flags)
-				data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-				if err != nil {
-					t.Fatal(err)
+				if isTranspile(c) {
+					return transpiledFrom(t, c)
 				}
+				call, source := describe(t, c), sourceOf(t, c)
+				calls = append(calls, call)
 				if c.Args[1] == "run" {
 					switch {
-					case strings.Contains(flags, "--witnesses"):
+					case strings.Contains(call, "--witnesses"):
 						return checker.Output{Text: "[ok] No violation found (3ms).\nreached was observed in 1 trace(s) out of 100 explored\n"}
-					case strings.Contains(flags, "broken"):
+					case strings.Contains(call, "broken"):
 						return checker.Output{Text: "[violation] Found an issue (3ms).\n ❌ broken\n", Code: 1}
 					}
 					// This fault is found in simulation too, but wide is not TLC's main.
-					if string(data) == "fault\n" {
+					if source == "fault" {
 						return checker.Output{Text: "[violation] Found an issue (3ms).\n ❌ mutex\n", Code: 1}
 					}
 					return checker.Output{Text: simOK}
 				}
-				if strings.Contains(flags, "reached") {
+				if strings.Contains(call, "reached") {
 					return checker.Output{Text: tlcWitness, Code: 1}
 				}
-				if strings.Contains(flags, "broken") || string(data) == "fault\n" {
+				if strings.Contains(call, "broken") || source == "fault" {
 					return checker.Output{Text: tlcBad, Code: 1}
 				}
 				return checker.Output{Text: tlcOK}
 			}
 			s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
-			want := []string{"run wide --invariants mutex", "run main --no-invariant --witnesses reached", "run main --invariant=broken", "verify main --invariants mutex"}
+			want := []string{"run wide --invariants mutex", "run main --no-invariant --witnesses reached", "run main --invariant=broken", "tlc main q_inv == mutex"}
 			if !sameFile {
-				want = append(want, "verify main --no-invariant --observation=reached", "verify main --invariant=broken")
+				want = append(want, "tlc main q_noObservation0 == ~reached", "tlc main q_inv == broken")
 			}
-			want = append(want, "run wide --invariant=mutex", "verify main --invariant=mutex")
+			want = append(want, "run wide --invariant=mutex", "tlc main q_inv == mutex")
 			if !slices.Equal(calls, want) {
 				t.Fatalf("calls=%q want=%q", calls, want)
 			}
@@ -94,17 +91,18 @@ func TestTemporalModuleRoutesTemporalPropertiesAndFaults(t *testing.T) {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
-		at := slices.Index(c.Args, "--main")
-		calls = append(calls, c.Args[at-1]+" "+c.Args[at+1]+" "+strings.Join(c.Args[at+2:], " "))
-		data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-		if err != nil {
-			t.Fatal(err)
+		if isTranspile(c) {
+			if file := c.Args[len(c.Args)-1]; filepath.Base(file) != "bounds.qnt" {
+				t.Errorf("transpiled %s, want the stage's main bounds.qnt", file)
+			}
+			return transpiledFrom(t, c)
 		}
+		calls = append(calls, describe(t, c))
 		if c.Args[1] == "run" {
 			return checker.Output{Text: simOK}
 		}
-		if string(data) == "fault\n" {
-			return checker.Output{Text: "Error: Temporal property eventually was violated.\n", Code: 1}
+		if sourceOf(t, c) == "fault" {
+			return checker.Output{Text: "Error: Temporal property q_temporalProps was violated.\n", Code: 1}
 		}
 		return checker.Output{Text: tlcOK}
 	}

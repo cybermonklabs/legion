@@ -49,7 +49,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
-| `depths.<depth>.exhaustive.timeout` | Positive Go duration for each TLC run, default `1800s`. |
+| `depths.<depth>.exhaustive.timeout` | Positive Go duration for each TLC run, default `1800s`. It also bounds each transpile of the stage's entries to TLA+. |
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness` or `fault`. |
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target. Not allowed otherwise. |
 | `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data` or `tlc-main`). `quint-test` needs a file and a Quint model. `tlc-main` needs a family. |
@@ -208,7 +208,7 @@ Each TLC check always gets its declared worker count, even when that exceeds `--
 A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
 Set `--jobs 1` to run each batch in sequence. Result rows, reports and summaries keep property, test-file or fault declaration order; timings are collected in task order, never completion order.
 Lean build and axioms faults use `none` for their bounds.
-Ctrl-C stops running checkers and leaves queued tasks unstarted. A model-limit expiry records `NORESULT` for the remaining tasks without starting more checker processes.
+Ctrl-C stops running checkers and leaves queued tasks unstarted; the stage records only the checks that finished before it, in declaration order. A model-limit expiry records `NORESULT` for the remaining tasks without starting more checker processes.
 
 ### Results
 
@@ -317,7 +317,11 @@ tool_settings=$(go -C tools run ./models/cmd/models tools) && {
 `tools --java` also installs the pinned Java runtime and Apalache, and prints `JAVA_HOME` and `APALACHE_VERSION`.
 The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin` first on `PATH`.
 A family that the stage or property filters exclude does not cause `run` to install Java.
-Each TLC run gets a separate local port for the Apalache server that Quint starts.
+The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
+Quint starts the Apalache server for a transpile on a separate local port.
+Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
+An entry is a scratch tree, a main file and a module, so the temporal module and each fault's patched tree get a transpile of their own.
+A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check.
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 

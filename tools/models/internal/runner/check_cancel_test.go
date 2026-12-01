@@ -33,6 +33,9 @@ func TestConcurrentChecksStopQueuedWorkOnInterruptAndDrainModelLimits(t *testing
 					both, done := make(chan struct{}), make(chan struct{})
 					var started atomic.Int32
 					s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+						if isTranspile(c) { // One transpile serves every TLC run of the entry.
+							return checker.Output{Text: transpiled}
+						}
 						if started.Add(1) == 2 {
 							close(both)
 						}

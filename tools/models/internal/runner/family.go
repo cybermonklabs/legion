@@ -119,7 +119,7 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		}
 		return fail(err)
 	}
-	defer os.RemoveAll(tree)
+	defer q.removeTree(tree)
 	root, err := os.OpenRoot(tree)
 	if err != nil {
 		return fail(err)
@@ -165,9 +165,9 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	flags := groupedFlags([]string{"--invariants"}, holds)
-	// An omitted --main makes Quint use the shard file's module name.
-	out, _ := q.capture(ctx, tree, main, "", flags, in.Timeout)
+	c := check{flags: groupedFlags([]string{"--invariants"}, holds), tlc: holdCheck(holds)}
+	// A shard's own module is the main module of its one run.
+	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
 	return row, nil
 }

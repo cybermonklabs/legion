@@ -33,6 +33,10 @@ func TestQuintScriptedTestBackendDoesNotChangeSearchBackends(t *testing.T) {
 			m.Quint.Tests = []string{"model.qnt"}
 			var called []string
 			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if isTLC(c) {
+					called = append(called, "tlc")
+					return checker.Output{Text: tlcOK}
+				}
 				called = append(called, c.Args[1])
 				switch c.Args[1] {
 				case "test":
@@ -48,17 +52,17 @@ func TestQuintScriptedTestBackendDoesNotChangeSearchBackends(t *testing.T) {
 						t.Errorf("simulation changed evaluator: %v", c.Args)
 					}
 					return checker.Output{Text: simOK}
-				case "verify":
-					if !slices.Contains(c.Args, "--backend=tlc") {
+				case "compile":
+					if !slices.Contains(c.Args, "--target=tlaplus") {
 						t.Errorf("exhaustive search changed backend: %v", c.Args)
 					}
-					return checker.Output{Text: tlcOK}
+					return checker.Output{Text: transpiled}
 				}
 				t.Errorf("unexpected command: %v", c.Args)
 				return checker.Output{Problem: "unexpected command"}
 			}
 			s.model(t.Context(), selected(*m, "test", "simulate", "exhaustive"), nil)
-			if !slices.Equal(called, []string{"test", "run", "verify"}) || len(s.results.Rows) != 3 {
+			if !slices.Equal(called, []string{"test", "run", "compile", "tlc"}) || len(s.results.Rows) != 3 {
 				t.Fatalf("called=%v rows=%+v", called, s.results.Rows)
 			}
 			for i, row := range s.results.Rows {

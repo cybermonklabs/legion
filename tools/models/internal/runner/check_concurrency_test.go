@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +23,9 @@ func checkBarrier(t *testing.T, first string) (checker.Run, *atomic.Int32) {
 	var started atomic.Int32
 	both, secondDone := make(chan struct{}), make(chan struct{})
 	return func(ctx context.Context, c checker.Command) checker.Output {
+		if isTranspile(c) { // One transpile precedes the runs it serves, so it is not a peer.
+			return checker.Output{Text: transpiled}
+		}
 		if started.Add(1) == 2 {
 			close(both)
 		}
@@ -33,7 +34,7 @@ func checkBarrier(t *testing.T, first string) (checker.Run, *atomic.Int32) {
 		case <-ctx.Done():
 			return checker.Output{Code: -1, Problem: "peer checker did not start"}
 		}
-		if strings.Contains(strings.Join(c.Args, " "), first) {
+		if strings.Contains(checkText(t, c), first) {
 			select {
 			case <-secondDone:
 			case <-ctx.Done():
@@ -70,7 +71,10 @@ func TestIndependentSearchChecksOverlapAndReportInPropertyOrder(t *testing.T) {
 			}
 			peer, count := checkBarrier(t, "first")
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if slices.Contains(c.Args, "--invariants") && kind == "hold fallbacks" {
+				if isTranspile(c) {
+					return checker.Output{Text: transpiled}
+				}
+				if isTLC(c) && strings.Contains(tlcCheckOf(t, c), "/\\") && kind == "hold fallbacks" {
 					return checker.Output{Text: tlcBad, Code: 1, Elapsed: new(time.Millisecond)}
 				}
 				out := peer(ctx, c)
@@ -89,7 +93,7 @@ func TestIndependentSearchChecksOverlapAndReportInPropertyOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer os.RemoveAll(tree)
+			defer s.removeTree(tree)
 			q.baseline(ctx, tree, m.Properties, false)
 			if count.Load() != 2 || len(s.results.Rows) != 2 {
 				t.Fatalf("started=%d rows=%+v", count.Load(), s.results.Rows)
@@ -188,7 +192,10 @@ func TestCheckConcurrencyRespectsJobsAndTLCWorkers(t *testing.T) {
 					release, done := make(chan struct{}), make(chan struct{})
 					var mu sync.Mutex
 					active, peak, started := 0, 0, 0
-					s.Capture = func(context.Context, checker.Command) checker.Output {
+					s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+						if isTranspile(c) { // The one transpile precedes the TLC runs it serves.
+							return checker.Output{Text: transpiled}
+						}
 						mu.Lock()
 						active++
 						started++

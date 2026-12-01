@@ -41,9 +41,9 @@ func TestModelLimitStopsCheckerAndReportsRemainingChecks(t *testing.T) {
 	if calls != 1 || s.results.ExitCode() != 1 {
 		t.Fatalf("%d checker calls, rows: %v", calls, s.results.Rows)
 	}
-	configs, err := filepath.Glob(filepath.Join(s.work, "tlc-config-*.json"))
-	if err != nil || len(configs) != 0 {
-		t.Fatalf("TLC configs created after the deadline: %v (%v)", configs, err)
+	transpiled, err := filepath.Glob(filepath.Join(s.work, "tla-*"))
+	if err != nil || len(transpiled) != 0 {
+		t.Fatalf("TLA+ transpiled after the deadline: %v (%v)", transpiled, err)
 	}
 	var simulate int
 	for _, row := range s.results.Rows {

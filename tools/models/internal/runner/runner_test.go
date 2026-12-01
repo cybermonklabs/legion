@@ -279,7 +279,10 @@ func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
 			wantVerify := slices.Contains(tc.stages, "exhaustive")
 			verified := false
 			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-				if !wantVerify || verified || c.Args[1] != "verify" || !slices.Contains(c.Args, "--temporal=live") {
+				if wantVerify && isTranspile(c) {
+					return checker.Output{Text: transpiled}
+				}
+				if !wantVerify || verified || !isTLC(c) || tlcCheckOf(t, c) != "q_temporalProps == live" {
 					t.Fatalf("unexpected search: %v", c.Args)
 				}
 				verified = true

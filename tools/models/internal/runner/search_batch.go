@@ -16,7 +16,7 @@ type searchBatch struct {
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
-	out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, props), "hold", "")
+	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--invariants"}, props), tlc: holdCheck(props)}, "hold", "")
 	verdicts := verdict.QuintHolds(out, props, q.tlc(), q.bounds.Samples)
 	batch := searchBatch{kind: "hold", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -41,7 +41,7 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 
 func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest.Property) searchBatch {
 	q = q.forProperty(props[0])
-	out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, props), "witness", "")
+	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--no-invariant", "--witnesses"}, props)}, "witness", "")
 	verdicts := verdict.QuintWitnesses(out, props, q.bounds.Samples)
 	batch := searchBatch{kind: "witness", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration

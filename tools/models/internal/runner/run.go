@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -118,6 +119,9 @@ type session struct {
 	java     bool
 	apalache string
 	leanEnv  checker.Env
+	// One transpiled TLA+ module for each entry an exhaustive stage checks.
+	tlaMu sync.Mutex
+	tla   map[tlaKey]*tlaModule
 }
 
 func (s *session) record(row report.Row) {

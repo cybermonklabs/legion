@@ -57,7 +57,9 @@ type Depth struct {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
-	Timeouts                                              map[string]string
+	// Timeout bounds the one transpile of an exhaustive entry; Timeouts bounds each TLC run.
+	Timeout  string
+	Timeouts map[string]string
 }
 
 // Models returns the validated settings used by the runner, in manifest order.
@@ -107,6 +109,7 @@ func runnerDepth(o object) Depth {
 		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
 		if stage == "exhaustive" {
+			bounds.Timeout = tlcDefault(s)
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {
 				bounds.Timeouts[kind] = tlcTimeout(s, kind)
