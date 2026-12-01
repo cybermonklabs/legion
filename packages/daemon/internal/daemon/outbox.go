@@ -1184,7 +1184,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // leaves alone an issue that left the subtree since the call. Each that Dispatch shows on the
 // other side of the edge of the workflow from the counted status is undone (intake.MovedSettled,
 // workflow's movedSettled), under an id of the row's own, so a run that settles again after a lost
-// finish changes nothing more.
+// finish changes nothing more. A row that a move out of the workflow dropped while it ran
+// (record.Store.DropStatusWrites) settles the same way at its end: the drop took back each count
+// in its own transaction (workflow's dropStatusWrites), so this changes nothing of an issue the
+// drop undid; a write the row had not sent by then is refused once the record holds the move
+// (readStands).
 //
 // A refusal under Dispatch's parent rule has settled them already, in the one fact that took back
 // the row's own issue (parentRuleRefused, whose id parentRuleFactID names): where that fact is

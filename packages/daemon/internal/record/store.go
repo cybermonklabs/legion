@@ -4454,11 +4454,24 @@ func (s *Postgres) WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue st
 	return waiting, nil
 }
 
-func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and not payload ? 'moved'", string(OutboxKindDispatchStatus), issue); err != nil {
-		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
+// DropStatusWrites deletes every queued status write of issue and answers each it deleted whose
+// payload names the issues its option moves (payload key "moved", StatusWrite.Moved), by id
+// (Store.DropStatusWrites).
+func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error) {
+	rows, err := tx.Query(ctx, `with dropped as (delete from outbox where kind = $1 and issue = $2 returning id, payload->'moved' as moved)
+		select id, moved from dropped where moved is not null order by id`, string(OutboxKindDispatchStatus), issue)
+	if err != nil {
+		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
-	return nil
+	dropped, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DroppedStatusWrite, error) {
+		var write DroppedStatusWrite
+		err := row.Scan(&write.Row, &write.Moved)
+		return write, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the dropped status writes of %s: %w", issue, err)
+	}
+	return dropped, nil
 }
 
 func (s *Postgres) CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {

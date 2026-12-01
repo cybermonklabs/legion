@@ -9,7 +9,14 @@ body: |-
   move or was never sent, the daemon reads each of those issues from Dispatch and takes each one
   that Dispatch did not move back to the status Dispatch shows. On a refusal by Dispatch's parent
   rule it reads them before it takes anything back, and takes them back with the named issue at
-  once; a failed read leaves the write to be sent again. A close of an issue waits until
+  once; a failed read leaves the write to be sent again. A later move that takes the named issue
+  out of the workflow, by a person or by the controller, drops the write with every other status
+  write the daemon queued for that issue, and at once takes each issue the write moved, where its
+  record still holds the status the write counted, back to the status Dispatch shows. When that
+  move is the controller's own stop with `include_children`, each issue its write moves again
+  keeps its count, and the new write names it. A write
+  that was already running when that move came writes nothing once the daemon has taken the
+  move. A close of an issue waits until
   each child of it is `done` in Dispatch, and a merged issue with a child that is not `done` waits
   in `merging`, its architect told once by `pr-merged`. A refused close changes nothing and is
   written again once the children are done. A `403 LEGION_STATUS_SCOPE_REQUIRED` on a status

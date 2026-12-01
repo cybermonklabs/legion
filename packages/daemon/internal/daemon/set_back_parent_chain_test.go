@@ -276,7 +276,8 @@ func TestADropOfAParentsStatusWritesWakesItsHeldChildsLane(t *testing.T) {
 	}
 	records := projectRecords{Store: chain.records, project: "LEGION", wake: chain.runner.wake, log: quietLogger()}
 	if err := store.Transact(context.Background(), chain.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.DropStatusWrites(ctx, tx, root)
+		_, err := records.DropStatusWrites(ctx, tx, root)
+		return err
 	}); err != nil {
 		t.Fatalf("drop the status writes of %s: %v", root, err)
 	}

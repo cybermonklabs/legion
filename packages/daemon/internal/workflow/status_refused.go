@@ -115,7 +115,9 @@ func (e *Engine) undoRefusedStatus(ctx context.Context, tx pgx.Tx, issue record.
 // see yet, is put right by that issue's own event, which dispatchIssue takes as any other: the
 // write queued no row of that issue's own (record.Store.CountedStatusWriteQueued). It tells
 // nobody: a write that ends late or superseded tells nobody of its own issue either. Dispatch's
-// refusal under its parent rule settles the moved issues in its own fact instead (statusRefused).
+// refusal under its parent rule settles the moved issues in its own fact instead (statusRefused),
+// and a drop of the row in the drop's transaction (dropStatusWrites): a row the drop deleted while
+// it ran settles again at its end, which changes nothing of an issue the drop undid.
 func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedSettled) (intake.Result, error) {
 	undone, err := e.undoMoved(ctx, tx, fact.Undo)
 	if err != nil {
@@ -126,15 +128,63 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 	return intake.Result{}, nil
 }
 
+// dropStatusWrites drops every status write the daemon queued for issue at a move that takes it
+// out of Legion's work (record.Store.DropStatusWrites; applyStatus, LeaveUnresumable), so none of
+// them lands over the move, runs leave, the issue's own departure, and then takes back each count
+// a dropped row's option put on the other issues it moves (record.StatusWrite.Moved,
+// countCallWrite). A dropped row is not written, so Dispatch moved none of them, and each is
+// undone as Dispatch's refusal of the row undoes it (undoMoved): it takes again the status the
+// copy of Dispatch shows of it where it still stands where the count put it, and is left alone
+// where a later write or event has moved it since. The rows are undone last queued first, after
+// the issue's own departure, as a refusal undoes its named issue before the issues its option
+// moves. A row that was mid-attempt may have landed all the same (record.Store.DropStatusWrites):
+// the event of each issue it moved then puts that issue's undo right, as after a settle
+// (movedSettled), and the row's own end in the outbox settles again, which changes nothing of an
+// issue the drop undid. A stop the controller's call makes drops the issue's rows itself, before
+// its count, and keeps the counts on the issues it moves again (applyCallWrite, undoDropped).
+func (e *Engine) dropStatusWrites(ctx context.Context, tx pgx.Tx, issue string, leave func() error) error {
+	dropped, err := e.store.DropStatusWrites(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if err := leave(); err != nil {
+		return err
+	}
+	return e.undoDropped(ctx, tx, issue, dropped, nil)
+}
+
+// undoDropped takes back each count that dropped, the status rows of issue a drop deleted, put on
+// the other issues their options move (record.DroppedStatusWrite), last queued first, each as
+// Dispatch's refusal of the row would take it back (undoMoved), but on each issue of kept: the
+// issues that the write whose stop dropped the rows moves itself (applyCallWrite), which that
+// write counts and settles. Each row's undo is logged with the row and the issue, as a settle's
+// is, and with the issues it kept.
+func (e *Engine) undoDropped(ctx context.Context, tx pgx.Tx, issue string, dropped []record.DroppedStatusWrite, kept []string) error {
+	for _, write := range slices.Backward(dropped) {
+		undo := write.Moved
+		if len(kept) > 0 {
+			undo = slices.DeleteFunc(slices.Clone(write.Moved), func(moved record.MovedStatus) bool { return slices.Contains(kept, moved.Issue) })
+		}
+		undone, err := e.undoMoved(ctx, tx, undo)
+		if err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: a dropped status write takes back each count its option put on an issue it moves that still stands there",
+			"issue", issue, "row", write.Row, "moved", write.Moved, "kept", kept, "undone", undone)
+	}
+	return nil
+}
+
 // undoMoved undoes the count of each issue of moved, issues a status write's option moves that
 // the record counted when the write was queued (countCallWrite) and that Dispatch did not move
-// (movedSettled, statusRefused), each as undoRefusedStatus undoes a refused write's own issue: in
-// the reverse of the order they were counted in, so an issue include_children counted out of work
-// comes back into work after the issue above it, and an ancestor include_parent counted into work
-// leaves after the issue under it. A moved issue has no row of its own whose fence could be read,
-// so it is undone only where it still stands where the count put it, which undoRefusedStatus asks
-// of each; one the daemon no longer records is passed over. It answers each issue it undid, as
-// "KEY (status)" with the status Dispatch shows of it, which its record takes again.
+// (movedSettled, statusRefused, undoDropped), each as undoRefusedStatus undoes a refused
+// write's own issue: in the reverse of the order they were counted in, so an issue
+// include_children counted out of work comes back into work after the issue above it, and an
+// ancestor include_parent counted into work leaves after the issue under it. A moved issue has no
+// row of its own whose fence could be read, so it is undone only where it still stands where the
+// count put it, which undoRefusedStatus asks of each; one the daemon no longer records is passed
+// over. It answers each issue it undid, as "KEY (status)" with the status Dispatch shows of it,
+// which its record takes again.
 func (e *Engine) undoMoved(ctx context.Context, tx pgx.Tx, moved []record.MovedStatus) ([]string, error) {
 	var undone []string
 	for _, write := range slices.Backward(moved) {

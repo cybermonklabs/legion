@@ -4183,24 +4183,23 @@ func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, i
 // the outbox's finish of a status row wakes them (wakeWaitingChildren): a held row takes no lease
 // and its lane exits with nothing due, so nothing else would wake it before the sweep. The issues
 // are read in the drop's own transaction, after the drop, and only where there is a lane to wake.
-func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
+// It answers the dropped rows that name issues their option moves, as the store's drop does.
+func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]record.DroppedStatusWrite, error) {
 	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
-		return nil
+		return nil, nil
 	}
-	if err := s.Store.DropStatusWrites(ctx, tx, issue); err != nil {
-		return err
-	}
-	if s.wake == nil {
-		return nil
+	dropped, err := s.Store.DropStatusWrites(ctx, tx, issue)
+	if err != nil || s.wake == nil {
+		return dropped, err
 	}
 	children, err := record.WaitingChildStatusIssues(ctx, tx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, child := range children {
 		s.wakeOnCommit(ctx, record.OutboxRow{Issue: child, Kind: record.OutboxKindDispatchStatus})
 	}
-	return nil
+	return dropped, nil
 }
 
 // ClearGeneration deletes the facts of the issue's generation and answers the issues whose gates

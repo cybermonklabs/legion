@@ -576,20 +576,24 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// each write as it queued it (R16 of dispatch://INFRA-3320), the release's todo and then the
 	// in_progress of the first phase it started, so the earlier one's event takes only Dispatch's
 	// view and the record keeps its own status (keepStatus). Once no write the record counted is
-	// queued, an event the daemon authored is taken as any other. An issue a status change's option
-	// moved, the record counted at the call where the call's copy named it (countCallWrite), so its
-	// event carries the status its record holds and confirms it, as the named issue's does; the
-	// write's end in the outbox takes back each such count Dispatch did not move (movedSettled, and
-	// statusRefused for Dispatch's parent rule), and the write queued no row of the issue's own, so
-	// its event, if Dispatch did move it after all, is taken here as any other and puts that undo
-	// right. One the call's copy did not name is counted by nothing but its entry and its event. A
-	// person's handover is counted on no record when it is queued (dispatchArtifact), so its own
-	// row, still in the outbox as its echo arrives, holds nothing back: the echo is the one path its
-	// todo takes to the record, since the outbox's answer to a landed write moves only an issue the
-	// daemon does not record (record.Store.CountedStatusWriteQueued). The echo of the daemon's own
-	// close is no step the record has passed, since a close is counted on no record before Dispatch
-	// shows it (writeClose), and Dispatch publishes that event before the outbox finishes the
-	// close's own row: it lands the close (closeLanded) whatever is still queued (R24 of
+	// queued, an event the daemon authored is taken as any other, a write a move out of the
+	// workflow dropped among them: so the outbox writes no such row over a record that holds the
+	// move (the daemon's readStands), and Dispatch refuses one sent at a sequence the move passed.
+	// An issue a status change's option moved, the record counted at the call where the call's copy
+	// named it (countCallWrite), so its event carries the status its record holds and confirms it,
+	// as the named issue's does; the write's end in the outbox takes back each such count Dispatch
+	// did not move (movedSettled, and statusRefused for Dispatch's parent rule), as does a move out
+	// of the workflow that drops the write (dropStatusWrites), and the write queued no row of the
+	// issue's own, so its event, if Dispatch did move it after all, is taken here as any other and
+	// puts that undo right. One the call's copy did not name is counted by nothing but its entry
+	// and its event. A person's handover is counted on no record when it is queued
+	// (dispatchArtifact), so its own row, still in the outbox as its echo arrives, holds nothing
+	// back: the echo is the one path its todo takes to the record, since the outbox's answer to a
+	// landed write moves only an issue the daemon does not record
+	// (record.Store.CountedStatusWriteQueued). The echo of the daemon's own close is no step the
+	// record has passed, since a close is counted on no record before Dispatch shows it
+	// (writeClose), and Dispatch publishes that event before the outbox finishes the close's own
+	// row: it lands the close (closeLanded) whatever is still queued (R24 of
 	// dispatch://INFRA-3320).
 	if fact.DaemonActor && !fact.StatusMove && !(fact.Status == "done" && issue.PendingClose != nil) {
 		queued, err := e.store.CountedStatusWriteQueued(ctx, tx, issue.Key)
@@ -623,28 +627,29 @@ func (e *Engine) applyStatus(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if record.OutOfWorkflow(fact.Status) {
 		// The move is the issue's status now, so no status write the daemon queued before it lands
 		// over it: a set-back queued over an outside backlog would otherwise find a person's later
-		// backlog on Dispatch and write over that. The drop keeps a write whose option moved other
-		// issues (record.Store.DropStatusWrites).
-		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
-			return err
-		}
-		// A done on an issue whose close the daemon queued ends its run there (closeLanded):
-		// the close's echo, or a person's done that came first.
-		if fact.Status == "done" && issue.PendingClose != nil {
-			return e.closeLanded(ctx, tx, issue)
-		}
-		// The close the daemon queued went with those writes, so its mark goes too: a mark left at
-		// the fence the issue returns at would answer the close its return queues again
-		// (closeAwaitingMerge) as one still on its way (writeClose).
-		//
-		// The record holds the status the issue left for, as admission's observation of the event
-		// writes it after this handler, so every read of the issue in this fact — its leave, and
-		// the settle that ends the step it ran (SettleFact, runOver) — reads it out of work.
-		issue.PendingClose, issue.Status = nil, fact.Status
-		if err := e.store.PutIssue(ctx, tx, issue); err != nil {
-			return err
-		}
-		return e.leave(ctx, tx, issue, fact.Status)
+		// backlog on Dispatch and write over that, and a row with an include option would write
+		// its own status over it. Each count such a row's option put on the issues it moves goes
+		// back with the row, once the issue has left (dropStatusWrites).
+		return e.dropStatusWrites(ctx, tx, issue.Key, func() error {
+			// A done on an issue whose close the daemon queued ends its run there (closeLanded):
+			// the close's echo, or a person's done that came first.
+			if fact.Status == "done" && issue.PendingClose != nil {
+				return e.closeLanded(ctx, tx, issue)
+			}
+			// The close the daemon queued went with those writes, so its mark goes too: a mark
+			// left at the fence the issue returns at would answer the close its return queues
+			// again (closeAwaitingMerge) as one still on its way (writeClose).
+			//
+			// The record holds the status the issue left for, as admission's observation of the
+			// event writes it after this handler, so every read of the issue in this fact — its
+			// leave, and the settle that ends the step it ran (SettleFact, runOver) — reads it out
+			// of work.
+			issue.PendingClose, issue.Status = nil, fact.Status
+			if err := e.store.PutIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+			return e.leave(ctx, tx, issue, fact.Status)
+		})
 	}
 	return e.backInWork(ctx, tx, issue, fact)
 }

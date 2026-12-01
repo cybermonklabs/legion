@@ -283,20 +283,19 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 // for it, its claims stop as a stop at the status the root stands at stops them (leave), and a
 // person's todo on it opens a new run (NewRun), as for any issue at phase done. That status is the
 // move, so no status write the daemon queued before it lands over it, as for any move out of
-// Legion's work (dispatchIssue). The drop keeps a write whose option moved other issues
-// (record.Store.DropStatusWrites).
+// Legion's work (dispatchIssue), and each count a dropped row's option put on the issues it moves
+// goes back with the row once the root has left (dropStatusWrites).
 func (e *Engine) LeaveUnresumable(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
-		return err
-	}
-	w, err := e.walk(ctx, tx, root)
-	if err != nil {
-		return err
-	}
-	if err := e.endTaskWithLeave(ctx, tx, &root, w, false); err != nil {
-		return err
-	}
-	return e.leave(ctx, tx, root, root.Status)
+	return e.dropStatusWrites(ctx, tx, root.Key, func() error {
+		w, err := e.walk(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		if err := e.endTaskWithLeave(ctx, tx, &root, w, false); err != nil {
+			return err
+		}
+		return e.leave(ctx, tx, root, root.Status)
+	})
 }
 
 // stopTaskAtLeave ends the running step of issue's task as stop_task ends it, as the issue leaves

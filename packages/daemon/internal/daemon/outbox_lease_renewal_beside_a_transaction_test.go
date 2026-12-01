@@ -185,6 +185,9 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	want("after a tick that found the launcher's close check finished", map[string]int{"lost": 1, "finished": 2})
 	goneUnderTick(idleCheck, finish(idleCheck))
 	want("after a tick that found the idle release's check finished", map[string]int{"lost": 1, "finished": 2, "lapsed": 1})
-	goneUnderTick(status, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, status.Issue) })
+	goneUnderTick(status, func(tx pgx.Tx) error {
+		_, err := records.DropStatusWrites(ctx, tx, status.Issue)
+		return err
+	})
 	want("after a tick that found the status write dropped", map[string]int{"lost": 1, "finished": 2, "lapsed": 1, "dropped": 1})
 }

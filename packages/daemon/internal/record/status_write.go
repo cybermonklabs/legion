@@ -131,11 +131,16 @@ type StatusWrite struct {
 	// from Dispatch and takes back the count of each that Dispatch shows on the other side of the
 	// edge of the workflow (the daemon's settleMoved, workflow's movedSettled; on a refusal under
 	// Dispatch's parent rule, before the refusal's own fact, which takes them back with the row's
-	// issue: parentRuleRefused, statusRefused), so a drop of the issue's status writes keeps such a
-	// row (Store.DropStatusWrites). Nil for a write that moves no recorded issue but its own. It is
-	// a pointer so that a StatusWrite stays a comparable value, as the readers that look one up
-	// among the queued rows take it (slices.Contains). Only a write with an option names any, and
-	// the way back of migration 20261122154645 deletes such a row before a rollback.
+	// issue: parentRuleRefused, statusRefused). A later move that takes the row's issue out of the
+	// workflow drops the row with every other status write of the issue (Store.DropStatusWrites),
+	// and the drop takes back in its own transaction each count the row put on them, since a
+	// dropped row writes none of them (workflow's dropStatusWrites), but where the move is a write
+	// of the daemon's own whose option moves the same issue again: that write keeps the count and
+	// names the issue itself (workflow's applyCallWrite). Nil for a write that moves no recorded
+	// issue but its own. It is a pointer so that a StatusWrite stays a comparable value,
+	// as the readers that look one up among the queued rows take it (slices.Contains). Only a
+	// write with an option names any, and the way back of migration 20261122154645 deletes such a
+	// row before a rollback.
 	Moved *[]MovedStatus `json:"moved,omitempty"`
 }
 
@@ -145,6 +150,14 @@ type StatusWrite struct {
 type MovedStatus struct {
 	Issue  string `json:"issue"`
 	Status string `json:"status"`
+}
+
+// DroppedStatusWrite is a status write Store.DropStatusWrites deleted that names issues its option
+// moves (StatusWrite.Moved): the row's id, and those issues with the status the record counted on
+// each when the row was queued, whose counts the drop's caller takes back.
+type DroppedStatusWrite struct {
+	Row   int64
+	Moved []MovedStatus
 }
 
 // HasOption says whether the write carries an option of the status-change route, the one route

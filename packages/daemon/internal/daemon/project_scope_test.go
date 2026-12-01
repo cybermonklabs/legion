@@ -493,10 +493,16 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 	t.Run("DropStatusWrites", func(t *testing.T) {
 		seed(t, status(t, "OTHERPROJECT-7", now))
 		before := rowsOf(t, "OTHERPROJECT-7")
-		write(t, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, "OTHERPROJECT-7") })
+		write(t, func(tx pgx.Tx) error {
+			_, err := records.DropStatusWrites(ctx, tx, "OTHERPROJECT-7")
+			return err
+		})
 		refused(t, record.OutboxKindDispatchStatus, "OTHERPROJECT-7", before)
 		seed(t, status(t, "LEGION-7", now))
-		write(t, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, "LEGION-7") })
+		write(t, func(tx pgx.Tx) error {
+			_, err := records.DropStatusWrites(ctx, tx, "LEGION-7")
+			return err
+		})
 		if got := rowsOf(t, "LEGION-7"); len(got) != 0 {
 			t.Errorf("the project's own rows keyed LEGION-7 after the drop = %q, want its status write dropped", got)
 		}

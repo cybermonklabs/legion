@@ -172,7 +172,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
 			return nil
 		}
-		if stands, err := r.readStands(ctx, row, payload, read); err != nil || !stands {
+		if stands, err := r.readStands(ctx, row, payload, rule, read); err != nil || !stands {
 			return err
 		}
 		if err := r.awaitParentInWork(ctx, row, payload, rule, read); err != nil {
@@ -223,18 +223,30 @@ func (r *outbox) rereadWanted(ctx context.Context, row record.OutboxRow, payload
 // seen Dispatch's events up to the read's sequence (awaitSeen), and only then is the row's run and
 // phase entry checked on the record again (outlived), so a stop and a return Dispatch recorded
 // before the read, which the daemon had not applied yet, are applied and refuse the write rather
-// than being written across. It answers false, having logged the finish, when the write is of an
-// earlier run or phase entry, and a wait while the record has not seen the read's sequence yet.
-// The seam a test holds a read row at (statusRowRead) runs first.
-func (r *outbox) readStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+// than being written across. Then the row's kind asks whether the record, as those events left
+// it, still stands where the write takes the issue (statusRowRule.recordStands). A stop raises no
+// phase entry, so a person's icebox and backlog after an ordinary todo was queued pass the fence
+// and leave Dispatch at the backlog the row observed, and Dispatch's sequence fence passes a read
+// made after them. The stop dropped the row (record.Store.DropStatusWrites), but a row whose run
+// had read Dispatch by then runs on from memory: a todo with no option would write over the
+// person's backlog (an option's attempt is recorded under the row's lease before it is sent,
+// putAttempt, which a dropped row no longer holds), and its echo, which no queued row holds back,
+// would take the stopped issue back into Legion's work (workflow's dispatchIssue). The record
+// shows the stop, so the write is refused. It answers false, having logged the finish, when the
+// write is of an earlier run or phase entry or the record no longer stands where it takes the
+// issue, and a wait while the record has not seen the read's sequence yet. The seam a test holds a
+// read row at (statusRowRead) runs first.
+func (r *outbox) readStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) (bool, error) {
 	if r.statusRowRead != nil {
 		r.statusRowRead(ctx, row, read.LastSeq)
 	}
 	if err := r.awaitSeen(ctx, row, read.LastSeq); err != nil {
 		return false, err
 	}
-	late, err := r.outlived(ctx, row, payload)
-	return err == nil && !late, err
+	if late, err := r.outlived(ctx, row, payload); err != nil || late {
+		return false, err
+	}
+	return rule.recordStands(ctx, r, row, payload, read)
 }
 
 // statusSeenWait is how long one run of a status row waits for the Dispatch consumer to see the
@@ -571,7 +583,7 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 				}
 				read = &issue
 			}
-			if stands, err := r.readStands(ctx, row, payload, *read); err != nil || !stands {
+			if stands, err := r.readStands(ctx, row, payload, rule, *read); err != nil || !stands {
 				return err
 			}
 			body, err := json.Marshal(statusChangeBody{Status: payload.Status, ExpectedSequence: read.LastSeq,
@@ -783,13 +795,14 @@ func (r *outbox) applyUnrecordedWrite(ctx context.Context, row record.OutboxRow,
 // statusRowRule is what one kind of status row (record.StatusRowKind) does: what its first
 // attempt settles against the issue Dispatch shows, the rule its retry is judged by once Dispatch
 // has refused that write (ISSUE_CHANGED), which status Dispatch shows supersedes the write, whether
-// the write waits for the issue's parent in work, and the fact Dispatch's parent rule refusing the
-// write applies. Every decision that varies by kind lives on one value, and this interface asks for
-// each, so a kind given one and not another does not build. A kind with a first attempt of its own
-// and no retry rule, or the reverse, would bring back the silence the kinds exist to end: the half
-// nobody wrote is lent to the row by whichever branch it falls through to, so the row is judged by
-// a rule written for another kind and nothing says so. What a permanent refusal leaves behind is
-// the same for every kind (statusRefusalTold), so no kind is asked it.
+// the record still stands where each write takes the issue, whether the write waits for the
+// issue's parent in work, and the fact Dispatch's parent rule refusing the write applies. Every
+// decision that varies by kind lives on one value, and this interface asks for each, so a kind
+// given one and not another does not build. A kind with a first attempt of its own and no retry
+// rule, or the reverse, would bring back the silence the kinds exist to end: the half nobody wrote
+// is lent to the row by whichever branch it falls through to, so the row is judged by a rule
+// written for another kind and nothing says so. What a permanent refusal leaves behind is the same
+// for every kind (statusRefusalTold), so no kind is asked it.
 type statusRowRule interface {
 	// firstAttempt settles what this kind has to settle before the row's first write, against
 	// the issue as Dispatch shows it, and says whether that write is still to be made. A rule
@@ -813,6 +826,11 @@ type statusRowRule interface {
 	// the issue at, supersedes the row's write: a move made after the row was queued, which the
 	// row never writes over (statusMoved).
 	supersededBy(shown string) bool
+	// recordStands says whether the record, once it has seen Dispatch's events up to read, the
+	// read the write is fenced on, still stands where the row's write takes the issue
+	// (readStands): a move the engine took since the row was queued, which the write would land
+	// over, finishes it unwritten. It is asked before each write, its first included.
+	recordStands(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error)
 	// waitsForParent says whether payload's write waits, before it is made, until Dispatch shows
 	// the issue's parent in work where the record has it in work (awaitParentInWork).
 	waitsForParent(payload record.StatusWrite) bool
@@ -890,6 +908,19 @@ func (ordinaryRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 // supersededBy takes any other status Dispatch shows as a move made since.
 func (ordinaryRule) supersededBy(string) bool { return true }
 
+// recordStands asks of a write that takes its issue into work across the workflow's edge whether
+// the record still stands in Legion's work (writeStands): a stop raises no phase entry, so the
+// fence lets such a write through over a stop the record has taken since (R19 and R20 of
+// dispatch://INFRA-3320: nothing a person stopped starts by itself). A write out of work asks
+// nothing more here: the return that would take the record back into work raises the entry the
+// write is fenced on (outlived), and a refused write's retry asks the record (statusStillWanted).
+func (ordinaryRule) recordStands(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	if record.OutOfWorkflow(payload.Status) {
+		return true, nil
+	}
+	return r.writeStands(ctx, row, payload, read)
+}
+
 // waitsForParent waits for nothing past the order the outbox keeps of an issue's writes and its
 // parent's (record's outboxInOrder): only a set-back runs before its parent's own event can have
 // reached the daemon (reassertRule.waitsForParent).
@@ -922,6 +953,13 @@ func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.O
 // supersededBy takes any other status Dispatch shows as a move made since, a person's park of the
 // root among them.
 func (personHandoverRule) supersededBy(string) bool { return true }
+
+// recordStands asks nothing of the record: a handover is counted on no record when it is queued
+// (workflow's dispatchArtifact), so the label and the status Dispatch shows say whether it still
+// stands (personHandoverStands, statusMoved).
+func (personHandoverRule) recordStands(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
+	return true, nil
+}
 
 // waitsForParent waits for nothing: a handover is a root's, which has no Dispatch parent
 // (intake.DispatchIssue.LabelledTriageRoot).
@@ -1002,6 +1040,13 @@ func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload 
 // status, a person's or the owning architect's.
 func (reassertRule) supersededBy(string) bool { return true }
 
+// recordStands asks nothing of the record: the status this row restores is the one the record
+// kept (workflow's keepStatus), and a move made after the write it undoes is read from Dispatch's
+// events (setBackOwed).
+func (reassertRule) recordStands(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
+	return true, nil
+}
+
 // waitsForParent waits for a set-back into work (record.InWorkStatus) that does not move the
 // parent itself (record.StatusWrite.IncludeParent): Dispatch can emit a child's event before its
 // parent's, when a session moves both out of work together, so the child's set-back can run before
@@ -1071,6 +1116,13 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 // the entry fence refused can leave Dispatch behind (R20 and R24 of dispatch://INFRA-3320).
 func (closeRule) supersededBy(shown string) bool { return record.OutOfWorkflow(shown) }
 
+// recordStands asks nothing of the record past closeStands: a close is counted on no record before
+// Dispatch shows it (workflow's writeClose), so the record stands in work while the close is owed,
+// and a stop Dispatch shows supersedes the close (supersededBy).
+func (closeRule) recordStands(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
+	return true, nil
+}
+
 // waitsForParent waits for nothing: a close writes no status into work, which is what Dispatch's
 // parent rule holds to the parent's status (R24); it refuses a close over open children instead
 // (parentRuleFact).
@@ -1105,22 +1157,11 @@ func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue
 // workflow move over a status out of the workflow that its record last saw Dispatch show
 // (record.StatusWrite.DispatchStatus), a session's that the daemon set back, and the rule above
 // reads it backwards. Its caller has already finished it where Dispatch shows a status the row does
-// not take the issue at (statusMoved), and it is wanted while the record, which counted the write
-// before its echo (R16 of dispatch://INFRA-3320), still stands on the side of the edge the write's
-// status is on: a person's move since, which the engine took, has moved the record back across it.
-// An issue the daemon keeps no record of is judged by the read alone.
+// not take the issue at (statusMoved), and it is wanted while the record still stands on the side
+// of the edge the write's status is on (writeStands).
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
 	if crossesWorkflow(payload, read.Status) {
-		issue, err := r.recordedIssue(ctx, row.Issue)
-		if err != nil {
-			return false, fmt.Errorf("judge the status write of %s: %w", row.Issue, err)
-		}
-		if issue != nil && record.InLegionsWork(*issue) == record.OutOfWorkflow(payload.Status) {
-			r.log.Info("outbox status write finished without writing: the record no longer stands where the write takes its issue",
-				"row", row.ID, "issue", row.Issue, "status", payload.Status, "record", issue.Status, "dispatch", read.Status)
-			return false, nil
-		}
-		return true, nil
+		return r.writeStands(ctx, row, payload, read)
 	}
 	left := record.OutOfWorkflow(read.Status)
 	if !left {
@@ -1133,6 +1174,35 @@ func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, pa
 	if left {
 		r.log.Info("outbox status write finished without writing: its issue left the workflow while the write was on its way",
 			"row", row.ID, "issue", row.Issue, "status", payload.Status, "dispatch", read.Status)
+		return false, nil
+	}
+	return true, nil
+}
+
+// writeStands says whether an ordinary row's write may land over read, the issue as the read the
+// write is fenced on shows it, as the record stands (ordinaryRule.recordStands before each write
+// into work, statusStillWanted after Dispatch refused any). A write across the workflow's edge
+// from the status read shows (crossesWorkflow) is wanted while the record, which counted the write
+// before its echo (R16 of dispatch://INFRA-3320), still stands on the side of the edge the write's
+// status is on. A move the engine took since has moved the record back across it: a person's
+// stop, or the controller's later write, which the write would land over (R19 and R20 of
+// dispatch://INFRA-3320). Such a stop dropped the row (record.Store.DropStatusWrites), and a run
+// that had read Dispatch by then ends here, unwritten, so neither the write nor its echo takes
+// the stopped issue back into Legion's work. A write within one side of the edge crosses no such
+// move: a return to work raises the entry it is fenced on (outlived), and a stop Dispatch shows
+// supersedes it (statusMoved). An issue the daemon keeps no record of, and every issue of an
+// outbox with no store, is judged by the read alone.
+func (r *outbox) writeStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	if r.pool == nil || !crossesWorkflow(payload, read.Status) {
+		return true, nil
+	}
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil {
+		return false, fmt.Errorf("judge the status write of %s: %w", row.Issue, err)
+	}
+	if issue != nil && record.InLegionsWork(*issue) == record.OutOfWorkflow(payload.Status) {
+		r.log.Info("outbox status write finished without writing: the record no longer stands where the write takes its issue",
+			"row", row.ID, "issue", row.Issue, "status", payload.Status, "record", issue.Status, "dispatch", read.Status)
 		return false, nil
 	}
 	return true, nil
