@@ -126,8 +126,8 @@ jobs:
       # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
       # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
       # beside rows that read real clocks; each suite then links what it builds from this run's
-      # build cache. A go build of more than one main package links each and writes no binary.
-      # Every suite that builds one of them is in leg 2, so leg 1 skips the build.
+      # build cache. A go build of more than one main package links each and writes no binary. Every
+      # suite that builds one of them is in leg 2, so leg 1 skips the build.
       - name: Build once the Go commands the suites below build
         if: matrix.leg == 2
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check

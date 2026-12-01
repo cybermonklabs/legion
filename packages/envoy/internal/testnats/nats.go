@@ -122,7 +122,9 @@ func Main(m *testing.M, options ...MainOption) int {
 // MainRun runs the package's tests through run, then shuts the shared server down and removes its
 // store if a test started it, and returns the exit code. A package whose tests use URL calls it
 // from TestMain, directly or composed with another fixture's Main:
-// os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })).
+// os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })). A cleanup that fails
+// fails the run, with a line that starts with `TestMain check failed: `, which keeps a merge
+// group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
 func MainRun(run func() int, options ...MainOption) int {
 	for _, option := range options {
 		option()
@@ -131,8 +133,11 @@ func MainRun(run func() int, options ...MainOption) int {
 	code := run()
 	if sharedCleanup != nil {
 		sharedCleanup.run()
-		if sharedCleanup.failed && code == 0 {
-			code = 1
+		if sharedCleanup.failed {
+			fmt.Fprintln(os.Stderr, "TestMain check failed: testnats: the shared server's cleanup failed")
+			if code == 0 {
+				code = 1
+			}
 		}
 	}
 	return code
