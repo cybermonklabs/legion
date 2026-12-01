@@ -29,9 +29,15 @@ var (
 // CommonMark would have paired had the cut not happened and nothing else: a run the parser would
 // read as literal text anyway (`Use ** for bold`, `2 * 3`, `snake_case`) is the author's and
 // stays, and nothing inside a code span is ever a delimiter. Nor is anything inside a tag the
-// text-search parser reads (headlineTags): ts_headline wrote the tag as a space and SearchSnippet
-// set it back as the source has it, so a tag is never read as a delimiter, a link's syntax or a
-// backtick, and the balancer changes none of its bytes.
+// text-search parser reads (headlineTags) outside a code span: ts_headline wrote the tag as a
+// space and SearchSnippet set it back as the source has it, so such a tag is never read as a
+// delimiter, a link's syntax or a backtick, and the balancer changes none of its bytes unless a
+// link the cut left holds it whole in its destination, which goes with the link's syntax.
+// Code spans and tags are read as CommonMark reads code spans and HTML tags, which have the same
+// precedence (CommonMark 0.31, section 6.1): in one scan from the left, the one that starts first
+// hides what it holds (cutSpans). So where the parser reads one comment from a `<!--` inside a
+// code span to a `-->` inside a later one, the balancer reads the two code spans and the prose
+// between them, as CommonMark does.
 //
 // This began as the port of the browser's own balancer, which the palette ran on a snippet
 // before the server read one. That reading is gone from the browser with the rest of its
@@ -254,17 +260,17 @@ func countWords(text string) int {
 // paired as the parser would pair them (a closer with the nearest earlier opener of the same
 // character, the run lengths consumed in order); whatever run, or part of a run, is left over on
 // either side could only have been matched across the cut, so it goes. A link cut inside its text
-// or URL at either edge keeps its words. A tag the text-search parser reads (headlineTags) is
-// never read as a delimiter: like a code span, it is a span the balancer does not read, so no run
-// it drops, no link it mends and no backtick it removes stands inside one, and each tag comes back
-// byte for byte. Each step reads the code spans and the tags of the text it is given.
+// or URL at either edge keeps its words. The code spans and the tags outside them (cutSpans) are
+// spans the balancer does not read: no run it drops and no backtick it removes stands inside one,
+// no link it mends has its syntax inside a tag, and each tag comes back byte for byte but one that
+// a mended link holds whole as its destination. Each step reads the spans of the text it is given.
 func BalanceCutMarkdown(fragment string) string {
 	text := mendCutLink(fragment, cutOpenLinkDestination)
 	text = mendCutLink(text, cutOpenLinkText)
 	text = mendCutLink(text, cutClosedLinkTail)
 
-	tags := headlineTags(text)
-	runs := cutDelimiterRuns(text, codeSpans(text, tags), tags)
+	spans := cutSpans(text)
+	runs := cutDelimiterRuns(text, spans)
 	// Remaining unmatched length per run, consumed as pairs are made.
 	remaining := make([]int, len(runs))
 	for index := range runs {
@@ -305,8 +311,8 @@ func BalanceCutMarkdown(fragment string) string {
 		}
 	}
 	if kept := withoutLeftovers(text, runs, remaining); len(kept) < len(text) {
-		// Every leftover stood outside the tags, but each tag past one moved back.
-		text, tags = kept, headlineTags(kept)
+		// Every leftover stood outside the spans, but each span past one moved back.
+		text, spans = kept, cutSpans(kept)
 	}
 
 	// A backtick run with no closer is a code span the cut opened when the span it opened would
@@ -314,8 +320,8 @@ func BalanceCutMarkdown(fragment string) string {
 	// left - a path, an identifier - with no space-separated prose in it (`\`dispatch-deploy.y`).
 	// A lone tick followed by ordinary words (`press the \` key then`) is the author's, as
 	// CommonMark reads it.
-	start, stop := lastBacktickRun(text, tags)
-	if start < 0 || withinSpan(codeSpans(text, tags), start) || proseFollows(text[stop:]) {
+	start, stop, code := lastBacktickRun(text, spans)
+	if start < 0 || code || proseFollows(text[stop:]) {
 		return text
 	}
 	return text[:start] + text[stop:]
@@ -323,18 +329,45 @@ func BalanceCutMarkdown(fragment string) string {
 
 // mendCutLink is text with the cut link that link, one of the three patterns, matches mended to
 // its words, the pattern's first group. Each pattern is anchored at an edge of text, so it
-// matches once at most. A mend whose dropped bytes, the match outside its first group, hold a
-// byte of a tag the text-search parser reads (headlineTags) is no mend: that bracket or
-// parenthesis is the tag's, and text comes back as it is.
+// matches once at most. The mend drops the match outside its first group: the link's syntax, which
+// is the `[` that opens the match, the `](` after the first group and the `)` that closes a closed
+// link's tail, and the destination between. It is no mend, and text comes back as it is, where a
+// tag of text (cutSpans) holds a byte of that syntax, which is then the tag's, or crosses an edge
+// of the match: starts before the match and ends inside it, or starts inside it and ends past it.
+// A tag the destination holds whole is the destination's, as `<a.md>` right after `](` is a link's
+// destination to CommonMark, and goes with the rest.
 func mendCutLink(text string, link *regexp.Regexp) string {
 	match := link.FindStringSubmatchIndex(text)
 	if match == nil {
 		return text
 	}
-	if tags := headlineTags(text); tagWithin(tags, match[0], match[2]) || tagWithin(tags, match[3], match[1]) {
-		return text
+	start, words, wordsEnd, end := match[0], match[2], match[3], match[1]
+	// The offsets of the link syntax the mend drops, -1 where the pattern has none.
+	syntax := [...]int{-1, -1, -1, -1}
+	if words > start {
+		syntax[0] = start // the `[`
 	}
-	return text[:match[0]] + text[match[2]:match[3]] + text[match[1]:]
+	if wordsEnd < end {
+		syntax[1], syntax[2] = wordsEnd, wordsEnd+1 // the `](`
+		// No destination holds a `)`, so a match ending in one is a closed link's tail.
+		if text[end-1] == ')' {
+			syntax[3] = end - 1
+		}
+	}
+	for _, tag := range cutSpans(text) {
+		if !tag.tag || tag.end <= start || tag.start >= end {
+			continue
+		}
+		if tag.start < start || tag.end > end {
+			return text
+		}
+		for _, at := range syntax {
+			if tag.start <= at && at < tag.end {
+				return text
+			}
+		}
+	}
+	return text[:start] + text[words:wordsEnd] + text[end:]
 }
 
 // withoutLeftovers is text without the characters of every run the pairing left over. The
@@ -375,18 +408,19 @@ type cutDelimiterRun struct {
 	canClose   bool
 }
 
-// cutDelimiterRuns is CommonMark's delimiter runs of `*`, `_` and `~` outside code spans and tags,
-// each with whether it can open or close emphasis (the left- and right-flanking rules, with `_`'s
-// word-internal restriction). A run that can do neither is literal text and is never a candidate.
-func cutDelimiterRuns(text string, code [][2]int, tags []headlineTag) []cutDelimiterRun {
+// cutDelimiterRuns is CommonMark's delimiter runs of `*`, `_` and `~` outside spans, the code spans
+// and tags of text (cutSpans), each with whether it can open or close emphasis (the left- and
+// right-flanking rules, with `_`'s word-internal restriction). A run that can do neither is literal
+// text and is never a candidate.
+func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 	var runs []cutDelimiterRun
+	// next is the first span the scan has not stepped over. A span starts with a backtick or a
+	// `<`, which no delimiter run holds, so the scan reaches each span at its first byte.
+	next := 0
 	for index := 0; index < len(text); {
-		if span := spanEnd(code, index); span > 0 {
-			index = span
-			continue
-		}
-		if tag, ok := tagHolding(tags, index); ok {
-			index = tag.end
+		if next < len(spans) && index == spans[next].start {
+			index = spans[next].end
+			next++
 			continue
 		}
 		char := text[index]
@@ -422,47 +456,89 @@ func cutDelimiterRuns(text string, code [][2]int, tags []headlineTag) []cutDelim
 	return runs
 }
 
-// codeSpans is the spans of text that are code spans, as CommonMark reads them: a backtick run
-// and the next run of the same length close it; a run with no closer is literal text. A backtick
-// inside one of tags is the tag's, and neither opens nor closes a span.
-func codeSpans(text string, tags []headlineTag) [][2]int {
-	var spans [][2]int
-	for start, stop := backtickRun(text, tags, 0); start >= 0; {
-		closer, closerStop := backtickRun(text, tags, stop)
-		for closer >= 0 && closerStop-closer != stop-start {
-			// A run of another length is not this span's closer; skip past it.
-			closer, closerStop = backtickRun(text, tags, closerStop)
-		}
-		if closer < 0 {
-			start, stop = backtickRun(text, tags, stop)
-			continue
-		}
-		spans = append(spans, [2]int{start, closerStop})
-		start, stop = backtickRun(text, tags, closerStop)
-	}
-	return spans
+// cutSpan is a span of a cut fragment the balancer does not read: a code span, or a tag the
+// text-search parser reads outside one.
+type cutSpan struct {
+	start, end int
+	tag        bool
 }
 
-// backtickRun is where the first run of backticks at or after from that no tag of tags holds
-// starts and stops, or -1 when text holds none there.
-func backtickRun(text string, tags []headlineTag, from int) (start, stop int) {
-	for from < len(text) {
-		next := strings.IndexByte(text[from:], '`')
+// cutSpans is the code spans and the tags of text, in text order and disjoint, read in one scan
+// from the left as CommonMark reads code spans and HTML tags, which have the same precedence: the
+// one that starts first hides what it holds. A backtick run opens a code span that runs to the
+// next run of its own length, past any `<`, as CommonMark finds a code span's closer; a run with
+// no closer is literal text. A `<` outside a code span opens the tag the text-search parser reads
+// there (headlineTagEnd), if it reads one, and a backtick inside that tag opens no code span. A
+// tag the parser reads from a `<` inside a code span is none here, and whatever it holds past the
+// span is text the balancer reads.
+func cutSpans(text string) []cutSpan {
+	ticks := cutBacktickRuns(text)
+	var spans []cutSpan
+	// tick is the first run of ticks the scan has not passed.
+	tick := 0
+	for at := 0; ; {
+		next := strings.IndexAny(text[at:], "`<")
 		if next < 0 {
-			break
+			return spans
 		}
-		start = from + next
-		if tag, ok := tagHolding(tags, start); ok {
-			from = tag.end
+		at += next
+		if text[at] == '<' {
+			end := headlineTagEnd(text, at)
+			if end < 0 {
+				// The `<` opens no tag and is text; the next `<` may open one.
+				at++
+				continue
+			}
+			spans = append(spans, cutSpan{start: at, end: end, tag: true})
+			at = end
 			continue
 		}
-		stop = start + 1
-		for stop < len(text) && text[stop] == '`' {
-			stop++
+		// The scan steps over every run it meets whole, and a tag ends with `>`, so the backtick
+		// it reaches starts a run.
+		for ticks[tick].start < at {
+			tick++
 		}
-		return start, stop
+		run := ticks[tick]
+		if run.closer < 0 {
+			at = run.stop
+			continue
+		}
+		at = ticks[run.closer].stop
+		spans = append(spans, cutSpan{start: run.start, end: at})
 	}
-	return -1, 0
+}
+
+// cutBacktickRun is one run of backticks in a cut fragment: where it starts and stops, and closer,
+// the index of the next run of its own length, which closes the code span the run opens, or -1
+// when none follows.
+type cutBacktickRun struct {
+	start, stop, closer int
+}
+
+// cutBacktickRuns is every run of backticks in text, in order, each with its closer.
+func cutBacktickRuns(text string) []cutBacktickRun {
+	var runs []cutBacktickRun
+	// last is the index of the last run so far of each length.
+	var last map[int]int
+	for at := 0; ; {
+		next := strings.IndexByte(text[at:], '`')
+		if next < 0 {
+			return runs
+		}
+		start := at + next
+		at = start + 1
+		for at < len(text) && text[at] == '`' {
+			at++
+		}
+		if last == nil {
+			last = make(map[int]int)
+		}
+		if earlier, ok := last[at-start]; ok {
+			runs[earlier].closer = len(runs)
+		}
+		last[at-start] = len(runs)
+		runs = append(runs, cutBacktickRun{start: start, stop: at, closer: -1})
+	}
 }
 
 // indexFrom is where needle next stands in text at or after from, or -1 when it does not.
@@ -477,73 +553,36 @@ func indexFrom(text, needle string, from int) int {
 	return from + at
 }
 
-// spanEnd is where the code span holding index ends, or 0 when index stands in none.
-func spanEnd(spans [][2]int, index int) int {
-	for _, span := range spans {
-		if index >= span[0] && index < span[1] {
-			return span[1]
-		}
-	}
-	return 0
-}
-
-// withinSpan reports whether index stands inside one of the code spans.
-func withinSpan(spans [][2]int, index int) bool {
-	return spanEnd(spans, index) > 0
-}
-
-// tagHolding is the tag of tags, which stand in text order, that holds the byte at index, and
-// whether one does.
-func tagHolding(tags []headlineTag, index int) (headlineTag, bool) {
-	for _, tag := range tags {
-		if tag.start > index {
-			break
-		}
-		if index < tag.end {
-			return tag, true
-		}
-	}
-	return headlineTag{}, false
-}
-
-// tagWithin reports whether a tag of tags, which stand in text order, holds a byte of the range
-// [start, end).
-func tagWithin(tags []headlineTag, start, end int) bool {
-	if start >= end {
-		return false
-	}
-	for _, tag := range tags {
-		if tag.start >= end {
-			break
-		}
-		if start < tag.end {
-			return true
-		}
-	}
-	return false
-}
-
-// lastBacktickRun is where the last run of backticks in text that no tag of tags holds starts and
-// stops, or -1 when text holds none: the browser's /`+(?!.*`)/su, which matches the final run
-// whole, with every backtick inside a tag read as none.
-func lastBacktickRun(text string, tags []headlineTag) (start, stop int) {
+// lastBacktickRun is where the last run of backticks in text outside the tags of spans starts and
+// stops, or -1 when text holds none, and whether a code span of spans holds it: the browser's
+// /`+(?!.*`)/su, which matches the final run whole, with every backtick inside a tag read as none.
+// It walks back through text and spans together, so it reads each once.
+func lastBacktickRun(text string, spans []cutSpan) (start, stop int, code bool) {
+	// held is the last span that starts before the backtick at stop-1.
+	held := len(spans) - 1
 	stop = len(text)
 	for {
 		stop = strings.LastIndexByte(text[:stop], '`') + 1
 		if stop == 0 {
-			return -1, 0
+			return -1, 0, false
 		}
-		tag, ok := tagHolding(tags, stop-1)
-		if !ok {
+		for held >= 0 && spans[held].start >= stop {
+			held--
+		}
+		if held < 0 || spans[held].end < stop {
 			break
 		}
-		stop = tag.start
+		if !spans[held].tag {
+			code = true
+			break
+		}
+		stop = spans[held].start
 	}
 	start = stop - 1
 	for start > 0 && text[start-1] == '`' {
 		start--
 	}
-	return start, stop
+	return start, stop, code
 }
 
 // proseFollows reports whether text holds space-separated prose: the browser's /\s\S+\s\S/u, a

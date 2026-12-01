@@ -127,6 +127,24 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 			checks: []func(*testing.T, string){readsHTML("<!-- see _config here -->")},
 		},
 		{
+			// The window cuts a long body inside its prose, so the snippet is balanced. The parser
+			// reads one comment from the `<!--` inside the first code span to the `-->` inside the
+			// second, but CommonMark reads the two code spans, each of which starts before its
+			// `<`, and the prose between them, where the bold run's `**` closes.
+			name: "a comment's markers in two code spans in a long body cut",
+			source: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+				"**Write `<!--` to open** a comment and `-->` to zqai close it, then go on sixteen seventeen " +
+				"eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix " +
+				"twentyseven twentyeight twentynine thirty",
+			headline: "seven eight nine ten eleven twelve thirteen fourteen fifteen **Write ` ` to " + snippetStart +
+				"zqai" + snippetStop + " close it, then go on sixteen seventeen eighteen nineteen twenty " +
+				"twentyone twentytwo",
+			want: "seven eight nine ten eleven twelve thirteen fourteen fifteen **Write `<!--` to open** a comment " +
+				"and `-->` to " + snippetStart + "zqai" + snippetStop + " close it, then go on sixteen seventeen " +
+				"eighteen nineteen twenty twentyone twentytwo",
+			checks: []func(*testing.T, string){inCodeSpan("<!--"), inCodeSpan("-->"), inBold("to open")},
+		},
+		{
 			// The body holds no match for the query, so ts_headline writes its first words from
 			// its first token, the comment, whose space starts the headline: the snippet starts
 			// at the comment's start, not inside it.
@@ -300,6 +318,29 @@ func TestATagInACutFragmentIsLeftByteForByte(t *testing.T) {
 	}
 	// A delimiter the cut left outside a tag still goes.
 	balanced(t, `report back** <img alt="*star" src=x> eleven`, `report back <img alt="*star" src=x> eleven`)
+	// So does the backtick of a code span the cut opened past a tag: the leftover before the tag
+	// moved the tag back, and the balancer reads the tags again before it looks for the backtick.
+	balanced(t, "report back** <!-- x -->`dispatch-deploy.y", "report back <!-- x -->dispatch-deploy.y")
+}
+
+// A code span and a tag have the same precedence in CommonMark (0.31, section 6.1), so the one that
+// starts first hides what it holds. The text-search parser reads one comment from the `<!--` inside
+// the first code span below to the `-->` inside the second; CommonMark reads the two code spans and
+// the prose between them, whose `**` pair, so the balancer drops neither.
+func TestACutReadsACodeSpanThatStartsBeforeATagAsCode(t *testing.T) {
+	t.Parallel()
+	whole := "Write `<!--` to open a **comment and `-->` to close it** now"
+	balanced(t, whole, whole)
+}
+
+// CommonMark reads `<a.md>` right after `](` as the link's destination in pointy brackets, so a
+// link the cut left keeps its words when its destination is a tag the parser reads: the mend drops
+// the destination with the rest of the link's syntax. A link whose syntax stands inside a tag is
+// the tag's text, and no link to mend (TestATagInACutFragmentIsLeftByteForByte).
+func TestACutLinkWhoseDestinationIsATagKeepsItsWords(t *testing.T) {
+	t.Parallel()
+	balanced(t, "line](<a.md>) zqai eleven twelve", "line zqai eleven twelve")
+	balanced(t, "read [the docs](<a.md>", "read the docs")
 }
 
 // readsHTML checks that the snippet's display read holds tags, in order, as its HTML nodes, which
@@ -314,6 +355,20 @@ func readsHTML(tags ...string) func(*testing.T, string) {
 		}
 		if !slices.Equal(read, tags) {
 			t.Errorf("%q reads the HTML %q, want %q", snippet, read, tags)
+		}
+	}
+}
+
+// inBold checks that word reads in a bold run.
+func inBold(word string) func(*testing.T, string) {
+	return func(t *testing.T, snippet string) {
+		t.Helper()
+		text, ok := snippetTextHolding(snippet, word)
+		if !ok {
+			t.Fatalf("%q reads no text holding %q: %+v", snippet, word, snippetTexts(snippet))
+		}
+		if !slices.Contains(text.marks, "strong") {
+			t.Errorf("%q reads %q with the marks %v, want bold", snippet, word, text.marks)
 		}
 	}
 }
