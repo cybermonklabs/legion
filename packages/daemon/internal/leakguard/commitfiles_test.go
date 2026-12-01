@@ -66,8 +66,12 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 // commit that adds a line to such a file adds none, although the zero byte is in no line it adds.
 // A diff attribute set on a file's path, or one that names a driver whose diff.<name>.binary the
 // repository's config sets to false, makes a file with a zero byte text, as git's own diff reads
-// it (gitattributes(5)). A driver with no such setting or with it true, -diff and binary leave
-// such a file binary.
+// it (gitattributes(5)); one whose diff.<name>.binary is true leaves it binary. Where that key has
+// no setting or is auto, git's fallback driver default decides for no attribute and for a driver
+// git does not define, so diff.default.binary false makes such a file text, and else it stays
+// binary. The guard does not tell a driver git defines from one it does not, so it reads a file
+// under a driver whose diff.<name>.binary is auto as text where diff.default.binary is false,
+// where git's diff reads it by its content: more than git.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
@@ -145,6 +149,29 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on whose diff.foo.binary is true",
 			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
 			config: map[string]string{"diff.foo.binary": "true"},
+		},
+		{
+			name:   "a file whose first zero byte is at 300, with no attribute, where diff.default.binary is false",
+			added:  map[string]string{"notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.default.binary": "false"},
+			want:   refused,
+		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a driver git does not define, where diff.default.binary is false",
+			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.default.binary": "false"},
+			want:   refused,
+		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on whose diff.foo.binary is auto",
+			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.foo.binary": "auto"},
+		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on whose diff.foo.binary is auto, where diff.default.binary is false",
+			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.foo.binary": "auto", "diff.default.binary": "false"},
+			want:   refused,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
