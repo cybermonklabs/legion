@@ -503,6 +503,7 @@ packages/envoy:
       - lockwaittest
       - programfile
       - testexec
+      # The leg whose envoy-go step installs the pinned Quint (.github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint).
       - internal/modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.

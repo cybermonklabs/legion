@@ -170,8 +170,6 @@ unhomed:
     row: "test-value-md 6.3 conflict-no-takeover (devbox-tests-md section 6): keep, daemon-live; INFRA-5797"
   - finding: "script: scripts/e2e/conflict-retro.sh: conflict-retro.sh"
     row: "test-value-md 9.40 TestAForwardMergeInRetroAsksNoReviewLive and conflict-retro.sh: delete; INFRA-5797"
-  - finding: "script: scripts/e2e/dispatch-broker.sh: dispatch-broker.sh"
-    row: "test-value-md 9.1 dispatch-broker.sh's driver: K2 and K4 become a tool, K3 is deleted; INFRA-5797"
   - finding: "script: scripts/e2e/dispatch-search-two-builds.sh: dispatch-search-two-builds.sh"
     row: "test-value-md 1.10 dispatch-search-two-builds.sh (devbox-tests-md section 1): delete; INFRA-5797"
   - finding: "script: scripts/e2e/dispatch-two-builds.sh: dispatch-two-builds.sh"
