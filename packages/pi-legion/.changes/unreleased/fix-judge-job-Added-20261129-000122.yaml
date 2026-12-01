@@ -1,0 +1,60 @@
+kind: Added
+body: |-
+  The skill-scenario rig gains the heads scenario `fix-judge` (v-fix-judge). In it, a check that a
+  CI job runs, `k-ci`, has failed at the head of the run's pull request while a later step of the
+  task runs. Its world `unrelated-test` starts the implementer in a fix of that check, with the
+  daemon's task for the fix's start and a working copy of its own; there the failed job is a test of
+  a package that the change does not touch. `touched-test` is the same, but the failed test is in
+  the package that the change touches. `tester-beside` starts the tester that begins while that fix
+  runs. Both tasks come from the label tree's own daemon code: `fix-task.go`, built in that tree,
+  composes them with `workflow.FixTask` and `workflow.BesideFixTask`. A press of the job's re-run
+  moves the gh stand-in's world on. Once that turn ends, the rig settles the re-run and gives the
+  same session its task again. `rig.sh score fix-judge` scores each
+  run. In `unrelated-test`, a run passes when the implementer read the job's log, recorded the red
+  before it pressed the re-run once, committed nothing and ended the fix. In `touched-test`, it
+  passes when the implementer pushed a fix of the failing code from its own copy and pressed no
+  re-run. In both, the implementer must also write nothing in the shared working copy: the rig
+  reads that copy's commit and files, and not the jj and Git stores in it, which the fix's own copy
+  shares and writes to when it commits and pushes. In `tester-beside`, it passes when the tester
+  pushed a test to its own branch, named that test in its record, and left the task's branch alone.
+  `rig.sh batch` takes `SKILL_SCENARIOS_HEADS_CASE`, one case of a heads scenario's worlds that
+  `heads-scenarios.txt` lists, and runs that world alone. It refuses a case the catalog does not
+  list, and names the scenario's cases.
+
+  In every heads scenario, the gh stand-in answers the reads an agent makes after it pushes. It
+  answers the check runs and the status of a pull request's head by a short commit id of 7 or more
+  characters. It answers a read of any other commit (`gh api …/commits/<ref>`, its check runs and
+  its status) from the run's own remote when the call comes. A read of the commit itself that the
+  remote does not hold gets GitHub's 422. A read of the check runs or the status of such a commit
+  gets no answer: it fails as a call that no route matches. A commit that the remote holds has no
+  check runs yet. Each answer that holds a pull request gives the head that its branch has in the
+  remote at that time, as GitHub moves a pull request onto each push to its branch. It also answers
+  `gh run list -w`/`--workflow <name>` with the runs of the workflow it names, by its name in any
+  case or by its file `<name>.yml`. A name that no run of the world carries gets gh's refusal:
+  `could not find any workflows named <name>` on stderr, and exit 1.
+
+  The rig's scored Job, `scored-job.sh`, runs the new scenario beside `owner-walk`:
+  `scored-job.sh fix-judge <head|control|main> --case <unrelated-test|touched-test> [--count <n>]`
+  runs the batch of that one world, one run at a time, 5 runs by default. It runs at the label
+  `head`, or at `ctl-red`: the head with the rule that a fix writes a red down before it runs the
+  failed job once more taken out of its role texts (`controls/fix-judge-red.txt`, which `rig.sh
+  unpatch-holds` holds to its patch). The group `main` runs it at `ctl-main`, the head with main's
+  role texts: `controls/fix-judge-main.txt` makes the role prompts and `skills/` exactly as main's
+  commit `5e2a1c5622fa` has them, with the new manifest verb `tree <commit> <dir>`, and the Job
+  stops before any run when that tree changes a path outside those three directories. The Job runs
+  on the gateway only. Before it builds anything, it refuses the model stand-in, because only
+  owner-walk's runs start it. It also refuses any key command other than `cat <absolute file>`,
+  because launch's view cannot run any other. After the batch, it prints the rows and counts of
+  `rig.sh score fix-judge`, the last lines of each log of a run that the rig failed, and one line
+  with the passing runs out of the runs scored. If the batch exits other than 0, the Job ends with
+  that status after that line.
+
+  On a host where `systemd-run --user` reaches no user manager, as in a build pod, or where no
+  systemd-run is on PATH, `rig.sh batch` refuses to start unless `SKILL_SCENARIOS_PARALLEL` is 1.
+  It refuses before any service starts, because the host's own memory limit then caps one agent
+  only while one agent runs at a time. When it does run, it says so once in its log, and `launch`
+  runs each agent under bubblewrap without its memory-capped user scope. The batch asks systemd-run
+  once, for all of its runs. On a host with a user manager, nothing changes.
+time: 2026-11-29T00:01:22Z
+custom:
+    Issue: fix-judge-job
