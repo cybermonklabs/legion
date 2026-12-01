@@ -11,7 +11,8 @@ import {
   getIssueEvents,
   listMyAnswers,
 } from "./api";
-import { documentEditor } from "./editor";
+import { documentEditor, holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -41,6 +42,75 @@ async function expectFocusedAskTurn(page: Page, id: string): Promise<void> {
   await expect(turn).toBeVisible();
   await expect(turn).toBeInViewport();
 }
+
+// SLOW(>=2s): Seed 51 recorded answers through the server to cross the real page boundary.
+test("Show more keeps the focus while the next page of answers is read", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Paged answers" });
+  const oldest = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Oldest ask?" },
+    session
+  );
+  await answerAsk(oldest.id, { expected_edited_at: null, selected: ["Ship"] });
+  for (let index = 0; index < 50; index += 1) {
+    const ask = await createAsk(
+      issue.key,
+      { options: shipOrHold, question: `Ship batch ${index}?` },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+  }
+
+  const { held } = await holdFirstRequest(
+    page,
+    /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u,
+    {
+      method: "GET",
+    }
+  );
+  await page.goto("/answers");
+  const older = answerRows(page).filter({ hasText: "Oldest ask?" });
+  const more = page.getByRole("button", { name: /^(?:Show more|Loading…)$/u });
+  await expect(answerRows(page)).toHaveCount(50);
+  await expect(older).toHaveCount(0);
+  await answerRows(page).last().getByRole("button", { name: "Change answer" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(more).toHaveText("Show more");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const read = await held;
+  await expect(more).toHaveText("Loading…");
+  await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
+  await expect(more).toHaveAttribute("aria-disabled", "true");
+  await read.continue();
+  await expect(answerRows(page)).toHaveCount(51);
+  await expect(older).toHaveAttribute("data-answer-row", oldest.id);
+});
+
+// SLOW(>=2s): Open the change form through a cold thread read after loading the Answers page.
+test("a row Change answer puts the focus on the form it opens", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  await page.goto("/answers");
+  const row = answerRows(page).filter({ hasText: "Ship it?" });
+  await expect(row).toHaveAttribute("data-answer-row", ask.id);
+  const change = row.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${ask.id}"]`);
+  await expect(card).toHaveCount(0);
+  await row.getByRole("link", { name: "Open", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
 
 // SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same
 // claim from both sides, and each context pays its own sign-in and first load.

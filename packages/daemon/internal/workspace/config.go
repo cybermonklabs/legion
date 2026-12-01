@@ -983,6 +983,17 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 // that the clone would carry to another.
 const GitHubCredentialHelper = "!legion git-credential"
 
+var gitHubCredentialPairs = [][2]string{
+	{"credential.https://github.com.helper", ""},
+	{"credential.https://github.com.helper", GitHubCredentialHelper},
+	{"credential.https://github.com.useHttpPath", "true"},
+}
+
+// GitHubCredentialPairs returns a copy of the settings that select the GitHub credential helper
+// and make Git pass it the repository path. The sandbox puts the pairs in the role environment.
+// The leak guard passes them on the command line when it reads a push's destination.
+func GitHubCredentialPairs() [][2]string { return slices.Clone(gitHubCredentialPairs) }
+
 // ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
 // credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
 // anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
