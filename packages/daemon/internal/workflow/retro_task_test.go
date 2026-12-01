@@ -135,16 +135,12 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 			if root := architectTopic(t, "LEGION-208"); strings.Contains(task, root) {
 				t.Fatalf("the open issue's retro task names %s, the root architect's topic:\n%s", root, task)
 			}
-			if clause := "A requirement this retro finds unmet goes to the tree's root architect"; strings.Contains(task, clause) {
-				t.Fatalf("the open issue's retro task sends the finding to the root architect:\n%s", task)
+			clause := openMergedFindingsClause
+			if !tc.merged {
+				clause = pendingSiblingClause
 			}
-			for _, clause := range []string{
-				"Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change.",
-				"A requirement that another open child of the same parent carries is pending and goes to no one.",
-			} {
-				if got := strings.Contains(task, clause); got != tc.merged {
-					t.Fatalf("the retro task contains %q: %t, want %t:\n%s", clause, got, tc.merged, task)
-				}
+			if got := strings.Contains(task, clause); got != tc.merged {
+				t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
 			}
 		})
 	}

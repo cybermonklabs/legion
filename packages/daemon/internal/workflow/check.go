@@ -184,8 +184,8 @@ func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // earlierRunsOpenCheck is issue's check where it is open and the issue ran again since it opened
-// (ranAgain), nil otherwise: the check an earlier run left open, which a merge of the run closes
-// (closeEarlierCheck) and so does the run's leave with no merge (closeCheckOfARunThatLeft).
+// (ranAgain), nil otherwise. The new run's merge can replace it. If the new run leaves without
+// opening a replacement, closeCheckOfARunThatLeft closes it as not run.
 func (e *Engine) earlierRunsOpenCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.ProductionCheck, error) {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
@@ -676,8 +676,8 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // work runs again (record.RunsAgain: a next change, a root reopened inside its linger, whose own
 // roles work it now, or a done child set back to todo, ReenterChild) writes that row and suspends
 // nobody: the check waits, its wake row defers itself while the run holds the issue
-// (checkWakeDue), and the check closes with the run's next merge (closeEarlierCheck), at the run's
-// leave with no merge (leave), or at its bound (checkBound).
+// (checkWakeDue). The check closes with the next merge (closeEarlierCheck), when the run leaves
+// without a replacement check (leave), or at its bound (checkBound).
 // The claim of the check's role is then suspended, its session kept. Where the check's role is also
 // the agent of the issue's open retro after its close (retroHoldsRole), its claim is the retro's
 // and is not suspended; the suspension waits while that claim holds the pod. Where the issue is
@@ -839,8 +839,8 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // checkReported's), and logs the close with the issue and the merge commit, and with replacedBy,
 // the merge commit of the later merge whose check replaces it (openCheck, closeEarlierCheck),
 // where one does: "" for every other close. It closes no claim and suspends nothing, which is what
-// a close at a replacement and at a run's leave with no merge want (openCheck, closeEarlierCheck,
-// leave); every other close adds the end of the checking role's part in the check (checkClosed),
+// a replacement or a run's leave without a replacement check needs (openCheck, closeEarlierCheck,
+// leave). Every other close adds the end of the checking role's part in the check (checkClosed),
 // through closeCheck or, for a report, checkReported itself.
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
 	now := e.now()
@@ -1006,7 +1006,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 // starts, told that it is the last and the check's own bound (BoundAt less OpenedAt, which a later
 // change of the project's bound leaves alone) counted from the check's own opening (openCheck):
 // the fresh read in verifying that leaves nothing in the way of the close (openCheckAtRead), or
-// the merged issue's leave of the workflow (leave, openCheckIfMerged). Both come after the merge,
+// the merged issue's leave of the workflow (leave, applyCheckPath). Both come after the merge,
 // and later still where the merge waited on the issues beneath it. The look is told nothing of
 // why the looks before it were pending, which the daemon does not know: production not carrying
 // the merge yet, or a merge it carries with a requirement only the deploy can show still

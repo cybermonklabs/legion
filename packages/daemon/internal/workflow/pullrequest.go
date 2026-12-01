@@ -488,7 +488,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			}
 		}
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
-			Reason: mergedIntoOtherBase(*issue, pr, path)}); err != nil {
+			Reason: mergedIntoOtherBase(*issue, pr, path, e.checkRole() != "")}); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
@@ -515,12 +515,31 @@ func mergedIntoNonDefaultBase(issue record.Issue, base string) bool {
 	return base != "" && issue.DefaultBranch != "" && base != issue.DefaultBranch
 }
 
+type stackedCheckKind int
+
+const (
+	stackedCheckNone stackedCheckKind = iota
+	stackedCheckUnknown
+	stackedCheckOpen
+	stackedCheckWait
+)
+
+type stackedWaitCause int
+
+const (
+	stackedWaitUnmerged stackedWaitCause = iota
+	stackedWaitOlder
+	stackedWaitUnordered
+)
+
 type stackedCheckPath struct {
-	carrier   *record.PullRequest
-	waitFor   string
-	after     time.Time
-	older     bool
-	unordered bool
+	kind stackedCheckKind
+	// merge is the check's merge for open, or the starting merge for wait and unknown logs.
+	merge record.Merge
+	// Only a wait has a cause, a branch, and a time that branch's next merge must follow.
+	cause   stackedWaitCause
+	waitFor string
+	after   time.Time
 }
 
 // stackedMergePath follows consecutive, later merges until one reaches the default branch or
@@ -528,26 +547,31 @@ type stackedCheckPath struct {
 // If the recorded merge is older or its time cannot order it after this merge, the change waits
 // for that branch to merge again.
 func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
+	start := mergeOfPullRequest(pr)
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
 		if pr.Base == issue.DefaultBranch {
-			return stackedCheckPath{carrier: pr}, nil
+			return stackedCheckPath{kind: stackedCheckOpen, merge: mergeOfPullRequest(pr)}, nil
 		}
 		next, err := e.pullRequestRowByBranch(ctx, tx, pr.Repo, pr.Base)
 		if err != nil {
 			return stackedCheckPath{}, err
 		}
+		wait := stackedCheckPath{kind: stackedCheckWait, merge: start, waitFor: pr.Base, after: pr.MergedAt}
 		if next == nil || next.State != record.PullRequestMerged {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt}, nil
+			wait.cause = stackedWaitUnmerged
+			return wait, nil
 		}
 		if !next.MergedAt.IsZero() && next.MergedAt.Before(pr.MergedAt) {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, older: true}, nil
+			wait.cause = stackedWaitOlder
+			return wait, nil
 		}
 		if !next.MergedAt.After(pr.MergedAt) {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, unordered: true}, nil
+			wait.cause = stackedWaitUnordered
+			return wait, nil
 		}
 		pr = next
 	}
-	return stackedCheckPath{}, nil
+	return stackedCheckPath{kind: stackedCheckUnknown, merge: start}, nil
 }
 
 // openStackedChecks advances only closes waiting for the branch that merged. An intermediate
@@ -575,7 +599,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		if err != nil {
 			return err
 		}
-		if issue == nil || issue.Project != project || issue.Phase != phase.Done || issue.Status != record.DoneStatus ||
+		if issue == nil || issue.Phase != phase.Done || issue.Status != record.DoneStatus ||
 			issue.DefaultBranch == "" || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
 			continue
 		}
@@ -583,58 +607,74 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		if err != nil {
 			return err
 		}
-		if path.carrier == nil && path.waitFor == "" {
-			continue
-		}
-		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, path.waitFor, path.after); err != nil {
-			return err
-		}
-		if path.carrier == nil {
-			continue
-		}
-		wake := false
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			wake, err = record.TreeLingers(ctx, e.store, tx, issue.Tree)
-			if err != nil {
-				return err
-			}
-		}
-		if err := e.openCheck(ctx, tx, *issue, mergeOfPullRequest(path.carrier), wake); err != nil {
+		if err := e.applyCheckPath(ctx, tx, *issue, path, true); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// mergedIntoOtherBase tells the architect what the merge means for the production check and
+// mergedIntoOtherBase tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
-func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stackedCheckPath) string {
+func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
 	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
 	if issue.Phase == phase.Done {
 		return reason + fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
 			" The issue was already done before this merge. Do not write its status."
 	}
-	switch {
-	case path.carrier != nil:
-		reason += fmt.Sprintf(" The production check uses pull request #%d's merge into the default branch `%s`.",
-			path.carrier.Number, issue.DefaultBranch)
-	case path.older:
-		reason += fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change. The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
-			issue.DefaultBranch, path.waitFor, path.waitFor)
-	case path.unordered:
-		reason += fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded). The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
-			path.waitFor, issue.DefaultBranch, path.waitFor)
-	case path.waitFor != "":
-		reason += fmt.Sprintf(" The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.",
-			path.waitFor, issue.DefaultBranch)
-	default:
-		reason += fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.",
-			issue.DefaultBranch)
+	reason += stackedDefaultBranchClause(issue.DefaultBranch, path, checksProduction)
+	if checksProduction {
+		reason += stackedCheckClause(issue.DefaultBranch, path)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return reason + " A person closes the root issue. `close_root` refuses it once its phase has started."
 	}
 	return reason + " " + endChildWords
+}
+
+// stackedDefaultBranchClause gives the facts that the check clause does not say.
+func stackedDefaultBranchClause(defaultBranch string, path stackedCheckPath, checksProduction bool) string {
+	switch path.kind {
+	case stackedCheckNone:
+		return ""
+	case stackedCheckUnknown:
+		return fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.", defaultBranch)
+	case stackedCheckOpen:
+		if !checksProduction {
+			return fmt.Sprintf(" The change reached the default branch `%s` through pull request #%d's merge.", defaultBranch, path.merge.Number)
+		}
+	case stackedCheckWait:
+		switch path.cause {
+		case stackedWaitUnmerged:
+			if !checksProduction {
+				return fmt.Sprintf(" The change reaches the default branch `%s` through a later merge of `%s`, directly or through later base merges.", defaultBranch, path.waitFor)
+			}
+		case stackedWaitOlder:
+			return fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
+				defaultBranch, path.waitFor)
+		case stackedWaitUnordered:
+			return fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
+				path.waitFor, defaultBranch)
+		}
+	}
+	return ""
+}
+
+func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
+	switch path.kind {
+	case stackedCheckNone, stackedCheckUnknown:
+		return ""
+	case stackedCheckOpen:
+		return fmt.Sprintf(" The production check uses pull request #%d's merge into the default branch `%s`.", path.merge.Number, defaultBranch)
+	case stackedCheckWait:
+		switch path.cause {
+		case stackedWaitUnmerged:
+			return fmt.Sprintf(" The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.", path.waitFor, defaultBranch)
+		case stackedWaitOlder, stackedWaitUnordered:
+			return fmt.Sprintf(" The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.", path.waitFor)
+		}
+	}
+	return ""
 }
 
 // closeMerged takes the merge of issue, which awaits it in merging (or is held from merging, a
