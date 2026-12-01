@@ -347,8 +347,9 @@ Under the tmux runtime a running pane holds the new directory within a minute, a
 next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and a pod projects the directories
 of its creation, an issue pod only those that both role Apps' bundles hold.
-So once both role Apps are installed on the account, the daemon opens one update round over each
-live issue pod, and the pod that replaces it projects the new directory.
+So once both role Apps are installed on the account, each live issue pod keeps running without
+that directory: an owner the pod lacks is drift that drains, which opens no update round, and the
+issue's next pod, made after the pod's idle release, projects the new directory.
 The controller's pod runs the review App alone and no round covers it: after the review App's
 install it is replaced at its next launch.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
@@ -686,8 +687,9 @@ What each part is for:
   mode, so moving a mode to `off`
   gives every new unit no arm and takes nothing from a unit already running.
   Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts
-  carries, and the day a project declares an arm with overlay files every live issue pod of the
-  deployment is replaced, since a role cannot read a file its pod does not mount
+  carries. A mount added for it opens no update round and replaces no issue pod: a role's
+  overlays are drift that drains, so a role started in a running pod is told only the files that
+  pod holds, and the issue's next pod, made after the pod's idle release, mounts the file
   ([Running Legion on Kubernetes](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md),
   "Operator configuration").
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
@@ -1508,10 +1510,13 @@ Closing the terminal leaves the project without one, and the daemon logs
    daemon's boot alike, so the daemon does not come up on it: delete the key before or with the
    image pin (an empty list is refused too).
    A review bot's red is now CI like any other, and it moves no phase.
-   The daemon names it to the implementer, to the worker of the issue's phase and to the architect
-   that owns the issue.
+   The daemon names it to the worker of the issue's phase, to the architect that owns the issue
+   and, before `merging`, to the implementer; in `awaiting_children`, or in a tree that lingers,
+   it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
-   The implementer answers and resolves the bot's threads and pushes, and the bot runs again.
+   The implementer answers each bot thread and pushes, and the bot runs again.
+   Where the task has a review step, the implementer resolves the threads the reviewer names as
+   accepted; otherwise, each thread it fixed or declined.
    Where the task has a review step, the reviewer also answers each bot thread, and a finding it
    cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
@@ -1586,30 +1591,39 @@ Closing the terminal leaves the project without one, and the daemon logs
    the agent push before you suspend it.
 
    **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
-   role of an open issue live and idle between phases and while the root waits on a person. A child
-   that left the workflow and is set back to `todo` gets its own architect and the agent of its
-   first step back, on their kept sessions, at its next first phase start, and each other role at
-   the start of its phase. A claim whose session supervise's `forgetSession` has dropped comes back
-   in a new session instead. Claims end or suspend when issues leave the workflow, claims move to
-   another tree, or production checks run after issue completion. Project pauses, task stops, root
-   agent exits, idle releases and the controller's suspension also suspend claims. Boot
-   session-name conflicts and `fresh_session` also suspend claims. A phase start gives its task to
-   that live claim. The daemon also suspends each live claim of an issue pod it releases as idle,
-   and the next wake for that role resumes it. At boot the daemon
-   resumes by rule a suspended worker that still owns its issue's phase and that the daemon itself
-   suspended, but never an agent the operator or the project's controller suspended: a start for an
-   agent either of them holds waits instead, until a resume lifts the hold. The operator's resume
-   lifts either, and the controller's only its own. A notice for a root's architect that the
-   operator or the controller suspended waits until a resume lifts that suspension. A notice for a
-   child whose own architect is suspended, whoever suspended it, goes to the architect above that
-   child, unless the daemon only released that architect's idle pod, which the notice wakes. A drain
-   therefore ends with the operator resuming every agent they suspended, one `legion claims resume`
-   each; `legion claims list --json` names each one's `suspendedBy` (`operator`, `controller`,
-   `daemon`, `exit`, `released` for one whose idle pod the daemon released, or `unknown` for one
-   suspended before this release). A daemon suspension of a claim whose issue left the workflow
-   waits for its current turn to finish, with no stop timeout: a child parked in Dispatch (`backlog`
-   or `icebox`) stops its worker only once the worker's current turn ends, and a lingering tree's
-   claims stay suspended until the tree is re-admitted.
+   role of an open issue live and idle between phases and while the root waits on a person, until
+   an idle release of the issue's pod suspends them.
+   A child that left the workflow and is set back to `todo` gets its own architect and the agent
+   of its first step back, on their kept sessions, at its next first phase start, and each other
+   role at the start of its phase.
+   A claim whose session supervise's `forgetSession` has dropped comes back in a new session
+   instead.
+   The daemon suspends or ends claims when an issue leaves the workflow, when a claim moves to
+   another tree, or for a production check after the issue is done.
+   Project pauses, task stops, root agent exits, the controller's suspension, boot session-name
+   conflicts and `fresh_session` also suspend claims.
+   A phase start gives its task to that live claim.
+   The daemon also suspends each live claim of an issue pod it releases as idle, and the next wake
+   for that role resumes it.
+   At boot the daemon resumes by rule a suspended worker that still owns its issue's phase and
+   that the daemon suspended (`daemon` or `exit`), never one whose idle pod it released, which
+   its role's next wake resumes, and never an agent the operator or the project's controller
+   suspended: a start for an agent either of them holds waits instead, until a resume lifts the
+   hold.
+   The operator's resume lifts either, and the controller's only its own.
+   A notice for a root's architect that the operator or the controller suspended waits until a
+   resume lifts that suspension.
+   A notice for a child whose own architect is suspended, whoever suspended it, goes to the
+   architect above that child, unless the daemon only released that architect's idle pod, which
+   the notice wakes.
+   A drain therefore ends with the operator resuming every agent they suspended, one
+   `legion claims resume` each; `legion claims list --json` names each one's `suspendedBy`
+   (`operator`, `controller`, `daemon`, `exit`, `released` for one whose idle pod the daemon
+   released, or `unknown` for one suspended before this release).
+   A daemon suspension of a claim whose issue left the workflow waits for its current turn to
+   finish, with no stop timeout: a child parked in Dispatch (`backlog` or `icebox`) stops its
+   worker only once the worker's current turn ends, and a lingering tree's claims stay suspended
+   until the tree is re-admitted.
 
    **After the first upgrade to a release that records `suspendedBy`,** every claim already
    suspended reads `unknown`. The next phase start, re-admission and the controller keeper

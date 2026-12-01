@@ -629,4 +629,4 @@ runtime:
 # that one.
 capabilities:
   decided:
-    secrets: "pods are enrolled with the secrets broker once dispatch://LEGION-205 lands; until then no pod asks the broker for a secret"
+    secrets: "this example configures no runtime.kubernetes.agent_secrets, so no pod is enrolled with the secrets broker or asks it for a secret"

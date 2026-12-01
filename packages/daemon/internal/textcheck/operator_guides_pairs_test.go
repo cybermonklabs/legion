@@ -69,7 +69,7 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 			texts: []text{{
 				path: deployment,
 				want: []string{
-					"This runbook's daemon uses no raw key secret.",
+					"This runbook's daemon holds no App private key.",
 					"Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.",
 				},
 				gone: []string{"Raw key secrets are not used.", "with no second credential source"},
@@ -139,8 +139,8 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 			texts: []text{{
 				path: troubleshooting,
 				want: []string{
-					"Its pull requests' changes come in only through the daemon's read of an issue's pull request, at the daemon's start and after every handoff",
-					"So an issue that waits on a GitHub event stands still until the next such read.",
+					"The daemon's read of an issue's pull request, at the daemon's start and after every handoff ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head, the head's mergeability and merge state, and a deciding review.",
+					"Nothing brings in a merge or a CI settlement, so an issue that waits on one of those does not move.",
 				},
 				gone: []string{"nothing brings its pull requests' changes in"},
 			}},

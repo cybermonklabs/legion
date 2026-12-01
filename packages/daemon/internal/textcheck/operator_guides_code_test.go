@@ -5,15 +5,20 @@ import (
 	"testing"
 )
 
-// Nine sentences of the operator guides each say what the code does, and the sentence each one
-// replaced is gone from its text. Each text is read as prose (proseOf), so a line break or a
-// comment's `#` decides nothing. Each case names the code its sentence states:
+// Twelve cases of the operator guides each hold a few sentences that say what the code does, and
+// the sentences they replaced gone from their text. Each text is read as prose (onOneLine, every
+// marker), so a line break or a comment's `#` decides nothing. Each case names the code its
+// sentences state:
 //   - a role's model: a role of `roles` that names a `model` is launched on it, and any other role
 //     on `@default` (daemon's workerSpawnSpec sets SpawnSpec.Model, sandbox's agentArgv);
 //   - the daemon's controller: `controller: daemon` launches a pane of its own window under tmux
 //     too (runtime/tmux's controllerWindow);
-//   - a review bot's red: a CI settlement moves no phase and tells three roles (workflow's
-//     tellChecks), and the reviewer answers each bot thread (roles/core/reviewer.md);
+//   - a review bot's red: a CI settlement moves no phase and tells the worker of the issue's
+//     phase, the owning architect and, before merging, the implementer, and nobody in
+//     awaiting_children or a lingering tree (workflow's tellChecks); the implementer resolves the
+//     bot threads the reviewer names, or with no reviewer each it fixed or declined
+//     (roles/core/implementer.md), and the reviewer answers each bot thread
+//     (roles/core/reviewer.md);
 //   - a role's gh leases: every directory of a role's bundle holds the role's own App lease, and
 //     only a controller's bundle holds read leases (appauth's GitHubCredential, mintBundle);
 //   - a renamed repository's leases: a rename's old owner's directory holds the serving owner's
@@ -27,7 +32,15 @@ import (
 //   - the roles the boot gate refuses: an unset `smol` or `slow` takes the `default` role's model,
 //     and a missing `default` is refused nowhere (probe.mjs's agentModels);
 //   - a merged child's pod: a child closed by its merge where a production check opens keeps its
-//     pod until the check's first look ends (workflow's leave, endLookPending, closeCheck).
+//     pod past the close, each look's end suspends it, the next look's wake makes it again and the
+//     check's close ends it (workflow's leave, endLookPending, closeCheck);
+//   - a wake of a suspended agent: it starts a released one, and a retro after a close starts its
+//     agent and the closed root's architect (workflow's retroWake);
+//   - a repository with no webhook App: the daemon's own read of the issue's pull request brings in
+//     an opened pull request, a head, its mergeability and a deciding review, and never a merge or
+//     a CI settlement (daemon's readIssuePullRequest);
+//   - drift that drains: an owner an issue pod lacks and a role's overlays open no update round,
+//     and the issue's next pod carries them (runtime's DriftGhOwner, DriftRoleOverlays).
 func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 	const (
 		runningLegion = "docs/site/src/content/docs/legion/running-legion.md"
@@ -83,7 +96,26 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 					want: []string{"Under `controller: daemon` the daemon launches it and keeps it running: as a pod in the cluster, or as a pane under `runtime: tmux`."},
 					gone: []string{"or in the cluster, as a pod the daemon launches and keeps running (`controller: daemon`)."},
 				},
+				{
+					path: "docs/site/src/content/docs/legion/troubleshooting.md",
+					want: []string{"The daemon runs its own controller, as a pod in the cluster or a pane under tmux; reach it through Dispatch instead."},
+					gone: []string{"The daemon runs its own controller as a pod;"},
+				},
 			},
+		},
+		{
+			name: "an owner a pod lacks and a role's overlays drain, and no round opens for them",
+			texts: []text{{
+				path: runningLegion,
+				want: []string{
+					"each live issue pod keeps running without that directory: an owner the pod lacks is drift that drains, which opens no update round",
+					"A mount added for it opens no update round and replaces no issue pod: a role's overlays are drift that drains",
+				},
+				gone: []string{
+					"the daemon opens one update round over each live issue pod",
+					"every live issue pod of the deployment is replaced",
+				},
+			}},
 		},
 		{
 			name: "a review bot's red moves no phase",
@@ -91,11 +123,13 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 				path: runningLegion,
 				want: []string{
 					"A review bot's red is now CI like any other, and it moves no phase.",
-					"The daemon names it to the implementer, to the worker of the issue's phase and to the architect that owns the issue.",
+					"The daemon names it to the worker of the issue's phase, to the architect that owns the issue and, before `merging`, to the implementer; in `awaiting_children`, or in a tree that lingers, it tells nobody.",
+					"Where the task has a review step, the implementer resolves the threads the reviewer names as accepted; otherwise, each thread it fixed or declined.",
 					"Where the task has a review step, the reviewer also answers each bot thread, and a finding it cannot accept becomes its own.",
 				},
 				gone: []string{
 					"it sends the work back to the implementer",
+					"which answers and resolves the bot's threads and pushes",
 					"the reviewer adjudicates nothing of it and re-runs nothing",
 				},
 			}},
@@ -176,23 +210,48 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 				},
 				gone: []string{
 					"and the rest the example names): the daemon refuses to boot when an agent's role has no model",
-					"The daemon refuses to boot when an agent's role has no model",
-					"Nothing refuses a missing `default`: an",
+					"rather than let it run silently on another model",
 				},
 			}},
 		},
 		{
-			name: "a merged child's pod waits for its production check's first look",
+			name: "a merged child's pod goes and comes back with its production check's looks",
+			texts: []text{
+				{
+					path: concepts,
+					want: []string{"Where the close is the child's merge and a production check opens, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
+					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends."},
+				},
+				{
+					path: kubernetes,
+					want: []string{"A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again"},
+					gone: []string{"that effect is queued only when the check's first look ends"},
+				},
+			},
+		},
+		{
+			name: "a wake starts a released agent and the two a retro after a close needs",
 			texts: []text{{
-				path: concepts,
-				want: []string{"Where the close is the child's merge and a production check opens, the pod and its disk go when the check's first look ends."},
-				gone: []string{"A child's close deletes its pod, and the disk goes with it; a root's close"},
+				path: kubernetes,
+				want: []string{"a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended"},
+				gone: []string{"No wake acts on an agent that the daemon, the operator or the controller suspended"},
+			}},
+		},
+		{
+			name: "the daemon's own read of a pull request brings in no merge and no CI settlement",
+			texts: []text{{
+				path: "docs/site/src/content/docs/legion/troubleshooting.md",
+				want: []string{
+					"still brings in an opened pull request, a new head, the head's mergeability and merge state, and a deciding review.",
+					"Nothing brings in a merge or a CI settlement, so an issue that waits on one of those does not move.",
+				},
+				gone: []string{"and nothing brings its pull requests' changes in, so its issues stand still"},
 			}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, text := range tc.texts {
-				prose := proseOf(shippedText(t, text.path))
+				prose := onOneLine(shippedText(t, text.path), true)
 				for _, phrase := range text.want {
 					if !strings.Contains(prose, phrase) {
 						t.Errorf("%s omits %q", text.path, phrase)
