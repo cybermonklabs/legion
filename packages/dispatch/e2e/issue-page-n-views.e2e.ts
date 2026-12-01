@@ -672,3 +672,57 @@ test("a view opens at the top of the page and a row editor draws its text inset 
     ).toBeLessThanOrEqual(0.5);
   });
 });
+
+/** The chord that turns each view of `VIEWS_FOCUS` on (`useIssueKeymap.ts`). */
+const VIEW_CHORDS = { decisions: "d", plan: "p", spec: "s", verification: "k" } as const;
+
+// Part N's R1 (spec v130): "A view opens at the top of the page: ... a cold load of a view's
+// address, or a press that turns a view on, scrolls the page 0 px". The row above presses a
+// view's control from Conversation at the page's top. This row presses it, and the view's t
+// chord, from Conversation scrolled 900 px down, as a reader who read down the conversation does.
+// Written by the tester of round 5, who read at the tested tree (8cfcc805): at 1440 px Spec's
+// control opens Spec at 0 px, and `t s` leaves the page at 372 px; at 390 px Spec's control
+// leaves it at 784 px and `t s` at 512 px.
+// SLOW(>=2s): R7's seed with long counts, then at one width for each of four views two loads of
+// Conversation, each waited out until it has stopped reading for 1.5 s, and two openings.
+test("a view opens at the top of the page from a scrolled Conversation, by its control and by its chord @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const size = test.info().project.name === "iphone" ? PHONE : DESKTOP;
+  const width = size.width;
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(size);
+    for (const preset of VIEWS_FOCUS) {
+      const name = PRESET_NAMES[preset];
+      for (const way of ["control", "chord"] as const) {
+        await test.step(`${name} by its ${way}`, async () => {
+          await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+          await expectLoadSettled(settling);
+          await page.evaluate(() => window.scrollTo(0, 900));
+          expect(
+            await settledValue(`Conversation's place at ${width} px`, () =>
+              page.evaluate(() => window.scrollY)
+            ),
+            `Conversation on R7's seed is too short to scroll 900 px at ${width} px`
+          ).toBeGreaterThan(0);
+          if (way === "control") await pickPreset(page, name);
+          else {
+            await page.keyboard.press("t");
+            await page.keyboard.press(VIEW_CHORDS[preset]);
+          }
+          await expect(
+            page,
+            `the ${way} of ${name} at ${width} px from a scrolled Conversation did not open ${name}`
+          ).toHaveURL(new RegExp(`${presetPath(seeded.key, preset)}$`, "u"));
+          await expectOpenedAtTop(page, settling, {
+            name,
+            way: `by its ${way} from Conversation scrolled 900 px`,
+            width,
+          });
+        });
+      }
+    }
+  });
+});
