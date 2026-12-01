@@ -674,8 +674,15 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		row.hold.Cut()
 		row.hold.Restore()
 		testwait.Receive(t, "nats.go to call the client's disconnect callback (control)", disconnected)
-		waitFor(t, func() bool { return row.conn.Stats().Reconnects == before+1 && row.conn.IsConnected() }, func() string {
-			return fmt.Sprintf("control: the client's connection did not reconnect in place: reconnects %d, from %d before the cut", row.conn.Stats().Reconnects, before)
+		// nats.go v1.55.0 counts a redial in Stats().Reconnects once its TCP connect succeeds, before
+		// the handshake (doReconnect, nats.go:3578), and dials again when that handshake fails: a redial
+		// that reaches the hold between Cut and Restore, which takes a connection and closes it, counts
+		// too. So the count can pass one for the one reconnect in place the row waits for. The row holds
+		// nats.go's one callback goroutine here, so no reconnect callback can report the reconnect
+		// either: a count past the one before the cut, on a connection connected again, is that fact.
+		waitFor(t, func() bool { return row.conn.Stats().Reconnects > before && row.conn.IsConnected() }, func() string {
+			return fmt.Sprintf("control: the client's connection did not reconnect in place: reconnects %d, from %d before the cut; the connection reads %s",
+				row.conn.Stats().Reconnects, before, row.conn.Status())
 		})
 		// The stop drains on the reconnected session, before the client has reported the disconnect
 		// or the reconnect, and waits for the handler. The drain's watch, which gives a drain up once
