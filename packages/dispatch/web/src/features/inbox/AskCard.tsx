@@ -90,6 +90,10 @@ export interface AskCardProps {
    *  (the design's Part 2, 9.6 row 2): the Inbox's reading column draws it for an approval
    *  request, and no other host draws one. */
   approvalState?: ReactNode;
+  /** Whether a document of an approval request still waits on the reader's review
+   *  (`ask-body/AskBody.tsx`'s `approvalAwaits`): the card answers the request itself only
+   *  while one does, since the state above carries those controls once none waits. */
+  approvalAwaits?: boolean;
   /** The document the card holds inside it, between the question and the thread: an approval's
    *  panel with its tabs, its version control and its marking line, and a block ask's document
    *  opened at its block (`ReadingPane.tsx`; the design's Part 2, 9.6 row 3). */
@@ -147,6 +151,7 @@ export function AskCard({
   unread,
   currentReplyId,
   approvalState,
+  approvalAwaits,
   documentPanel,
   questionTestId,
 }: AskCardProps): ReactNode {
@@ -297,6 +302,7 @@ export function AskCard({
   const body = (
     <AskBody
       agentNames="live"
+      approvalAwaits={approvalAwaits}
       approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={ask}

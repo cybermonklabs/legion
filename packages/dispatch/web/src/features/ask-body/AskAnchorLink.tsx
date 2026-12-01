@@ -89,7 +89,9 @@ export function AskAnchorHeader({
   tone: "success" | "surface";
 }): ReactNode {
   const { anchor, anchor_artifact: artifact } = ask;
-  if (inBlock || anchor === null) {
+  // A read that carries no `anchor` key at all - an approval read at a revision - is the same
+  // as one anchored to nothing.
+  if (inBlock || anchor === null || anchor === undefined) {
     return null;
   }
   const tones = TONES[palette][tone];

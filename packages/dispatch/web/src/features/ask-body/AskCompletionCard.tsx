@@ -236,7 +236,7 @@ export function OrphanedAnchorNotice({
   marks?: TextMarks;
   palette?: AskPalette;
 }): ReactNode {
-  const anchor = ask.anchor;
+  const anchor = ask.anchor ?? null;
   if (anchor === null || !anchor.orphaned || artifactSlug === undefined) {
     return null;
   }
@@ -286,7 +286,9 @@ function AnsweredAsk({
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
-  const { answer } = ask;
+  // A read that carries no `answer` key at all - an approval answered at a revision, whose
+  // record the card draws from the ask alone - is the same as one that answers with none.
+  const answer = ask.answer ?? null;
   const tones = TONES[palette];
   // A chosen "Other" answer carries no real option (answer.selected is empty) but still has
   // free text - render it under an Other label so the record reads as a chosen option, not an

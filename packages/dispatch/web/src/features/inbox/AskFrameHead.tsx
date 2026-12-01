@@ -188,11 +188,14 @@ export function IssueUnit({
   status?: string | undefined;
   title: string;
 }): ReactNode {
+  // Inside `NoTooltips` (the new issue page) the link sets no `title`: the page is that issue,
+  // and a cut title is read from the page's own header rather than from a tooltip.
+  const tooltips = useTooltips();
   return (
     <Link
       className={`flex min-w-0 items-center overflow-hidden text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
-      title={`${issueKey} ${title}`}
+      title={tooltips ? `${issueKey} ${title}` : undefined}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {status === undefined ? null : (

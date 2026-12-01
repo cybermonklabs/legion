@@ -33,7 +33,12 @@ import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
 import { useAgentText } from "../refs/AgentName";
-import { APPROVAL_REQUEST_WORDS, ApprovalState } from "./ApprovalRequestReview";
+import {
+  APPROVAL_REQUEST_WORDS,
+  ApprovalState,
+  awaitsReview,
+  useRequestDocuments,
+} from "./ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
@@ -535,6 +540,11 @@ function ApprovalBody({
     ...artifactQueryOptions(approval.artifact_id),
     enabled: settled,
   }).data;
+  // Whether a document of the request still waits on this reader: while one does the card
+  // answers the request under its thread, and once none does the chip beside the question
+  // carries Approve and Request changes instead (`ApprovalRequestReview.tsx`), so the two
+  // never stand on the one card.
+  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
   // column has moved it for the request they moved it in, and the next request is placed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
@@ -612,6 +622,7 @@ function ApprovalBody({
       scroller={scroller}
     >
       <AskCard
+        approvalAwaits={awaitsReview(requestDocuments)}
         approvalState={<ApprovalState artifact={artifact} ask={ask} />}
         ask={ask}
         documentPanel={

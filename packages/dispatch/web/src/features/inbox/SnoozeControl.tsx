@@ -7,6 +7,7 @@ import {
   dsOverlaySelect,
 } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import {
   badgeLow,
   dsLinkText,
@@ -56,6 +57,9 @@ export function SnoozeControl({
   snoozedUntil: string | null;
 }): ReactNode {
   const write = useAskSnooze(askId);
+  // Inside `NoTooltips` (the new issue page, which draws the card on its rows) the control
+  // sets no `title`: the select inside it carries the same words as its `aria-label`.
+  const tooltips = useTooltips();
   // The row held is the one the live snooze is of, which is this row's unless a host has drawn
   // the control for another ask since that press (`useAskSnooze`).
   useLiveRegistration(write.liveAskId, onLive);
@@ -119,7 +123,7 @@ export function SnoozeControl({
   if (look === "design") {
     return (
       <>
-        <span className={dsGhostSelectBox} title={`Snooze ${label}`}>
+        <span className={dsGhostSelectBox} title={tooltips ? `Snooze ${label}` : undefined}>
           <ClockIcon />
           <span aria-hidden="true" className="max-md:sr-only">
             {pendingLabel ?? "Snooze"}

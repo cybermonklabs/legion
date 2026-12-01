@@ -691,15 +691,20 @@ describe("the new page's palette (R9, root R42)", () => {
         expect(found, "the settled ask draws no record").toBeTruthy();
         return found as HTMLElement;
       });
-      // The answered record is the page's pane grey inside its hairline, where `main`'s palette
-      // draws the success callout (`AskCompletionCard`'s `TONES`).
-      expect(record, "the settled ask draws no record of the new page").toHaveClass(
-        pageHairBorder,
-        pagePaneBg
-      );
+      // The record takes no panel of its own now: it stands on the card's own ground, as the
+      // open body does (CR-2), so its palette is in its words - the page's ink - and it draws
+      // neither `main`'s success callout nor a fill or rule of its own.
       expect(record, "the settled ask draws main's success callout").not.toHaveClass(
         calloutSuccessBg
       );
+      expect(record, "the settled ask draws a panel of its own").not.toHaveClass(
+        pageHairBorder,
+        pagePaneBg
+      );
+      expect(
+        record.querySelector(`[class~="${pageInkText}"]`),
+        "the settled ask draws no words in the page's ink"
+      ).not.toBeNull();
     } finally {
       drawn.done();
       window.restore();
@@ -716,12 +721,9 @@ describe("the new page's palette (R9, root R42)", () => {
           name: ASK_DECLINE_WORDS.decline,
         })
       );
-      // Decline to answer is the page's line rule and its muted words, where `main`'s palette
-      // draws the surface's border (`DeclineControl`'s `TONES`).
-      expect(decline, "Decline to answer is not the new page's").toHaveClass(
-        pageLineBorder,
-        pageMutedText
-      );
+      // Decline to answer is a quiet ghost control in the page's ink (CR-6; the design's Part
+      // 5, 21.2 rule 3), where `main`'s palette draws the surface's border.
+      expect(decline, "Decline to answer is not the new page's").toHaveClass(pageInkText);
       expect(decline, "Decline to answer draws main's border").not.toHaveClass(borderDefault);
     } finally {
       drawn.done();

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one repeated identical selection
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -1864,6 +1864,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
 });
 
 test("IssuePage mounts the header without reading who has signed in until the assignee control is reached for", async () => {
+  const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
@@ -1871,7 +1872,9 @@ test("IssuePage mounts the header without reading who has signed in until the as
   ]);
   const { unmount } = renderIssuePage();
   try {
-    const control = await screen.findByRole("combobox", { name: "Assignee of CORE-1" });
+    // The assignee stands in the page's sidebar now (the design's Part 2, 11.2).
+    const sidebar = await openIssueDetails(user);
+    const control = within(sidebar).getByRole("combobox", { name: "Assignee of CORE-1" });
     await screen.findByRole("heading", { level: 1 });
     expect(listUsers).not.toHaveBeenCalled();
     // Focus has no user-event form; the control is reached for, never pressed.

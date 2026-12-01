@@ -30,12 +30,14 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { APPROVAL_REQUEST_WORDS } from "./ApprovalRequestReview";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { ReadingPane } from "./ReadingPane";
@@ -708,8 +710,13 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
 
 test("an approval of two documents answers the ask at the revision shown", async () => {
   await warmMarkdownRenderer();
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
   const ask = twoDocumentApproval();
+  // The server answers with the whole ask, recorded: the card draws its record from it.
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+    ...ask,
+    answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
+    state: "answered",
+  } as unknown as Ask);
   const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
@@ -964,7 +971,9 @@ test("an approval whose version cannot be read leaves the column where the reade
   });
 
   try {
-    expect(await screen.findByText("Could not load this document version.")).toBeDefined();
+    // With nothing drawn, the panel says the read failed itself, in place of the version view
+    // that never mounts (`ReadingPane`'s `ApprovalDocument`; `APPROVAL_REQUEST_WORDS`).
+    expect(await screen.findByText(APPROVAL_REQUEST_WORDS.read_failed)).toBeDefined();
     const scroller = screen.getByTestId("inbox-pane-scroller");
     scroller.scrollTop = 240;
 
@@ -1224,7 +1233,13 @@ test("a project document's head names the project and the document, and opens it
   });
 
   try {
-    expect(await screen.findByText("CORE · Design notes")).toBeDefined();
+    // The card's head names the project in the muted grey and the document in the ink, and
+    // says what it is (`AskFrameHead`; the design's Part 2, 9.2 row 2). Each part is its own
+    // element, so the unit is read by the words of the document and its whole text.
+    const units = await screen.findAllByText("Design notes");
+    expect(units.map((unit) => unit.textContent)).toContain(
+      `CORE Design notes · ${ASK_CARD_WORDS.project_document}`
+    );
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
     expect(screen.queryByRole("combobox", { name: /^Priority of/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();

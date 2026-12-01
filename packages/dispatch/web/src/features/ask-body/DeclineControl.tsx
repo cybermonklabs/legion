@@ -6,6 +6,7 @@ import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../a
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
 import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
+import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -297,6 +298,10 @@ export function DeclineControl({
   });
 
   const words = write.isPending ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline;
+  // Inside `NoTooltips` (the new issue page, which draws the card on its rows) no control sets
+  // a `title`: its `aria-label` names it, and below 768 px, where the control is its mark
+  // alone, that label is what a reader hears.
+  const tooltips = useTooltips();
   return (
     // It stands in the box's one line of controls, which spaces it (`AskBody`'s
     // `answerControls`): the way out of the question at the left, beside what the answer
@@ -312,7 +317,7 @@ export function DeclineControl({
         className={`${dsGhostControl} ${TONES[palette].control}`}
         disabled={write.isPending}
         onClick={() => setOpen(true)}
-        title={words}
+        title={tooltips ? words : undefined}
         type="button"
         {...marks?.pageChrome}
       >

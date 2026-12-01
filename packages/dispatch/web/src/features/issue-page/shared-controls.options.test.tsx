@@ -2239,34 +2239,43 @@ test("the default shapes keep their recorded class strings", async () => {
     "ProofDocument rebuild failure": "text-rose-700 dark:text-rose-400",
     "ProofDocument load failure": "text-rose-700 dark:text-rose-400",
 
-    "AskCard card":
-      "relative rounded-xl border-l-4 shadow-sm px-4 pt-5 pb-4 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-rose-500 dark:border-l-rose-400",
-    "AskCard urgency notch":
-      "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-300",
-    // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
-    // kind with the asker and the time, and the turn on its own line under the words. The
-    // question's words and the first line above them are read by their type and colour where the
-    // card is drawn below: where the line stands against the words is read by the browser row
-    // (`expectRow` in `e2e/ask-body-today.e2e.ts`).
-    "AskCard bullet": "block size-[7px] rounded-full bg-page-question",
-    "AskCard kind": "shrink-0 font-semibold text-page-question",
-    "AskCard turn line": "mt-1.5 flex min-w-0 text-xs whitespace-nowrap",
-    "AskCard turn": "shrink-0 font-semibold text-slate-700 dark:text-slate-300",
+    "AskCard card": "relative w-full rounded-lg border border-page-line bg-page-pane",
+    // The card's head (`inbox/AskFrameHead.tsx`; the design's Part 2, 9.2 row 1): the one line
+    // the kind, the urgency word and the controls stand on, drawn in the design language's own
+    // colours on both sides of `NoTooltips`. It takes the place of `main`'s urgency notch over
+    // the card's edge and of the first line above the question.
+    "AskCard head":
+      "@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3  bg-page-mark",
+    "AskCard urgency":
+      "inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 text-page-failed",
+    // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the kind, now in
+    // the head, and the turn on its own line under the words. The bullet the row drew beside
+    // the kind went with the line that held it. The question's words are read by their type and
+    // colour where the card is drawn below: where the head stands against the words is read by
+    // the browser row (`expectRow` in `e2e/ask-body-today.e2e.ts`).
+    "AskCard bullet": null,
+    "AskCard kind":
+      "inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 text-page-ink",
+    "AskCard turn line":
+      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 dark:text-slate-300",
+    // Asked of nobody, the turn is the words "Waiting on a person", which carry no class.
+    "AskCard turn": null,
     // The turn an agent holds.
-    "AskCard turn, an agent's": "min-w-0 truncate font-semibold text-slate-700 dark:text-slate-300",
-    // The card's line of its reference and its copy handles, under the ask body.
+    "AskCard turn, an agent's": "min-w-0 [overflow-wrap:anywhere]",
+    // The card's reference and its copy handles stand in the head's "⋯" menu now
+    // (`AskFrameHead`'s `MoreMenu`), so the line they stood on is that menu's panel.
     "AskCard handles line":
-      "mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400",
+      "absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] border-page-hair bg-page-paper right-0 gap-1 text-sm text-page-ink",
+    // The asker's name is the link to its live conversation, named by its own words
+    // (`refs/AgentName.tsx`), with no disclosure over it.
     "AskCard asker":
-      "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
-    // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
-    "AskCard asker's name":
-      "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
+      "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 dispatch-inline-link underline",
+    "AskCard asker's name": "min-w-0 [overflow-wrap:anywhere]",
     "AskCard hand-on line":
-      "mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400",
-    "AskCard hand-on badge":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 dark:text-slate-300",
+    // The words of the control that hands the question on, which wrap inside it
+    // (`ask-body/AskHandOn.tsx`).
+    "AskCard hand-on badge": "min-w-0 max-w-full [overflow-wrap:anywhere]",
     // `main`'s features/inbox/AskCard.tsx: the span that says who handed the question on, which
     // has no class.
     "AskCard handed on": null,
@@ -2276,20 +2285,23 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh]",
+    // The box's controls take the design language's one control height (`ANSWER_CONTROL`).
     "AskCard Answer":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
     "AskCard Ask back":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
     "AskCard Ask back instead":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
     "AskCard Answer with it anyway":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
-    "AskCard compact card":
-      "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-amber-500 dark:border-l-amber-400",
-    "AskCard compact urgency notch":
-      "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300",
-    // An approval request's mark, beside the kind on the first line.
-    "AskCard approval requested": "shrink-0 font-semibold",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+    "AskCard compact card": "relative w-full rounded-lg border border-page-line bg-page-pane",
+    "AskCard compact head":
+      "@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3  bg-page-mark",
+    "AskCard compact urgency":
+      "inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 text-page-ink",
+    // An approval request's kind, in the head beside its urgency.
+    "AskCard approval requested":
+      "inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 text-page-ink",
     "AskCard approval document":
       "mt-1 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "AskCard reason label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
@@ -2311,7 +2323,7 @@ test("the default shapes keep their recorded class strings", async () => {
       "mt-2 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
     "AskCard Cancel, changing an answer":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
   };
 
   const read: Record<string, string | null> = {};
@@ -3160,9 +3172,15 @@ test("the default shapes keep their recorded class strings", async () => {
     const card = within(questionCard.container);
     const article = card.getByRole("article");
     classAt("AskCard card", article);
-    classAt("AskCard urgency notch", article.querySelector(":scope > span[aria-hidden='true']"));
-    // The question's words and the first line above them, which share one parent, by their type
-    // and colour alone (the comment over `want` says why).
+    // The card's head: the one line the kind, the urgency word and the controls stand on, which
+    // takes the place of `main`'s urgency notch over the card's edge and of the first line
+    // above the question (`inbox/AskFrameHead.tsx`; the design's Part 2, 9.2 row 1).
+    const head = article.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the card drew no head");
+    classAt("AskCard head", head);
+    classAt("AskCard urgency", head.querySelector("[data-ask-urgency]"));
+    // The question's words, by their type and colour alone (the comment over `want` says why),
+    // under the head that now carries the line above them.
     const markdown = article.querySelector(".dispatch-markdown");
     if (markdown === null) throw new Error("the card drew no question");
     const words = parentOf(markdown);
@@ -3172,23 +3190,21 @@ test("the default shapes keep their recorded class strings", async () => {
       expect.arrayContaining(["text-sm", "leading-5", "text-slate-900", "dark:text-slate-100"])
     );
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
-    const kind = card.getByText("question", { exact: true });
+    // The kind stands in the head, and the head above the question's words.
+    const kind = head.querySelector("[data-ask-kind]");
+    if (kind === null) throw new Error("the head drew no kind");
+    expect(kind.textContent).toContain("Question");
     classAt("AskCard kind", kind);
-    const end = parentOf(kind);
-    expect(parentOf(end)).toBe(parentOf(words));
-    expect(classOf(end)).toEqual(
-      expect.arrayContaining(["text-xs", "leading-6", "text-slate-500", "dark:text-slate-400"])
-    );
+    expect(parentOf(kind)).toBe(head);
+    expect(head.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     const turn = card.getByTestId("turn-ask-1");
     classAt("AskCard turn", turn);
     classAt("AskCard turn line", turn.parentElement);
-    const asker = card.getByRole("button", { expanded: false, name: /Implementer/ });
+    // The asker's name is the link to its live conversation, and its copy handles stand in the
+    // head's "⋯" menu, which the card opens on a press (`AskFrameHead`'s `MoreMenu`).
+    const asker = card.getByRole("link", { name: /Implementer/ });
     classAt("AskCard asker", asker);
     classAt("AskCard asker's name", asker.closest("[data-agent-name]"));
-    classAt(
-      "AskCard handles line",
-      card.getByRole("button", { name: /^Copy reference / }).parentElement?.parentElement
-    );
     const handOn = card.getByRole("combobox", { name: "Hand this question to" });
     classAt("AskCard hand-on line", handOn.parentElement?.parentElement);
     classAt(
@@ -3211,6 +3227,8 @@ test("the default shapes keep their recorded class strings", async () => {
       "AskCard Answer with it anyway",
       card.getByRole("button", { name: "Answer with it anyway" })
     );
+    await user.click(card.getByRole("button", { name: /^More for / }));
+    classAt("AskCard handles line", article.querySelector("[data-ask-more-menu]"));
   } finally {
     undraw(questionCard);
   }
@@ -3304,13 +3322,16 @@ test("the default shapes keep their recorded class strings", async () => {
     const card = within(approvalCard.container);
     const article = card.getByRole("article");
     classAt("AskCard compact card", article);
-    classAt(
-      "AskCard compact urgency notch",
-      article.querySelector(":scope > span[aria-hidden='true']")
-    );
-    classAt("AskCard approval requested", card.getByText("Approval requested"));
+    // The compact card's head carries the kind and the urgency word, as the full card's does.
+    const compactHead = article.querySelector("[data-ask-card-head]");
+    if (compactHead === null) throw new Error("the compact card drew no head");
+    classAt("AskCard compact head", compactHead);
+    classAt("AskCard compact urgency", compactHead.querySelector("[data-ask-urgency]"));
+    classAt("AskCard approval requested", compactHead.querySelector("[data-ask-kind]"));
     classAt("AskCard approval document", card.getByRole("link", { name: /spec\.md/ }).closest("p"));
-    await user.click(await card.findByRole("radio", { name: /Request changes/ }));
+    // In a card an approval is answered by its own two controls, not by option rows
+    // (`AskBody`'s `approvalActions`; the design's Part 2, 9.2 row 10d).
+    await user.click(await card.findByRole("button", { name: "Request changes" }));
     classAt("AskCard reason label", await card.findByText("Reason (required)"));
     classAt("AskCard submit hint", card.getByText(/^Add a reason to send/));
   } finally {

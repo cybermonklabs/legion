@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
@@ -98,16 +98,23 @@ const unpinned: UserState = { [issue.key]: unpinnedState };
 /** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
 const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
 
-/** The header given the viewer's state of `issue`. */
+/** The header given the viewer's state of `issue`, with the box its sidebar's groups are drawn
+ *  into, as the page hands it one (`IssuePage`): every property Details held stands in the
+ *  sidebar now (the design's Part 2, 11.2), so a header drawn with no slot draws none of them. */
 function Header({ state }: { state: UserIssueState }): ReactNode {
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={false}
-      issue={issue}
-      priorityWrite={idlePriorityWrite}
-      state={state}
-    />
+    <>
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={false}
+        issue={issue}
+        priorityWrite={idlePriorityWrite}
+        sidebar={sidebar}
+        state={state}
+      />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+    </>
   );
 }
 

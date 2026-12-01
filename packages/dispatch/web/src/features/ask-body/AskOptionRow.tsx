@@ -153,6 +153,17 @@ export function AskChoiceRow({
         form={form}
         name={name}
         onChange={onChange}
+        onKeyDown={(event) => {
+          // Enter in an option answers. A browser's implicit submission runs from the form's
+          // own listed controls, and the ask card stands its options and its submit outside
+          // the form's element, each naming it (`form`), so the submit is asked for here
+          // rather than left to the browser to find across that edge.
+          if (event.key !== "Enter") return;
+          const owner = event.currentTarget.form;
+          if (owner === null) return;
+          event.preventDefault();
+          owner.requestSubmit();
+        }}
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />

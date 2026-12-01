@@ -198,6 +198,13 @@ export interface AskBodyProps {
   /** The approval's state, drawn under the question and over the approval it follows
    *  (`inbox/AskCard.tsx`'s `approvalState`; the design's Part 2, 9.6 row 2). */
   approvalState?: ReactNode;
+  /** Whether a document of an approval request still waits on the reader's review. The card
+   *  answers the request with its own Approve and request for changes only while one does:
+   *  once none waits, the state beside the question carries those controls
+   *  (`inbox/ApprovalRequestReview.tsx`'s `ApprovalState`), and two pairs of the same controls
+   *  would stand on the one card. A host that says nothing leaves the card answering, since
+   *  nothing else on its surface does. */
+  approvalAwaits?: boolean;
   /** The document the card holds inside it, which the body draws between the question's
    *  options and the thread: an approval's panel, and a block ask's document opened at its
    *  block (`inbox/AskCard.tsx`'s `documentPanel`; the design's Part 2, 9.6 row 3). */
@@ -229,6 +236,26 @@ export interface AskBodyProps {
   framed?: boolean;
 }
 
+/** The first control the focus can reach among those a form owns, wherever they stand: inside
+ *  its element, and outside it naming it (`form="…"`), as the ask card's options and the
+ *  controls that send its box do. Each list is in tree order, so the earlier of their first
+ *  controls is the form's own first one - the option a change opens on, as it was when the
+ *  options stood inside the form. */
+function firstControlOf(form: HTMLFormElement): HTMLElement | undefined {
+  const inside = firstFocusableIn(form, () => true);
+  const named =
+    form.id === ""
+      ? undefined
+      : firstFocusableIn(
+          form.ownerDocument.body,
+          (control) => control.getAttribute("form") === form.id
+        );
+  if (inside === undefined || named === undefined) return inside ?? named;
+  return (named.compareDocumentPosition(inside) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    ? named
+    : inside;
+}
+
 /**
  * The ask body (dispatch://INFRA-5702/spec#b-r-ask-body): an ask's question, options and answer
  * parts, which every surface draws an ask with, and the settled record in their place once the
@@ -254,6 +281,7 @@ export interface AskBodyProps {
  */
 export function AskBody({
   agentNames,
+  approvalAwaits = true,
   approvalState,
   artifactSlug,
   ask,
@@ -356,11 +384,13 @@ export function AskBody({
     reasonRequired,
     takeFormRefusalFocus,
   });
-  // The change form takes the press's focus once, after its controls enter the page.
+  // The change form takes the press's focus once, after its controls enter the page: its first
+  // control wherever it stands, which in the card is the option the answer was recorded on,
+  // since the card draws its options outside the form's element (`firstControlOf`).
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstFocusableIn(node, () => true)?.focus();
+      firstControlOf(node)?.focus();
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -561,6 +591,7 @@ export function AskBody({
         aria-disabled={refusedWhileOut}
         className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
         disabled={disabledWhileOut}
+        form={answerFormId}
         onClick={() => {
           if (!refusing) sendAnswer(answerText);
         }}
@@ -573,6 +604,7 @@ export function AskBody({
         aria-disabled={refusedWhileOut}
         className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
         disabled={disabledWhileOut}
+        form={answerFormId}
         onClick={() => {
           if (!refusing) sendClarification();
         }}
@@ -590,6 +622,7 @@ export function AskBody({
           aria-disabled={refusedWhileOut}
           className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
           disabled={disabledWhileOut}
+          form={answerFormId}
           onClick={() => {
             if (!refusing) cancelChanging();
           }}
@@ -606,6 +639,7 @@ export function AskBody({
           aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
           className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
           disabled={nothingToAskBack || disabledWhileOut || uploading}
+          form={answerFormId}
           onClick={() => {
             if (!refusing) sendClarification();
           }}
@@ -642,6 +676,7 @@ export function AskBody({
         aria-disabled={refusedWhileOut}
         className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
         disabled={disabledWhileOut}
+        form={answerFormId}
         onClick={() => {
           if (!refusing) clearSelection();
         }}
@@ -976,7 +1011,7 @@ export function AskBody({
           />
         ) : null}
         <div className="ml-auto flex items-center gap-2">
-          {framed && isApproval ? approvalActions : answerActions}
+          {framed && isApproval ? (approvalAwaits ? approvalActions : null) : answerActions}
         </div>
         {submitHintNode === null ? null : <div className="basis-full">{submitHintNode}</div>}
       </div>

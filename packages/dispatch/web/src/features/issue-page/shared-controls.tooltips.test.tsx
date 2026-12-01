@@ -436,23 +436,6 @@ function pressing(name: string | RegExp) {
 // Every shared control's code file, and `MultiSelect`, in the states that draw its colours
 // ---------------------------------------------------------------------------------------------
 
-/** The roots of what `AskCard`'s children of other files draw (the rule that no shared control
- *  sets a `title` leaves them out, since the new page draws no `AskCard`): each option row
- *  (`AskChoiceRow`, the label inside the options' fieldset), the decline control
- *  (`DeclineControl`, its own button), the recipients (`AskRecipients`), the replies
- *  (`AskThread`) and the question's Markdown body. `DeclineControl` draws its button straight
- *  into the box's one line of controls, so the button itself is the root left out: its parent
- *  is that line, which the card's own submit stands in.
- */
-function askCardChildren(root: HTMLElement): Element[] {
-  return [
-    ...root.querySelectorAll(
-      "form fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
-    ),
-    ...within(root).queryAllByRole("button", { name: "Decline to answer" }),
-  ];
-}
-
 /** The editor `ProofDocument` hosts, which the editor fills and the decision blocks portal into:
  *  the element its `root` ref holds, the first under the document's article. */
 function documentEditor(root: HTMLElement): Element[] {
@@ -650,7 +633,6 @@ const MOUNTS: readonly Mount[] = [
         <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
       );
     },
-    outside: askCardChildren,
     settle: async (view, user) => {
       await settleReads();
       // The session's handles stand in the head's "⋯" menu now, not behind a disclosure on the
@@ -674,7 +656,6 @@ const MOUNTS: readonly Mount[] = [
         />
       );
     },
-    outside: askCardChildren,
   },
   {
     name: "IssuePriorityLine, its own priority and an inherited one",
@@ -1072,7 +1053,6 @@ const personAsksForApproval: Mount = {
       <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
     );
   },
-  outside: askCardChildren,
   settle: async (view, user) => {
     await settleReads();
     // In a card an approval request is answered by its own two controls, not by option rows
@@ -1461,6 +1441,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Copy tmux target legion:3",
       RUNNING_READING,
       localTime("2026-10-08T00:00:00Z"),
+      // The way out of an open question, which the card draws under the thread
+      // (`ask-body/DeclineControl.tsx`): below 768 px it is its mark alone, so its words are
+      // its tooltip here.
+      "Decline to answer",
     ],
   ],
   [
@@ -2491,8 +2475,9 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
 // `MultiSelect`'s options and a repository row's "None" and its repository's text in Details among
-// them. `AskCard`'s own elements are read, the asker's name and the submit among them, and its
-// children of other files are not (`askCardChildren`).
+// them. `AskCard` is read whole, its children of other files included - its option rows, its
+// recipients, its replies and Decline to answer - since the new issue page draws the card on
+// its rows (`issue-page/AskRowCard.tsx`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
