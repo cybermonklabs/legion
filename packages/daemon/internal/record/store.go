@@ -1075,7 +1075,7 @@ const pullRequestColumns = `issue, repo, number, branch, base, base_moved, head_
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward`
+	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice`
 
 // PullRequest, PullRequestByBranch and PullRequestByNumber each read one pull request whole, with
 // what it remembers of its settled heads (loadSettledHeads), so each record they answer is one a
@@ -1346,8 +1346,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("put pull request for %s: encode the head run: %w", pr.Issue, err)
 		}
 	}
-	// No first conflicting read and no ask to merge forward are null, as no head run is.
-	var conflictRead, mergeForward []byte
+	// No first conflicting read, no ask to merge forward and no conflict notice are null, as no
+	// head run is.
+	var conflictRead, mergeForward, conflictNotice []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
 			return fmt.Errorf("put pull request for %s: encode the first conflicting read: %w", pr.Issue, err)
@@ -1356,6 +1357,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if pr.MergeForward != nil {
 		if mergeForward, err = json.Marshal(pr.MergeForward); err != nil {
 			return fmt.Errorf("put pull request for %s: encode the ask to merge forward: %w", pr.Issue, err)
+		}
+	}
+	if pr.ConflictNotice != nil {
+		if conflictNotice, err = json.Marshal(pr.ConflictNotice); err != nil {
+			return fmt.Errorf("put pull request for %s: encode the conflict notice: %w", pr.Issue, err)
 		}
 	}
 	// fix_attempts, blocked_attempts and head_counted are stopped columns: nothing counts a fix
@@ -1369,9 +1375,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, fix_attempts, blocked_attempts, head_counted)
+		merge_forward, conflict_notice, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, 0, 0, '')
 		on conflict (issue) do update set repo = excluded.repo, number = excluded.number, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -1385,14 +1391,14 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
-		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward`,
+		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
 		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward,
+		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice,
 	)
 	if err != nil {
 		return fmt.Errorf("put pull request for %s: %w", pr.Issue, err)
@@ -1877,7 +1883,7 @@ func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Toke
 
 // releasedTrees runs a release whose common table expressions return, under the name released, the
 // issue of every row it released, and reports the tree each of those issues stands in now, by key:
-// the trees whose architects the release must write a fresh catch-up to (workflow.HandOverKept).
+// the trees whose architects the release must write a fresh catch-up to (workflow.Engine.HandOverKept).
 func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, release+`
 		select distinct owner.tree from issues owner
@@ -2273,14 +2279,14 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 
 func scanPullRequest(row scanner) (*PullRequest, error) {
 	var pr PullRequest
-	var failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward []byte
+	var failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, conflictNotice []byte
 	if err := row.Scan(&pr.Issue, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA, &pr.HeadUpdatedAt,
 		&failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward); err != nil {
+		&conflictRead, &mergeForward, &conflictNotice); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
@@ -2314,6 +2320,11 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 	if mergeForward != nil {
 		if err := json.Unmarshal(mergeForward, &pr.MergeForward); err != nil {
 			return nil, fmt.Errorf("decode the ask to merge forward: %w", err)
+		}
+	}
+	if conflictNotice != nil {
+		if err := json.Unmarshal(conflictNotice, &pr.ConflictNotice); err != nil {
+			return nil, fmt.Errorf("decode the conflict notice: %w", err)
 		}
 	}
 	return &pr, nil
@@ -3432,6 +3443,21 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	return pending, nil
 }
 
+// OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
+// step names. A published row is finished and deleted, so any such row is one still to publish. An
+// owner-step of another run of the place, or of another place, is not that telling: the executor
+// finishes it undelivered when it runs (the daemon's ownerStepRuns).
+func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
+		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
+	}
+	return pending, nil
+}
+
 func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)",
@@ -3482,13 +3508,17 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 // publish waiting on the same lane and only the set it carries is newer, and a payload that
 // already says this set is left alone.
 //
-// The lease rotation is what the project's gated-steps publish needs none of: that one is written
-// at boot, before any lane claims a row, while an issue's gates change under a running daemon,
-// whose board lane may hold this very row and be inside the PUT. That worker read the older set,
-// so its finish, its retry and its payload replacement, each matched on its lease token, must
-// touch nothing — a finish that deleted the row would leave Dispatch holding the older set until
-// something changed a gate again. The row decides again on the newer payload once the lease
-// expires. Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
+// The replacement marks the lease of a row a lane holds queued again (queueAgainLeaseSQL), which
+// the project's gated-steps publish needs none of: that one is written at boot, before any
+// lane claims a row, while an issue's gates change under a running daemon, whose board lane may
+// hold this very row and be inside the PUT. That worker read the older set, so its finish must
+// not delete the row, which would leave Dispatch holding the older set until something changed a
+// gate again. The mark makes its finish free the row instead, due at once, so the lane runs it
+// again with the newer payload as soon as a PUT that Dispatch took, or refused for good, ends
+// (finishLease); a PUT that failed is retried on the row's backoff (RetryOutbox), and that run
+// sends the newer payload. The lease stays the worker's until its run ends, so no other lane sends
+// the newer set before the older one lands.
+// Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
 // PostgreSQL takes one per statement, so this is a statement of its own.
 func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
 	row, err := NewOutboxRow(publish.Issue, publish, nextAt)
@@ -3498,8 +3528,7 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ($1, $2, $3::jsonb, 0, $4, '')
 		on conflict (issue) where kind = 'design_gates_publish'
-		do update set payload = excluded.payload,
-			lease_token = case when outbox.lease_token = '' then '' else gen_random_uuid()::text end
+		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
 		where outbox.payload is distinct from excluded.payload`,
 		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
@@ -3688,6 +3717,34 @@ func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue s
 		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
 		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
+// PutConflictNotice writes the notice without changing the pull request's check history.
+func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, notice ConflictNoticeState) error {
+	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and head_sha = $3`,
+		issue, notice, notice.Head)
+	if err != nil {
+		return fmt.Errorf("put the conflict notice of %s: %w", issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("put the conflict notice of %s: head %s is no longer recorded", issue, notice.Head)
+	}
+	return nil
+}
+
+// QueuedConflictNotice is Store.QueuedConflictNotice: a delivered or ended row has left the
+// outbox, so any role_message row to owner whose conflict names the same generation, phase, pull
+// request and head still there is queued, whatever launch it was sent at.
+func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'role' = $3
+		and payload->'conflict'->>'generation' = $4 and payload->'conflict'->>'phase' = $5
+		and payload->'conflict'->>'repo' = $6 and payload->'conflict'->>'number' = $7 and payload->'conflict'->>'head' = $8)`,
+		string(OutboxKindRoleMessage), issue, string(owner), strconv.FormatUint(conflict.Generation, 10), string(conflict.Phase),
+		conflict.Repo, strconv.Itoa(conflict.Number), conflict.Head).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued conflict notices of %s: %w", issue, err)
 	}
 	return queued, nil
 }
@@ -4202,13 +4259,14 @@ func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 }
 
 // RenewOutboxLease moves the lease on row id to until while leaseToken still holds it, so a lane
-// running a long row keeps it from the lapse that would let another claim it mid-run. renewed
+// running a long row keeps it from the lapse that would let another claim it mid-run. A lease an
+// enqueue marked queued again (queuedAgainMark) is still the run's, and is renewed. renewed
 // false is a lease no longer the caller's, and gone says whether that is because the row is
 // finished rather than leased by another. gone is read by a statement of its own, after the
 // update: an update that waited on the lock of a transaction finishing the row finds it deleted
 // once that commits, which only a later statement's snapshot shows.
 func (s *Postgres) RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error) {
-	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and lease_token = $2", id, leaseToken, until)
+	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and "+heldUnder("$2"), id, leaseToken, until)
 	if err != nil {
 		return false, false, fmt.Errorf("renew the lease of outbox row %d: %w", id, err)
 	}
@@ -4407,13 +4465,12 @@ var (
 // none (PauseHeldRow). project is the project token and role the payload's `role`. A start, a
 // phase-ended message, a hook's words, an update ask and a merge forward's message name the role of
 // the row's own issue, as the executors read it (the daemon's roleToken); the merge-queue message
-// and the message that the project's merge holds changed go to the issue's merger, whose token
-// their executors build (the daemon's mergeQueueRemoval and mergeHoldsChanged); a role message
-// names the claim's token itself (record.RoleMessage.Role).
+// goes to the issue's merger, whose token its executor builds (the daemon's mergeQueueRemoval); a
+// role message names the claim's token itself (record.RoleMessage.Role).
 func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
-	case OutboxKindMergeQueueRemoval, OutboxKindMergeHoldsChanged:
+	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
 		if _, ok := claim.Token(role).Role(); ok {
@@ -4546,9 +4603,11 @@ func CatchUpHeld(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
 	return held, nil
 }
 
+// OutboxLeased is whether leaseToken still holds row id, a lease an enqueue marked queued again
+// (queuedAgainMark) included.
 func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
 	var leased bool
-	if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1 and lease_token = $2)", id, leaseToken).Scan(&leased); err != nil {
+	if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1 and "+heldUnder("$2")+")", id, leaseToken).Scan(&leased); err != nil {
 		return false, fmt.Errorf("read the lease of outbox row %d: %w", id, err)
 	}
 	return leased, nil
@@ -4625,21 +4684,72 @@ func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]Ou
 // another worker reclaimed it after this lease expired, or it is already gone.
 var ErrOutboxLeaseLost = errors.New("outbox row lease is no longer held")
 
-func (s *Postgres) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken); err != nil {
-		return fmt.Errorf("finish outbox row %d: %w", id, err)
-	}
-	return nil
+// queuedAgainMark is what an enqueue writes after the lease token of a row a lane holds when it
+// queues that row again (queueAgainLeaseSQL: EnqueueDesignGates, and store.EnqueueRoleHolders,
+// which writes the same mark): the row then says both which run holds it and that what the row
+// stands for changed after that run read it. The lease is still that run's: its renewal, its
+// retry and the read of its lease match the marked token as they match its own (heldUnder), so no
+// other lane claims the row while the run is on. Only its finish reads the mark: the run sent what
+// it read before the change, so the finish frees the row to run again at once rather than delete
+// it (finishLease), and the lane's next list runs it with what the change made. A retry clears the
+// mark with the lease, and the row's next run, after its backoff, reads what the change made too.
+// A token a claim mints is hex (leaseToken), so no fresh lease ends with the mark, and a run whose
+// lease lapsed and which another lane has claimed since matches neither that lane's token nor its
+// mark.
+const queuedAgainMark = "+queued-again"
+
+// queueAgainLeaseSQL is the lease_token an upsert writes over the row it queues again: an
+// unleased row stays unleased, and a leased one keeps its run's token with queuedAgainMark after
+// it, once, however many times the row is queued again while that run holds it.
+const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%` + queuedAgainMark + `'
+			then outbox.lease_token else outbox.lease_token || '` + queuedAgainMark + `' end`
+
+// heldUnder is the SQL test that the row's lease is the one the text parameter p names: the token
+// as the run's claim minted it, or as an enqueue marked it queued again (queuedAgainMark).
+func heldUnder(p string) string {
+	return "(lease_token = " + p + "::text or lease_token = " + p + "::text || '" + queuedAgainMark + "')"
 }
 
-func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	var finished int64
-	err := tx.QueryRow(ctx, "delete from outbox where id = $1 and lease_token = $2 returning id", id, leaseToken).Scan(&finished)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("finish outbox row %d: %w", id, ErrOutboxLeaseLost)
-	}
+// finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
+// it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
+// the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
+// after the delete: no lease, no attempt and no error, due at the next_at it holds, which is past,
+// so the lane's next list runs it again at once with what the change made. The delete is the first
+// statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
+// delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
+// enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
+func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
 	if err != nil {
-		return fmt.Errorf("finish outbox row %d: %w", id, err)
+		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = ''
+		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
+	if err != nil {
+		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// FinishOutbox ends the run of row id that leaseToken holds (finishLease), and does nothing where
+// that lease no longer holds the row.
+func (s *Postgres) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	_, err := finishLease(ctx, tx, id, leaseToken)
+	return err
+}
+
+// FinishLeasedOutbox is FinishOutbox that answers ErrOutboxLeaseLost where leaseToken no longer
+// holds the row, so the caller's transaction writes nothing beside a finish that did not happen.
+func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	finished, err := finishLease(ctx, tx, id, leaseToken)
+	if err != nil {
+		return err
+	}
+	if !finished {
+		return fmt.Errorf("finish outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	return nil
 }
@@ -4691,13 +4801,14 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	return row.NextAt, false, nil
 }
 
-// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it: one
-// more attempt, its lease cleared, and lastErr as its last error. lastErr is a far side's error
-// text, so the row holds storetext.FarSideError of it, and the caller logs the whole text
-// (storetext.LogWhole).
+// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
+// an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
+// and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
+// its backoff as any other. lastErr is a far side's error text, so the row holds
+// storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		lease_token = '', lease_until = null where id = $1 and lease_token = $2`, id, leaseToken, nextAt, storetext.FarSideError(lastErr)); err != nil {
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr)); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil

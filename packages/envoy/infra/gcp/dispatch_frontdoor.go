@@ -64,10 +64,11 @@ const (
 	dispatchServeMount  = "/etc/tailscale"
 	dispatchServeConfig = dispatchServeMount + "/serve.json"
 
-	// dispatchFrontDoorUID is the one uid every container of a front-door pod runs as: the envoy
-	// image's own user (`envoy`, uid 999 in its /etc/passwd), which cert-publish, on
-	// frontDoorToolsImage, runs as. tailscaled writes its certificate cache owner-only, so cert-seed,
-	// tailscaled, the advertiser and cert-publish must share it (tailnetPodSecurity).
+	// dispatchFrontDoorUID is the one uid every container of a front-door pod runs as
+	// (restrictedPodSecurity): the envoy image's own user (`envoy`, uid 999 in its /etc/passwd),
+	// which cert-publish, on frontDoorToolsImage, runs as. tailscaled writes its certificate cache
+	// owner-only, so cert-seed, tailscaled, the advertiser and cert-publish must share it
+	// (clusteredHubTailnetUID gives tailscaled's reasons in full).
 	dispatchFrontDoorUID = 999
 
 	// dispatchFrontDoorGraceSeconds is the front-door pod's terminationGracePeriodSeconds: the
@@ -619,7 +620,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// the namespace), so tailscaled, the advertiser and cert-seed hold no credential to the cluster.
 	pod := corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(name), AutomountServiceAccountToken: pulumi.Bool(false), EnableServiceLinks: pulumi.Bool(false),
-		SecurityContext:               tailnetPodSecurity(dispatchFrontDoorUID),
+		SecurityContext:               restrictedPodSecurity(dispatchFrontDoorUID),
 		TerminationGracePeriodSeconds: pulumi.Int(dispatchFrontDoorGraceSeconds),
 		InitContainers: corev1.ContainerArray{
 			// Runs to completion before tailscaled starts (not a sidecar), as the pod's uid, so the
@@ -627,7 +628,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 			corev1.ContainerArgs{
 				Name: pulumi.String("cert-seed"), Image: pulumi.String(s.images.tailscale), Command: seedCommand, Args: seedArgs,
 				VolumeMounts: corev1.VolumeMountArray{stateMount, tlsMount},
-				Resources:    resources("100m", "128Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources:    resources("100m", "128Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 		},
 		Containers: corev1.ContainerArray{
@@ -643,7 +644,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 				},
 				StartupProbe: tailnetServiceStartup(host), ReadinessProbe: tailnetServiceReadiness(host), LivenessProbe: tailnetServiceLiveness(host),
 				Lifecycle: tailnetPreStop(host),
-				Resources: resources("500m", "512Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources: resources("500m", "512Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 			// The claim gate in the background, then the publishing loop. HOSTNAME is the pod's name
 			// from the API, not the container's hostname: the gate keys its claims and registry
@@ -656,7 +657,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 				VolumeMounts: corev1.VolumeMountArray{stateMount, tlsMount,
 					corev1.VolumeMountArgs{Name: pulumi.String("token"), MountPath: pulumi.String(dispatchServiceAccountTokenDir), ReadOnly: pulumi.Bool(true)},
 				},
-				Resources: resources("100m", "128Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources: resources("100m", "128Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 			// The advertiser (tailnetAdvertiserScript, with the Service's name as its certificate):
 			// it advertises the Service once the gate's flag names this pod's node, orders the name's
@@ -666,7 +667,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 			corev1.ContainerArgs{
 				Name: pulumi.String("advertiser"), Image: pulumi.String(s.images.tailscale), Command: advertiserCommand, Args: advertiserArgs,
 				VolumeMounts: corev1.VolumeMountArray{stateMount},
-				Resources:    resources("100m", "128Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources:    resources("100m", "128Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 		},
 		Volumes: corev1.VolumeArray{
