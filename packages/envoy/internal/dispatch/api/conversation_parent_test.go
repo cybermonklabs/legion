@@ -173,7 +173,6 @@ func TestAConversationNodeMayBeABlockParent(t *testing.T) {
 		}
 	}
 	requireParentsWrittenBackAsRead(t)
-	// needs points at a plan node, a plan task's block or an issue, as its declaration says.
 	task, _ := typedBlockSchema(t, "plan_task")
 	if needs := task.Attributes.Get("needs"); !slices.Equal(needs.Targets, []string{"plan_task"}) || !slices.Equal(needs.Items, []pmdoc.BlockItemKind{pmdoc.BlockItemIssue}) {
 		t.Errorf("plan_task's needs points at the blocks %v and the items %v, want a plan task's blocks and an issue, the plan's nodes", needs.Targets, needs.Items)
