@@ -5892,6 +5892,60 @@ test("Snooze select hands the focus on once its write lands with Later folded", 
   }
 });
 
+test("Snooze select with Later folded gives the focus to the next item once its write lands", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which mirror?"),
+    inboxIssue("ask-later", "CORE-3", "Already snoozed", { snoozed_until: soon() }),
+  ];
+  let served = rows;
+  const landing = Promise.withResolvers<void>();
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const snooze = answerAskSnoozes().mockImplementation(async (id, { snoozed_until }) => {
+    await landing.promise;
+    served = rows.map((row) => (row.id === id ? { ...row, snoozed_until } : row));
+    return { snoozed_until };
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const narrow = widenToReadingPane();
+  const { unmount } = renderInboxFocusRegion("/", true);
+  try {
+    const pane = within(await screen.findByTestId("inbox-pane"));
+    expect(screen.getByRole("button", { name: /^Later \(1\)/ })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    const picker = pane.getByRole("combobox", { name: "Snooze CORE-1: Which approach?" });
+    act(() => picker.focus());
+    await user.keyboard("{ArrowDown}");
+    // happy-dom has no native select menu; deliver the change its keyboard pick would send.
+    fireEvent.change(picker, { target: { value: "tomorrow" } });
+    await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    const held = pane.getByRole("button", { name: "Snoozing… CORE-1: Which approach?" });
+    expect(held).toHaveFocus();
+
+    await act(async () => landing.resolve());
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    await afterFrameAndTasks();
+    expect(held).not.toBeInTheDocument();
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(document.activeElement).toBe(screen.getByTestId("inbox-pane-scroller"));
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    narrow();
+    stopFixup();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    snooze.mockRestore();
+  }
+});
+
 test("a live update that takes the open item away after the press redraw settled leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const rows = [replyRow("c1"), replyRow("c9", { subject: "Second thread" })];
