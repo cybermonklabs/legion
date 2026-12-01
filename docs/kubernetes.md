@@ -170,6 +170,13 @@ It carries:
   A role cannot install it in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
 
+- `xz`, `unxz` and `lzma` from Debian trixie's `xz-utils` (`lzma` being the alternatives system's link to `xz`), `bzip2`, `pigz` and `unpigz` from its `bzip2` and `pigz`, and `zstd` and `unzstd` from its `zstd`, at `/usr/bin`:
+  a repository the workers work reads tar members through `bzip2 -dc`, `xz --format=xz -dc` and `xz --format=lzma -dc` in its binary-scan tests, which read zstd members through `zstd -dc` too, and its farm-shipping script compresses and reads its tarball with `pigz` and stops with `no pigz` where `command -v pigz` finds nothing, so without the four, tests its CI passes fail in a pod.
+  The image's `libzstd1` is the zstd library alone, with no `zstd` command.
+  No package runner in the image reaches any of the four, and `busybox`, which installs no applet links, puts no `xz` or `bzip2` on `PATH`.
+  A role cannot install them in its pod either:
+  the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
+
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
   The package installs no applet links, so `wget` and `sh` stay GNU wget and dash, and a role runs an applet as `busybox <applet>`.
@@ -319,7 +326,7 @@ the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language ser
 ### The tools a role's own work needs
 
 The image carries the five clients above
-— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
+— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
 `uvx`, `bunx` and `go run`, plus `uv run --with` where what a role needs is a library rather than a command.
 The two answer different halves of the question.
 The image answers the tools a role may not arrange for itself
@@ -454,6 +461,17 @@ Then:
   Every role connects as the same login, so each already sees its siblings' backends in full in `pg_stat_activity`;
   what the grant adds is the detail of backends under other roles of the cluster, the superuser's connections from `ensure`'s steps and the login roles a suite creates and connects as, of background processes such as autovacuum, and the settings only a superuser reads.
   It reads no file, since it does not hold `pg_read_server_files`, and runs no program.
+  The role is granted `SET` on the parameter `session_replication_role` too (`grant set on parameter session_replication_role`), so a test that writes with triggers off (`set session_replication_role = replica`) runs in the pod as it does in CI.
+  Without it the tests that write through `withTriggersOff` in `packages/envoy/internal/dispatch/embedqueue`, and the horizon test in `packages/envoy/internal/dispatch/events` whose event writer does the same, fail in the pod alone with `permission denied to set parameter "session_replication_role"` (SQLSTATE 42501).
+  The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
+  The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
+
+- The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
+  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` prepares a transaction and skips on a server that allows none, which is Postgres's default, so with the setting it runs in the pod as it does in CI rather than skipping in the pod alone.
+  One test prepares one transaction at a time, so 10 is room enough.
+  A test binary that stops between its `prepare transaction` and its cleanup (a `go test -timeout` panic, a tool timeout, the memory guard) leaves its prepared transaction in the pod's cluster for the pod's life, where CI's server ends with the job.
+  That transaction holds one of the ten slots, keeps its database from being dropped (`database "…" is being used by prepared transactions`) and holds back vacuum.
+  `select gid, database from pg_prepared_xacts` lists it, and `rollback prepared '<gid>'`, run as the DSN's login connected to that database, removes it.
 
 - `ensure` is idempotent and cheap when the server is up:
   it returns after one connection through the DSN itself (`psql … select 1`, with a connect timeout), and otherwise initialises and starts under `flock -o`.
@@ -765,6 +783,14 @@ Trixie's commands are these:
 
 - `unzip -v`
 
+- `xz --version`
+
+- `pigz --version`
+
+- `zstd --version`
+
+- `bzip2 --version`, its first line alone
+
 - `chromium --version`
 
 - `socat -V`
@@ -779,6 +805,7 @@ Two of the five clients are odd the same way:
 and `dig -v` prints its version on stdout, measured in a pod of the image (`dig -v
 2>/dev/null` prints `DiG 9.20.30-1~deb13u1-Debian`, `dig -v 2>&1 >/dev/null` prints nothing).
 `busybox` takes no `--version`: its `--help` exits 0 and names the version on its first line, so the step prints that line alone.
+`bzip2 --version` writes its version and its license to standard error and exits 0, so the step prints the first line alone.
 The step checks `yq` with `--version` rather than `-v`, which is mikefarah's verbose flag:
 `-v` emits `level=DEBUG` lines and reads stdin rather than printing a version.
 It reruns only when the toolchain or an earlier layer changes, so a commit that only rebuilds `legion` needs no package registry.
@@ -817,6 +844,10 @@ docker run --rm --entrypoint sh ghcr.io/cybermonklabs/legion-worker@sha256:… -
   nc -h &&
   dig -v &&
   unzip -v &&
+  xz --version &&
+  bzip2 --version &&
+  pigz --version &&
+  zstd --version &&
   tmux -V &&
   busybox --help >/dev/null &&
   ssh-keygen -t ed25519 -N "" -f /tmp/k &&
