@@ -32,7 +32,7 @@ type streamInfoLookup interface {
 
 // optedOutOfHandoff reports whether body carried "handoff": false
 // (listenerwire.MessageBody.Handoff), which keeps its message from being handed to a stopped
-// Legion agent's daemon (handOffToLegion).
+// Legion agent's daemon (handOffToLegion). Speed probe 1 of INFRA-5794 at 8705ccd8.
 func optedOutOfHandoff(body listenerwire.MessageBody) bool {
 	return body.Handoff != nil && !*body.Handoff
 }
