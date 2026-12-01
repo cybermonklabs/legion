@@ -114,7 +114,7 @@ begin
       insert into search_items_queue (kind, item_id) values ('message', old.id::text);
     end if;
   elsif tg_op = 'INSERT' then
-    if true then
+    if new.issue_key is not null then
       insert into search_items_queue (kind, item_id) values ('message', new.id::text);
     end if;
   elsif old.issue_key is not null or new.issue_key is not null then

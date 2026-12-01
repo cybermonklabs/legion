@@ -91,7 +91,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
 		retry:          &searchItemsFillRetry,
-		gone:           nil,
+		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",
 		failedLine:     "dispatch: the search items fill failed",
 		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
