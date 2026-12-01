@@ -14,12 +14,10 @@ import (
 )
 
 // A reviewer starts only in an issue pod at or above the contract floor: a pod a daemon below the
-// floor made runs a role-init that makes no reviewer's own clone. A reviewer's launch that would
-// keep such a pod is refused before anything of the pod is touched, with runtime.AwaitingPodRound
-// naming the pod by the locator the reviewer's process in it would have had, so the supervisor
-// waits for the pod's update round, which replaces it; the refusal names the contract the pod
-// records and the floor. A tester's launch into the same pod keeps it, and a reviewer's launch
-// into a pod recorded at the floor starts there.
+// floor made waits for its update round. A pod at the floor also waits if it
+// lacks the configured worker image. A tester still starts in either old pod.
+// A reviewer starts in a pod at the floor on the configured image.
+// A refusal must name the kept pod and change nothing in it.
 func TestAReviewersLaunchIntoAPodBelowTheFloorWaitsForItsRound(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
@@ -61,15 +59,9 @@ func TestAReviewersLaunchIntoAPodBelowTheFloorWaitsForItsRound(t *testing.T) {
 	}
 }
 
-// A pod's reviewer is told its own clone and its own git (workspace/reviewgit.go): its
-// LEGION_WORKSPACE is the reviewer's clone of the issue on the issue's volume
-// (workspace.ReviewLocation), which its role-init makes from the pod's shared clone at the head
-// the daemon gives it (workspace.ReviewHeadEnv, from the spec's ReviewHead), or, where the daemon
-// gives none, at the issue's branch or else the default branch it is told
-// (LEGION_DEFAULT_BRANCH); its git reads no global or system configuration, and, after the pairs
-// every role's git reads, the fsmonitor off and the hooks at /dev/null, which git takes since it
-// reads them last. Every other role works in the issue's workspace and is told none of it, and a
-// spec that names any of these is refused, as it is for every name the runtime sets.
+// TestAPodReviewerUsesTheIssueWorkspace holds the launch head, base and directory
+// to the reviewer's issue. Other roles get the same workspace but not the review
+// endpoints. The runtime refuses attempts to set these launch values.
 func TestAPodReviewerUsesTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -141,11 +133,8 @@ func TestAPodReviewerUsesTheIssueWorkspace(t *testing.T) {
 	}
 }
 
-// A reviewer's relaunch in its pod (Resume over the process it records, as the machine's relaunch
-// at the record's head makes one: supervise's ReviewHeadMoved) keeps the pod and starts the next
-// generation with the head that relaunch's spec gives it, so that generation's role-init brings
-// the reviewer's own clone there before its shim starts (internal/launcher's roleWorkspace). The
-// head the first generation was told is not carried on.
+// TestAReviewersRelaunchInItsPodIsToldTheNewHead keeps the issue pod but sends the
+// new generation the new head. The first generation's head is not carried on.
 func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

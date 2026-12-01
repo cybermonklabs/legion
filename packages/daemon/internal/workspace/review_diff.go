@@ -12,10 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // ReadReviewPullDiff compares the recorded head with its verified merge base.
-// A previous reviewed head takes precedence only if it is an ancestor.
+// Use an incremental diff only when the previous head is a verified ancestor.
 func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous string) ([]byte, error) {
 	store, err := openReviewObjectStore(ctx, git, dir)
 	if err != nil {
@@ -24,11 +26,10 @@ func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous stri
 	defer os.RemoveAll(store.metadata)
 	var origin string
 	if previous != "" {
-		ancestor, err := store.mergeBase(ctx, previous, head)
-		if err != nil {
-			return nil, err
+		if !reviewround.IsHead(previous) {
+			return nil, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
 		}
-		if ancestor == previous {
+		if ancestor, err := store.mergeBase(ctx, previous, head); err == nil && ancestor == previous {
 			origin = ancestor
 		}
 	}

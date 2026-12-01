@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +155,11 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 	ordinary := fixture.Out(ws.Dir, git, "diff", "refs/remotes/origin/main..."+head, "--", name)
 	if !strings.Contains(ordinary, "\n-stale tracking ref\n+pinned\n") || ordinary == string(patch) {
 		t.Fatalf("stale tracking ref did not give a different diff: %s", ordinary)
+	}
+	const missingPrevious = "1000000000000000000000000000000000000001"
+	full, err := ReadReviewPullDiff(t.Context(), git, ws.Dir, base, head, missingPrevious)
+	if err != nil || !bytes.Equal(full, patch) {
+		t.Fatalf("diff with an absent previous review = %q, %v; want the verified pull request diff %q", full, err, patch)
 	}
 	if fixture.Out(ws.Clone, git, "for-each-ref") != refs || fixture.Run(ws.Dir, git, "rev-parse", "HEAD") != stale {
 		t.Fatal("the review fetch moved a shared ref or the implementer's checkout")
