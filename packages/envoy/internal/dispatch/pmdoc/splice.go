@@ -61,12 +61,15 @@ var ErrJoinEmptiesTypedBlock = errors.New("the range runs into a typed block fro
 // Boundary is where an insert anchored on a block lands (ValidDocument.BlockBoundary,
 // ValidDocument.ListBoundary): Position, between two children of Holder, the block whose children
 // the insert joins - the innermost typed block, list item or blockquote holding the anchor, a
-// list for list content, or the document (Holder nil); and Index, the place among those children
-// the inserted blocks take.
+// list for list content, or the document (Holder nil); Index, the place among those children
+// the inserted blocks take; and Parent, the block whose children hold Holder, the document for a
+// Holder at its level (nil with Holder), which a refusal names where Parent admits Holder after
+// its content (AnchorsBeside).
 type Boundary struct {
 	Position int
 	Index    int
 	Holder   *Node
+	Parent   *Node
 }
 
 // BlockBoundary is the boundary before or after the block containing target among the children
@@ -130,6 +133,9 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 		}
 		node, from, to = node.Children[index], start, end
 		path = append(path, index)
+	}
+	if len(holder) > 0 {
+		boundary.Parent = nodeAtPath(d.doc, holder[:len(holder)-1])
 	}
 	return boundary, holder, nil
 }

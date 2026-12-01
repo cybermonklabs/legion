@@ -339,33 +339,25 @@ func keepsAnyOrder(name string) bool {
 // rule, which reads the rest as it reads a block that holds none; a block of such a type standing
 // anywhere else is refused by name (misplacedBlock).
 func typedContentError(n *Node, typ BlockTypeSchema) error {
-	content, _ := TypedContent(n)
+	var requires string
 	switch typ.Content {
 	case BlockContentParagraphs:
-		if contentBreak(typ.Content, content) != "" {
-			if err := misplacedBlock(content); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: typed block %q content %q requires one or more paragraphs", ErrSchema, n.Type, typ.Content)
-		}
+		requires = "one or more paragraphs"
 	case BlockContentBlocks:
-		if contentBreak(typ.Content, content) != "" {
-			if err := misplacedBlock(content); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: typed block %q content %q requires one or more blocks", ErrSchema, n.Type, typ.Content)
-		}
+		requires = "one or more blocks"
 	case BlockContentParagraphsOptionalBulletList:
-		if contentBreak(typ.Content, content) != "" {
-			if err := misplacedBlock(content); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: typed block %q content %q requires paragraphs followed by an optional bullet list", ErrSchema, n.Type, typ.Content)
-		}
+		requires = "paragraphs followed by an optional bullet list"
 	default:
 		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
 	}
-	return nil
+	content, _ := TypedContent(n)
+	if contentBreak(typ.Content, content) == "" {
+		return nil
+	}
+	if err := misplacedBlock(content); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
 }
 
 // writtenContentError holds each block of doc, a tree of markdown a caller wrote in whole, whose
@@ -552,6 +544,45 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 		return rule, ""
 	}
 	return ContentBreak(parent, children())
+}
+
+// FitAnchors are the blocks, besides the one a write lands in, on which a refusal of that write
+// (an insert, a move or the blocks a delete keeps) names an anchor that writes elsewhere
+// (AnchorsBeside). Each is its type and id, and empty where the refusal names none.
+type FitAnchors struct {
+	// OuterType and OuterID are the block holding the one the write lands in, where it admits
+	// that block after its content - a reading's decision: an anchor on the reading's own block
+	// lands among the blocks the decision closes with, so the anchor that writes outside the
+	// reading is the decision's.
+	OuterType, OuterID string
+	// AheadType and AheadID are the first of the blocks the one the write lands in closes with
+	// (TypedContent), where the write lands among or after them and writes none of their types:
+	// those blocks, a decision's readings, stand last, so they are what breaks the rule, and an
+	// anchor before the first of them writes ahead of them, at the end of the block's content.
+	AheadType, AheadID string
+}
+
+// AnchorsBeside is the FitAnchors of a write of written into holder, at index among holder's
+// children as they stand before it, where parent holds holder.
+func AnchorsBeside(parent, holder *Node, index int, written []*Node) FitAnchors {
+	var anchors FitAnchors
+	if holder == nil {
+		return anchors
+	}
+	if parent != nil && AdmitsAfterContent(parent.Type, holder.Type) {
+		anchors.OuterType, anchors.OuterID = parent.Type, blockIDOf(parent)
+	}
+	content, admitted := TypedContent(holder)
+	if len(admitted) == 0 || index <= len(content) {
+		return anchors
+	}
+	for _, block := range written {
+		if block != nil && AdmitsAfterContent(holder.Type, block.Type) {
+			return anchors
+		}
+	}
+	anchors.AheadType, anchors.AheadID = admitted[0].Type, blockIDOf(admitted[0])
+	return anchors
 }
 
 // contentBreak names the first of children that breaks rule, or is "" where children keep it:

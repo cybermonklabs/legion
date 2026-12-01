@@ -193,59 +193,118 @@ func TestAnInsertATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// readingFixture holds a decision and an ask, each closing with a reading, as a stored document
-// holds them (pmdoc.ParseRendering), and a paragraph at the document's own level.
-const readingFixture = "::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\n" +
-	"::::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r2}\nThe agent reads it as Monday.\n:::\n::::\n\n" +
+// readingFixture holds a decision closing with two readings, an ask closing with one, as a stored
+// document holds them (pmdoc.ParseRendering), and a paragraph at the document's own level.
+const readingFixture = "::::decision{#d1}\nWe ship on Friday.\n\n" +
+	":::reading{#r1}\nThe agent reads it as Friday.\n:::\n\n:::reading{#r2}\nThe agent reads it as Monday.\n:::\n::::\n\n" +
+	"::::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r3}\nThe agent reads it as Sunday.\n:::\n::::\n\n" +
 	"After.\n"
 
 // The readings a decision or an ask closes with are no part of its content rule
-// (pmdoc.TypedContent), so an insert anchored inside such a block is weighed by that rule over the
-// content before them. A paragraph beside the decision's own paragraph lands there, ahead of the
-// reading; one anchored after the reading would leave the reading before content, and is refused
-// naming the reading. A second option list after the ask's question is refused naming that list,
-// as it is in an ask that holds no reading.
-func TestAnInsertIntoABlockClosingWithAReadingIsWeighedOverItsContent(t *testing.T) {
+// (pmdoc.TypedContent), so a write into such a block is weighed by that rule over the content
+// before them. A paragraph, or a moved block, lands in the decision ahead of its readings, and a
+// heading beside the decision. One that would stand after a reading is refused, naming the
+// reading and the anchors that write ahead of the readings or beside the decision; a heading
+// inside a reading is refused naming the decision's anchor, since an anchor on the reading lands
+// among the decision's readings; and a second option list after the question of an ask closing
+// with a reading is refused naming that list, as it is in an ask that holds no reading. A delete of
+// the decision's last reading that keeps a paragraph an earlier insert wrote into it is refused,
+// since the paragraph would stand after the other reading, and a move of a reading is refused
+// naming the decision it moves with.
+func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.ParseRendering(readingFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, err := applyAlone(tree, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "We ship on Friday."), Markdown: "And say so."})
-	if err != nil {
-		t.Fatalf("insert beside the decision's paragraph: %v", err)
-	}
-	if got := pmdoc.BlockNames(firstNodeOfType(written, "decision").Children); got != "two paragraphs and a reading" {
-		t.Fatalf("the decision holds %s, want two paragraphs and a reading", got)
-	}
+	decisionText := "block:" + blockIDOfText(t, tree, "We ship on Friday.")
+	lastReadingText := "block:" + blockIDOfText(t, tree, "The agent reads it as Monday.")
+	question := "block:" + blockIDOfText(t, tree, "Which day?")
+	after := blockIDOfText(t, tree, "After.")
 	for _, test := range []struct {
-		name, anchor, markdown, holder string
-		rule                           pmdoc.BlockContentRule
-		broken                         string
+		name, holds string
+		op          model.EditOp
 	}{
 		{
-			name: "a paragraph after a decision's reading", anchor: "block:r1", markdown: "And say so.",
-			holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+			name: "a paragraph after the decision's paragraph", holds: "two paragraphs and two readings",
+			op: model.EditOp{Op: "insert", After: decisionText, Markdown: "And say so."},
 		},
 		{
-			name: "a second option list after the question of an ask closing with a reading", markdown: "- Sunday",
-			holder: "a1", rule: pmdoc.BlockContentParagraphsOptionalBulletList, broken: "a second bullet list",
+			name: "a paragraph before the decision's first reading", holds: "two paragraphs and two readings",
+			op: model.EditOp{Op: "insert", Before: "block:r1", Markdown: "And say so."},
+		},
+		{
+			name: "a block moved before the decision's first reading", holds: "two paragraphs and two readings",
+			op: model.EditOp{Op: "move", Block: after, Before: "block:r1"},
+		},
+		{
+			name: "a heading beside the decision", holds: "a paragraph and two readings",
+			op: model.EditOp{Op: "insert", After: "block:d1", Markdown: "## Latency"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			anchor := test.anchor
-			if anchor == "" {
-				anchor = "block:" + blockIDOfText(t, tree, "Which day?")
+			written, err := applyAlone(tree, test.op)
+			if err != nil {
+				t.Fatalf("%+v: %v", test.op, err)
 			}
-			_, err := applyAlone(tree, model.EditOp{Op: "insert", After: anchor, Markdown: test.markdown})
+			if got := pmdoc.BlockNames(firstNodeOfType(written, "decision").Children); got != test.holds {
+				t.Fatalf("the decision holds %s, want %s", got, test.holds)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name, holder string
+		op           model.EditOp
+		rule         pmdoc.BlockContentRule
+		broken, says string
+	}{
+		{
+			name: "a paragraph after a decision's reading", holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+			op:   model.EditOp{Op: "insert", After: "block:r1", Markdown: "And say so."},
+			says: `insert after "block:r1" lands inside the decision block "d1", after its reading "r1", and the readings it closes with stand last, after its content; anchor the insert on that reading (before: "block:r1") to write the markdown ahead of them, or anchor the insert on the decision block itself (after: "block:d1") to write the markdown beside it`,
+		},
+		{
+			name: "a block moved after a decision's reading", holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+			op:   model.EditOp{Op: "move", Block: after, After: "block:r1"},
+			says: `anchor the move on that reading (before: "block:r1") to land the block ahead of them, or anchor the move on the decision block itself (after: "block:d1") to land the block beside it`,
+		},
+		{
+			name: "a heading inside a reading", holder: "r2", rule: pmdoc.BlockContentParagraphs, broken: "a heading",
+			op:   model.EditOp{Op: "insert", After: lastReadingText, Markdown: "## Latency"},
+			says: `cannot hold a heading there; write what that rule holds there, or anchor the insert on the decision block holding it (after: "block:d1") to write the markdown beside that block`,
+		},
+		{
+			name: "a second option list after the question of an ask closing with a reading", holder: "a1",
+			rule: pmdoc.BlockContentParagraphsOptionalBulletList, broken: "a second bullet list",
+			op:   model.EditOp{Op: "insert", After: question, Markdown: "- Sunday"},
+			says: `cannot hold a second bullet list there`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := applyAlone(tree, test.op)
 			var refusal *ErrInsertDoesNotFit
 			if !errors.As(err, &refusal) {
-				t.Fatalf("insert of %q after %q: error = %v, want ErrInsertDoesNotFit", test.markdown, anchor, err)
+				t.Fatalf("%+v: error = %v, want ErrInsertDoesNotFit", test.op, err)
 			}
 			if refusal.HolderID != test.holder || refusal.Rule != test.rule || refusal.Broken != test.broken {
 				t.Fatalf("refusal = %+v, want it in %q under %s, broken by %s", refusal, test.holder, test.rule, test.broken)
 			}
+			if !strings.Contains(err.Error(), test.says) {
+				t.Fatalf("refusal = %q, want it to say %q", err.Error(), test.says)
+			}
 		})
+	}
+	_, err = applyOperations(tree, []model.EditOp{
+		{Op: "insert", After: lastReadingText, Markdown: "Kept."},
+		{Op: "delete", Block: "r2"},
+	})
+	var invalid *ErrInvalidOp
+	if want := `they would stand in the decision "d1" after its reading "r1", and the readings it closes with stand last, after its content`; !errors.As(err, &invalid) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a delete of the last reading keeping a paragraph = %v, want ErrInvalidOp saying %q", err, want)
+	}
+	_, err = applyAlone(tree, model.EditOp{Op: "move", Block: "r1", After: "block:r2"})
+	if want := `reading "r1" moves only with the decision "d1" it closes; move that decision`; !errors.As(err, &invalid) || invalid.Field != "block" || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a move of a reading = %v, want ErrInvalidOp on block saying %q", err, want)
 	}
 }
 

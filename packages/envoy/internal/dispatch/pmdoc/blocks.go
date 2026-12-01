@@ -167,7 +167,15 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		removeAtPath(out, path)
 	} else {
 		parent, index := nodeAtPath(out, path[:len(path)-1]), path[len(path)-1]
-		parent.Children = slices.Concat(parent.Children[:index], kept, parent.Children[index+1:])
+		children := slices.Concat(parent.Children[:index], kept, parent.Children[index+1:])
+		// Validate keeps a block whose type the browser editor keeps in any order off its content
+		// rule (keepsAnyOrder), so the kept blocks are weighed by that rule here, as an insert's
+		// are: a paragraph an insert wrote into a decision's last reading, kept by a delete of that
+		// reading, would stand after the decision's other reading.
+		if rule, broken := IntroducedContentBreak(parent, func() []*Node { return children }); broken != "" {
+			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, keptBreak(parent, index, kept, rule, broken))
+		}
+		parent.Children = children
 	}
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
@@ -179,6 +187,19 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		return nil, err
 	}
 	return out, nil
+}
+
+// keptBreak is the ErrSchema refusal of kept, the blocks a delete keeps at index among parent's
+// children in place of the block it deletes there, which break parent's content rule, rule, as
+// broken names (ContentBreak). Kept blocks that would stand after the blocks parent closes with,
+// a decision's readings, break the rule by those blocks, which the refusal names.
+func keptBreak(parent *Node, index int, kept []*Node, rule BlockContentRule, broken string) error {
+	if ahead := AnchorsBeside(nil, parent, index, kept); ahead.AheadID != "" {
+		noun := blockNoun(ahead.AheadType)
+		return fmt.Errorf("%w: they would stand in the %s %q after its %s %q, and the %ss it closes with stand last, after its content",
+			ErrSchema, blockNoun(parent.Type), blockIDOf(parent), noun, ahead.AheadID, noun)
+	}
+	return fmt.Errorf("%w: the %s %q, whose content rule, %s, cannot hold %s there", ErrSchema, blockNoun(parent.Type), blockIDOf(parent), rule, broken)
 }
 
 // keptBlocks is what stands in node's place when node, a block held names, is deleted: every
@@ -773,6 +794,12 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
+		// A block its parent admits after that parent's content, a decision's reading, stands only
+		// there, so it moves with that parent alone.
+		if parent := nodeAtPath(doc, path[:len(path)-1]); AdmitsAfterContent(parent.Type, node.Type) {
+			noun := blockNoun(parent.Type)
+			return nil, fmt.Errorf("%w: %s %q moves only with the %s %q it closes; move that %s", ErrSchema, node.Type, blockID, noun, blockIDOf(parent), noun)
+		}
 		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}
 	boundary, holderPath, err := d.boundary("MoveBlock", target, after, false)
@@ -822,7 +849,10 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	children := slices.Concat(holder.Children[:index], []*Node{block}, holder.Children[index:])
 	if rule, broken := IntroducedContentBreak(boundary.Holder, func() []*Node { return children }); broken != "" {
 		id, _ := holder.Attrs[BlockIDAttr].(string)
-		return nil, &MoveDoesNotFitError{HolderType: holder.Type, HolderID: id, Rule: rule, Broken: broken}
+		return nil, &MoveDoesNotFitError{
+			HolderType: holder.Type, HolderID: id, Rule: rule, Broken: broken,
+			FitAnchors: AnchorsBeside(boundary.Parent, holder, index, []*Node{block}),
+		}
 	}
 	holder.Children = children
 	if err := out.Validate(); err != nil {
@@ -864,11 +894,13 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 
 // MoveDoesNotFitError is a move whose block the parent it lands in cannot hold where it lands: Rule
 // is that parent's content rule and Broken what of its children breaks it (IntroducedContentBreak),
-// and HolderType and HolderID are the parent's type and id. It is ErrSchema.
+// HolderType and HolderID are the parent's type and id, and FitAnchors the other blocks a refusal
+// names an anchor on (AnchorsBeside). It is ErrSchema.
 type MoveDoesNotFitError struct {
 	HolderType, HolderID string
 	Rule                 BlockContentRule
 	Broken               string
+	FitAnchors
 }
 
 func (e *MoveDoesNotFitError) Error() string {

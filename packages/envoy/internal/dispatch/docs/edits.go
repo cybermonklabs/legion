@@ -553,9 +553,12 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // cannot hold where the anchor puts it. An insert or a move anchored on a block lands beside that
 // block, inside its own parent: the innermost typed block, list item or blockquote holding it
 // (pmdoc.ValidDocument.BlockBoundary). That parent's content rule decides what may land there: a
-// requirement holds paragraphs alone, an ask no paragraph after its options, and a list item no
-// block before its text. The fix is to write what the rule holds there, or to anchor the
-// operation on that parent itself, which lands the markdown or the block outside it.
+// requirement holds paragraphs alone, an ask no paragraph after its options, a list item no block
+// before its text, and a decision nothing after the readings it closes with. The fix is to write
+// what the rule holds there, or to anchor the operation where it writes elsewhere: on that parent
+// itself, which lands the markdown or the block outside it - on the decision holding it, for a
+// reading, since an anchor on a reading lands among the decision's readings - or, past a
+// decision's readings, on the first of them, which writes ahead of them.
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
@@ -567,10 +570,14 @@ type ErrInsertDoesNotFit struct {
 	HolderType, HolderID string
 	Rule                 pmdoc.BlockContentRule
 	Broken               string
+	// FitAnchors are the blocks besides that one the refusal names an anchor on
+	// (pmdoc.AnchorsBeside).
+	pmdoc.FitAnchors
 }
 
 func (e *ErrInsertDoesNotFit) Error() string {
-	holder, outside := strings.ReplaceAll(e.HolderType, "_", " ")+" block", "beside it"
+	noun := func(blockType string) string { return strings.ReplaceAll(blockType, "_", " ") }
+	holder, outside := noun(e.HolderType)+" block", "beside it"
 	switch e.HolderType {
 	case "list_item":
 		// A list holds items alone, so an operation anchored on the item's own block lands beside
@@ -579,17 +586,26 @@ func (e *ErrInsertDoesNotFit) Error() string {
 	case "blockquote":
 		holder = "blockquote"
 	}
-	beside := "anchor the " + e.Op + " on the " + holder + " itself"
-	if e.HolderID != "" {
-		beside += fmt.Sprintf(" (%s: %q)", e.Field, "block:"+e.HolderID)
+	beside, id := "anchor the "+e.Op+" on the "+holder+" itself", e.HolderID
+	if e.OuterType != "" {
+		beside, id, outside = "anchor the "+e.Op+" on the "+noun(e.OuterType)+" block holding it", e.OuterID, "beside that block"
 	}
-	fix := "write what that rule holds there, or " + beside + " to write the markdown " + outside
+	if id != "" {
+		beside += fmt.Sprintf(" (%s: %q)", e.Field, "block:"+id)
+	}
+	writes, ahead := "write the markdown", "write what that rule holds there, or "
 	if e.Op == "move" {
-		fix = beside + " to land the block " + outside
+		writes, ahead = "land the block", ""
+	}
+	breaks := fmt.Sprintf("whose content rule, %s, cannot hold %s there", e.Rule, e.Broken)
+	if e.AheadID != "" {
+		closing := noun(e.AheadType)
+		breaks = fmt.Sprintf("after its %s %q, and the %ss it closes with stand last, after its content", closing, e.AheadID, closing)
+		ahead = fmt.Sprintf("anchor the %s on that %s (before: %q) to %s ahead of them, or ", e.Op, closing, "block:"+e.AheadID, writes)
 	}
 	return fmt.Sprintf(
-		"%s%s %s %q lands inside the %s %q, whose content rule, %s, cannot hold %s there; %s",
-		e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Rule, e.Broken, fix,
+		"%s%s %s %q lands inside the %s %q, %s; %s%s to %s %s",
+		e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, breaks, ahead, beside, writes, outside,
 	)
 }
 
@@ -609,6 +625,7 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	}
 	return &ErrInsertDoesNotFit{
 		Op: "insert", Field: field, Anchor: anchor, HolderType: holder.Type, HolderID: blockID(holder), Rule: rule, Broken: broken,
+		FitAnchors: pmdoc.AnchorsBeside(boundary.Parent, holder, boundary.Index, fragment.Children),
 	}
 }
 
@@ -2333,7 +2350,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		if errors.As(err, &doesNotFit) {
 			return nil, &ErrInsertDoesNotFit{
 				Op: "move", Field: field, Anchor: anchor, HolderType: doesNotFit.HolderType, HolderID: doesNotFit.HolderID,
-				Rule: doesNotFit.Rule, Broken: doesNotFit.Broken,
+				Rule: doesNotFit.Rule, Broken: doesNotFit.Broken, FitAnchors: doesNotFit.FitAnchors,
 			}
 		}
 		if errors.Is(err, pmdoc.ErrMoveInsideItself) {
