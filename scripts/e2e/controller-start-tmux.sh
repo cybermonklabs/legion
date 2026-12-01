@@ -233,8 +233,9 @@ envoy_token_file: $work/envoy-token
 probe_interval_seconds: 5
 # The wake pacing off (INFRA-976): this proof starts roles and waits on bounded times, and at the
 # default of 8 wakes a minute every wake after the first would spend those waits queueing. The two
-# wake keys add no line to legion config check, which prints the renames, the open capability
-# rows, the pause line and, under Kubernetes alone, the pod lines (checkConfig in cmd/legion):
+# wake keys add no line to legion config check, which prints a line for each role the deployment
+# defines after the project lines (none here), then the renames, the open capability rows, the
+# pause line and, under Kubernetes alone, the pod lines (checkConfig in cmd/legion):
 # under tmux the pause line names runtime: tmux whatever the pacing is (pause.Unavailable reads
 # the runtime first). config-check-passes below compares everything after the OK line with a fixed
 # string.
@@ -424,17 +425,20 @@ note "after one Ctrl-C both legion ($cli1) and omp ($omp1) run; Oh My Pi owns th
 pass
 
 begin status-from-an-operator-shell
+# This rig has no Dispatch, so no issue has a last_seq to read: each call passes the fixed
+# --sequence 1, a whole number from 1 as the command and the route require. The route that took
+# the minted grant answers 500 DISPATCH_UNAVAILABLE: the bearer minted a grant and the status
+# request reached the Dispatch client, before any write the sequence would fence. The status
+# write itself is the full-tree proof's (stage4b-sandbox-tree.sh, controller), against a real
+# Dispatch. Both refusals are coded, so the command prints each one's code beside its status.
 st=0
-out=$(legion issue status "$project-1" backlog --operator-token-file "$work/operator-token" --port "$daemon_port" 2>&1) || st=$?
-# This rig has no Dispatch, so the route that took the minted grant answers 500 naming it: the
-# bearer minted a grant and the status request reached the Dispatch client. The status write
-# itself is the full-tree proof's (stage4b-sandbox-tree.sh, controller), against a real Dispatch.
-grep -qF 'the daemon answered 500 Internal Server Error: Dispatch is unavailable' <<<"$out" || fail "exit $st: $out"
+out=$(legion issue status "$project-1" backlog --sequence 1 --operator-token-file "$work/operator-token" --port "$daemon_port" 2>&1) || st=$?
+grep -qF 'the daemon answered 500 Internal Server Error (DISPATCH_UNAVAILABLE): Dispatch is unavailable' <<<"$out" || fail "exit $st: $out"
 note "operator bearer → controller grant → status route reached Dispatch (this rig has none): exit $st: $out"
 printf 'not-the-operator-token\n' >"$work/wrong-token" && chmod 600 "$work/wrong-token"
 st=0
-out=$(legion issue status "$project-1" backlog --operator-token-file "$work/wrong-token" --port "$daemon_port" 2>&1) || st=$?
-if [ "$st" != 1 ] || ! grep -qF 'the daemon answered 403 Forbidden: Invalid operator token' <<<"$out"; then fail "wrong token: exit $st: $out"; fi
+out=$(legion issue status "$project-1" backlog --sequence 1 --operator-token-file "$work/wrong-token" --port "$daemon_port" 2>&1) || st=$?
+if [ "$st" != 1 ] || ! grep -qF 'the daemon answered 403 Forbidden (INVALID_OPERATOR_TOKEN): Invalid operator token' <<<"$out"; then fail "wrong token: exit $st: $out"; fi
 note "wrong bearer: exit $st: $out"
 pass
 
@@ -444,10 +448,12 @@ grant_before=$(printf 'Authorization: Bearer %s' "$(cat "$work/operator-token")"
   curl -fsS -X POST -H @- -H 'Content-Type: application/json' \
     --data '{}' "http://127.0.0.1:$daemon_port/legion/v1/grants" | jq -r .grantId)
 # The grant's positive control: before the second start it redeems, reaching the status route's
-# missing Dispatch, so the route takes issue X-1 past the grant check.
+# missing Dispatch, so the route takes the issue past the grant check. The issue is one of the
+# rig's own project and the request names an expectedSequence, so the route's earlier refusals
+# (MISSING_FIELD, ISSUE_OF_ANOTHER_PROJECT) do not answer it first; 1 is fixed, as above.
 redeem_status() {
   curl -sS -o "$evidence/checks/$1" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    --data "$(jq -cn --arg g "$grant_before" '{grantId: $g, issue: "X-1", status: "backlog"}')" "http://127.0.0.1:$daemon_port/legion/v1/issues/status"
+    --data "$(jq -cn --arg g "$grant_before" --arg issue "$project-1" '{grantId: $g, issue: $issue, status: "backlog", expectedSequence: 1}')" "http://127.0.0.1:$daemon_port/legion/v1/issues/status"
 }
 code=$(redeem_status grant-before-second-start.json) || fail "the status route could not be reached: $code"
 if [ "$code" != 500 ] || ! grep -qF DISPATCH_UNAVAILABLE "$evidence/checks/grant-before-second-start.json"; then
