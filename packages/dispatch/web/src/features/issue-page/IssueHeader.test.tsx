@@ -59,6 +59,7 @@ import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+import { briefIssue } from "./view-reads-fixtures";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -177,24 +178,29 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
  *  stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
-/** Answers the header's reads through `api`: the issue, the reader's state of it, its comments
- *  (which the count reads a Change from) and the projects, whose gates only a root issue reads.
- *  A list without this issue's project gates nothing, which is the one chip these tests assert. */
+/** Answers the header's reads through `api`: the issue, whole and as the page's brief read
+ *  (dispatch://INFRA-6679 K2), whose artifacts the count of what waits reads, the reader's state
+ *  of it, its comments (which the count reads a Change from) and the projects, whose gates only a
+ *  root issue reads. A list without this issue's project gates nothing, which is the one chip
+ *  these tests assert. */
 function stubHeader(
   nextIssue: IssueDetails,
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
 ): () => void {
   const originalGetIssue = api.getIssue;
+  const originalGetIssueBrief = api.getIssueBrief;
   const originalGetMyState = api.getMyState;
   const originalListComments = api.listComments;
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
+  api.getIssueBrief = async () => briefIssue(nextIssue);
   api.getMyState = async () => ({ "CORE-1": state });
   api.listComments = async () => [];
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
+    api.getIssueBrief = originalGetIssueBrief;
     api.getMyState = originalGetMyState;
     api.listComments = originalListComments;
     api.listProjects = originalListProjects;
@@ -368,7 +374,8 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   // the login and the decisions answered here, and the coverage, the decisions document's
   // comments, the open asks and the reader's unread threads by what the file and the suite
   // already answer them with. The decisions name the issue's decisions document, so its comments
-  // are read, and no blocks are.
+  // are read, and no blocks are. The bare address opens Dashboard, which reads the coverage
+  // without the requirements' words (dispatch://INFRA-6679 K8), and so does the count.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
@@ -376,7 +383,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
       document: buildDispatchReference({ key: "CORE-1", kind: "decisions" }),
       open_questions: [],
     }),
-    spyOn(api, "getIssueCoverage"),
+    spyOn(api, "getIssueCoverageWithoutWords"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
     spyOn(api, "listMyReplies"),
@@ -4490,5 +4497,42 @@ test("the labels' box and count are hidden from the commit that lays them out fo
     Reflect.deleteProperty(document, "fonts");
     layout.restore();
     sizes.restore();
+  }
+});
+
+// dispatch://INFRA-6679 K2: the new page holds the issue's brief read and hands it to every slot,
+// and the header's count of what waits reads that read: drawn from the brief read alone, the
+// header sends no whole issue read.
+test("the header's count reads the page's brief issue read and sends no whole one", async () => {
+  const waitingIssue = {
+    ...issue,
+    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+  };
+  const restore = stubHeader(waitingIssue);
+  const getIssue = spyOn(api, "getIssue");
+  const getIssueBrief = spyOn(api, "getIssueBrief");
+  const queryClient = headerClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const route = parseIssuePath("/issues/CORE-1", "");
+  if (route === undefined) throw new Error("/issues/CORE-1 is no issue's address");
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <HeaderSlot issue={briefIssue(waitingIssue)} route={route} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you (1)");
+    expect(getIssueBrief).toHaveBeenCalledWith("CORE-1");
+    expect(getIssue, "the header read the whole issue").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+    getIssueBrief.mockRestore();
+    restore();
   }
 });

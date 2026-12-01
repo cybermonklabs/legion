@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 
-import { issueQuery } from "../../api/queries";
+import { issueBriefQuery, issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import {
   card,
@@ -186,7 +186,9 @@ const decisionKey = (item: DecisionMarginItem): string => item.id;
  *
  * Keep and Change write against the decisions document, whose id comes from the reads the page
  * already holds: the issue read's documents and the decisions read's address of it
- * (`decisionsDocumentId`). Both are read here from the cache alone. A decision beside two blocks
+ * (`decisionsDocumentId`). Both are read here from the cache alone: the issue read whole, or, on
+ * the new issue page, which holds no whole read, brief (`issueBriefQuery`, dispatch://INFRA-6679
+ * K2), whose documents carry the ids the find reads. A decision beside two blocks
  * is two cards, which both read `["decisions", <key>]`, so a write from one settles both. The
  * one read the margin sends of its own is the names of the statements the cards' decisions
  * shaped, which their read holds no words for: one for the whole list (`useStatementExcerpts`).
@@ -211,10 +213,11 @@ export function DecisionList({
   selectedItemId: string | undefined;
 }): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const brief = useQuery({ ...issueBriefQuery(issueKey), enabled: false });
   const decisionsRead = useQuery(issueDecisionsQuery(issueKey, false));
   const decisionsDocument = isClosed
     ? undefined
-    : decisionsDocumentId(issue.data?.artifacts, decisionsRead.data);
+    : decisionsDocumentId((issue.data ?? brief.data)?.artifacts, decisionsRead.data);
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document; one whose block has no placement yet

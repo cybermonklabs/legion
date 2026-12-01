@@ -19,7 +19,11 @@ import {
   pageWaitingBg,
   pageWaitingChip,
 } from "../../theme/classes";
-import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
+import {
+  requestedDocument,
+  useWaitingItems,
+  type WaitingCoverage,
+} from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -37,6 +41,7 @@ import { CONTROL_LABELS } from "./page-words";
 import { StatusGlyph } from "./StatusGlyph";
 import type { PageArtifact, PageIssue } from "./slot-props";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
+import type { ViewRead } from "./view-reads";
 import { useWaitingPress } from "./waiting";
 
 /**
@@ -56,6 +61,7 @@ export function IssuePropertiesRow({
   issue,
   onOpenLabels,
   priorityWrite,
+  waitingCoverage,
   writes,
 }: {
   documentArtifact: PageArtifact | undefined;
@@ -64,6 +70,10 @@ export function IssuePropertiesRow({
   /** Opens Details at its Labels row, which lists every label with its control. */
   onOpenLabels: () => void;
   priorityWrite: IssuePriorityWrite;
+  /** The read of the coverage the count of what waits reads: the one the view the address opens
+   *  makes of it (`view-reads.ts`), whole where the view reads it whole and without the
+   *  requirements' words where it reads that (`useWaitingItems`). */
+  waitingCoverage: ViewRead<WaitingCoverage>;
   writes: IssueHeaderWrites;
 }): ReactNode {
   // The count's press (dispatch://INFRA-3940 R5, the plan's ST-3): the focus goes to the next
@@ -85,8 +95,10 @@ export function IssuePropertiesRow({
   // (`features/dashboard/useWaitingItems.ts`), so the count is the number of Dashboard's items on
   // every view (dispatch://INFRA-5702/spec#b-r-header-count). Each read is kept fresh by the
   // events that name its key, never by its age (`EVENT_FRESH`), and none is the issue's whole
-  // comments list: a Change is matched to its decision by its anchor, with no blocks read.
-  const waiting = useWaitingItems(issue.key).items;
+  // comments list: a Change is matched to its decision by its anchor, with no blocks read. The
+  // issue is the page's own brief read, and the coverage the view's own read of it
+  // (dispatch://INFRA-6679 K2, K8), so the count sends no read beyond the view's.
+  const waiting = useWaitingItems(issue.key, "brief", waitingCoverage).items;
   // The document each approval request that waits on the reader is on (`requestedDocument`). A
   // stale approval is no request and moves no control.
   const requested = waiting.flatMap((item) =>

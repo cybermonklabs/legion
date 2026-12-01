@@ -29,6 +29,7 @@ import {
   pinnedEventIds,
 } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
+import type { PageArtifact } from "../issue-page/slot-props";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/routes";
@@ -40,6 +41,10 @@ export type MarginTab = "comments" | "pinned";
 export type MarginOwner =
   | { kind: "issue"; key: string }
   | { kind: "document"; artifactId: string; project: string; slug: string };
+
+/** The document a margin is beside: a project document as its own read gives it, or an issue's
+ *  artifact as the issue read the page holds lists it, whole or brief (`PageArtifact`). */
+export type MarginArtifact = Artifact | PageArtifact;
 
 /** Where a composer in the margin sends: the margin's issue, or its project document. */
 export function composerOwner(owner: MarginOwner): ComposerOwner {
@@ -327,7 +332,7 @@ const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
-  visibleArtifact: Artifact | undefined,
+  visibleArtifact: MarginArtifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
@@ -335,6 +340,7 @@ export function useMarginItems(
     decisionsDocumentId,
     documentShown = false,
     held = NO_THREADS,
+    readsWhole = true,
   }: {
     /** The artifact id of the issue's `decisions.md`, from the issue read the margin already
      *  holds: the record each decision card's text is drawn as. */
@@ -347,6 +353,11 @@ export function useMarginItems(
      *  in the list it was in, open or resolved, whoever resolves or reopens it meanwhile: moving
      *  it between them would remount its card, and the composer and what it holds with it. */
     readonly held?: ReadonlySet<string>;
+    /** Whether the margin sends its reads of the owner's whole comments and whole asks: true by
+     *  default, as on every page; false observes both unsent, drawing whatever answer the cache
+     *  holds - the one a view of the new issue page reads under the same key - while that page's
+     *  Details is shut and nothing calls for it (`useMarginSheet`, dispatch://INFRA-6679). */
+    readonly readsWhole?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -373,7 +384,7 @@ export function useMarginItems(
   );
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({
-    enabled: owner !== undefined,
+    enabled: owner !== undefined && readsWhole,
     queryKey: commentsQueryKey,
     queryFn: () => {
       if (owner === undefined) {
@@ -399,7 +410,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
+  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, readsWhole);
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.

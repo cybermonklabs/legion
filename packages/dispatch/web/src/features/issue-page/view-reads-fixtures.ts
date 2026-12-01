@@ -1,6 +1,9 @@
 import { spyOn } from "bun:test";
+import type { IssueBriefDetail, IssueCoverageWordsOmitted } from "@legion/contracts";
 
 import { api } from "../../api/client";
+import type { IssueCoverage, IssueDetails } from "../../api/types";
+import { addressPath } from "../../lib/page-address";
 import type { Preset } from "./page-words";
 import { type ViewReads, viewReads } from "./view-reads";
 
@@ -19,6 +22,44 @@ export interface TreeReadAnswers {
   readonly decisions?: unknown;
   readonly messages?: unknown;
   readonly results?: unknown;
+}
+
+/** `details` as the brief issue read answers it (`GET /api/v1/issues/{key}?artifacts=brief`,
+ *  dispatch://INFRA-6679 K2): each artifact without `created_by`, its `versions` holding its
+ *  newest version alone with no `authors`, and `version_count`. What a case answers the new
+ *  page's issue read with from a fixture of the whole read. */
+export function briefIssue(details: IssueDetails): IssueBriefDetail {
+  return {
+    ...details,
+    artifacts: (details.artifacts ?? []).map(
+      ({ created_by: _createdBy, versions, ...artifact }) => {
+        const newest = (versions ?? []).reduce<(typeof versions & {})[number] | undefined>(
+          (held, version) => (held === undefined || version.number > held.number ? version : held),
+          undefined
+        );
+        const { authors: _authors, ...brief } = newest ?? { authors: null };
+        return {
+          ...artifact,
+          version_count: versions?.length ?? 0,
+          versions: newest === undefined ? [] : [brief as Omit<typeof newest, "authors">],
+        };
+      }
+    ),
+  };
+}
+
+/** `coverage` as `coverage?words=none` answers it (dispatch://INFRA-6679 K8): each requirement
+ *  without `text` and `text_tree`, marked `words_omitted`. */
+export function coverageWithoutWords(coverage: IssueCoverage): IssueCoverageWordsOmitted {
+  return {
+    ...coverage,
+    requirements: (coverage.requirements ?? []).map(
+      ({ text: _text, text_tree: _tree, ...requirement }) => ({
+        ...requirement,
+        words_omitted: true as const,
+      })
+    ),
+  };
 }
 
 /** The spies of every read of the tree, by what each reads, without the `restore` that
@@ -83,7 +124,9 @@ export function sentTreeReads(spies: TreeReadSpies): string[] {
         readonly check_words?: string;
         readonly results?: string;
       };
-      return `results?results=${results ?? ""}${words === undefined ? "" : `&check_words=${words}`}`;
+      const query = new URLSearchParams({ results: results ?? "" });
+      if (words !== undefined) query.set("check_words", words);
+      return addressPath("results", query);
     }),
     ...calls(spies.messages).map(([, query]) =>
       query === undefined ? "messages" : "messages?outline=true"

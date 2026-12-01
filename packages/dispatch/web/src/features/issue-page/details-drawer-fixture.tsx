@@ -6,12 +6,14 @@ import { MarginProvider } from "../margin/margin-context";
 import { issue } from "../margin/margin-fixture";
 import { useDrawerPage } from "./drawer-page";
 import { type MarginDrawer, type MarginDrawerPage, MarginSlotProvider } from "./margin-slot";
+import { briefIssue } from "./view-reads-fixtures";
 
 // What `details-drawer-focus.test.tsx` and `details-focus-keeper.test.tsx` both draw the new
 // issue page's Details with, so a change to the drawer's shape (`MarginDrawer`,
 // `MarginDrawerPage`) is made here once.
 
-/** What the margin reads of the margin fixture's issue, answered before it asks. */
+/** What the margin reads of the margin fixture's issue, answered before it asks: in Details the
+ *  margin reads the page's brief issue read (dispatch://INFRA-6679 K2), held beside the whole. */
 export function detailsDrawerClient(): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -20,6 +22,7 @@ export function detailsDrawerClient(): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["issue", issue.key, "brief"], briefIssue(issue));
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});

@@ -11,6 +11,7 @@ import {
   pageMutedText,
   pagePaperBg,
 } from "../../theme/classes";
+import type { WaitingCoverage } from "../dashboard/useWaitingItems";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -28,6 +29,7 @@ import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import type { PageArtifact, PageIssue } from "./slot-props";
 import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
+import type { ViewRead } from "./view-reads";
 
 /**
  * Where the header's keeper puts the focus once a write takes away the control that held it -
@@ -87,6 +89,7 @@ export function IssueHeader({
   onOpenLabels,
   priorityWrite,
   state,
+  waitingCoverage,
   writes,
 }: {
   documentArtifact: PageArtifact | undefined;
@@ -100,6 +103,8 @@ export function IssueHeader({
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
+  /** The read of the coverage the count of what waits reads (`IssuePropertiesRow`). */
+  waitingCoverage: ViewRead<WaitingCoverage>;
   writes: IssueHeaderWrites;
 }): ReactNode {
   const { drafts, pendingStatus, updateIssue } = writes;
@@ -207,6 +212,7 @@ export function IssueHeader({
         issue={issue}
         onOpenLabels={onOpenLabels}
         priorityWrite={priorityWrite}
+        waitingCoverage={waitingCoverage}
         writes={writes}
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:

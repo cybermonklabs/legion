@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -27,6 +27,7 @@ import type {
   IssueReferences,
   MyRepliesResponse,
 } from "../../api/types";
+import DashboardTab from "../dashboard/DashboardTab";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import changesBody from "../dashboard/fixtures/changes.json";
 import coverageBody from "../dashboard/fixtures/coverage.json";
@@ -44,6 +45,7 @@ import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
+import { briefIssue, coverageWithoutWords } from "./view-reads-fixtures";
 
 /**
  * The count of what waits on the reader (part N's R5, the plan's ST-3), one case per row: the
@@ -168,10 +170,16 @@ function serve(store: Store): void {
   restoreReads.push(
     ...stubReads(),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
+    // The page's own issue read is brief (dispatch://INFRA-6679 K2), and a view that reads the
+    // coverage without its words reads it so (K8): each answers from the same fixture.
+    spyOn(api, "getIssueBrief").mockImplementation(async () => briefIssue(store.issue)),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
+    spyOn(api, "getIssueCoverageWithoutWords").mockImplementation(async () =>
+      coverageWithoutWords(store.coverage)
+    ),
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
     spyOn(api, "getMyState").mockResolvedValue({}),
@@ -638,6 +646,123 @@ test("the header's count is the length of Dashboard's list at every state", asyn
     await expectCounts(keys.length - 1);
     await answered(view.client, store, items[5] as WaitingItem);
     await expectCounts(keys.length - 2);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The spies on the reads of the results and the coverage, whole and narrowed. */
+interface CountsReadSpies {
+  readonly coverage: Mock<typeof api.getIssueCoverage>;
+  readonly coverageWithoutWords: Mock<typeof api.getIssueCoverageWithoutWords>;
+  readonly narrowedResults: Mock<typeof api.getNarrowedIssueResults>;
+  readonly results: Mock<typeof api.getIssueResults>;
+}
+
+/** Spies on the reads of the results and the coverage, whole and narrowed, over what `serve`
+ *  answers them with, so a case says which of them the page sent. */
+function spyCountsReads(): CountsReadSpies {
+  const spies: CountsReadSpies = {
+    coverage: spyOn(api, "getIssueCoverage"),
+    coverageWithoutWords: spyOn(api, "getIssueCoverageWithoutWords"),
+    narrowedResults: spyOn(api, "getNarrowedIssueResults"),
+    results: spyOn(api, "getIssueResults"),
+  };
+  restoreReads.push(...Object.values(spies));
+  return spies;
+}
+
+// dispatch://INFRA-6679 K1, K8: on the new page Dashboard reads the results and the coverage as its
+// view does (`VIEW_READS.dashboard`): the results with their standing fields alone and no check's
+// words, and the coverage without the requirements' words. Its list draws as before, and neither
+// it nor the header's count sends the whole results or the whole coverage.
+test("Dashboard on the new page reads its view's results and coverage, and no whole one", async () => {
+  const store = six();
+  const keys = keysOf(store);
+  let spies: CountsReadSpies | undefined;
+  const view = drawPage(DASHBOARD, store, () => {
+    spies = spyCountsReads();
+  });
+  try {
+    await expectCounts(keys.length);
+    // The list is drawn from what the count reads, so each read Dashboard's first load sends has
+    // gone out by then, the tiles' results among them.
+    await waitFor(() =>
+      expect(spies?.narrowedResults).toHaveBeenCalledWith(KEY, {
+        check_words: "none",
+        results: "standing",
+      })
+    );
+    expect(spies?.results, "Dashboard read the whole results").not.toHaveBeenCalled();
+    expect(
+      spies?.coverage,
+      "Dashboard or the count read the whole coverage"
+    ).not.toHaveBeenCalled();
+    expect(spies?.coverageWithoutWords).toHaveBeenCalledWith(KEY);
+    expect(drawnItems()).toEqual(keys.slice(0, 5).map(itemId));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The header's count reads the coverage under the view's key: without the requirements' words
+// on a view that reads it so (Decisions), and whole on one that reads it whole (Conversation), so
+// it sends no coverage read beyond the view's own.
+test("the header's count reads the coverage as the view the address opens reads it", async () => {
+  for (const [path, whole] of [
+    [DECISIONS, false],
+    [CONVERSATION, true],
+  ] as const) {
+    const store = six();
+    let spies: CountsReadSpies | undefined;
+    const view = drawPage(path, store, () => {
+      spies = spyCountsReads();
+    });
+    try {
+      await expectCounts(keysOf(store).length, { list: false });
+      // The count is drawn from the coverage read, so that read has gone out by then.
+      expect(spies?.coverage.mock.calls.length ?? 0, `${path}'s whole coverage reads`).toBe(
+        whole ? 1 : 0
+      );
+      expect(
+        spies?.coverageWithoutWords.mock.calls.length ?? 0,
+        `${path}'s coverage reads without words`
+      ).toBe(whole ? 0 : 1);
+    } finally {
+      view.unmount();
+      for (const read of restoreReads.splice(0)) read.mockRestore();
+    }
+  }
+});
+
+// Today's page hands Dashboard no reads of its own: it reads the whole results, the whole coverage
+// and the whole issue as on `main`, and no narrowed shape of them.
+test("Dashboard on today's page reads the whole results, coverage and issue as on main", async () => {
+  const store = six();
+  serve(store);
+  const spies = spyCountsReads();
+  const getIssueBrief = spyOn(api, "getIssueBrief");
+  restoreReads.push(getIssueBrief);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <AppProviders client={client}>
+        <DashboardTab issueKey={KEY} page="today" />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    expect((await screen.findByTestId("dashboard-waiting-count")).textContent).toBe(
+      String(keysOf(store).length)
+    );
+    await waitFor(() => expect(spies.results).toHaveBeenCalledWith(KEY));
+    expect(spies.results).toHaveBeenCalledWith(KEY);
+    expect(spies.coverage).toHaveBeenCalledWith(KEY);
+    expect(spies.narrowedResults).not.toHaveBeenCalled();
+    expect(spies.coverageWithoutWords).not.toHaveBeenCalled();
+    expect(api.getIssue).toHaveBeenCalledWith(KEY);
+    expect(getIssueBrief).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

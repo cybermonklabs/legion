@@ -1,4 +1,5 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import type { IssueCoverageWordsOmitted } from "@legion/contracts";
+import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -25,6 +26,7 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
 import type { PageIssue } from "../issue-page/slot-props";
 import { coverageStatements } from "../issue-page/statement-rules";
+import type { ViewRead } from "../issue-page/view-reads";
 import { EVENT_FRESH } from "../refs/reference-target";
 
 /**
@@ -81,12 +83,18 @@ export interface WaitingReads {
    *  decision is an item until they answer, where the issue holds a decisions document, so no
    *  item is drawn that leaves as they answer. */
   readonly changes: readonly ChangeComment[] | undefined;
-  readonly coverage: IssueCoverage | undefined;
+  /** The coverage read, whole or without the requirements' words (`WaitingCoverage`). */
+  readonly coverage: WaitingCoverage | undefined;
   /** The reader's unread threads of the issue (`me/replies?issue=<KEY>&state=unread`). */
   readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
   /** The node states a read gives (R9), where one does. */
   readonly nodes?: readonly NodeStateRead[];
 }
+
+/** The coverage as the rule reads it: whole, or without the requirements' words
+ *  (`coverage?words=none`, dispatch://INFRA-6679 K8), since the rule reads each requirement's
+ *  block id alone (`coverageStatements`). */
+export type WaitingCoverage = IssueCoverage | IssueCoverageWordsOmitted;
 
 /** One document an approval request covers, with the version it asks the reader to approve. */
 type ApprovalDocument = NonNullable<AskApproval["documents"]>[number];
@@ -308,6 +316,13 @@ const dashboardRepliesQuery = (key: string) =>
 
 export { dashboardRepliesQuery, decisionChangesQuery, isDaemon };
 
+/** The whole coverage (`issueCoverageQuery`, under its key) as the rule's read of the coverage
+ *  (`WaitingCoverage`): what `useWaitingItems` reads where its host names no read of its own. */
+export function wholeCoverageRead(key: string): ViewRead<WaitingCoverage> {
+  const queryKey: QueryKey = issueCoverageQuery(key).queryKey;
+  return queryOptions<WaitingCoverage>({ queryFn: () => api.getIssueCoverage(key), queryKey });
+}
+
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {
   /** R4's items over the reads that have answered, newest first. */
@@ -329,8 +344,18 @@ export interface WaitingView {
  * with every version of every artifact, and `brief` the new page's read of it
  * (dispatch://INFRA-6679 K2), which holds every field this rule reads. A host passes `brief`
  * only where the page it is drawn on reads the issue so, and the two then share one read.
+ *
+ * `coverageRead` is the read of the coverage the items come from: the whole coverage by default,
+ * as on `main`. A host on the new page passes the read its view makes of it
+ * (`features/issue-page/view-reads.ts`), whole where the view reads it whole and without the
+ * requirements' words where it reads that, so the rule sends no coverage read beyond the view's
+ * own.
  */
-export function useWaitingItems(issueKey: string, reads: "brief" | "whole" = "whole"): WaitingView {
+export function useWaitingItems(
+  issueKey: string,
+  reads: "brief" | "whole" = "whole",
+  coverageRead: ViewRead<WaitingCoverage> = wholeCoverageRead(issueKey)
+): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   // The issue as `reads` says the page holds it. Each read is observed under its own key and
@@ -354,7 +379,7 @@ export function useWaitingItems(issueKey: string, reads: "brief" | "whole" = "wh
     ...EVENT_FRESH,
     enabled: decisionsDocument !== undefined,
   }).data;
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...coverageRead, ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

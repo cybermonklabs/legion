@@ -32,6 +32,7 @@ import type {
   UserIssueState,
 } from "../../../api/types";
 import { HeaderSlot } from "../../issue-page/slots/header";
+import { briefIssue } from "../../issue-page/view-reads-fixtures";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { IssuesTable } from "../../project/IssuesTable";
@@ -201,11 +202,13 @@ function IssueScope(): null {
 }
 
 /** The new issue page's header over `shown`, as that page's root mounts it (`HeaderSlot`), with
- *  the reads it makes answered: the issue and the reader's state of it, and the comments,
- *  decisions, coverage and projects that its count of what waits and its approval read. */
+ *  the reads it makes answered: the issue, whole and as the page's brief read
+ *  (dispatch://INFRA-6679 K2), and the reader's state of it, and the comments, decisions,
+ *  coverage and projects that its count of what waits and its approval read. */
 function renderOutlineHeader(shown: IssueDetails) {
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(shown),
+    spyOn(api, "getIssueBrief").mockResolvedValue(briefIssue(shown)),
     spyOn(api, "getMyState").mockResolvedValue({ [shown.key]: state }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),

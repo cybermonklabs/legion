@@ -7,12 +7,18 @@ import type { MarginOwner } from "./useMarginItems";
 
 /**
  * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
- * endpoint; issue-owned asks retain the single per-issue history query.
+ * endpoint; issue-owned asks retain the single per-issue history query. `reads` sends that query:
+ * true by default, as on every page; false observes it unsent, drawing whatever answer the cache
+ * holds (the new issue page's shut Details, `useMarginSheet`).
  */
-export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
+export function useAnsweredAsks(
+  owner: MarginOwner | undefined,
+  artifactID: string | undefined,
+  reads = true
+) {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({
-    enabled: owner !== undefined,
+    enabled: owner !== undefined && reads,
     queryFn: () => {
       if (owner === undefined) {
         throw new Error("Answered asks require a margin owner.");

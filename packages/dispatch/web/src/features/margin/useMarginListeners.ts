@@ -1,10 +1,9 @@
 import { type RefObject, useEffect, useMemo, useRef } from "react";
 
-import type { Artifact } from "../../api/types";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import { scrollMarginTo, useCardHold } from "./useCardHold";
-import type { MarginTab } from "./useMarginItems";
+import type { MarginArtifact, MarginTab } from "./useMarginItems";
 
 interface UseMarginListenersOptions {
   /** The composer on the open document, if the margin shows one: each one published - a new one,
@@ -27,7 +26,7 @@ interface UseMarginListenersOptions {
   setTab: (tab: MarginTab) => void;
   sheetExpanded: boolean;
   tab: MarginTab;
-  visibleArtifact: Artifact | undefined;
+  visibleArtifact: MarginArtifact | undefined;
 }
 
 export function useMarginListeners({

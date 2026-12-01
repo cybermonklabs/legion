@@ -1,3 +1,10 @@
+import type {
+  IssueCoverageWordsOmitted,
+  NarrowedCheckBlock,
+  NarrowedCheckResults,
+  RequirementWordsOmitted,
+} from "@legion/contracts";
+
 import { primarySpec } from "../../api/issue-cache";
 import type {
   CheckBlock,
@@ -57,13 +64,14 @@ export const TILE_LIST_STEP = 20;
  * `serves` names it, each reference read as the tree addresses a node (`nodeIdOf`), so the spec's
  * block written in full or under the spec's own slug name the same statement, and a reference to
  * another issue's statement - an ancestor's, as Verification documents write them - serves none
- * of this issue's.
+ * of this issue's. The coverage and the results are read whole or narrowed (dispatch://INFRA-6679
+ * K1, K8): the tile reads each requirement's block id and each check's standing fields alone.
  */
 export function metTile(
   issue: TileIssue,
-  coverage: IssueCoverage | undefined,
-  results: IssueCheckResults | undefined
-): Tile<RequirementCoverage> {
+  coverage: IssueCoverage | IssueCoverageWordsOmitted | undefined,
+  results: IssueCheckResults | NarrowedCheckResults | undefined
+): Tile<RequirementCoverage | RequirementWordsOmitted> {
   const statements = coverage?.requirements ?? [];
   const specSlug = primarySpec(issue)?.slug ?? "";
   const nodeOf = nodeIdOf(issue);
@@ -86,8 +94,10 @@ export function metTile(
  *  by `stateAtCommit`, of all the checks of the results read: the rule the Met tile reads, so the
  *  two tiles count by one rule (R6). A check's own row reads it on its own (`checkStanding`,
  *  decision 152), so a check whose pass is older than that commit reads Passed on its row and is
- *  no check this tile counts. */
-export function passedTile(results: IssueCheckResults | undefined): Tile<CheckBlock> {
+ *  no check this tile counts. The results are read whole or narrowed, as `metTile` reads them. */
+export function passedTile(
+  results: IssueCheckResults | NarrowedCheckResults | undefined
+): Tile<CheckBlock | NarrowedCheckBlock> {
   const checks = results?.checks ?? [];
   const commit = namedCommit(checks);
   return {

@@ -1,20 +1,23 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import type { IssueCoverageWordsOmitted, NarrowedCheckResults } from "@legion/contracts";
+import { type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
   issueBriefQuery,
-  issueCoverageQuery,
   issueQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import type { IssueCheckResults, IssueCoverage } from "../../api/types";
 import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { PageIssue } from "../issue-page/slot-props";
+import type { ViewRead } from "../issue-page/view-reads";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -24,7 +27,7 @@ import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { openAsksQuery, useWaitingItems, wholeCoverageRead } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
@@ -32,6 +35,28 @@ export interface DashboardTabProps {
   /** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as
    *  its opening view. */
   readonly page: DashboardPage;
+  /** The reads of the results and the coverage the tiles and the list count: on the new page the
+   *  view's own (`features/issue-page/view-reads.ts`, dispatch://INFRA-6679 K1, K8), which on
+   *  Dashboard's address are the results with their standing fields alone and no check's words,
+   *  and the coverage without the requirements' words, so Dashboard sends no read its view does
+   *  not. With none, the whole results and the whole coverage, as on `main`. */
+  readonly reads?: DashboardReads;
+}
+
+/** The results and the coverage as a view reads them, whole or narrowed (`DashboardTabProps`). */
+export interface DashboardReads {
+  readonly coverage: ViewRead<IssueCoverage | IssueCoverageWordsOmitted>;
+  readonly results: ViewRead<IssueCheckResults | NarrowedCheckResults>;
+}
+
+/** The whole results (`issueResultsQuery`, under its key) as a read of `DashboardReads`' shape:
+ *  what Dashboard reads where its page names no read of its own. */
+function wholeResultsRead(key: string): DashboardReads["results"] {
+  const queryKey: QueryKey = issueResultsQuery(key).queryKey;
+  return queryOptions<IssueCheckResults | NarrowedCheckResults>({
+    queryFn: () => api.getIssueResults(key),
+    queryKey,
+  });
 }
 
 /** What the reads of the threads drawn answer, which Dashboard waits on before it asks for the
@@ -60,7 +85,7 @@ function threadReads(
  * export a `lazy` import loads, a chunk of its own that the browser fetches only when the reader
  * opens it.
  */
-export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+export default function DashboardTab({ issueKey, page, reads }: DashboardTabProps): ReactNode {
   // The issue as the page it is drawn on reads it: the new page holds the brief read
   // (dispatch://INFRA-6679 K2), today's page the whole one, so each shares the read its page
   // already made and neither sends a second.
@@ -76,11 +101,18 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({ ...(reads?.results ?? wholeResultsRead(issueKey)), ...EVENT_FRESH });
+  const coverage = useQuery({
+    ...(reads?.coverage ?? wholeCoverageRead(issueKey)),
+    ...EVENT_FRESH,
+  });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
   // item is drawn that leaves, and no count stands, as a read lands.
-  const { items, loaded } = useWaitingItems(issueKey, page === "new" ? "brief" : "whole");
+  const { items, loaded } = useWaitingItems(
+    issueKey,
+    page === "new" ? "brief" : "whole",
+    reads?.coverage
+  );
   const [drawn, setDrawn] = useState(WAITING_STEP);
   // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and

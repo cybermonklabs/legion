@@ -1,3 +1,4 @@
+import type { IssueCoverageWordsOmitted, NarrowedCheckResults } from "@legion/contracts";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -46,7 +47,8 @@ interface TileView {
   readonly whole: number;
 }
 
-/** The four tiles' numbers, wholes, bars and entries, from the reads Dashboard holds. */
+/** The four tiles' numbers, wholes, bars and entries, from the reads Dashboard holds: the coverage
+ *  and the results whole, or narrowed to what the tiles count (dispatch://INFRA-6679 K1, K8). */
 export function tileViews({
   asks,
   coverage,
@@ -55,9 +57,9 @@ export function tileViews({
   viewer,
 }: {
   asks: readonly IssueAskRow[] | undefined;
-  coverage: IssueCoverage | undefined;
+  coverage: IssueCoverage | IssueCoverageWordsOmitted | undefined;
   issue: PageIssue;
-  results: IssueCheckResults | undefined;
+  results: IssueCheckResults | NarrowedCheckResults | undefined;
   viewer: string | undefined;
 }): readonly TileView[] {
   const met = metTile(issue, coverage, results);

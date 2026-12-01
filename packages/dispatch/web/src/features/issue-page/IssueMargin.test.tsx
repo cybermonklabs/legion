@@ -7687,6 +7687,16 @@ function detailsPanel(): HTMLElement {
   return panel;
 }
 
+/** Waits for Details' panel, then lets the reads its first draw sets off answer inside `act`,
+ *  two frames and a task (`settleFocus`). The draw names the sessions and the roles it draws, whose
+ *  rows the page reads in one request a task later (`GET /api/v1/agents?id=…`,
+ *  dispatch://INFRA-6679 K4), and every name of them is drawn again as that read answers: a case
+ *  that goes on before it has answered finds that redraw landing between its own acts. */
+async function firstReadsAnswered(): Promise<void> {
+  await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+  await settleFocus();
+}
+
 /** The first pin's link, once Pinned has read its words. */
 async function firstPinLink(): Promise<HTMLElement> {
   const section = await screen.findByRole("region", { name: CONTROL_LABELS.pinned });
@@ -8149,6 +8159,7 @@ test.each(TAKEN_AWAY)(
     const stopBlurring = emulateChromiumFocusFixup();
 
     try {
+      await firstReadsAnswered();
       const lost = await focused(user);
       act(() => lost.focus());
       expect(document.activeElement, "the case's element did not take the focus").toBe(lost);
