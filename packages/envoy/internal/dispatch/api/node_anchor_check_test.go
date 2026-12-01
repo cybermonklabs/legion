@@ -1193,9 +1193,9 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 	requireContainer(unreadable, burst.name, burst.id, burst.container)
 
 	// A stale lens and the findings under it answer state gone on every node-anchored read
-	// (GET /api/v1/comments/{id}?node_anchor=true, GET /api/v1/issues/{key}/comments?node_anchor=true,
-	// its ETag hash issueAnchoredNodesSQL, and the tree read's anchor.node.state) while their own
-	// graph_nodes rows still read live.
+	// (GET /api/v1/comments/{id}?node_anchor=true, GET /api/v1/issues/{key}/comments?node_anchor=true
+	// and its ETag, which hashes issueAnchoredNodesSQL, and the tree read's anchor.node.state) while
+	// their own graph_nodes rows still read live.
 	staleDoc := emptyDocument(t, handler, key, "Stale lens document.md")
 	staleDocAddress := "dispatch://" + key + "/artifact/" + staleDoc.Slug
 	staleLens := rig.invoke(staleDocAddress, "trade-off", "alice", map[string]any{
@@ -1213,10 +1213,41 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select `+issueAnchoredNodesSQL, key).Scan(&anchoredHashBefore); err != nil {
 		t.Fatalf("read issueAnchoredNodesSQL before removing %s: %v", staleDocAddress, err)
 	}
-	removeAsTheReleaseBefore(t, database, staleDoc)
+	// The release before removes the document in one transaction (deleteAsTheReleaseBefore): its
+	// rows, whose delete leaves the lens stale, and its artifact.removed event, which moves last_seq
+	// and with it the list's ETag whatever issueAnchoredNodesSQL reads. So the test deletes the rows
+	// first, as a build before this one does (removeAsAnEarlierBuild), appends the event after, and
+	// reads the issue's comment list as the dashboard reads it around the delete: the read without
+	// node_anchor, whose ETag stands on the watermark and last_seq alone, keeps its ETag, so only
+	// issueAnchoredNodesSQL can move the ETag of the read with node_anchor=true.
+	plainList := "/api/v1/issues/" + key + "/comments"
+	anchoredList := plainList + "?node_anchor=true"
+	plainTag := commentListValidator(t, handler, plainList, "GET "+plainList+" before removing "+staleDocAddress)
+	anchoredTag := commentListValidator(t, handler, anchoredList, "GET "+anchoredList+" before removing "+staleDocAddress)
+	removeAsAnEarlierBuild(t, database, staleDoc.ID)
+	rowsGone := "the delete of the rows of " + staleDocAddress
+	if moved := commentListValidator(t, handler, plainList, "GET "+plainList+" after "+rowsGone); moved != plainTag {
+		t.Fatalf("%s moved the ETag of GET %s from %s to %s; this case needs a delete that moves neither the watermark nor last_seq",
+			rowsGone, plainList, plainTag, moved)
+	}
+	if moved := commentListValidator(t, handler, anchoredList, "GET "+anchoredList+" after "+rowsGone); moved == anchoredTag {
+		t.Errorf("GET %s answered the ETag %s before %s went stale and %s after, want it moved with issueAnchoredNodesSQL",
+			anchoredList, anchoredTag, staleLens.Address, moved)
+	}
+	removal, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the artifact.removed event of %s: %v", staleDocAddress, err)
+	}
+	defer removal.Rollback(ctx)
+	if _, err := appendIssueEventDirectly(ctx, removal, key, "artifact.removed", staleDoc); err != nil {
+		t.Fatalf("append the artifact.removed event of %s as the release before does: %v", staleDocAddress, err)
+	}
+	if err := removal.Commit(ctx); err != nil {
+		t.Fatalf("commit the artifact.removed event of %s: %v", staleDocAddress, err)
+	}
 	for _, address := range []string{staleLens.Address, staleFinding.Address} {
 		if state := storedNodeOf(t, database, address).State; state != graphstore.StateLive {
-			t.Fatalf("after removeAsTheReleaseBefore of %s, %s reads %s in graph_nodes, want live so staleness alone decides",
+			t.Fatalf("after the removal of %s as the release before makes it, %s reads %s in graph_nodes, want live so staleness alone decides",
 				staleDocAddress, address, state)
 		}
 	}
