@@ -1,0 +1,89 @@
+The reviews of a Dispatch document as the daemon's client reads them (dispatch://INFRA-6845, plan
+W1): for each shape, Dispatch's answer to GET /api/v1/artifacts/<id>/reviews (<shape>-reviews.json,
+newest first) and to GET /api/v1/artifacts/<id> (<shape>-artifact.json, whose `approval` the client
+decodes), each read from a real scratch Dispatch on 2026-12-01 under the agent token, as the daemon
+reads them:
+  curl -sS -H "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/v1/artifacts/<id>/reviews"
+  curl -sS -H "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/v1/artifacts/<id>"
+The builds, the servers' environment, the databases and every write numbered below are recorded in
+internal/intake's testdata/dispatch-readback/README, which holds the envelopes and the feed answers
+of the same runs. In short: "head" is cybermonklabs/legion 9f889c4a (535f64ce with legion/INFRA-6844
+merged, which writes `carries_version`, null on a review that is no carry); "535f64ce" writes `kind`
+and no `carries_version`; "2a89b063" writes neither. Each binary is packages/envoy's cmd/dispatch,
+the two older ones built from an export of their commit (git archive <commit> | tar -x), never a
+checkout.
+
+  person            head, ACME-2's spec, write 17: the person approved version 1 at the browser
+                    (X-Dispatch-User). Actor {"kind":"user","id":"smoke","proven":true}, no `act`;
+                    `kind` person, `carries_version` null.
+  session           head, ACME-4's spec, writes 19 and 20: the person approved version 1 with a
+                    personal token of their own holding the person and approve scopes, through
+                    ?session=00000000-0000-7000-8000-000000000002. The captured actor, on the review
+                    and on the approval's `by`: {"kind":"user","id":"smoke","act":{"session":
+                    "00000000-0000-7000-8000-000000000002"}}; Dispatch also wrote the token's id,
+                    name and scopes into `act`, which the filter below takes off. `kind` person,
+                    `carries_version` null.
+  plan-review       head, ACME-5's plan.md, writes 21 and 22: a plan review of version 1 by session
+                    00000000-0000-7000-8000-000000000001. `kind` plan_review, `carries_version` null.
+  changes-requested head, ACME-6's spec, write 23: the person's changes request of version 1
+                    ("Name the regions that go first."). `kind` person, `carries_version` null.
+  awaiting          head, ACME-7's spec, write 24: an approval request of version 1 open. No review
+                    (`[]`); the approval is state awaiting, with its ask, requested_by the session
+                    and waiting_on human, `carries_version` null and no `kind` key.
+  stale             head, ACME-9's spec, writes 28 and 29: the person approved version 1, then the
+                    session's edit replaced words of it (version 2), with no approval request open.
+                    The approval read was checked to show state stale, version 1, latest_version 2,
+                    `by` the person, `kind` person, before the capture was kept.
+  no-review         head, ACME-10's spec: nobody reviewed it. `[]`, and the approval is state draft
+                    with latest_version 1 and `carries_version` null.
+  carry             head, ACME-14's spec, writes 50, 52 and 53: the person approved version 1, whose
+                    one decision block they then answered; Dispatch carried the approval to version
+                    2. Newest first: the carry (version 2, `carries_version` 1, actor and `kind` the
+                    approval's), then the person's own (version 1, `carries_version` null).
+  carried-twice     head, ACME-15's spec, writes 51 and 54 to 56: the person approved version 1 of a
+                    document with two decision blocks and answered one; only once the reviews list
+                    showed the carry of version 2 did they answer the other, and the capture was
+                    read once it showed the carry of version 3. Both carries name version 1:
+                    `carries_version` 1 at versions 3 and 2, null at version 1.
+  carry-of-carry-535f64ce
+                    535f64ce, ACME-2's spec of that build's database, writes 68 and 70 to 72: the
+                    writes of carried-twice, read by 535f64ce itself before it was stopped. No
+                    `carries_version` key. Its reviews, newest first:
+                      494cc3fe-485b-4377-bbc5-de226090a6d6 version 3, reason "Carried forward from
+                        the approval of version 2: the answer to a decision block was the whole
+                        change since it." (it names the carried review's version, 2)
+                      1f6e5a70-4cd3-449f-951a-277205081f85 version 2, reason "Carried forward from
+                        the approval of version 1: the answer to a decision block was the whole
+                        change since it."
+                      755b4672-9786-41f0-b5ef-3d6f35fc9eff version 1, the person's own
+  carry-of-carry    the back-filled carry of a carry: the same database read by the head binary,
+                    started on it once 535f64ce had stopped, which applied
+                    20261130181700_artifact_reviews_carries_version and its back-fill
+                    20261130181734. The list holds the same three review ids, so the values are the
+                    back-fill's and no later write's: version 3 (494cc3fe...) and version 2
+                    (1f6e5a70...) with `carries_version` 1, the version the person approved, and
+                    version 1 with null; the reasons are as 535f64ce wrote them.
+  prekind           2a89b063, ACME-1's spec of that build's database, writes 63 and 64: the person
+                    approved version 1 at the browser. No `kind` and no `carries_version`, on the
+                    review and on the approval.
+  precarry          535f64ce, ACME-1's spec of that build's database, writes 67 and 69: the person
+                    approved version 1 at the browser. `kind` person and no `carries_version` key,
+                    the shape of a review stored before INFRA-6844.
+
+The head's carry reason reads "Carried forward from the approval of version 1: the server-owned
+attributes of its ask blocks, which hold no answer, were the whole change since it." where
+535f64ce's reads "...: the answer to a decision block was the whole change since it."; no reader may
+tell a carry by those words, only by `carries_version`.
+
+Each answer went through this filter (/usr/bin/jq, jq-1.7), which keeps every key but an actor's
+identifying parts, as for the feed answers:
+  jq 'walk(if type == "object" and has("kind") and has("id") and (has("origin") or has("act") or has("owner")) then {kind, id} + (if .act then {act: {session: .act.session}} else {} end) else . end)'
+and the files were then formatted with `bunx --package @biomejs/biome@2.5.15 biome format --write`
+(whitespace alone). Nothing was replaced: the project was created as ACME, the sessions' ids were
+00000000-0000-7000-8000-00000000000<n> from the first write, and the person is the rigs' `smoke`.
+
+The rows of a `kind` or a `carries_version` that no Dispatch writes are synthetic: each takes a
+captured shape here (person-reviews.json, person-artifact.json's `approval`) with that one key
+changed, to `kind` "" (empty), null or 1 (a number), or to `carries_version` "x" or 0. Dispatch's
+artifact_reviews.kind is `text not null default 'person'` and its carries_version a nullable integer
+of 1 or more, so no capture holds them.

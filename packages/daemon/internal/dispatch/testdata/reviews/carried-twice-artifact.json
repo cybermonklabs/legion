@@ -1,0 +1,76 @@
+{
+  "id": "2bc6816c-933d-47b0-bbc7-a3b318fa891b",
+  "issue_key": "ACME-15",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-15/spec",
+  "slug": "spec",
+  "name": "spec.md",
+  "kind": "doc",
+  "primary": true,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-7000-8000-000000000001"
+  },
+  "created_at": "2026-12-01T11:21:00.177527Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:21:00.176478Z",
+      "size": 370
+    },
+    {
+      "number": 2,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "user",
+          "id": "smoke",
+          "proven": true
+        }
+      ],
+      "created_at": "2026-12-01T11:21:35.504058Z",
+      "size": 448
+    },
+    {
+      "number": 3,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "user",
+          "id": "smoke",
+          "proven": true
+        }
+      ],
+      "created_at": "2026-12-01T11:21:37.728664Z",
+      "size": 527
+    }
+  ],
+  "approval": {
+    "state": "approved",
+    "latest_version": 3,
+    "version": 3,
+    "by": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "at": "2026-12-01T11:21:37.728664Z",
+    "seq": 9,
+    "reason": "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.",
+    "content_sha256": "49c348aefcabd0ccf089324f1643d26a271345e49691af8710cf65ee312b6776",
+    "content_sha256_source": "insert",
+    "kind": "person",
+    "carries_version": 1
+  }
+}

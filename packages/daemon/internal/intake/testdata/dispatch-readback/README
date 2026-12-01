@@ -1,0 +1,333 @@
+Dispatch events as the daemon's read-back meets them (dispatch://INFRA-6845, plan W1): for each
+variant, the Envoy envelope as Dispatch's outbox published it on the bus (<variant>.envelope.json)
+and Dispatch's answer to GET /api/v1/issues/<KEY>/events?ids=<id> for the same event
+(<variant>.ids.json), the read the daemon makes before it applies a Dispatch fact. Every event was
+written and published by a real scratch Dispatch on 2026-12-01; no file is written by hand but the
+synthetic pair named below. internal/dispatch's testdata/reviews holds the reviews lists and the
+artifact reads captured in the same runs; its README names them.
+
+The builds. Each binary is cmd/dispatch of packages/envoy, built with go1.27.3:
+
+  head      cybermonklabs/legion 9f889c4a41c896aa492d47fc436986b0da26ea08, the head of
+            legion/INFRA-6845: 535f64ce with legion/INFRA-6844 (732773e34e71) merged, so it writes
+            `carries_version` (null on a review that is no carry, set on a carry) beside `kind`.
+              cd packages/envoy && go build -o "$CAP/bin/dispatch-head" ./cmd/dispatch
+  535f64ce  535f64ce5325c2ab22794e6dbc5a144a907f23ce, a release with `kind` and no
+            `carries_version`, whose carry names the carried review's version in its reason.
+  2a89b063  2a89b063a92a5d664e6ea935d03398103a8be8a3, the parent of 5c07b02b (#2671), a release
+            with neither `kind` nor `carries_version`.
+            Each of the two older trees was exported, never checked out, and built in it:
+              git -C <workspace> archive <commit> | tar -x -C "$CAP/tree-<commit>"
+              cd "$CAP/tree-<commit>/packages/envoy" && go build -o "$CAP/bin/dispatch-<commit>" ./cmd/dispatch
+  $CAP is a directory of the capture's own under $TMPDIR (mktemp -d), removed after the capture.
+
+The files, each with the issue of the head capture whose event it holds (event ids are the
+capture's own):
+
+  issue-created                 ACME-1, event 3, issue.created by the person
+  issue-updated                 ACME-1, event 4, issue.updated: status todo, by the person
+  issue-claimed                 ACME-1, event 5, issue.claimed by session ...0001
+  issue-released                ACME-1, event 6, issue.released by session ...0001 (`claim` null)
+  issue-closed                  ACME-1, event 7, issue.closed: status done, by the person
+  artifact-approved-person      ACME-2, event 17, artifact.approved by the person at the browser
+                                (actor user smoke, no `act`; `kind` person, `carries_version` null)
+  artifact-version              ACME-3, event 18, artifact.version of a named version 2
+  artifact-approved-session     ACME-4, event 19, artifact.approved by the person through a
+                                session: the person's own token with ?session=...0002, so the
+                                actor is {"kind":"user","id":"smoke","act":{"session":
+                                "00000000-0000-7000-8000-000000000002"}} (Dispatch also wrote the
+                                token's id, name and scopes into `act`; the filter below keeps
+                                `act.session` alone)
+  artifact-approved-plan-review ACME-5, event 21, artifact.approved of plan.md by a plan review
+                                (actor session ...0001, `kind` plan_review, `carries_version` null)
+  artifact-changes-requested    ACME-6, event 22, artifact.changes_requested by the person
+                                (`kind` person, `carries_version` null)
+  ask-edited-moved              ACME-8, event 25, ask.edited of an approval request moved by
+                                version 2 (`approval.requested_version` 1, `approval.version` 2)
+  ask-handed-back               ACME-8, event 27, ask.handed_back of that request by its session
+  ask-opened                    ACME-11, event 31, ask.opened by session ...0001
+  ask-answered                  ACME-11, event 35, ask.answered by the person
+  ask-resolved                  ACME-11, event 36, ask.resolved (kind resolved) by session ...0001
+  ask-resolved-declined         ACME-11, event 37, ask.resolved by the person's decline
+                                (`resolution.kind` declined, its note and `dispatch_words`)
+  comment-created-ask-reply     ACME-11, event 38, comment.created: the person's reply on an ask
+                                (`ask_id`, `ask_state` open, `ask_waiting_on` agent)
+  comment-created-ask-reply-deleted
+                                ACME-11, event 39, the same kind of reply by the person, then
+                                deleted by them: the envelope is the comment.created as published
+                                (`body` and `suggestion` present, `deleted_at` null); the feed's
+                                answer was read after the delete, and Dispatch masks it there: no
+                                `body` and no `suggestion` key, `deleted_at` and `deleted_by` set
+                                (packages/envoy/internal/dispatch/api/events.go, listIssueEvents).
+                                Both decode to the same ask reply.
+  ask-opened-restored           ACME-12, event 50, ask.opened with `restored` true: an open
+                                decision block deleted, retracted by settlement, inserted back
+  ask-answered-restored         ACME-13, event 58, ask.answered with `restored` true: an answered
+                                decision block deleted, given the historical retraction below,
+                                inserted back
+  ask-resolved-restored         SYNTHETIC, not a capture: Dispatch never writes a restored
+                                ask.resolved (its settlement restores with ask.opened or
+                                ask.answered alone, docs/ask_blocks.go), but the decoder takes
+                                one. It is ask-answered-restored with the type changed: `type`
+                                ask.resolved in the feed's event and in the envelope's payload,
+                                the envelope's `topic` ending .ask.resolved, and its
+                                `payload_summary` "ACME-13 ask resolved: Which transport?", the
+                                form Dispatch writes for ask.resolved. Every other byte is the
+                                capture's, `payload.state` answered among them.
+  artifact-approved-carry       ACME-14, event 68, artifact.approved that is Dispatch's carry of
+                                the person's approval of version 1 to version 2, after their
+                                answer to a decision block (`carries_version` 1)
+  comment-answered              ACME-16, event 81, comment.answered: session ...0003's reply
+                                through a delivery's callback (`ask_waiting_on` human)
+  not-stored-id.ids.json        GET /api/v1/issues/ACME-1/events?ids=9223372036854775807, an id
+                                Dispatch does not store: []
+  not-stored-issue.ids.json     GET /api/v1/issues/ACME-999/events?ids=3, a stored id under an
+                                issue key nobody holds: []
+  artifact-approved-prekind     from the 2a89b063 build: the person's approval at the browser of
+                                ACME-1's spec on that build's own database, event 3. The envelope
+                                is the one that build published (no `kind`, no
+                                `carries_version`); the feed's answer was read from the head
+                                binary started afterwards on the same database, which migrated it:
+                                the stored payload still holds no `kind` and no `carries_version`,
+                                as every review event stored before #2671 does.
+  artifact-approved-precarry    from the 535f64ce build, the same way on a database of its own:
+                                the person's approval at the browser of ACME-1's spec, event 7.
+                                The envelope is the one 535f64ce published; the feed's answer was
+                                read from the head binary started afterwards on the same database
+                                (`kind` person and no `carries_version` key, the shape of a review
+                                event stored before INFRA-6844).
+
+artifact.digest has no pair here: no Dispatch at the head writes it. Its row builds the whole event
+in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent
+(hash_gate_test.go), and serves that event as both the envelope and the feed's answer; that row is
+no capture.
+
+The key each divergent stored row changes (plan W1, "The inventory of Dispatch facts"): the stored
+event is the captured feed answer with its `seq` changed and with this one key changed, which
+decodes to one more field of the fact:
+  issue.created, issue.updated, issue.closed   payload.status         DispatchIssue.Status
+  artifact.approved                            actor                  DispatchArtifact.Actor
+  artifact.changes_requested                   payload.reason         DispatchArtifact.Reason
+  artifact.version                             payload.version.number DispatchArtifact.Version
+  artifact.digest (Go-built)                   payload.version        DispatchArtifact.Version
+  ask.opened                                   payload.author         DispatchAskOpened.AuthorSession
+  ask.opened, ask.answered, ask.resolved restored
+                                               payload.id             DispatchAskRestored.Ask
+  ask.answered, ask.resolved                   actor                  DispatchAskClosed.Actor
+  ask.resolved declined                        payload.resolution     DispatchAskClosed.Decline
+                                               (reason, dispatch_words)
+  comment.created, comment.answered            payload.ask_waiting_on and actor
+                                                                      DispatchAskReply.WaitingOn, Actor
+  ask.handed_back                              actor                  DispatchAskReply.Actor (WaitingOn
+                                                                      is human on both decodes)
+  ask.edited of a moved request                payload.approval.artifact_id
+                                                                      DispatchApprovalMoved.Artifact
+  issue.claimed                                payload.claim.actor    DispatchClaim.ClaimedBy
+  issue.released                               the stored release's `claim` is null, against a
+                                               delivered copy whose `claim` names a holder
+The rows of a `kind` or a `carries_version` that no Dispatch writes are synthetic too, each a
+captured shape with that one key changed: `kind` "" (empty), null and 1 (a number), and
+`carries_version` "x" and 0, in the payload of artifact-approved-person.ids.json (and on the
+reviews list and the artifact read of internal/dispatch's testdata/reviews). Dispatch's
+artifact_reviews.kind is `text not null default 'person'` and its carries_version a nullable
+integer of 1 or more, so no capture holds them.
+
+The scratch Dispatch. Each server ran with the environment startScratchDispatchOn
+(internal/daemon/outbox_scratch_dispatch_test.go) gives it, but that it bound its own port rather
+than inheriting a socket (no DISPATCH_LISTEN_FD). Every variable of the shell that starts DISPATCH_,
+ENVOY_ or NATS_, and HOME and XDG_CONFIG_HOME, was unset first, as the rig drops them; then, in
+packages/envoy of the build's own tree:
+  DATABASE_URL=postgres://legion_test@127.0.0.1:5433/<database>?sslmode=disable
+  DISPATCH_AGENT_TOKEN=<scratchAgentToken of internal/daemon/person_handover_scratch_dispatch_test.go>
+  DISPATCH_IDENTITY=header:X-Dispatch-User
+  DISPATCH_IDENTITY_HEADER_TRUSTED=1
+  NATS_URLS=nats://127.0.0.1:<NATS port>
+  DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_PORT=<port>
+  DISPATCH_SERVER_URL=http://127.0.0.1:<port>
+  DISPATCH_WEB_DIST=<workspace>/packages/dispatch/web/dist   (absent, as in the rig)
+  HOME=$CAP/home-<run>
+Each database was a new one of the pod's test Postgres (createdb -h 127.0.0.1 -p 5433 -U
+legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
+(nats-server -js -a 127.0.0.1 -p <port> -m <monitor port> -sd "$CAP/<dir>", v2.15.3). The runs:
+  head      Dispatch :14733, NATS :14731, database w1capture_head_<epoch>. Restarted once on the
+            same database and port, with ENVOY_URL=http://127.0.0.1:14734 added, for the
+            comment.answered writes alone (below).
+  2a89b063  Dispatch :14735, NATS :14741, database w1capture_prekind_<epoch>; then stopped and the
+            head binary started on the same database, port and NATS server.
+  535f64ce  Dispatch :14736, NATS :14743, database w1capture_535f64ce_<epoch>; then stopped and the
+            head binary started on the same database, port and NATS server, which applied
+            20261130181700_artifact_reviews_carries_version and its back-fill 20261130181734.
+
+The subscriber, started on each NATS server before the run's first write, kept each message's raw
+body, one envelope a line:
+  GOBIN="$CAP/bin" go install github.com/nats-io/natscli/nats@v0.5.2
+  "$CAP/bin/nats" --server nats://127.0.0.1:<NATS port> sub --raw 'notifications.dispatch.issue.>' >>"$CAP/raw/bus-<run>.jsonl"
+
+The writes, in order, each with curl against BASE=http://127.0.0.1:<port>, as:
+  person  curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H 'X-Dispatch-User: smoke' --data '<body>'
+  agent   curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H "Authorization: Bearer $AGENT_TOKEN" --data '<body>'
+  token   curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H "Authorization: Bearer $PERSONAL_TOKEN" --data '<body>'
+$AGENT_TOKEN is the server's DISPATCH_AGENT_TOKEN; $PERSONAL_TOKEN is the token write 19 minted, kept
+in a file of the capture's own and never written down. S1, S2 and S3 are the session ids
+00000000-0000-7000-8000-000000000001, ...0002 and ...0003, and ACTOR is
+{"kind":"session","id":"<S1>"}. Every answer was 200 or 201 but write 62's.
+WAVE is :::ask{#wave urgency="med" multiple="false"}\nHow many regions take the first wave?\n\n-
+Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n (personHandoverBlock), REGION
+is :::ask{#region urgency="med" multiple="false"}\nWhich region goes first?\n\n- East: The
+smallest region.\n- West: The largest region.\n:::\n, and DECISION is
+:::ask{#decision urgency="high" multiple="false"}\nWhich transport?\n\n- REST: Matches the
+platform\n- gRPC: Adds streaming\n:::\n (transportAsk of the api package's tests), each a JSON
+string's content.
+
+  head, :14733
+   1 person POST /api/v1/projects {"key":"ACME","name":"Capture"}
+   2 person PUT /api/v1/projects/ACME/default-repository {"repo":"acme/widgets"}
+   3 person POST /api/v1/issues {"project":"ACME","title":"Lifecycle of one issue","spec":"# Lifecycle\n\nAn issue that is filed, moved, claimed, released and closed.\n"}  -> ACME-1, issue.created
+   4 person PATCH /api/v1/issues/ACME-1 {"status":"todo"}  -> issue.updated
+   5 agent POST /api/v1/issues/ACME-1/claim {"actor":ACTOR}  -> issue.claimed
+   6 agent DELETE /api/v1/issues/ACME-1/claim {"actor":ACTOR}  -> issue.released
+   7 person PATCH /api/v1/issues/ACME-1 {"status":"done"}  -> issue.closed
+   8-16 agent POST /api/v1/issues {"project":"ACME","title":<title>,"spec":<spec>,"actor":ACTOR},
+     ACME-2 to ACME-10 in this order:
+     "Approved at the browser"        "# Browser approval\n\nA spec the person approves at the browser.\n"
+     "Named next version"             "# Named version\n\nA spec whose document gets a named version.\n"
+     "Approved through a session"     "# Delegated approval\n\nA spec the person approves through a session of theirs.\n"
+     "Plan approved by its review"    "# Plan review\n\nA spec whose plan a plan review approves.\n"
+     "Changes requested on the spec"  "# Changes requested\n\nA spec the person asks to change.\n"
+     "Approval awaited by the person" "# Awaiting approval\n\nA spec whose approval request is open.\n"
+     "Request moved then handed back" "# Moved request\n\nA spec whose approval request moves to a later version.\n"
+     "Approval gone stale"            "# Stale approval\n\nA spec approved at version 1 and then reworded.\n"
+     "Never reviewed spec"            "# No review\n\nA spec nobody reviewed.\n"
+  17 person POST /api/v1/artifacts/<ACME-2 spec>/reviews {"state":"approved"}  -> artifact.approved
+  18 agent POST /api/v1/issues/ACME-3/artifacts/spec/versions {"summary":"Name the next version.","actor":ACTOR}  -> artifact.version 2
+  19 person POST /api/v1/me/agent-tokens {"name":"capture","scopes":["person","approve"]}
+  20 token POST /api/v1/artifacts/<ACME-4 spec>/reviews?session=<S2> {"state":"approved"}  -> artifact.approved
+  21 agent POST /api/v1/issues/ACME-5/artifacts {"name":"plan.md","content":"# Plan\n\nOne task: ship the change.\n","actor":ACTOR}
+  22 agent POST /api/v1/artifacts/<ACME-5 plan>/plan-reviews {"version":1,"actor":ACTOR}  -> artifact.approved, kind plan_review
+  23 person POST /api/v1/artifacts/<ACME-6 spec>/reviews {"state":"changes_requested","reason":"Name the regions that go first."}  -> artifact.changes_requested
+  24 agent POST /api/v1/artifacts/<ACME-7 spec>/approval-requests {"summary":"Approve the spec of ACME-7.","actor":ACTOR}
+  25 agent POST /api/v1/artifacts/<ACME-8 spec>/approval-requests {"summary":"Approve the spec of ACME-8.","actor":ACTOR}
+  26 agent POST /api/v1/artifacts/<ACME-8 spec>/edits {"ops":[{"op":"replace","find":"moves to a later version","with":"moves to version 2"}],"actor":ACTOR}  -> ask.edited (moved), artifact.version
+  27 agent POST /api/v1/artifacts/<ACME-8 spec>/approval-requests {"summary":"Approve the spec of ACME-8.","actor":ACTOR}  -> ask.handed_back
+  28 person POST /api/v1/artifacts/<ACME-9 spec>/reviews {"state":"approved"}
+  29 agent POST /api/v1/artifacts/<ACME-9 spec>/edits {"ops":[{"op":"replace","find":"and then reworded","with":"and then reworded at version 2"}],"actor":ACTOR}
+  30 agent POST /api/v1/issues {"project":"ACME","title":"Questions asked of the person","spec":"# Questions\n\nAn issue whose session asks the person questions.\n","actor":ACTOR}  -> ACME-11
+  31-34 agent POST /api/v1/issues/ACME-11/asks {"question":<q>,"actor":ACTOR}, with "Which region goes
+     first?", "Which build do we ship?", "Which team owns the rollout?", "Which tenants count as
+     small?"  -> ask.opened each
+  35 person POST /api/v1/asks/<first ask>/answer {"text":"East first.","expected_edited_at":null}  -> ask.answered
+  36 agent POST /api/v1/asks/<second ask>/resolve {"kind":"resolved","reason":"The release notes settle it.","actor":ACTOR}  -> ask.resolved
+  37 person POST /api/v1/asks/<third ask>/decline {"note":"Not mine to decide; ask the platform team."}  -> ask.resolved, declined
+  38 person POST /api/v1/issues/ACME-11/comments {"body":"Tenants under fifty seats.","ask_id":"<fourth ask>"}  -> comment.created
+  39 person POST /api/v1/issues/ACME-11/comments {"body":"Or under forty; I will check.","ask_id":"<fourth ask>"}  -> comment.created
+  40 person DELETE /api/v1/comments/<the comment of write 39> (no body)  -> comment.deleted
+  41 agent POST /api/v1/issues {"project":"ACME","title":"Open decision restored","spec":"# Open decision\n\nContext\n","actor":ACTOR}  -> ACME-12
+  42 agent POST /api/v1/issues {"project":"ACME","title":"Answered decision restored","spec":"# Answered decision\n\nContext\n","actor":ACTOR}  -> ACME-13
+  43, 44 agent POST /api/v1/artifacts/<ACME-12 spec, then ACME-13 spec>/edits {"ops":[{"op":"insert","after":"end","markdown":"DECISION"}],"actor":ACTOR}
+     then each issue's asks were read (GET /api/v1/issues/<KEY>/asks?state=all) until the block
+     `decision` showed an open ask.
+     The person's editor deleted ACME-12's open block: the edits route and an upload refuse a
+     write that drops a block an open ask points at, so the block was taken out of the live
+     document through a browser's socket, as removeBlockAsABrowserDoes
+     (api/ask_block_edit_settlement_test.go) does, by the helper program w1blockpeer below:
+       w1blockpeer http://127.0.0.1:14733 <ACME-12 spec> decision smoke
+     and GET /api/v1/asks/<that ask> was read until it showed state resolved, resolution kind
+     retracted by system document-settlement ("removed from the document in version 3").
+  45 person POST /api/v1/artifacts/<ACME-12 spec>/edits {"ops":[{"op":"insert","after":"end","markdown":"DECISION"}]}
+     then ACME-12's events were read until an ask.opened with `restored` true was there (event 50).
+  46 person POST /api/v1/asks/<ACME-13 ask>/answer {"selected":["REST"],"expected_edited_at":null}
+  47 person POST /api/v1/artifacts/<ACME-13 spec>/edits {"ops":[{"op":"delete","block":"decision"}]}
+  48 person POST /api/v1/artifacts/<ACME-13 spec>/edits {"ops":[{"op":"insert","after":"end","markdown":":::ask{#after-delete urgency=\"low\" multiple=\"false\"}\nMarker after-delete?\n:::\n"}]}
+     then ACME-13's asks were read until the block after-delete showed an open ask (settlement had
+     run, as settleDocument waits for it), the decision ask still answered. Then, on this capture's
+     own database only, the retraction that a settlement before Dispatch's current rule wrote, since
+     settlement now leaves an answered ask as it is when its block leaves (docs/ask_blocks.go) and
+     so writes no state a restored ask.answered can come from; the statement of
+     TestListMyAnswersCollapsesRestoredAnswerEvents (api/answers_test.go):
+       psql -h 127.0.0.1 -p 5433 -U legion_test -d w1capture_head_<epoch> -v ON_ERROR_STOP=1 -v ask=<ACME-13 ask> -f historical-retraction.sql
+       -- historical-retraction.sql:
+       update asks
+       set state = 'resolved', answer = null,
+           resolution = jsonb_build_object(
+             'kind', 'retracted',
+             'reason', 'removed from the document in version 3',
+             'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
+             'at', now()
+           )
+       where id = :'ask';
+  49 person POST /api/v1/artifacts/<ACME-13 spec>/edits {"ops":[{"op":"insert","after":"end","markdown":"DECISION"}]}
+     then ACME-13's events were read until an ask.answered with `restored` true was there (event 58).
+  50 agent POST /api/v1/issues {"project":"ACME","title":"Approval carried by an answer","spec":"# Carried approval\n\nA spec whose one decision the person answers after approving it.\n\nWAVE","actor":ACTOR}  -> ACME-14
+  51 agent POST /api/v1/issues {"project":"ACME","title":"Approval carried twice over","spec":"# Carried twice\n\nA spec whose two decisions the person answers one after the other.\n\nWAVE\nREGION","actor":ACTOR}  -> ACME-15
+     then each issue's asks were read until each block showed an open ask, at version 1.
+  52 person POST /api/v1/artifacts/<ACME-14 spec>/reviews {"state":"approved"}
+  53 person POST /api/v1/asks/<ACME-14 wave ask>/answer {"selected":["Two"],"expected_edited_at":null}
+     then the reviews list was read until its newest review was of version 2 with
+     `carries_version` set (event 68, carries_version 1).
+  54 person POST /api/v1/artifacts/<ACME-15 spec>/reviews {"state":"approved"}
+  55 person POST /api/v1/asks/<ACME-15 wave ask>/answer {"selected":["Two"],"expected_edited_at":null}
+     then the reviews list was read until its newest review was the carry of version 2;
+  56 person POST /api/v1/asks/<ACME-15 region ask>/answer {"selected":["East"],"expected_edited_at":null}
+     then until its newest review was the carry of version 3.
+  The server was stopped and started again with ENVOY_URL=http://127.0.0.1:14734, which names the
+  stand-in listener below, run as `listener 127.0.0.1:14734 <S3>`:
+  57 agent POST /api/v1/issues {"project":"ACME","title":"Callback reply under an ask","spec":"# Callback\n\nAn ask whose thread a mentioned session answers.\n","actor":ACTOR}  -> ACME-16
+  58 agent POST /api/v1/issues/ACME-16/asks {"question":"Which approach?","actor":ACTOR}
+  59 person POST /api/v1/issues/ACME-16/comments {"body":"Say more, @session:<S3>.","ask_id":"<that ask>","mentions":[{"target":"session:<S3>"}]}
+     then GET /api/v1/comments/<that comment> (agent) was read until its delivery attempt was
+     settled; it read attempt 1, target and session_id <S3>, state failed. The stand-in took two
+     GET /v1/registry/<S3>?include=unresponsive,stopped, and Dispatch failed the send itself
+     before any POST /v1/messages/send, as this server presents no identity to a listener
+     (ENVOY_ACCOUNT_TOKEN_FILE unset); the attempt still names the session, which is what the
+     reply route checks.
+  60 agent POST /api/v1/comments/<that comment>/reply {"actor":{"kind":"session","id":"<S3>"},"attempt":1,"body":"The second approach."}  -> comment.answered (event 81)
+
+  2a89b063, :14735
+  61 person POST /api/v1/projects {"key":"ACME","name":"Capture"}
+  62 person PUT /api/v1/projects/ACME/default-repository {"repo":"acme/widgets"}  -> 404: that
+     release has no such route, and nothing else was written in its place
+  63 agent POST /api/v1/issues {"project":"ACME","title":"Approved before kind","spec":"# Before kind\n\nA spec the person approves at a release before review kinds.\n","actor":ACTOR}  -> ACME-1
+  64 person POST /api/v1/artifacts/<ACME-1 spec>/reviews {"state":"approved"}  -> artifact.approved (event 3)
+
+  535f64ce, :14736
+  65 person POST /api/v1/projects {"key":"ACME","name":"Capture"}
+  66 person PUT /api/v1/projects/ACME/default-repository {"repo":"acme/widgets"}
+  67 agent POST /api/v1/issues {"project":"ACME","title":"Approved before carries","spec":"# Before carries\n\nA spec the person approves at a release before carries_version.\n","actor":ACTOR}  -> ACME-1
+  68 agent POST /api/v1/issues {"project":"ACME","title":"Carry of a carry","spec":"# Carry of a carry\n\nA spec whose two decisions the person answers one after the other.\n\nWAVE\nREGION","actor":ACTOR}  -> ACME-2
+  69 person POST /api/v1/artifacts/<ACME-1 spec>/reviews {"state":"approved"}  -> artifact.approved (event 7)
+  70-72 the writes of 54 to 56 on ACME-2 (internal/dispatch's testdata/reviews, carry-of-carry)
+
+The reads. Every read was made under the agent token, as the daemon reads:
+  curl -sS -H "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/v1/issues/<KEY>/events?ids=<id>"
+the envelope of the same event being the subscriber's line whose `event_id` is dispatch-<id>, of
+which each run's output held exactly one. Each feed answer, and each envelope's `payload` string
+decoded and encoded again, went through this filter (/usr/bin/jq, jq-1.7), which keeps every key
+but an actor's identifying parts (`proven` stays; `act` keeps `session` alone):
+  jq 'walk(if type == "object" and has("kind") and has("id") and (has("origin") or has("act") or has("owner")) then {kind, id} + (if .act then {act: {session: .act.session}} else {} end) else . end)' feed.json
+  jq --arg e dispatch-<id> "select(.event_id == \$e) | .payload |= (fromjson | <the filter's walk> | tojson)" bus-<run>.jsonl
+Every envelope's own fields are as the outbox wrote them, `source_session` included. Nothing was
+replaced: the project was created as ACME on each server, the sessions' ids were
+00000000-0000-7000-8000-00000000000<n> from the first write, and the person is the rigs' own
+`smoke`. The files were then formatted with `bunx --package @biomejs/biome@2.5.15 biome format
+--write`, which changes whitespace alone.
+
+The two helper programs, which lived only under $CAP:
+
+  w1blockpeer, built in packages/envoy/cmd/w1blockpeer of an export of 9f889c4a (git archive
+  9f889c4a packages/envoy), so it reaches the module's internal packages: it dials
+  /ws/doc/<artifact id>?schema_version=<pmdoc.SchemaVersion()> with X-Dispatch-User <login>
+  through docstest.DialContext, waits for the room's sync step 2, removes from the document's
+  top-level children the one whose pmdoc.BlockIDAttr is the block id (pmdoc.ReadInTransaction and
+  pmdoc.Update in one docstest.Transact on the "prosemirror" fragment), sends that update
+  (ygsync.EncodeUpdate), asks for the document again (AskForDocument) and waits for that answer,
+  so the room holds the update, and closes the socket, whose last-peer departure settles the
+  document.
+
+  listener, a stand-in for the Envoy listener that answers the three requests sessionListener
+  (api/messages_test.go) answers, with <S3> in place of its s1, and prints each request:
+    record := fmt.Sprintf(`{"session_id":%q,"title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}`, session)
+    GET /v1/registry/<session>  -> 200 record
+    GET /v1/sessions            -> 200 [record]
+    POST /v1/messages/send      -> 200 {"event_id":"envelope-1","recipient":"<session>"}
+    anything else               -> 404 {"error":"not found"}

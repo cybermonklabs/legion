@@ -1,0 +1,76 @@
+{
+  "id": "4e7c6603-3169-435a-802a-41214767e5ce",
+  "issue_key": "ACME-2",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-2/spec",
+  "slug": "spec",
+  "name": "spec.md",
+  "kind": "doc",
+  "primary": true,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-7000-8000-000000000001"
+  },
+  "created_at": "2026-12-01T11:38:19.580564Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:38:19.576566Z",
+      "size": 399
+    },
+    {
+      "number": 2,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "user",
+          "id": "smoke",
+          "proven": true
+        }
+      ],
+      "created_at": "2026-12-01T11:38:49.295124Z",
+      "size": 494
+    },
+    {
+      "number": 3,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "user",
+          "id": "smoke",
+          "proven": true
+        }
+      ],
+      "created_at": "2026-12-01T11:38:51.538323Z",
+      "size": 590
+    }
+  ],
+  "approval": {
+    "state": "approved",
+    "latest_version": 3,
+    "version": 3,
+    "by": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "at": "2026-12-01T11:38:51.538323Z",
+    "seq": 9,
+    "reason": "Carried forward from the approval of version 2: the answer to a decision block was the whole change since it.",
+    "content_sha256": "933a4f6f41302fa44cb80cd7bb51114a464a2c8ba79f3e620956480b91498da4",
+    "content_sha256_source": "insert",
+    "kind": "person",
+    "carries_version": 1
+  }
+}
