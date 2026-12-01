@@ -407,7 +407,8 @@ const planVersionColumns = `issue, generation, version, source, artifact_id, giv
 // giver, at at, becomes GivenBy, which a release before this column reads as the one giver. It
 // answers whether it changed the row: a giver the version names already, as GivenBy or among the
 // earlier givers, changes nothing, so an earlier giver never becomes GivenBy again; and so does a
-// version the store does not hold.
+// version the store does not hold. A change keeps the mark of a write to a plan's rows
+// (noteRowsWritten), which admission reads (RecordsWritten).
 func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update issue_plans set earlier_givers = earlier_givers || given_by, given_by = $4, given_at = $5
 		where issue = $1 and generation = $2 and version = $3 and given_by <> $4 and not ($4 = any(earlier_givers))`,
@@ -415,6 +416,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	if err != nil {
 		return false, fmt.Errorf("add %s to the givers of version %d of the plan of %s at generation %d: %w", giver, version, issue, generation, err)
 	}
+	noteRowsWritten(ctx, tag)
 	return tag.RowsAffected() > 0, nil
 }
 
