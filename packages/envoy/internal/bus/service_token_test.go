@@ -260,6 +260,9 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 // until its token's renewal, and the row fails on it as soon as the client's Close has returned
 // (requireNoNatscredGoroutine), not when a span runs out.
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
+	// Not parallel: it reads back every goroutine of the process (natscredGoroutines), so a
+	// parallel test's keeper would count as its own, and it calls t.Setenv (the two seed variables,
+	// in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")
