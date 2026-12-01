@@ -556,6 +556,14 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			}
 		}
 	}
+	// The park held a launch written launching with no process for as long as its wait, which
+	// over a wave is tens of minutes, and the start it was raised for may be of work its issue has
+	// left since: such a start starts no process unless the claim holds a task of work its issue
+	// still holds, queued during the wait, which the launch goes on for (startLeftWhileParked),
+	// whichever park held it — the pacing's, the pause's, or the pod gate's let out after a pause.
+	if left, err := m.startLeftWhileParked(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again)); left {
+		return err
+	}
 	// Past both steps the launch runs, so the intent this wake carried goes back to the machine
 	// for that launch to commit as it starts (holdPluginRelaunch, launchNow). The credit the gate
 	// admitted this refresh on goes back at the end of this decision unless the launch leaves
@@ -848,7 +856,10 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 //
 // The launch takes no turn of the pacing, as an operator's task over a parked launch takes none
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
-// behind it, and the daemon is told the launch is let out now (wakeLetOut).
+// behind it, and the daemon is told the launch is let out now (wakeLetOut). Nor is it judged by the
+// workflow start it was raised for: the operator's request is judged by nothing, so the claim's
+// start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
+// ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
 		return false, nil
@@ -863,7 +874,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State = StateLaunching
+	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
 	m.wakeLetOut(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }

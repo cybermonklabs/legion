@@ -856,8 +856,8 @@ func TestTheCheckClosesTheFixtureClientsItReported(t *testing.T) {
 // process's client, or a raw dial of a test's own — so the check records it under the name of the
 // test that left it, and the next take is failed at once rather than after the drain's thirty
 // seconds. Before the record the next test waited that bound out and named nobody, which is the
-// fault this check exists to end (dispatch://INFRA-1964). The raw client stays open through the
-// check, so each of the check's waits reads the server once (leakWaitsEndAtOnce).
+// fault this check exists to end. The raw client stays open through the check, so each of the
+// check's waits reads the server once (leakWaitsEndAtOnce).
 func TestAConnectionTheFixtureDidNotOpenFailsTheNextTakeAtOnce(t *testing.T) {
 	url := URL(t)
 	armed := armedNow(t)
