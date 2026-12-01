@@ -147,15 +147,18 @@ func (s *session) removeTree(tree string) {
 }
 
 // transpile runs `quint compile --target=tlaplus` against the run's one Apalache server, which it
-// starts first where none runs. The server's start has the transpile's bound and the command its
-// whole bound, as when quint started a server inside the command. The TLA+ is stdout, which begins
-// with its `---- MODULE` line; `--out` would write quint's JSON.
+// starts first where none runs. One deadline, limit from the transpile's start, covers the wait for
+// the server, its start and the command, which gets what the start left; so a transpile takes one
+// `transpile` bound, also the first of a run and the first after a restart, as the deep budget and
+// the Job deadline count it. The TLA+ is stdout, which begins with its `---- MODULE` line; `--out`
+// would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
+	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
-	port, proc, err := server.endpoint(ctx, q, limit)
+	port, proc, err := server.endpoint(ctx, q, deadline, limit)
 	if err != nil {
 		out := checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 		if errors.As(err, new(lateServer)) {
@@ -163,9 +166,17 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
+	left := time.Until(deadline)
+	if left <= 0 { // The wait for the server took the whole bound.
+		out := checker.Output{Code: -1, Problem: checker.TimedOutAfter(limit), Timeout: limit}
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
+	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
 		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", file}
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, SplitStderr: true})
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: left, SplitStderr: true})
+	if out.TimedOut() { // The command reached what the start left; the bound it reached is the transpile's.
+		out.Problem, out.Timeout = checker.TimedOutAfter(limit), limit
+	}
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)

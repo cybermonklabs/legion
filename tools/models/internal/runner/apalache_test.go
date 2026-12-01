@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -236,6 +237,71 @@ func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 	}
 }
 
+// One deadline covers a transpile: the start of the run's server and the command, which gets what
+// the start left, so the run's first transpile takes one `transpile` bound, as the deep budget and
+// the Job deadline count it, and the next, on the running server, gets the whole bound. A command
+// that reaches what the start left reports the transpile's bound, and a start that takes the whole
+// bound leaves the command no time. The fake clock runs the server's start.
+func TestTranspileBoundCoversTheServersStart(t *testing.T) {
+	const detail = "quint compile --target=tlaplus main: timed out after 1s; raise depths.ci.exhaustive.timeouts.transpile"
+	for _, tc := range []struct {
+		name     string
+		start    time.Duration // The server's start, of the transpile's 1s.
+		timesOut bool          // The baseline's command reaches its bound.
+		bounds   []time.Duration
+		rows     []string
+	}{
+		{"the command gets what the start left", 600 * time.Millisecond, false, []time.Duration{400 * time.Millisecond, time.Second}, []string{"PASS", "PASS"}},
+		{"a command that reaches it reports the bound", 600 * time.Millisecond, true, []time.Duration{400 * time.Millisecond}, []string{"NORESULT " + detail}},
+		{"a start that takes the whole bound", time.Second, false, nil, []string{"NORESULT " + detail}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, servers, _ := twoTranspiles(t)
+			m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
+			if len(tc.rows) == 1 {
+				m.Faults = nil
+			}
+			s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+				time.Sleep(tc.start)
+				return servers.start(ctx, c, port)
+			}
+			var mu sync.Mutex
+			var bounds []time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+					switch {
+					case c.Args[0] == "git":
+						return checker.Capture(ctx, c)
+					case isTranspile(c):
+						mu.Lock()
+						bounds = append(bounds, c.Timeout)
+						mu.Unlock()
+						if tc.timesOut {
+							return timedOut(c)
+						}
+						return transpiledFrom(t, c)
+					case tlcSourceOf(t, c) == "baseline":
+						return checker.Output{Text: tlcOK}
+					}
+					return checker.Output{Text: tlcBad, Code: 1}
+				}
+				s.runSearchForTest(t, *m, []string{"exhaustive"})
+			})
+			var rows []string
+			for _, row := range s.results.Rows {
+				got := row.Verdict.Status
+				if got != verdict.Pass {
+					got += " " + row.Verdict.Detail
+				}
+				rows = append(rows, got)
+			}
+			if !slices.Equal(bounds, tc.bounds) || !slices.Equal(rows, tc.rows) {
+				t.Fatalf("command bounds %v, rows %q; want %v, %q", bounds, rows, tc.bounds, tc.rows)
+			}
+		})
+	}
+}
+
 // launcherFixture puts script where the run looks for the Apalache launcher, and uses the real
 // server start, which runs it.
 func launcherFixture(t *testing.T, script string) (*session, *manifest.Model, *lockedBuffer) {
@@ -299,7 +365,7 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
 	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
-	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within 1s; raise depths.ci.exhaustive.timeouts.transpile") {
+	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile") {
 		t.Fatalf("detail %q", detail)
 	}
 	data, err := os.ReadFile(pidFile)

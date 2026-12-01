@@ -116,9 +116,10 @@ func serverName(port int, proc Server) string {
 // lateServer is a server that did not accept a connection within the transpile's bound.
 type lateServer struct{ error }
 
-// endpoint returns the port of the run's server and the server, first starting one, within
-// bound, the transpile's own, where none runs or the last one has exited.
-func (a *apalacheServer) endpoint(ctx context.Context, q *search, bound time.Duration) (int, Server, error) {
+// endpoint returns the port of the run's server and the server, first starting one where none
+// runs or the last one has exited. The wait for another transpile's start and this one's own start
+// end at deadline, the end of the transpile's bound.
+func (a *apalacheServer) endpoint(ctx context.Context, q *search, deadline time.Time, bound time.Duration) (int, Server, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.proc != nil && a.proc.Exited() {
@@ -126,7 +127,10 @@ func (a *apalacheServer) endpoint(ctx context.Context, q *search, bound time.Dur
 		a.discard()
 	}
 	if a.proc == nil {
-		if err := a.start(ctx, q, bound); err != nil {
+		if !time.Now().Before(deadline) {
+			return 0, nil, lateServer{fmt.Errorf("no Apalache server accepted a connection within the transpile bound of %gs", bound.Seconds())}
+		}
+		if err := a.start(ctx, q, deadline, bound); err != nil {
 			return 0, nil, err
 		}
 	}
@@ -134,7 +138,7 @@ func (a *apalacheServer) endpoint(ctx context.Context, q *search, bound time.Dur
 	return a.port, a.proc, nil
 }
 
-func (a *apalacheServer) start(ctx context.Context, q *search, bound time.Duration) error {
+func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Time, bound time.Duration) error {
 	port, release, err := tlcPorts.reserve(ctx)
 	if err != nil {
 		return err
@@ -149,7 +153,7 @@ func (a *apalacheServer) start(ctx context.Context, q *search, bound time.Durati
 	if start == nil {
 		start = startApalache
 	}
-	waited, cancel := context.WithTimeout(ctx, bound)
+	waited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	began := time.Now()
 	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=" + strconv.Itoa(port)}, Dir: dir, Env: q.env}, port)
@@ -160,7 +164,7 @@ func (a *apalacheServer) start(ctx context.Context, q *search, bound time.Durati
 		case ctx.Err() != nil:
 			return fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 		case waited.Err() != nil:
-			return lateServer{fmt.Errorf("%s did not accept a connection within %gs", name, bound.Seconds())}
+			return lateServer{fmt.Errorf("%s did not accept a connection within the transpile bound of %gs", name, bound.Seconds())}
 		}
 		return fmt.Errorf("%s: %w", name, err)
 	}

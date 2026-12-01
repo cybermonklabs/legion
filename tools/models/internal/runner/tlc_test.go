@@ -351,26 +351,29 @@ func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 			m.Depths["ci"].Exhaustive.Timeouts["hold"] = tc.hold
 			m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "20s"
 			var commands []string
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if c.Args[0] == "git" {
-					return checker.Capture(ctx, c)
-				}
-				if isTranspile(c) {
-					commands = append(commands, "compile "+c.Timeout.String())
-					if c.Timeout < 2*time.Second {
-						return timedOut(c)
+			// On the fake clock the server's start takes no time, so the command gets the whole bound.
+			synctest.Test(t, func(t *testing.T) {
+				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+					if c.Args[0] == "git" {
+						return checker.Capture(ctx, c)
 					}
-					out := transpiledFrom(t, c)
-					out.Elapsed = new(2 * time.Second)
-					return out
+					if isTranspile(c) {
+						commands = append(commands, "compile "+c.Timeout.String())
+						if c.Timeout < 2*time.Second {
+							return timedOut(c)
+						}
+						out := transpiledFrom(t, c)
+						out.Elapsed = new(2 * time.Second)
+						return out
+					}
+					commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
+					if tlcCheckOf(t, c) == "q_inv == expected" {
+						return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(500 * time.Millisecond)}
+					}
+					return checker.Output{Text: tlcOK, Elapsed: new(500 * time.Millisecond)}
 				}
-				commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
-				if tlcCheckOf(t, c) == "q_inv == expected" {
-					return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(500 * time.Millisecond)}
-				}
-				return checker.Output{Text: tlcOK, Elapsed: new(500 * time.Millisecond)}
-			}
-			s.runSearchForTest(t, *m, []string{"exhaustive"})
+				s.runSearchForTest(t, *m, []string{"exhaustive"})
+			})
 			want := []string{"compile 20s", "q_inv == mutex " + tc.hold, "q_inv == expected " + tc.violate}
 			if !slices.Equal(commands, want) {
 				t.Fatalf("commands %q, want %q", commands, want)
@@ -393,23 +396,26 @@ func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
 	m.Depths["ci"].Exhaustive.Timeouts["hold"] = "1m"
 	var commands []string
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] == "git" {
-			return checker.Capture(ctx, c)
+	// On the fake clock the server's start takes no time, so the command gets the whole bound.
+	synctest.Test(t, func(t *testing.T) {
+		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			if c.Args[0] == "git" {
+				return checker.Capture(ctx, c)
+			}
+			if isTranspile(c) {
+				commands = append(commands, "compile "+c.Timeout.String())
+				out := transpiledFrom(t, c)
+				out.Elapsed = new(10 * time.Second)
+				return out
+			}
+			commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
+			if tlcCheckOf(t, c) == "q_inv == expected" {
+				return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(time.Second)}
+			}
+			return timedOut(c)
 		}
-		if isTranspile(c) {
-			commands = append(commands, "compile "+c.Timeout.String())
-			out := transpiledFrom(t, c)
-			out.Elapsed = new(10 * time.Second)
-			return out
-		}
-		commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
-		if tlcCheckOf(t, c) == "q_inv == expected" {
-			return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(time.Second)}
-		}
-		return timedOut(c)
-	}
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
+		s.runSearchForTest(t, *m, []string{"exhaustive"})
+	})
 	if want := []string{"compile 30m0s", "q_inv == mutex 1m0s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
 		t.Fatalf("commands %q, want %q", commands, want)
 	}
@@ -427,18 +433,21 @@ func TestTranspileThatReachesItsBoundFailsEveryCheckOfTheEntry(t *testing.T) {
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
 	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "30s"
 	var commands []string
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] == "git" {
-			return checker.Capture(ctx, c)
+	// On the fake clock the server's start takes no time, so the command gets the whole bound.
+	synctest.Test(t, func(t *testing.T) {
+		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			if c.Args[0] == "git" {
+				return checker.Capture(ctx, c)
+			}
+			if isTranspile(c) {
+				commands = append(commands, "compile "+c.Timeout.String())
+				return timedOut(c)
+			}
+			t.Fatalf("TLC ran without a transpiled module: %v", c.Args)
+			return checker.Output{}
 		}
-		if isTranspile(c) {
-			commands = append(commands, "compile "+c.Timeout.String())
-			return timedOut(c)
-		}
-		t.Fatalf("TLC ran without a transpiled module: %v", c.Args)
-		return checker.Output{}
-	}
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
+		s.runSearchForTest(t, *m, []string{"exhaustive"})
+	})
 	if want := []string{"compile 30s"}; !slices.Equal(commands, want) {
 		t.Fatalf("commands %q, want %q", commands, want)
 	}
