@@ -6227,11 +6227,13 @@ A push has these records:
   A commit of at most one parent is read from the blobs of the files it changes (`git cat-file --batch`).
   Every file is text unless a zero byte is in its first 8,000 bytes, which is git's own test, and a binary file adds no line.
   So `-diff`, `binary` and the rest of `.gitattributes` change nothing for a file with no zero byte, whether the pushed commit adds the file or the tree holds it already.
-  A file with a zero byte is binary where git's own diff calls it binary, and text where git's diff calls it text, which its `diff` attribute, a driver's `diff.<name>.binary` or git's fallback driver `default` can do: the push asks git once for each commit, with `git --literal-pathspecs diff-tree -r -z --numstat --no-renames` over the paths whose blob holds a zero byte, in the repository it is made from, and reads a path git prints with line counts as text.
-  The guard reads no attribute and no config of its own, so it reads such a file as `main`'s patch did.
+  A file with a zero byte is binary where git's own diff calls it binary, and text where git's diff calls it text, which its `diff` attribute, a driver's `diff.<name>.binary` or git's fallback driver `default` can do: git decides each side's blob on its own, through `git --literal-pathspecs diff-tree -r -z --numstat --no-renames <empty tree> <commit>` over the commit's paths whose blob holds a zero byte, then the same against `<commit>^` for the files they are compared with that hold one, in the repository the push is made from, in more calls where the paths pass 64 KiB, and a path git prints with line counts is text.
+  Those calls run with `-c core.bigFileThreshold=33554432`, so git calls a blob above the bound binary from its size where no driver decides, and with `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` at 0, since git refuses `--literal-pathspecs` beside them.
+  The guard reads no attribute and no config of its own, and where only the file the commit's file is compared with is binary, every line of the commit's file is added.
   A line is added where the file it is compared with does not hold it anywhere: the parent's file at the same path, or the file a rename moved, and nothing for an added file.
   So a line that the parent's file already holds at another place adds no record, and a pure rename or a change of mode adds none.
-  A text file above 32 MiB (33,554,432 bytes), the commit's own, or the file it is compared with where the commit's file has a line to compare with it, refuses the push as a setup failure before it is read: `legion leak-check pre-push` exits 2, and the message names the commit, the path, the size and the bound.
+  A text file above 32 MiB (33,554,432 bytes), the commit's own, or the file it is compared with where the commit's file has a line to compare with it, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the commit, the path, the size and the bound.
+  git still reads one such file whole, for its `--numstat` line counts: one that holds a zero byte and that its `diff` attribute or its driver makes text.
   A merge's added lines are read from its combined diff (`git diff-tree -c`), each line marked as added against one of its parents.
 
 A gh call has these records:
