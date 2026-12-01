@@ -1,0 +1,23 @@
+-- 20261201174959_server_processes_file_removal.up.sql
+-- INFRA-4892: whether each registered server process (migration 0135, internal/dispatch/processes)
+-- is of a build that takes part in the removal of a deleted file's objects from the files bucket
+-- (artifact_object_removals, 20261201174912), so the removal pass of this build knows while a
+-- process of an earlier build, which does not, serves the same database.
+--
+-- file_removal 1 is a build whose upload of a file, after it has put the file's object in the
+-- store, takes the lock of the object's hash in the transaction that writes the version naming
+-- it, before that write, reads under that lock whether a removal of the hash stands, owed or done,
+-- and puts the object again where one does (processes.FileRemoval). 0, the default, is a row of a
+-- build before this one, which writes no such column: its upload puts the object and commits the
+-- version with no such lock or read, so a pass that deleted the object between the two would
+-- leave a committed version naming an object the bucket no longer holds. While any row at 0 has
+-- heartbeated within store.OwnerLockLegacyWindow (processes.EarlierFileRemoval), the pass deletes
+-- no object. A build before migration 0135 registers no row, and no read of this column sees it.
+--
+-- One column with a constant default: Postgres records the default in the catalog and rewrites no
+-- row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
+-- release before this one names its columns in every insert and select it makes on the table, so
+-- it neither reads nor writes this one and its rows read 0, which is what a rolling update requires
+-- of a migration (cmd/dispatch/README.md, "Database migrations").
+alter table server_processes
+  add column file_removal integer not null default 0;

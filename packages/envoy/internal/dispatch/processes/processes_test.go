@@ -941,3 +941,87 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
+
+// A process registers at this build's file removal (FileRemoval), which no Instance carries, so a
+// fleet of this build alone holds no earlier one and the removal pass may delete an object. A row
+// of the build before it names the owner lock protocol and the Legion state intake and no
+// file_removal, and reads the column's default, 0: EarlierFileRemoval counts it while its
+// heartbeat is within store.OwnerLockLegacyWindow of the database's now(), also once that
+// heartbeat is 20 seconds old and the row is out of LiveWindow, since a process of that build
+// whose heartbeat lapsed can still drain an upload for about 30 s; it counts the row no more once
+// its heartbeat is older than the window, nor once the prune has deleted it. The gate is read in a
+// transaction, as the removal pass reads it in each hash's transaction.
+func TestFileDeleteFleetGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K0")
+	earlier := func(what string) bool {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: open the transaction the gate is read in: %v", what, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		found, err := EarlierFileRemoval(ctx, tx)
+		if err != nil {
+			t.Fatalf("%s: read the fleet's file removals: %v", what, err)
+		}
+		return found
+	}
+	var removal int
+	if err := database.Pool.QueryRow(ctx,
+		`select file_removal from server_processes where instance = $1`, registration.ID).Scan(&removal); err != nil {
+		t.Fatalf("read the registered row's file removal: %v", err)
+	}
+	if removal != FileRemoval {
+		t.Errorf("the registered row's file_removal is %d, want this build's %d", removal, FileRemoval)
+	}
+	if earlier("a fleet of this build alone") {
+		t.Error("a fleet of this build alone holds an earlier file removal, want none")
+	}
+
+	// A process of the build before this one: it writes the owner lock protocol and the Legion
+	// state intake, and no file removal.
+	var id string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, $2, $3)
+		returning instance::text`, fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake).Scan(&id); err != nil {
+		t.Fatalf("insert a row as the build before this one writes it: %v", err)
+	}
+	if !earlier("a live row of an earlier build") {
+		t.Error("a live row of an earlier build is not an earlier file removal, want it to be")
+	}
+	ageHeartbeat(t, database, id, 20*time.Second)
+	if slices.Contains(liveIDs(t, database), id) {
+		t.Fatalf("a row whose heartbeat is 20 s old is live, want it out of LiveWindow (%s)", LiveWindow)
+	}
+	if !earlier("a row of an earlier build 20 s silent, out of the live window") {
+		t.Errorf("a row of an earlier build silent for 20 s, out of LiveWindow (%s), is not an earlier file removal, want it counted until %s",
+			LiveWindow, store.OwnerLockLegacyWindow)
+	}
+	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow-time.Minute)
+	if !earlier("a row of an earlier build that stopped heartbeating inside the window") {
+		t.Errorf("a row of an earlier build silent for %s is not an earlier file removal, want it counted until %s",
+			store.OwnerLockLegacyWindow-time.Minute, store.OwnerLockLegacyWindow)
+	}
+	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow+time.Minute)
+	if earlier("a row of an earlier build silent past the window") {
+		t.Errorf("a row of an earlier build silent for %s is an earlier file removal, want none past %s",
+			store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
+	}
+
+	// The prune deletes that row, older than PruneAge, and keeps this build's live one.
+	pruned, err := prune(ctx, database.Pool)
+	if err != nil || pruned != 1 {
+		t.Fatalf("prune the rows older than %s: %d rows, %v; want the earlier build's row alone", PruneAge, pruned, err)
+	}
+	if rowExists(t, database, id) || !rowExists(t, database, registration.ID) {
+		t.Fatalf("after the prune the earlier build's row is there %v and this build's %v, want only this build's",
+			rowExists(t, database, id), rowExists(t, database, registration.ID))
+	}
+	if earlier("a fleet whose earlier build's row was pruned") {
+		t.Error("a fleet whose earlier build's row was pruned holds an earlier file removal, want none")
+	}
+}

@@ -23,7 +23,9 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and whether its uploads take
+// part in the removal of a deleted file's objects (FileRemoval, migration 20261201174959), which
+// the removal pass reads before it deletes an object (EarlierFileRemoval).
 package processes
 
 import (
@@ -146,7 +148,8 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-// Querier is what Live reads through: the shared pool, or a transaction its caller already holds.
+// Querier is what Live and EarlierFileRemoval read through: the shared pool, or a transaction its
+// caller already holds.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -186,6 +189,52 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	var earlier bool
 	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
+	}
+	return earlier, nil
+}
+
+// FileRemoval is the removal of a deleted file's objects this build registers in server_processes
+// (file_removal, migration 20261201174959_server_processes_file_removal; admit): 1, a build whose
+// upload of a file, once it has put the file's object in the store, takes the lock of the
+// object's hash in the transaction that writes the version naming it, reads under that lock
+// whether a removal of the hash stands in artifact_object_removals, owed or done, and puts the
+// object again where one does, so no removal pass leaves a version it commits naming an object
+// the store no longer holds. A row at 0, the column's default, is written by a build before this
+// one, whose upload puts the object and commits its version with no such lock or read, so a pass
+// that deleted the object between the two would leave that version naming nothing. While such a
+// row is in the fleet (EarlierFileRemoval) the removal pass deletes no object.
+const FileRemoval = 1
+
+// selectEarlierFileRemoval is selectEarlierLegionIntake's read on file_removal: a row at 0 whose
+// heartbeat is within $1 seconds of the database's now(). Like it, it reads server_processes
+// itself, in the shape of the first arm of the owner lock's fleet read
+// (public.owner_lock_fleet_read, migration 20261115200014), rather than calling that function:
+// the function is no security definer, so it reads nothing for its caller that this statement
+// cannot, and its second arm, the mark of an earlier build's dashboard publish, covers the owner
+// writes that build's boot makes before it registers, while no build serves an upload before it
+// registers.
+const selectEarlierFileRemoval = `
+	select exists (
+		select from server_processes
+		where file_removal = 0
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// EarlierFileRemoval reports whether a process of a build before FileRemoval is in the fleet: a
+// server_processes row at file_removal 0 that has heartbeated within store.OwnerLockLegacyWindow
+// of the database's now(), so until that row is deregistered or pruned (PruneAge). The window is
+// not LiveWindow: a process of an earlier build whose heartbeat lapsed still drains its requests
+// for up to about 30 s before its row goes (cmd/dispatch/shutdown.go, stopGrace), and an upload it
+// drains can commit then. db is the shared pool or a transaction its caller holds: the removal
+// pass reads the gate in each hash's transaction, after the hash's lock, so a process of an
+// earlier build that registers during a pass is seen before the pass deletes that hash's object.
+func EarlierFileRemoval(ctx context.Context, db Querier) (bool, error) {
+	rows, err := db.Query(ctx, selectEarlierFileRemoval, store.OwnerLockLegacyWindow.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("read whether a Dispatch process of a build before the file removal is in the fleet: %w", err)
+	}
+	earlier, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, fmt.Errorf("read whether a Dispatch process of a build before the file removal is in the fleet: %w", err)
 	}
 	return earlier, nil
 }
@@ -377,9 +426,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
 // carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
-// column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// build must never do. It names this build's Legion state intake, LegionStateIntake, and its file
+// removal, FileRemoval, as well: each column's default, 0, is an earlier build's, which legion's
+// startBlocked (EarlierLegionIntake) and the removal pass (EarlierFileRemoval) read.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -397,12 +446,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			legion_state_intake, file_removal)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, FileRemoval); err != nil {
 		return nil, err
 	}
 	return nil, nil

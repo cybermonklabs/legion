@@ -1,0 +1,44 @@
+-- pgmigrate:non-transactional
+-- 20261201174935_artifact_versions_sha256.up.sql: the index of the versions that hold each hash,
+-- through which the removal pass reads whether a live version still holds the hash of an object
+-- owed a removal, built concurrently.
+--
+-- Why it exists. A file's bytes are an object of the files bucket keyed by their hash (files.Key),
+-- and every version that holds the hash shares it, of the same file or of another. A delete clears
+-- each deleted version's bytes and hash (20261201174845_artifact_versions_deleted) and owes the
+-- removal of the hash's object (20261201174912_artifact_object_removals), and the pass deletes the
+-- object only while no row of artifact_versions holds the hash, a read it makes for each owed hash
+-- inside that hash's transaction. Without this index each such read is a sequential scan of
+-- artifact_versions. The index holds only the rows that hold a hash, the versions of files and
+-- images: a document's version, which its writer stores with no hash, and a deleted version are
+-- not in it, and the read `sha256 = $1` implies its predicate.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
+-- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
+-- (packages/envoy/infra/README.md). So the build's time is boot time, during which Dispatch serves
+-- nothing. The build reads the table's main fork two times, under SHARE UPDATE EXCLUSIVE: the
+-- heap, where each row's sha256 is stored, and not its TOAST, where the bytes of a version longer
+-- than about 2 kB are kept (content, markdown). So its time grows with the number of versions,
+-- not with the bytes they hold.
+--
+-- Why it is built concurrently, and why it is exempt from the census's size limit. A plain build
+-- takes SHARE on artifact_versions for one read of the table, which blocks every version write,
+-- and artifact_versions is 5.2 GiB with its indexes and TOAST (cmd/dispatch/README.md), larger
+-- than the 1 GiB that a migration may touch (pgmigrate.CensusTableLimit). A migration whose first
+-- line is `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
+-- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
+-- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on artifact_versions,
+-- which no ordinary read or write of artifact_versions waits on. It waits for each older snapshot
+-- between its two reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. The pass's read stays correct, but reads the whole table,
+-- until the index is built. The runner records the version only after a build that finished. At
+-- the next boot it drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
+-- hand.
+create index concurrently if not exists artifact_versions_sha256
+    on artifact_versions (sha256)
+    where sha256 is not null;
