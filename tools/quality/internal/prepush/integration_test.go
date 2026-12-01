@@ -224,15 +224,6 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			}
 		}
 		timing["counts"] = counts
-		if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
-			if err := os.MkdirAll(out, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			raw, _ := json.MarshalIndent(timing, "", "  ")
-			if err := os.WriteFile(filepath.Join(out, "time.json"), raw, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
 	// read GitHub's state now are held to it (CompareLive).
@@ -272,8 +263,16 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	t.Logf("run %d (head %s into %s %s): %d checks compared, %d findings", id, head, base, target, countCompared(res), len(findings))
 
-	// A timing row is held to CI as above; the post-selector controls are the parity runs'.
+	// A timing row is held to CI as above, and carries its findings; the post-selector controls
+	// are the parity runs'.
 	if len(timing) > 0 {
+		timing["findings"] = findings
+		if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
+			raw, _ := json.MarshalIndent(timing, "", "  ")
+			if err := os.WriteFile(filepath.Join(out, "time.json"), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return
 	}
 	// The post-selector controls, select-only: each must add a finding the unchanged definitions
