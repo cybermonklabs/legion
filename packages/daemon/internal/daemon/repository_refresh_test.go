@@ -412,7 +412,7 @@ func TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt(t *test
 			w, client, _, _ := repositoryRig(t, map[string]bool{})
 			fact := intake.DispatchIssue{Key: "LEGION-305", Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: tc.now.ResolvedRepo}
 			client.mu.Lock()
-			client.failing = map[string]error{"LEGION-305": &dispatch.TransientError{Err: errors.New("Dispatch answered 502 to the issue's detail")}}
+			client.failing = map[string]error{"LEGION-305": &dispatch.TransientError{Err: errors.New("Dispatch answered 502 to the read of the issue's row")}}
 			client.mu.Unlock()
 			if _, err := w.prepareRepository(ctx, fact); err == nil {
 				t.Fatal("the delivery whose read of Dispatch failed was prepared, want it retried")
@@ -908,7 +908,7 @@ func applyTodo(t *testing.T, w *workflowRuntime, engine *workflow.Engine, admiss
 	}
 }
 
-// show makes Dispatch show each of issues as it is, in its issue detail and in the project's
+// show makes Dispatch show each of issues as it is, in its row of the issue and in the project's
 // listing, in place of what it showed of the same key.
 func (d *repositoryDispatch) show(issues ...dispatch.Issue) {
 	d.mu.Lock()

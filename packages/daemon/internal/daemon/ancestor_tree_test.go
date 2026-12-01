@@ -29,11 +29,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// chainDispatch answers ListIssues with listed, GetIssue with each issue's detail as Dispatch
+// chainDispatch answers ListIssues with listed, IssueRow with each issue's row as Dispatch
 // shows it in issues, refusing a key it shows none of, or one failing names, with Dispatch's
 // trouble, and LabelledInBacklogOrIcebox with the issues of issues it shows labelled and in
 // backlog or icebox, as Dispatch's listing filters them, in key order, refusing the read where
-// failing names any issue of the project. reads counts each key's GetIssue calls, and
+// failing names any issue of the project. reads counts each key's IssueRow calls, and
 // listingReads each project's LabelledInBacklogOrIcebox calls.
 type chainDispatch struct {
 	outboxDispatch
@@ -48,7 +48,7 @@ func (d *chainDispatch) ListIssues(context.Context, string, []string) ([]dispatc
 	return d.listed, nil
 }
 
-func (d *chainDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *chainDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	if d.reads == nil {
 		d.reads = map[string]int{}
 	}
