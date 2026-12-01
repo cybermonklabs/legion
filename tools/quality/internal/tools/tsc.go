@@ -199,9 +199,9 @@ func tscUnroot(perProgram [][]tscDiagnostic, roots ...string) error {
 		}
 		forms = append(forms, filepath.ToSlash(root)+"/", filepath.ToSlash(real)+"/")
 	}
-	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	pairs := make([]string, 0, 2*len(forms))
-	for _, form := range slices.Compact(forms) {
+	for _, form := range forms {
 		pairs = append(pairs, form, tscRootToken)
 	}
 	unroot := strings.NewReplacer(pairs...)

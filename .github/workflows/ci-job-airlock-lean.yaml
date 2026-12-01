@@ -78,7 +78,7 @@ jobs:
       # The go tests below, the mutants step's among them, run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # go-envoy-test, the envoy module's family that envoy-go's jobs fill, restores only for the
+      # go-envoy-test, the envoy module's family ci-caches.yaml fills, restores only for the
       # mutants step, under that step's own `if:`, since that step is the one that needs the
       # third-party modules: it tests internal/cipher/proxy, policy and requests, which import pgx,
       # the AWS SDK and go-jose, in a copy of the module per mutant. The proxyrules runs import only
