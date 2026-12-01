@@ -8,6 +8,8 @@
 
 package main
 
+//ci:reads packages/envoy-client/bin/dispatch.ts runCurrentCLI runs `bun ../../../envoy-client/bin/dispatch.ts`, this head's dispatch command
+
 import (
 	"bytes"
 	"context"
