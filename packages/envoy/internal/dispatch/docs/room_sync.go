@@ -535,10 +535,11 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // document whose row is still live.
 //
 // The deleting process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the delete evicts its own
+// tolerated: it needs no process id in the payload and no filter, and the delete closes its own
 // room after the commit anyway (deleteArtifactAs), which is the ordering the person at that
-// process is owed. Whichever close runs second finds the name holding no room and closes nothing
-// (Service.documentRemoved).
+// process is owed. Whichever close runs second finds the name holding no room and closes nothing,
+// and either one that runs after the document's restore has committed reads it live and leaves
+// its room open (Service.CloseDeletedRoom, which both go through).
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
 }

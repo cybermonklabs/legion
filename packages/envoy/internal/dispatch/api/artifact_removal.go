@@ -69,12 +69,16 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // events, the mark, the room-sync notification and the artifact.removed event - and the commit.
 // The notification tells every process to close its room of the document from the commit
 // (docs.AnnounceDocumentRemoved), and the deleting process closes its own after the commit
-// (docs.Service.Evict). The event is appended to the owner ownerForArtifact names - the issue's
-// history for an issue document, the document's own events for a project document, whose row
-// stays - and its payload is {artifact}, the document as it stood before the delete, the shape
-// the release before this one wrote; its actor and its time are who deleted it and when. It
-// states nothing of the document's node, which stays live in the store as a deleted comment's
-// does: every read of the node reads the row's mark beside it.
+// (docs.Service.CloseDeletedRoom). Each of those closes comes after the commit, so each reads the
+// mark again, under the document owner's lock, and holds that lock until the room is closed: a
+// restore committed first (restoreArtifact, which takes that lock before it clears the mark)
+// leaves the room open, and a restore that comes meanwhile waits for the close. The event is
+// appended to the owner ownerForArtifact names - the issue's history for an issue document, the
+// document's own events for a project document, whose row stays - and its payload is {artifact},
+// the document as it stood before the delete, the shape the release before this one wrote; its
+// actor and its time are who deleted it and when. It states nothing of the document's node,
+// which stays live in the store as a deleted comment's does: every read of the node reads the
+// row's mark beside it.
 func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
 	actor, ok := s.correctionActor(w, r, supplied)
 	if !ok {
@@ -136,10 +140,11 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	s.publish(ctx, appendedEvents(append(events, removed)...)...)
-	// The eviction outlives the request: a caller that hung up still leaves no room of this
-	// process open on the deleted document. A room this server could not close is logged, not
-	// answered: the document is deleted, which is what the caller asked for.
-	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
+	// The close outlives the request: a caller that hung up still leaves no room of this process
+	// open on the deleted document. It closes nothing where a restore has committed since. A room
+	// this server could not close is logged, not answered: the document is deleted, which is what
+	// the caller asked for.
+	if err := s.deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a deleted document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)

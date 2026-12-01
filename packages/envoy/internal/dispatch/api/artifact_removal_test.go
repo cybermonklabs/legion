@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -810,6 +811,70 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 		t.Fatalf("count the document's stored appends: %v", err)
 	}
 	return appends
+}
+
+// heldDeleteClose is a document service whose delete's own close of the document's room
+// (docs.API's CloseDeletedRoom, which deleteArtifactAs calls once the delete has committed) says
+// it was reached and then waits until release closes. The test makes one delete.
+type heldDeleteClose struct {
+	*docs.Service
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (held *heldDeleteClose) CloseDeletedRoom(ctx context.Context, artifactID string) error {
+	close(held.reached)
+	<-held.release
+	return held.Service.CloseDeletedRoom(ctx, artifactID)
+}
+
+// The delete closes the deleting process's room of its document after its commit
+// (deleteArtifactAs), and that close can come late. Here it is held from the commit until the
+// document has been restored and a person has opened it again, which loads a room of the live
+// document. The late close reads the document live, under its owner's lock, and closes nothing:
+// the room stays resident, its browser's socket open and served. A close that took whatever room
+// the name held, as the delete's own close did before it read the mark, closed the restored
+// document's room under that person.
+func TestADeletesLateCloseLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
+	t.Parallel()
+	held := &heldDeleteClose{reached: make(chan struct{}), release: make(chan struct{})}
+	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+		held.Service = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
+		t.Cleanup(func() { _ = held.Service.Shutdown(context.Background()) })
+		return held
+	})
+	// Registered after the service's shutdown, so it runs first: a row that fails while the close
+	// is held leaves no delete waiting on it.
+	let := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(let)
+	issue := createInteractionIssue(t, handler, "LATE", "A document restored before its delete's close", "The spec.\n")
+	document := emptyDocument(t, handler, issue.Key, "Late notes")
+
+	request := newDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		deleted <- response
+	}()
+	testwait.Receive(t, "the delete to commit and reach its close of the document's room", held.reached)
+
+	restoredDocument(t, handler, document.ID)
+	peer := connectBrowserPeer(t, held.Service, document.ID)
+	if rooms := held.ResidentRooms(); !slices.Contains(rooms, document.ID) {
+		t.Fatalf("no room of %s is resident after a person opened the restored document: the rooms held are %v", document.ID, rooms)
+	}
+
+	let()
+	if response := testwait.Receive(t, "the delete to answer once its close has returned", deleted); response.Code != http.StatusNoContent {
+		t.Fatalf("delete document %s: status=%d body=%s, want 204", document.ID, response.Code, response.Body.String())
+	}
+	if rooms := held.ResidentRooms(); !slices.Contains(rooms, document.ID) {
+		t.Fatalf("the delete's late close closed the room of %s, which its restore had brought back and a person had "+
+			"opened since: the rooms held are %v", document.ID, rooms)
+	}
+	// The room answers the person's browser after the close: its socket is still served.
+	peer.barrier(t)
 }
 
 // TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock: the four project
