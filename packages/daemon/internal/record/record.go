@@ -4207,19 +4207,19 @@ func (i Issue) HoldsQueued(role claim.Role, queuedFor phase.Phase) bool {
 }
 
 // HoldsStart says whether the outbox's start row start is the work of the place the issue stands
-// at now. A start that hands its role work (HoldsQueued) is held to the role of the step at the
-// phase step; one that brings a role back and hands it nothing (SuperviseRequest.BringsBack) is
-// held to the phase it names alone, as every start was before the phase step: a role of the
-// member that ran another step of the task, or the member's own architect, comes back and is told
-// nothing wherever the member stands. The outbox asks it before it runs a start (daemon's
-// supervise), and the supervisor judges the same start again under the machine's lock
-// (supervise.StartWork) by DeliveryHolds: a start that brings a role back by BroughtBackHolds, the
-// same rule on the phase and the run, and every other start by PhaseHolds.
+// at now, with its run left out (generation 0), since the outbox fences the row to the issue's run
+// before it asks (daemon's supervise): one that brings a role back and hands it nothing
+// (SuperviseRequest.BringsBack) by BroughtBackHolds, held to the phase it names alone, as every
+// start was before the phase step: a role of the member that ran another step of the task, or the
+// member's own architect, comes back and is told nothing wherever the member stands; and every
+// other start, which hands its role work, by PhaseHolds, held to the role of the step at the phase
+// step (HoldsQueued). The supervisor judges the same start again under the machine's lock
+// (supervise.StartWork) by DeliveryHolds, which makes the same choice, on its phase and its run.
 func (i Issue) HoldsStart(start SuperviseRequest) bool {
 	if start.BringsBack() {
-		return i.Phase == start.Phase
+		return BroughtBackHolds(&i, start.Phase, 0)
 	}
-	return i.HoldsQueued(start.Role, start.Phase)
+	return PhaseHolds(&i, start.Role, start.Phase, 0)
 }
 
 // PhaseHolds says whether a task queued for role at phase queuedFor on run generation is still

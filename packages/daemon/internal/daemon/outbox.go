@@ -3331,15 +3331,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue)
 		}
-		// A start names the phase it was queued for, and at the phase step, which every role the
-		// deployment defines runs as, the role names which step: a start of one step's role that
-		// waited on its row's backoff while the task went back to another step of the phase reads
-		// the same phase, generation and entry, and is not the work of the step that runs
-		// (record.Issue.HoldsStart, which asks record.Issue.HoldsQueued, the rule the admission
-		// pass and the supervisor ask too). A start that brings a role back and hands it nothing
+		// A start names the phase it was queued for, and one of a phase the issue has left is not
+		// its work (record.Issue.HoldsStart, which is record.DeliveryHolds's choice with the run
+		// left to the fence above). At the phase step, which every role the deployment defines runs
+		// as, the role names which step: a start of one step's role that waited on its row's backoff
+		// while the task went back to another step of the phase reads the same phase, generation and
+		// entry, and is not the work of the step that runs (record.Issue.HoldsQueued, the rule the
+		// admission pass asks too). A start that brings a role back and hands it nothing
 		// (record.SuperviseRequest.BringsBack, the promotion's start of a mid-phase member's other
 		// roles) is held to the phase alone, as at every other phase: it comes back and is told
-		// nothing wherever the member's task stands.
+		// nothing wherever the member's task stands. The supervisor asks record.DeliveryHolds again
+		// under the machine's lock, with the run as well (supervise.StartWork, the machine's own
+		// judge below).
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			r.log.Info("outbox start serves a phase or a step the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role, "stepRole", issue.StepRole)
@@ -3739,7 +3742,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
-			r.log.Info("outbox start serves a phase or a step the issue left before its claim was brought back; finished without acting", "row", row.ID,
+			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
 		}

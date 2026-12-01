@@ -197,7 +197,7 @@ var FailureCauses = []FailureCause{
 // takes a place afresh.
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
 	if !Charges(o) {
-		return m.launchAfter(ctx, false, false, false, place, ending, StartWork{})
+		return m.launchAfter(ctx, false, false, false, place, ending)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
@@ -207,7 +207,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	return m.launchAfter(ctx, true, false, false, place, ending, StartWork{})
+	return m.launchAfter(ctx, true, false, false, place, ending)
 }
 
 // chargeRelaunch counts o, an outcome the policy charges (Charges), against the launch budget,
