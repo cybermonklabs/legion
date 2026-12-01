@@ -83,6 +83,7 @@ SCANNER_WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs
 SCANNER_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
 READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
 STEP_LIMIT = "STEP_TIMEOUT_MINUTES"
+JOB_LIMIT = "JOB_TIMEOUT_MINUTES"
 # The four steps, each as: what it is, the keys it may carry, the key that names its action or its
 # command, the pattern that value must match and how a reason names it, and the `with:` or `env:` it
 # must carry exactly. A step whose keys admit timeout-minutes, step 4 alone, carries it as a whole
@@ -202,12 +203,13 @@ def scanner_gap(document, job):
     could probe the list through its verdict; reads the list from the private-names Environment;
     holds read scopes only; and runs four steps: main's commit checked out at trusted/, the head at
     candidate/ with no credential left behind, and trusted/'s private-name check over candidate/ and
-    trusted/'s pull-request text check, each by its fixed path. The text check alone may carry a
-    timeout-minutes of its own, a whole number, and set STEP_TIMEOUT_MINUTES in its env to that same
-    whole number, for gh-read.sh's wait; a STEP_TIMEOUT_MINUTES with no timeout-minutes, or one
-    written as anything else, is refused. No other job, workflow or job default, container, service,
-    shell, working directory, environment variable or extra step may change what those run, so the
-    head's files are only ever read."""
+    trusted/'s pull-request text check, each by its fixed path. The job may carry a timeout-minutes,
+    a whole number, and set JOB_TIMEOUT_MINUTES in its env to that same whole number, for
+    gh-read.sh's wait; the text check alone may carry a timeout-minutes of its own, a whole number,
+    and set STEP_TIMEOUT_MINUTES in its env to that same whole number. Either name written as
+    anything else, or set where its job or step carries no timeout-minutes, is refused. No other
+    job, workflow or job default, container, service, shell, working directory, environment
+    variable or extra step may change what those run, so the head's files are only ever read."""
     if set(document["jobs"]) != {SCANNER_JOB}:
         return (f"its workflow holds jobs beside {SCANNER_JOB} ({shown(set(document['jobs']) - {SCANNER_JOB})}), "
                 f"which run outside these requirements")
@@ -225,8 +227,17 @@ def scanner_gap(document, job):
         return f"it runs on {job.get('runs-on')}, not a GitHub-hosted runner ({shown(HOSTED)})"
     if environment_name(job) != "private-names":
         return "its environment is not private-names"
-    if set(job.get("env") or {}) - {"JOB_TIMEOUT_MINUTES"}:
-        return f"the job's env sets {shown(set(job.get('env') or {}) - {'JOB_TIMEOUT_MINUTES'})}, which reaches every step"
+    if "timeout-minutes" in job and not whole(job["timeout-minutes"]):
+        return f"the job carries `{as_yaml('timeout-minutes', job['timeout-minutes'])}`, not a whole number of minutes"
+    env = job.get("env") or {}
+    if set(env) - {JOB_LIMIT}:
+        return f"the job's env sets {shown(set(env) - {JOB_LIMIT})}, which reaches every step"
+    if isinstance(env, dict) and JOB_LIMIT in env:
+        if "timeout-minutes" not in job:
+            return f"the job's env sets {JOB_LIMIT} but the job carries no timeout-minutes, the one value it may hold"
+        if not whole(env[JOB_LIMIT]) or env[JOB_LIMIT] != job["timeout-minutes"]:
+            return (f"the job's env carries `{as_yaml(JOB_LIMIT, env[JOB_LIMIT])}`, not its timeout-minutes, "
+                    f"the whole number {job['timeout-minutes']}")
     if job.get("permissions") != READ_SCOPES:
         return "its permissions are not contents, issues and pull-requests read alone"
     steps = job.get("steps")

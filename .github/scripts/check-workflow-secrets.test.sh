@@ -289,6 +289,34 @@ refuses "job defaults" "the job carries defaults, which can change what its step
   $'    timeout-minutes: 167\n' $'    timeout-minutes: 167\n    defaults:\n      run:\n        working-directory: candidate\n'
 refuses "a job container" "the job carries container, which can change what its steps run" \
   $'    timeout-minutes: 167\n' $'    timeout-minutes: 167\n    container: node:24\n'
+# The job's limit and the JOB_TIMEOUT_MINUTES it passes to gh-read.sh are each a whole number
+# written as one, and the two are equal; a job that carries no limit sets no JOB_TIMEOUT_MINUTES.
+job_limit=$'    timeout-minutes: 167\n'
+job_env_limit=$'      JOB_TIMEOUT_MINUTES: 167'
+refuses "the job's timeout-minutes as an expression" \
+  "the job carries .timeout-minutes: .*inputs.minutes.*., not a whole number of minutes" \
+  "$job_limit" $'    timeout-minutes: ${{ inputs.minutes }}\n'
+refuses "the job's JOB_TIMEOUT_MINUTES reads the term list" \
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: .*secrets.PRIVATE_NAME_TERMS.*., not its timeout-minutes, the whole number 167" \
+  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: ${{ secrets.PRIVATE_NAME_TERMS }}'
+refuses "the job's JOB_TIMEOUT_MINUTES apart from its timeout-minutes" \
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: 166., not its timeout-minutes, the whole number 167" \
+  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 166'
+refuses "the job's JOB_TIMEOUT_MINUTES as a string" \
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: '167'., not its timeout-minutes, the whole number 167" \
+  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: \'167\''
+refuses "the job's JOB_TIMEOUT_MINUTES with no timeout-minutes" \
+  "the job.s env sets JOB_TIMEOUT_MINUTES but the job carries no timeout-minutes, the one value it may hold" \
+  "$job_limit" ''
+root=$(fixture trusted-no-limit)
+status=missing
+if [ -f "$trusted_file" ]; then
+  cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
+  mutate "$root/.github/workflows/private-names.yaml" "$job_limit" ''
+  mutate "$root/.github/workflows/private-names.yaml" "$job_env_limit" ''
+  run_check "$root"
+fi
+check "a job with neither timeout-minutes nor JOB_TIMEOUT_MINUTES: exits 0" "$(is "$status" 0)"
 refuses "a runner of its own" "it runs on self-hosted, not a GitHub-hosted runner" \
   $'    runs-on: ubuntu-24.04\n' $'    runs-on: self-hosted\n'
 refuses "the workflow's permissions" "its workflow.s permissions are not {}" $'permissions: {}\n' $'permissions:\n  contents: read\n'
