@@ -16,15 +16,11 @@ import {
   useState,
 } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { inputClasses, textPrimaryOnSurface, textSecondaryOnSurface } from "../../theme/classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
-import {
-  applyInsertion,
-  isCompositionKey,
-  type RefPickerInsertion,
-  type RefPickerWords,
-} from "../refs/ref-picker";
+import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 
@@ -176,7 +172,8 @@ export function MentionField({
    *  above while the list is showing. */
   readonly onPickerOpenChange?: (open: boolean) => void;
   /** The words the picker draws in this box (`RefPickerWords`), where the host has its own: the
-   *  issue page's box. With none, the picker's own. */
+   *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
+   *  none, the picker's own. */
   readonly pickerWords?: RefPickerWords;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
@@ -274,7 +271,7 @@ export function MentionField({
   const pickerKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   pickerKey.current = (event) => {
     // A composition's keys are the input method's: it confirms, cancels or moves in its word.
-    if (isCompositionKey(event)) return;
+    if (inputMethodKey(event)) return;
     if (!pickerNow.current.open) return;
     // A modified Enter is not the picker's: Ctrl/Cmd+Enter is the host's submit and Shift+Enter
     // the reader's newline, picker or no picker.
