@@ -1271,9 +1271,10 @@ export function NodeEdges({
  * delete named as the row names an author (`AgentText.author`), where the published name names
  * them as no registry knows them; a block of one is named by its line, as every block. A post
  * its author deleted reads as its citation and then the deleted line without its time, all in the
- * deleted line's italic, as a link to the post does (`RefLink`); and a post its author edited by
- * its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after the cut, so
- * no cut takes the mark.
+ * deleted line's italic, as a link to the post does (`RefLink`), each part cut to the chip's
+ * length on its own, so no cut of the citation takes the deleted line; and a post its author
+ * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
+ * the cut, so no cut takes the mark.
  */
 function Chip({
   chip,
@@ -1303,8 +1304,8 @@ function Chip({
   const { cited, lines } = useKnownReferences();
   const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
   const line = blockLine ? lines.get(chip.ref) : undefined;
-  // A post by its citation, its actors named by the page's rule as its row names them; a deleted
-  // one's citation ends on its deleted line.
+  // A post by its citation, its actors named by the page's rule as its row names them, and a
+  // deleted one's deleted line beside it, which the chip cuts apart from the citation.
   const { author } = useAgentText();
   const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
@@ -1316,12 +1317,11 @@ function Chip({
     target === undefined ||
     !citesPost(target)
       ? undefined
-      : citedPostName(target, cited.get(chip.ref), actors, { deleted });
-  // Where the deleted line opens in the citation, which the chip draws as the page's own words.
-  const lineAt =
+      : citedPostName(target, cited.get(chip.ref), actors);
+  const deletedLine =
     citation === undefined || deleted === null
       ? undefined
-      : citation.length - deletedLineText(deleted, actors).length;
+      : chipName(target, deletedLineText(deleted, actors));
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
@@ -1360,12 +1360,12 @@ function Chip({
   const shown =
     ambiguous || word !== undefined ? (
       words
-    ) : lineAt !== undefined ? (
+    ) : deletedLine !== undefined ? (
       <span className="italic" data-post-deleted="" {...pageChrome}>
-        {lineAt <= 0 ? null : <span {...authorText}>{name.slice(0, lineAt)}</span>}
-        {name.slice(lineAt, lineAt + opening.length)}
-        {name.length <= lineAt + opening.length ? null : (
-          <span {...authorText}>{name.slice(lineAt + opening.length)}</span>
+        <span {...authorText}>{`${name} · `}</span>
+        {opening}
+        {deletedLine === opening ? null : (
+          <span {...authorText}>{deletedLine.slice(opening.length)}</span>
         )}
       </span>
     ) : (

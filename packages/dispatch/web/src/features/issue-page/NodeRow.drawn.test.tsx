@@ -1895,9 +1895,10 @@ test("a chip of an ambiguous short reference draws the reference as written, not
 });
 
 // A chip naming a comment its author deleted names it by its citation, then the deleted line
-// without its time, all in the deleted line's italic, cut to the chip's 32 characters; a chip
-// naming a message its author edited names it by its citation, cut to the chip's room, then
-// ` · edited`, so no cut takes the mark.
+// without its time, all in the deleted line's italic, each part cut to the chip's 32 characters
+// on its own, so a citation that names its author keeps the deleted line whole; a chip naming a
+// message its author edited names it by its citation, cut to the chip's room, then ` · edited`,
+// so no cut takes the mark.
 test("a chip names a deleted post by its citation then its deleted line, and an edited one by its citation then edited", async () => {
   await warmMarkdownRenderer();
   const words = "Hold the deploy until the plan lands and the reviewer signs off";
@@ -1907,7 +1908,10 @@ test("a chip names a deleted post by its citation then its deleted line, and an 
       deletedAt: DELETED_AT,
       deletedBy: UNTITLED,
       gone: false,
-      reading: { words: `Deleted by ${actorLabelText(UNTITLED)}` },
+      reading: {
+        cited: { author: { id: "alice", kind: "user" } },
+        words: `Deleted by ${actorLabelText(UNTITLED)}`,
+      },
       ref: "dispatch://CORE-1/comment/c-deleted",
     },
     {
@@ -1927,7 +1931,7 @@ test("a chip names a deleted post by its citation then its deleted line, and an 
       [...view.container.querySelectorAll("[data-node-chip]")].map((chip) => chip.textContent);
     await waitFor(() =>
       expect(drawn()).toEqual([
-        "CORE-1 · comment · Deleted by…",
+        `CORE-1 · comment by alice · Deleted by ${CONTROL_LABELS.unnamed_author}`,
         "CORE-1 · message by alice · edited",
       ])
     );
@@ -1942,8 +1946,9 @@ test("a chip names a deleted post by its citation then its deleted line, and an 
 // R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 07:52Z, on a chip cut
 // short: a deleted post's chip whose actor is named by one long word is cut right after "Deleted
 // by" (`chipWords`), and that cut still draws the deleted line, in its italic, its opening marked
-// as the page's own words and none of it as the author's. The citation before it, its key and
-// its kind, is drawn as the author's words.
+// as the page's own words and none of it as the author's. The citation before it, its key, its
+// kind and its author, is drawn whole as the author's words, since the cut takes the deleted line
+// apart from it.
 test("a deleted post's chip cut right after Deleted by keeps the deleted line's italic and its page-chrome mark", async () => {
   await warmMarkdownRenderer();
   const title = "legion-infra-1523-implementer";
@@ -1953,16 +1958,17 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
     origin: { session_title: title },
   };
   // The title's one word runs past the chip's room, so the cut ends at the space before it.
-  expect(nodeRowChip.chipWords(`CORE-1 · comment · Deleted by ${title}`)).toBe(
-    "CORE-1 · comment · Deleted by…"
-  );
+  expect(nodeRowChip.chipWords(`Deleted by ${title}`)).toBe("Deleted by…");
   const chips: NodeChip[] = [
     {
       answered: true,
       deletedAt: DELETED_AT,
       deletedBy: by,
       gone: false,
-      reading: { words: `Deleted by ${actorLabelText(by)}` },
+      reading: {
+        cited: { author: { id: "alice", kind: "user" } },
+        words: `Deleted by ${actorLabelText(by)}`,
+      },
       ref: "dispatch://CORE-1/comment/c-deleted",
     },
   ];
@@ -1982,8 +1988,12 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
       words: wordsByMark(name),
     }).toEqual({
       italic: true,
-      line: "CORE-1 · comment · Deleted by…",
-      words: { author: ["core", "1", "comment"], chrome: ["deleted", "by"], unmarked: [] },
+      line: "CORE-1 · comment by alice · Deleted by…",
+      words: {
+        author: ["core", "1", "comment", "by", "alice"],
+        chrome: ["deleted", "by"],
+        unmarked: [],
+      },
     });
   } finally {
     view.unmount();
@@ -2030,7 +2040,7 @@ test("a chip names a cited post's author by the title the registry gives them", 
 
 // A tie's chip naming a post its author deleted reads its citation, then the deleted line, the
 // actor of the delete named by the page's rule for an author, all in the deleted line's italic.
-// The citation is short enough for a chip's room, so the chip draws the whole of it.
+// Together they run past a chip's 32 characters, and the chip cuts neither: each fits on its own.
 test("a deleted post's chip reads its citation then its deleted line, its actor named as the page names one", async () => {
   const by: Actor = { id: TITLED_SESSION, kind: "session" };
   const chips: NodeChip[] = [
@@ -2039,7 +2049,10 @@ test("a deleted post's chip reads its citation then its deleted line, its actor 
       deletedAt: DELETED_AT,
       deletedBy: by,
       gone: false,
-      reading: { words: `Deleted by ${actorLabelText(by)}` },
+      reading: {
+        cited: { author: { id: "alice", kind: "user" } },
+        words: `Deleted by ${actorLabelText(by)}`,
+      },
       ref: "dispatch://CORE-1/comment/c-deleted",
     },
   ];
@@ -2051,11 +2064,11 @@ test("a deleted post's chip reads its citation then its deleted line, its actor 
   try {
     await waitFor(() =>
       expect(view.container.querySelector("[data-chip-name]")?.textContent).toBe(
-        "CORE-1 · comment · Deleted by Bo"
+        "CORE-1 · comment by alice · Deleted by Bo"
       )
     );
     const line = view.container.querySelector("[data-chip-name] [data-post-deleted]");
-    expect(line?.textContent).toBe("CORE-1 · comment · Deleted by Bo");
+    expect(line?.textContent).toBe("CORE-1 · comment by alice · Deleted by Bo");
     expect(line?.classList.contains("italic")).toBe(true);
   } finally {
     view.unmount();

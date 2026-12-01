@@ -144,6 +144,8 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
 }
 
 /** The list under a tile: each entry a link to the node, named as every link to it is named,
+ *  an ask by its question (`KnownReferences.pointers`), since a list of one asker's questions
+ *  named by their citations would read the same words for each,
  *  20 at a time with a control that says how many are left. A name is the node's own, and the
  *  page's word for the node's type stands in until the batched name read answers. A name wraps
  *  inside its entry, a long unbroken one included, and is never cut: Dashboard draws no tooltip
@@ -153,7 +155,7 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
  *  where the key is a flex item of its own whose trailing space is dropped. */
 function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
   const [pages, setPages] = useState(1);
-  const { names } = useKnownReferences();
+  const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
   return (
     <div className="mt-2 space-y-2">
@@ -161,7 +163,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
-          const named = names.get(entry.ref);
+          const named = pointers.get(entry.ref) ?? names.get(entry.ref);
           const words = named ?? entry.fallback;
           const mark = named === undefined ? pageChrome : authorText;
           return (
