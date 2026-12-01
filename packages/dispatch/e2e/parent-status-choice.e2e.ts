@@ -1,4 +1,4 @@
-import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
+import type { Issue, StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/features/project/board-model";
@@ -33,9 +33,19 @@ interface Standing {
   readonly status: string;
 }
 
-/** A parent in work with open issues two levels under it: a child in `todo` over a grandchild in
- *  `in_progress`, and a child in `backlog`. Answers the four issues and how each was seeded. */
-async function seedTree(name: string) {
+/** The issues `seedTree` seeds: a parent in work with open issues two levels under it - a child
+ *  in `todo` over a grandchild in `in_progress`, and a child in `backlog` - and how each was
+ *  seeded. */
+interface SeededTree {
+  readonly grandchild: Issue;
+  readonly parent: Issue;
+  readonly seeded: Record<string, Standing>;
+  readonly waiting: Issue;
+  readonly working: Issue;
+}
+
+/** A parent in work with open issues two levels under it (`SeededTree`), named for `name`. */
+async function seedTree(name: string): Promise<SeededTree> {
   const parent = await createIssue({ project: "CORE", title: `${name} parent` });
   const working = await createIssue({
     parent: parent.key,
@@ -144,13 +154,17 @@ async function expectQuestion(
   return answers;
 }
 
+/** The chosen change `holdChosenChange` holds at the route: let through to Dispatch (`land`), or
+ *  answered with a refusal (`refuse`). */
+interface HeldChange {
+  readonly land: () => void;
+  readonly refuse: (message: string) => void;
+}
+
 /** Holds each status change of `key` the page makes that is no dry run - a chosen change - at the
  *  route, until the row lets it through to Dispatch (`land`) or answers it with a refusal whose
  *  message is `message` (`refuse`). */
-async function holdChosenChange(
-  page: Page,
-  key: string
-): Promise<{ readonly land: () => void; readonly refuse: (message: string) => void }> {
+async function holdChosenChange(page: Page, key: string): Promise<HeldChange> {
   const answer = Promise.withResolvers<string | undefined>();
   await page.route(`**/api/v1/issues/${key}/status-change`, async (route) => {
     const request = route.request();
@@ -187,6 +201,65 @@ function patchesQuiet(page: Page, key: string): () => Promise<void> {
   page.on("requestfailed", ended);
   return () =>
     expect.poll(() => out === 0 && Date.now() - movedAt > 2_000, { timeout: 15_000 }).toBe(true);
+}
+
+/** The lane drop `laneDropLeftOut` leaves a row at, once its question has closed. */
+interface LaneDropLeftOut {
+  readonly card: Locator;
+  readonly cell: Locator;
+  readonly change: HeldChange;
+  readonly p0Backlog: Locator;
+  readonly patches: KeyedWrite<unknown>[];
+  readonly quiet: () => Promise<void>;
+  readonly tree: SeededTree;
+}
+
+/**
+ * The lane drop the four rows below begin with, its question closed while its chosen change is
+ * out: the P0 lane's anchor and the tree `name`, with `seeded` run on that tree before the board
+ * loads for a row that seeds more; that tree's parent's chosen change held at the route
+ * (`holdChosenChange`); the board with Show lanes; the parent's card dragged from the No priority
+ * lane into the P0 lane's Backlog; Move them with it, which puts the change out; and Escape once
+ * the question says Saving…, which closes it while the change is still held. Answers that card,
+ * the cell of the No priority lane it is drawn in, the held change, the P0 lane's Backlog it was
+ * dropped in, the card's PATCHes from before the board loaded (`watchWrites`), a wait for a
+ * window with none of them out (`patchesQuiet`) and the tree.
+ */
+async function laneDropLeftOut(
+  page: Page,
+  name: string,
+  seeded?: (tree: SeededTree) => Promise<void>
+): Promise<LaneDropLeftOut> {
+  await createProject({ key: "CORE", name: "Core" });
+  // The P0 lane is drawn for the issue in it.
+  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
+  await patchIssue(anchor.key, { priority: 0, status: "todo" });
+  const tree = await seedTree(name);
+  await seeded?.(tree);
+  const parent = tree.parent.key;
+  await page.setViewportSize({ width: 1920, height: 900 });
+  // The chosen change, which is no dry run, waits at the route until the row lets it through.
+  const change = await holdChosenChange(page, parent);
+  const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
+  const quiet = patchesQuiet(page, parent);
+  await page.goto("/projects/CORE");
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await page.getByRole("button", { name: "Show lanes" }).click();
+  const cell = page
+    .getByRole("region", { name: "No priority lane" })
+    .getByRole("region", { name: "In progress", exact: true });
+  const card = cell.getByRole("article", { name: `${parent} ${tree.parent.title}` });
+  const p0Backlog = page
+    .getByRole("region", { name: "P0 lane" })
+    .getByRole("region", { name: "Backlog", exact: true });
+  await mouseDrag(page, card, p0Backlog);
+  const shelving = question(page, parent, "backlog");
+  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+  await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+  // Escape closes the question while the change is out, and the change goes on.
+  await page.keyboard.press("Escape");
+  await expect(shelving).toHaveCount(0);
+  return { card, cell, change, p0Backlog, patches, quiet, tree };
 }
 
 // R24 (INFRA-4731, k40): a status write that Dispatch's rule would refuse asks first, on the issue
@@ -545,35 +618,13 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
 test("parent-status-choice: a lane drop whose question closed while its chosen change was out still takes the lane's priority once the change lands", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  // The P0 lane is drawn for the issue in it.
-  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
-  await patchIssue(anchor.key, { priority: 0, status: "todo" });
-  const tree = await seedTree("Lane");
-  const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    // The chosen change, which is no dry run, waits at the route until the row lets it through.
-    const change = await holdChosenChange(page, parent);
-    await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
-    const card = page
-      .getByRole("region", { name: "No priority lane" })
-      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
-    const p0Backlog = page
-      .getByRole("region", { name: "P0 lane" })
-      .getByRole("region", { name: "Backlog", exact: true });
-    await mouseDrag(page, card, p0Backlog);
-    const shelving = question(page, parent, "backlog");
-    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    const { change, p0Backlog, tree } = await laneDropLeftOut(page, "Lane");
+    const parent = tree.parent.key;
 
-    // Escape closes the question while the change is out, and the change goes on and lands.
-    await page.keyboard.press("Escape");
-    await expect(shelving).toHaveCount(0);
+    // The change the closed question left out lands.
     change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
 
@@ -606,38 +657,11 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
 test("parent-status-choice: a priority set on the card while its closed question's change is out is kept once the change lands", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  // The P0 lane is drawn for the issue in it.
-  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
-  await patchIssue(anchor.key, { priority: 0, status: "todo" });
-  const tree = await seedTree("Picked");
-  const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    // The chosen change, which is no dry run, waits at the route until the row lets it through.
-    const change = await holdChosenChange(page, parent);
-    const quiet = patchesQuiet(page, parent);
-    await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
-    const card = page
-      .getByRole("region", { name: "No priority lane" })
-      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
-    await mouseDrag(
-      page,
-      card,
-      page.getByRole("region", { name: "P0 lane" }).getByRole("region", {
-        exact: true,
-        name: "Backlog",
-      })
-    );
-    const shelving = question(page, parent, "backlog");
-    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(shelving).toHaveCount(0);
+    const { card, change, quiet, tree } = await laneDropLeftOut(page, "Picked");
+    const parent = tree.parent.key;
 
     // The reader sets the card's priority after the drop, while the change is still out.
     await card.getByLabel(`Priority of ${parent}`).selectOption("2");
@@ -863,38 +887,11 @@ test("parent-status-choice: a chosen change refused after its question closed is
 test("parent-status-choice: a status set on the issue page while a closed question's change is out stands once the change lands, and the drop writes no rank or priority", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  // The P0 lane is drawn for the issue in it.
-  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
-  await patchIssue(anchor.key, { priority: 0, status: "todo" });
-  const tree = await seedTree("Reset");
-  const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, parent);
-    const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
-    const quiet = patchesQuiet(page, parent);
-    await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
-    const card = page
-      .getByRole("region", { name: "No priority lane" })
-      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
-    await mouseDrag(
-      page,
-      card,
-      page.getByRole("region", { name: "P0 lane" }).getByRole("region", {
-        exact: true,
-        name: "Backlog",
-      })
-    );
-    const shelving = question(page, parent, "backlog");
-    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(shelving).toHaveCount(0);
+    const { card, change, patches, quiet, tree } = await laneDropLeftOut(page, "Reset");
+    const parent = tree.parent.key;
 
     // The reader opens the issue from its card and sets its status there, while the change is
     // still out: the write joins the issue's line behind it.
@@ -936,38 +933,23 @@ test("parent-status-choice: a status set on the issue page while a closed questi
 test("parent-status-choice: a card let go where it stands while its closed question's change is out still takes the dropped lane's priority once the change lands", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  // The P0 lane is drawn for the issue in it.
-  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
-  await patchIssue(anchor.key, { priority: 0, status: "todo" });
-  const tree = await seedTree("Still");
-  // The parent stands last of In progress, so a drop at the foot of its cell leaves it there.
-  await patchIssue(tree.parent.key, { rank: { after: tree.grandchild.key } });
-  const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, parent);
-    await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
-    const cell = page
-      .getByRole("region", { name: "No priority lane" })
-      .getByRole("region", { name: "In progress", exact: true });
-    const card = cell.getByRole("article", { name: `${parent} ${tree.parent.title}` });
+    const { card, cell, change, p0Backlog, tree } = await laneDropLeftOut(
+      page,
+      "Still",
+      async (seed) => {
+        // The parent stands last of In progress, so a drop at the foot of its cell leaves it
+        // there.
+        await patchIssue(seed.parent.key, { rank: { after: seed.grandchild.key } });
+      }
+    );
+    const parent = tree.parent.key;
+    // The card is drawn where it stood: last of its cell.
     await expect(cell.getByRole("article").last()).toContainText(tree.parent.title);
-    const p0Backlog = page
-      .getByRole("region", { name: "P0 lane" })
-      .getByRole("region", { name: "Backlog", exact: true });
-    await mouseDrag(page, card, p0Backlog);
-    const shelving = question(page, parent, "backlog");
-    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(shelving).toHaveCount(0);
 
-    // The reader drags the card, drawn where it stood, and lets it go over its own cell's head.
+    // The reader drags the card and lets it go over its own cell's head.
     await mouseDrag(page, card, cell, 20);
     await expect(cell.getByRole("article").last()).toContainText(tree.parent.title);
 

@@ -78,8 +78,11 @@ names the issues that stop it and offers a choice:
   Icebox stays there when its parent moves to Backlog.
 - **Unlink them**: each open child stops being a child of this issue and keeps its status.
 - **Move the parents into work too**: each parent that is not in work moves to In progress.
-- **Keep as it is** or **Cancel**: nothing changes. Escape does the same, and so does leaving the
-  page while the dialog is open: a question nobody answers changes nothing.
+- **Keep as it is** or **Cancel**: nothing changes. Escape, a click outside the dialog and leaving
+  the page do the same: a question nobody answers changes nothing. Once you have chosen, the change
+  you chose is already out, and one **Close** stands in their place: it, Escape, a click outside
+  and leaving the page all close the question, and that change goes on until it lands. The corner
+  of the screen that accounts for changes still out carries it, and **Stop trying** there ends it.
 
 The page offers the first two when a child stops the change, and the third when a parent stops it.
 Each choice lists the changes it makes before you choose it. Dispatch leaves a comment on each

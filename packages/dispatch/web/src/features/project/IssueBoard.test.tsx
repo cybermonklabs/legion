@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, describe, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -42,7 +42,10 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
-import { stoppedStatusChangeNote } from "../issue/parent-status/useParentStatusMove";
+import {
+  type ParentStatusQuestion,
+  stoppedStatusChangeNote,
+} from "../issue/parent-status/useParentStatusMove";
 import { useIssueFieldWrite } from "../issue/useIssueFieldWrite";
 import { issue as issueDetails } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2903,6 +2906,42 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
   }
 });
 
+/** What `chooseAndClose` reads of a board whose hook is rendered (`renderMoves`): its question,
+ *  read again after each step. */
+interface MovesHook {
+  readonly result: { readonly current: { readonly question: ParentStatusQuestion | undefined } };
+}
+
+/** The move `move` makes, its question answered with Move them with it and then closed while that
+ *  chosen change is out, each step in an `act` of its own. `afterPress` is what a row does between
+ *  the press and the choice, in an `act` of its own, and `whileWriting` what it reads while the
+ *  chosen change is out, before the question closes. The move ends as the question closes
+ *  (`writing`), which this waits for. */
+async function chooseAndClose(
+  hook: MovesHook,
+  move: () => Promise<void>,
+  steps: {
+    readonly afterPress?: () => Promise<void>;
+    readonly whileWriting?: () => void;
+  } = {}
+): Promise<void> {
+  let moved: Promise<void> = Promise.resolve();
+  await act(async () => {
+    moved = move();
+    await settle();
+  });
+  await steps.afterPress?.();
+  await act(async () => {
+    hook.result.current.question?.choose("include_children");
+    await settle();
+  });
+  steps.whileWriting?.();
+  await act(async () => {
+    hook.result.current.question?.close();
+    await moved;
+  });
+}
+
 // Closing the board's parent-status question while a chosen write is out ends the move without
 // placing the card, so the board's scope and list reads are not held, and a later stop or
 // refusal is shown in the board's alert outside any dialog until the next move.
@@ -2915,21 +2954,11 @@ test("board: writing - closing the question while a chosen write is out ends the
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const hook = renderMoves(queryClient);
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.choose("include_children");
-      await settle();
-    });
-    expect(hook.result.current.question?.writing).toBe("include_children");
-    expect(boardMovesPending(queryClient)).toBe(1);
-
-    await act(async () => {
-      hook.result.current.question?.close();
-      await moved;
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1), {
+      whileWriting: () => {
+        expect(hook.result.current.question?.writing).toBe("include_children");
+        expect(boardMovesPending(queryClient)).toBe(1);
+      },
     });
     expect(hook.result.current.question).toBeUndefined();
     expect(boardMovesPending(queryClient)).toBe(0);
@@ -3033,36 +3062,46 @@ function core1Read(fields: Partial<IssueDetails> = {}): IssueDetails {
   };
 }
 
+/** A lane drop whose question closed with its chosen change out (`laneDropLeftOut`), as a row
+ *  reads it. */
+interface LaneDrop {
+  /** Lands the chosen change the question closed on. */
+  readonly land: () => Promise<void>;
+  /** Unmounts the board's hook and puts back the API calls the drop answered. */
+  readonly leave: () => void;
+  /** The key of the board's list the card was dropped in. */
+  readonly queryKey: readonly ["issues", "project", "CORE"];
+  /** The read of CORE-1 the late place makes at the landing (`api.getIssue`). */
+  readonly reads: Mock<typeof api.getIssue>;
+}
+
 /** A lane drop whose question closed with its chosen change out, on a board of `queryClient`:
- *  CORE-1 dropped into the P0 lane's In progress, which Charlie, at P0, holds; Move them with it
- *  chosen, and the question closed while that change is out (`write`, which `land` answers).
- *  Dispatch answers the read of CORE-1 the late place makes at the landing (`reads`) with CORE-1
- *  as the list holds it, unless a row answers it otherwise. */
-async function laneDropLeftOut(queryClient: QueryClient) {
+ *  CORE-1 dropped into the P0 lane's In progress, which Charlie, at P0, holds; `pressed` run
+ *  between that press and the choice, for a row that writes the card while the question is open;
+ *  Move them with it chosen, and the question closed while that change is out (`write`, which
+ *  `land` answers). Dispatch answers the read of CORE-1 the late place makes at the landing
+ *  (`reads`) with CORE-1 as the list holds it, unless a row answers it otherwise. */
+async function laneDropLeftOut(
+  queryClient: QueryClient,
+  pressed?: () => Promise<void>
+): Promise<LaneDrop> {
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, laneDropIssues);
   const write = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerTheQuestion(() => write.promise);
   const reads = spyOn(api, "getIssue").mockImplementation(async () => core1Read());
   const hook = renderMoves(queryClient);
-  let moved: Promise<void> = Promise.resolve();
-  await act(async () => {
-    moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
-    await settle();
-  });
-  await act(async () => {
-    hook.result.current.question?.choose("include_children");
-    await settle();
-  });
-  await act(async () => {
-    hook.result.current.question?.close();
-    await moved;
-  });
-  const land = () =>
-    act(async () => {
+  await chooseAndClose(
+    hook,
+    () => hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1),
+    { afterPress: pressed }
+  );
+  const land = async () => {
+    await act(async () => {
       write.resolve(fixtureAnswer("changed"));
       await settle();
     });
+  };
   const leave = () => {
     hook.unmount();
     reads.mockRestore();
@@ -3594,19 +3633,7 @@ test("board: writing - a chosen change refused after its question closed stays o
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => bravoLands.promise);
   const hook = renderMoves(queryClient);
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.choose("include_children");
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.close();
-      await moved;
-    });
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
     // The reader moves Bravo, and its PATCH is out.
     let bravoMoved: Promise<void> = Promise.resolve();
     await act(async () => {
@@ -3638,10 +3665,10 @@ test("board: writing - a chosen change refused after its question closed stays o
   }
 });
 
-/** Waits until the late place of a lane drop (`laneDropLeftOut`) has read CORE-1 at the landing
+/** Waits until the late place of `drop` (`laneDropLeftOut`) has read CORE-1 at the landing
  *  (`reads`) and every board move it sent has landed: a row then reads what that place wrote. */
-async function latePlaceDone(reads: { mock: { calls: unknown[][] } }, queryClient: QueryClient) {
-  await waitFor(() => expect(reads.mock.calls).toContainEqual(["CORE-1"]));
+async function latePlaceDone(drop: LaneDrop, queryClient: QueryClient) {
+  await waitFor(() => expect(drop.reads.mock.calls).toContainEqual(["CORE-1"]));
   await act(() => settle());
   await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
   await act(() => settle());
@@ -3660,11 +3687,49 @@ test("board: writing - a status written to the issue's line after a lane drop wh
     expect(patchIssue).not.toHaveBeenCalled();
 
     await drop.land();
-    await latePlaceDone(drop.reads, queryClient);
+    await latePlaceDone(drop, queryClient);
     expect(
       bodies(patchIssue),
       "the late place wrote the drop's rank and priority under the status set after the drop"
     ).toEqual([{ status: "backlog" }]);
+  } finally {
+    drop.leave();
+    patchIssue.mockRestore();
+  }
+});
+
+// A write the reader stopped stays in the store for their Retry, and that Retry puts it back on
+// the issue's line at the back (`Writes.retry`), behind a chosen change that joined while it
+// stood refused. The drop's watch notes it where it joined again, so the status it carries is the
+// one the card is to stand at, and the drop's rank and priority, placed for the column the card
+// is leaving, are left unwritten. The bodies assertion holds that rule: a watch that keeps the
+// write at the place it first joined reads the change's own status and sends both.
+test("board: writing - a status write stopped before a lane drop's chosen change and retried after it leaves the late place nothing to write", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const patchIssue = answerIssuePatches()
+    .mockRejectedValueOnce(new SendStoppedError())
+    .mockResolvedValue(patched);
+  const drop = await laneDropLeftOut(queryClient, async () => {
+    // The reader sets the status from another surface while the question is open, and that write
+    // is stopped: no verdict of Dispatch's, so it stays in the store for their Retry.
+    writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
+    await act(() => settle());
+  });
+  try {
+    const stopped = writesOf(queryClient)
+      .rows()
+      .find((row) => row.status === "refused");
+    expect(stopped?.refusal).toBeInstanceOf(SendStoppedError);
+
+    // The reader retries it after the chosen change: it joins the line behind that change.
+    act(() => writesOf(queryClient).retry(stopped?.id ?? 0));
+
+    await drop.land();
+    await latePlaceDone(drop, queryClient);
+    expect(
+      bodies(patchIssue),
+      "the late place wrote the drop's rank and priority under the status retried after the change"
+    ).toEqual([{ status: "backlog" }, { status: "backlog" }]);
   } finally {
     drop.leave();
     patchIssue.mockRestore();
@@ -3681,7 +3746,7 @@ test("board: writing - a status set elsewhere that the late place's read of the 
     drop.reads.mockResolvedValue(core1Read({ status: "backlog" }));
 
     await drop.land();
-    await latePlaceDone(drop.reads, queryClient);
+    await latePlaceDone(drop, queryClient);
     expect(
       patchIssue,
       "the late place wrote the drop's rank and priority under a status set elsewhere"
@@ -3709,7 +3774,7 @@ test("board: writing - a status set elsewhere that the list reads leaves the lat
     );
 
     await drop.land();
-    await latePlaceDone(drop.reads, queryClient);
+    await latePlaceDone(drop, queryClient);
     expect(
       patchIssue,
       "the late place wrote the drop's rank and priority under a status the list read"

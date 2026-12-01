@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { useListReadBound } from "../../api/read-bound";
+import { type UnsettledRead, useListReadBound } from "../../api/read-bound";
 import type { HoldAfterSave } from "../conversation/send-request";
 import { issueCommentsQuery } from "./useIssueTree";
 
@@ -34,13 +34,10 @@ export function useEditReadHold({
   readonly leave: () => void;
   /** Reads again what draws the saved comment, as the save's write lands. */
   readonly readAfterSave: () => Promise<unknown>;
-}): {
+}): UnsettledRead & {
   readonly holdAfterSave: HoldAfterSave;
   readonly onSent: () => void;
-  readonly readAgain: () => void;
-  readonly retrying: boolean;
   readonly saved: boolean;
-  readonly unsettled: string | undefined;
 } {
   const { unsettled, holdThrough, readAgain, retrying } = useListReadBound(
     issueCommentsQuery(issueKey).queryKey,

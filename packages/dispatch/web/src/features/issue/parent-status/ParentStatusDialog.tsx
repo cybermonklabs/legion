@@ -125,9 +125,9 @@ function ChoiceRow({
  * only once its dry run has answered.
  */
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
-  const keepRef = useRef<HTMLButtonElement>(null);
+  const wayOutRef = useRef<HTMLButtonElement>(null);
   const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: keepRef,
+    initialFocusRef: wayOutRef,
     onClose: question.close,
     open: true,
   });
@@ -186,7 +186,12 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button className={buttonClasses} onClick={question.close} ref={keepRef} type="button">
+            <button
+              className={buttonClasses}
+              onClick={question.close}
+              ref={wayOutRef}
+              type="button"
+            >
               {question.writing === undefined ? WAY_OUT_LABELS.keep : WAY_OUT_LABELS.close}
             </button>
             {question.writing === undefined ? (

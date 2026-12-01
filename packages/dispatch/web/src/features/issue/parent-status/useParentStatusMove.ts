@@ -103,9 +103,9 @@ export type ChosenLanding =
    *  the landing has read the issues again (`landStatusChange`). */
   | { readonly kind: "landed"; readonly answer: StatusChangeAnswer | null }
   /** It did not land: Dispatch refused it (a `PARENT_STATUS_CONFLICT` of a later step among
-   *  them), or the reader stopped it (`SendStoppedError`). `refusal` is why, and `reason` says it
-   *  in the question's words (`writeRefusal`). */
-  | { readonly kind: "refused"; readonly refusal: unknown; readonly reason: string };
+   *  them), or the reader stopped it (`SendStoppedError`). `reason` says why in the question's
+   *  words (`writeRefusal`); the refusal itself is the hook's (`ParentStatusMove.refusal`). */
+  | { readonly kind: "refused"; readonly reason: string };
 
 /** How a move ended. */
 export type StatusMoveEnd =
@@ -499,7 +499,7 @@ export function useParentStatusMove(): ParentStatusMove {
         const changed = error instanceof ApiError ? (error.changed ?? []) : [];
         readChangedAgain(client, changed);
         const reason = writeRefusal(client, error);
-        const refused = { kind: "refused", reason, refusal: error } as const;
+        const refused = { kind: "refused", reason } as const;
         if (settle.current === asked) {
           landing.current = undefined;
           if (isParentStatusConflict(error)) {

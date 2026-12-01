@@ -306,7 +306,9 @@ test("an issue made with no answer once its dialog closed is said in the status 
     await expect
       .poll(async () => (await listIssues("CORE")).map((issue) => issue.title))
       .toContain(draft);
-    const dismiss = made.locator("xpath=..").getByRole("button", { exact: true, name: "Dismiss" });
+    const dismiss = page
+      .getByTestId("issue-made-unanswered")
+      .getByRole("button", { exact: true, name: "Dismiss" });
     await expect(
       dismiss,
       "the note on the issue made with no answer offers no Dismiss"

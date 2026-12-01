@@ -2,7 +2,7 @@ import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { readWithinBound, unsettledReason } from "../../api/read-bound";
+import { readWithinBound, type UnsettledRead, unsettledReason } from "../../api/read-bound";
 import { holdHandOff, type WritePress } from "../../components/focus-place";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 
@@ -14,19 +14,14 @@ interface Undrawn {
   readonly version: string | null;
 }
 
-/** What `useHoldUntilDrawn` answers its component: the line that says why its update is not
- *  drawn is said as a read's that has not settled (`unsettledLine`). */
-interface HoldUntilDrawn {
+/** What `useHoldUntilDrawn` answers its component: the hold, and why the update the latest hold
+ *  waits for is not drawn, once a bound ended the wait for it, said as a read's that has not
+ *  settled, with that line's Retry (`UnsettledRead`, `unsettledLine`). */
+interface HoldUntilDrawn extends UnsettledRead {
   /** Whether the hold is on. */
   readonly held: boolean;
   /** Puts the hold on, as the write lands, for the press the write began under. */
   readonly hold: (press: WritePress) => void;
-  /** Why the update the latest hold waits for is not drawn, once a bound ended the wait for it. */
-  readonly unsettled: string | undefined;
-  /** The Retry of the line that says `unsettled`. */
-  readonly readAgain: () => void;
-  /** Whether that Retry is held, while the read it made is out. */
-  readonly retrying: boolean;
 }
 
 /**

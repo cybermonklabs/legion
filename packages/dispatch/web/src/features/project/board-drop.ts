@@ -132,10 +132,11 @@ export interface Drop {
  *   was told before it. Such a write is noted then, so one that waits behind the chosen change,
  *   is out, or has landed and gone from the store still counts, and is let go where it ends with
  *   Dispatch's verdict that it made nothing (`madeNothing`) or the reader discards it. A refused
- *   write that stays in the store for Pending changes is not told again; its Retry joins anew,
- *   and is. One target's writes go in the order they joined, so the status the card is to stand
- *   at is the one the last of them sets: a chosen change of the move's sets the move's status, and
- *   a status the reader set before choosing it stands only until it lands.
+ *   write that stays in the store for Pending changes is not told again; its Retry joins anew, at
+ *   the back of the line, and is noted there. One target's writes go in the order they joined, so
+ *   the status the card is to stand at is the one the last of them sets: a chosen change of the
+ *   move's sets the move's status, and a status the reader set before choosing it stands only
+ *   until it lands.
  * - The issue standing otherwise when the place is made than the list read it at the press, as a
  *   write from elsewhere - another tab, a person, an agent - leaves it. For a late place, that is
  *   Dispatch's answer to a read of the issue made at the landing, whether or not the page has
@@ -154,14 +155,15 @@ export function watchDrop(
   status: string,
   card: IssueSummary | undefined
 ): Drop {
-  const held = writes.rows().filter((write) => !madeNothing(write));
-  const atPress = new Map<WatchedField, unknown>();
+  const atPress = new Map<WatchedField, Standing[WatchedField]>();
   if (card !== undefined) {
+    /** The request body of each write held at the press, read once for all the fields below. */
+    const held = writes
+      .rows()
+      .filter((write) => !madeNothing(write))
+      .map((write) => issueWriteBody(writes, write, key));
     for (const field of WATCHED_FIELDS) {
-      const heldSets = held.some((write) => {
-        const body = issueWriteBody(writes, write, key);
-        return body !== undefined && Object.hasOwn(body, field);
-      });
+      const heldSets = held.some((body) => body !== undefined && Object.hasOwn(body, field));
       if (!heldSets) atPress.set(field, card[field]);
     }
   }
@@ -171,7 +173,12 @@ export function watchDrop(
     if (phase !== "out") return;
     const body = issueWriteBody(writes, write, key);
     if (body === undefined || moveBodies.has(body)) return;
-    if (WATCHED_FIELDS.some((field) => Object.hasOwn(body, field))) noted.set(write.id, body);
+    if (WATCHED_FIELDS.some((field) => Object.hasOwn(body, field))) {
+      // A Retry takes the write to the back of the line, so it is noted at the back: `set` on a
+      // key the map holds would keep the place the write first joined at.
+      noted.delete(write.id);
+      noted.set(write.id, body);
+    }
   };
   const forget = (outcome: WriteOutcome) => {
     if (outcome.kind === "discarded" || madeNothing(outcome.write)) noted.delete(outcome.write.id);

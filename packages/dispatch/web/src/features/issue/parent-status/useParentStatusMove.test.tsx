@@ -802,8 +802,8 @@ test("writing: a chosen write refused once the question closed and the surface h
 // The question closed while its chosen write was out, so the move ended as `writing`, and the
 // write goes on. The end hands on what that write comes to (`landing`), so the surface can still do
 // what the change was for once it lands, as a board places its card, or say why it did not, as a
-// board says it on its own line: Dispatch's answer where it lands, the refusal and the question's
-// words for it where it is refused or stopped, and never a rejection.
+// board says it on its own line: Dispatch's answer where it lands, the question's words for the
+// refusal where it is refused or stopped, and never a rejection.
 const answerOfTheWrite = fixtureAnswer("changed");
 const refusalOfTheWrite = fixtureRefusal("browser-only");
 const stopOfTheWrite = new SendStoppedError();
@@ -818,14 +818,14 @@ const closedOnWrites: readonly (readonly [
     { answer: answerOfTheWrite, kind: "landed" },
   ],
   [
-    "the refusal and its words once it is refused",
+    "its words once it is refused",
     refuse(refusalOfTheWrite),
-    { kind: "refused", reason: refusalOfTheWrite.message, refusal: refusalOfTheWrite },
+    { kind: "refused", reason: refusalOfTheWrite.message },
   ],
   [
-    "the stop and the stopped note once the reader stops it",
+    "the stopped note once the reader stops it",
     refuse(stopOfTheWrite),
-    { kind: "refused", reason: stoppedStatusChangeNote(), refusal: stopOfTheWrite },
+    { kind: "refused", reason: stoppedStatusChangeNote() },
   ],
 ];
 for (const [name, answer, expected] of closedOnWrites) {

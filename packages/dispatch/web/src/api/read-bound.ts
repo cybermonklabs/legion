@@ -186,24 +186,25 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
   return store;
 }
 
-/** A caller's part of the hold through one read (`useUnsettledRead`), as `useReadBound` and
- *  `useListReadBound` give it. */
-interface BoundRead<Hold> {
+/** What a hold through one read answers its caller of why that read has not settled, and that
+ *  reason's Retry (`unsettledLine`): `useReadBound`'s and `useListReadBound`'s, and the holds
+ *  built on them or kept the same way (`useEditReadHold`, `useHoldUntilDrawn`). */
+export interface UnsettledRead {
   /** Why the read of the caller's latest hold has not settled, once that hold ran out, and
    *  nothing of an earlier hold's. */
   readonly unsettled: string | undefined;
-  /** Holds through a read as it begins, and answers whether it settled within the bound. */
-  readonly holdThrough: Hold;
   /** The Retry of a read whose hold ran out: it reads it again and never makes the write again. */
   readonly readAgain: () => void;
   /** Whether the caller's latest hold is on: while `unsettled` is said, that is `readAgain`'s. */
   readonly retrying: boolean;
 }
 
-/** What a hold through one read answers its caller of why that read has not settled, and that
- *  reason's Retry (`unsettledLine`): `useReadBound`'s and `useListReadBound`'s, and the holds
- *  built on them or kept the same way (`useEditReadHold`, `useHoldUntilDrawn`). */
-export type UnsettledRead = Pick<BoundRead<unknown>, "readAgain" | "retrying" | "unsettled">;
+/** A caller's part of the hold through one read (`useUnsettledRead`), as `useReadBound` and
+ *  `useListReadBound` give it. */
+interface BoundRead<Hold> extends UnsettledRead {
+  /** Holds through a read as it begins, and answers whether it settled within the bound. */
+  readonly holdThrough: Hold;
+}
 
 /** The line that says why a read has not settled, as `QueryError` and `DetailsErrorLine` take
  *  it (`unsettledLine`). */
