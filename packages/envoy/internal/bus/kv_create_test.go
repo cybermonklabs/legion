@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -221,9 +220,6 @@ func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
 
 	handle, err := opened.await(t, "the start to go on after the create step's stream read drew no answer")
 	if err != nil {
-		if strings.Contains(err.Error(), "hang guard") {
-			t.Fatalf("the start ended at its hang guard: %v", err)
-		}
 		t.Fatalf("the start did not go on after the create step's stream read drew no answer: %v", err)
 	}
 	if want := start.Add(RequestTimeout); !pending[0].Equal(want) {

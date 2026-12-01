@@ -162,8 +162,7 @@ func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cl
 		answer       error
 		// firstCreateUnanswered has the second start's first create draw no answer, as a member in
 		// one of the states sentAgain lists leaves one, so the start sends it again. The resend is
-		// a try, and no verdict reads how many tries a request took (condition 3 of
-		// dispatch://INFRA-3149/comment/49dd1110-1ce1-4d25-9b15-b8187fa7ea11).
+		// a try, and no verdict reads how many tries a request took.
 		firstCreateUnanswered bool
 	}{
 		// The lookup and the lookup after the create.
@@ -257,12 +256,12 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 
 // The start resends a dropped create when its own RequestTimeout ends and returns a usable bucket.
 // The relay drops the first create, so the server never sees it. The client is one a row needs
-// answered (answered): a create on its request wait would wait to the test's give-up. After the
-// relay drops the create, the row moves the start's fake clock once, to the earliest pending
-// deadline. That deadline is the create's own RequestTimeout. If the create instead waits on the
-// JetStream context, the earliest deadline is the start's hang guard. The fake moves no further,
-// so the start's read limits end no read: each read waits for its answer. No verdict reads how
-// long anything took.
+// answered (answered): a create on its request wait would wait to the test's give-up.
+// After the relay drops the create, the row moves the start's fake clock to the earliest pending
+// deadline, the create's own RequestTimeout. If the create waits on the JetStream context instead,
+// the earliest deadline is the start's hang guard. Until the start returns, the row moves the
+// fake to each pending read limit before the guard. This lets the start resend a read that a
+// member leaves unanswered. No verdict reads how long anything took.
 //
 // The relay must see the dropped create and at least one more. It cannot tell which sends got an
 // answer.
@@ -290,6 +289,8 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	}); !moved {
 		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first create")
 	}
+	guard := time.Unix(0, 0).Add(startHangGuard)
+	moveReadLimitsUntilEnded(t, fake, guard, ensured.ended)
 
 	kv, err := ensured.await(t, "the start to return after the dropped create")
 	if err != nil {
@@ -309,11 +310,12 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 
 // The start resends a dropped raise when its own RequestTimeout ends and returns a usable bucket.
 // The relay drops the first update, so the server never sees it. The client uses answered, so an
-// update on the client's request wait would wait to the test's give-up. After the relay drops the
-// update, the row moves the start's fake clock once, to the earliest pending deadline. That
-// deadline is the update's own RequestTimeout. If the update instead waits on the JetStream
-// context, the earliest deadline is the start's hang guard. The fake moves no further, so the
-// start's read limits end no read.
+// update on the client's request wait would wait to the test's give-up.
+// After the relay drops the update, the row moves the start's fake clock to the earliest pending
+// deadline, the update's own RequestTimeout. If the update waits on the JetStream context instead,
+// the earliest deadline is the start's hang guard. Until the start returns, the row moves the
+// fake to each pending read limit before the guard. This lets the start resend a read that a
+// member leaves unanswered.
 //
 // The relay must see the dropped update and at least one more. It cannot tell which sends got an
 // answer. No verdict depends on how long anything took or on an exact count of update tries.
@@ -351,6 +353,8 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	if !moved {
 		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first raise")
 	}
+	guard := time.Unix(0, 0).Add(startHangGuard)
+	moveReadLimitsUntilEnded(t, fake, guard, raised.ended)
 
 	kv, err := raised.await(t, "the start to return after the dropped raise")
 	if err != nil {

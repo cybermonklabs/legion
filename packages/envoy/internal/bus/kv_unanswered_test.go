@@ -450,6 +450,23 @@ func moveToUnlessEnded(t *testing.T, fake *clocktest.Fake, at time.Time, what st
 	}
 }
 
+// moveReadLimitsUntilEnded moves fake to each pending deadline before the start's hang guard.
+// This lets the start resend a lost read at its read limit, as it does on the wall clock.
+// It never moves fake to the guard or moves it after ended reports that the call returned.
+func moveReadLimitsUntilEnded(t *testing.T, fake *clocktest.Fake, guard time.Time, ended func() bool) {
+	t.Helper()
+	for untilOrEnded(t, "a pending deadline before the start's hang guard", ended, func() bool {
+		_, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+			if ended() || len(pending) == 0 || !pending[0].Before(guard) {
+				return time.Time{}, false
+			}
+			return pending[0], true
+		})
+		return moved
+	}) {
+	}
+}
+
 // lookupsUntilTheGuard moves fake, from start, through a start's lookups of a bucket that the relay
 // drops every one of, until the start's hang guard (startHangGuard): each lookup is a read, given up
 // at its read limit, firstReadLimit and twice that after each send left unanswered, up to
