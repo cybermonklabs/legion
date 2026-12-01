@@ -47,3 +47,23 @@ if [ -e %q ]; then printf '{' > "$(printf '%%s' "$out" | sed 's/{seq}/1/')"; fi
 		t.Fatalf("valid replacement did not run: failure=%q total runs=%d", retry, runs(t, quint.count))
 	}
 }
+
+// A Quint run that succeeds and writes no traces fails with Quint's own output, with or without
+// the cache, since that output is where the reason no trace exists is.
+func TestASuccessfulRunWithNoTracesShowsQuintsOutput(t *testing.T) {
+	// Not parallel: the cache location is a process-wide test input (t.Setenv below).
+	quint := fakeQuint(t)
+	pinned, err := exec.LookPath("quint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProgram(t, quint.binary, fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = parse ]; then exec %q \"$@\"; fi\necho 'no trace reached the step bound'\n", pinned))
+	q := QuintRunner{root: cacheRoot(t), binary: quint.binary, home: t.TempDir()}
+	for _, cache := range []string{"", t.TempDir()} {
+		t.Setenv(TraceCacheEnv, cache)
+		failure := runFailure(t, q, cacheOpts)
+		if !strings.Contains(failure, "wrote no ITF traces") || !strings.Contains(failure, "no trace reached the step bound") {
+			t.Fatalf("cache %q: a successful run with no traces reported %q, want Quint's own output", cache, failure)
+		}
+	}
+}

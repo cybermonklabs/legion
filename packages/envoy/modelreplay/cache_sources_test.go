@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// A hit on the stall-notice model cost 2.1 s of parsing before the cache remembered the list of
-// sources Quint resolves, where the traces it then read cost 4 ms.
+// Parsing a model costs seconds where reading its cached traces costs milliseconds, so a cached
+// call parses only when a source it resolved has changed.
 func TestCachedCallsParseAModelOnlyWhenItsSourcesChange(t *testing.T) {
 	// Not parallel: the cache directory is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)

@@ -113,9 +113,8 @@ func testwaitMargin() time.Duration {
 	return deadline.Sub(giveUp)
 }
 
-// Every consumer calls Run on the test goroutine, where t.Context() ends only after the test
-// function returns. Such a caller must fail naming the lock it waited for, where before it
-// waited into go test's timeout panic.
+// A caller on the test goroutine holds a context that ends only after the test function returns,
+// so its wait must end at testwait's give-up moment, naming the lock it waited for.
 func TestCacheLockWaitEndsBeforeTheTestBinarysDeadline(t *testing.T) {
 	// Not parallel: the cache location is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)
@@ -150,6 +149,24 @@ func TestCacheLockWaitEndsBeforeTheTestBinarysDeadline(t *testing.T) {
 	}
 	if runs(t, quint.count) != 0 {
 		t.Fatal("a waiter that gave up ran the generator")
+	}
+}
+
+// A free lock is taken even when the caller's give-up moment has passed: the bound ends a wait,
+// and a call that never has to wait must not fail on it.
+func TestCacheLockIsTakenWhenFreePastTheGiveUpMoment(t *testing.T) {
+	t.Parallel()
+	lock, err := os.OpenFile(filepath.Join(t.TempDir(), "key.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	tb := &deadlineTB{failingTB: newFailingTB(t), end: time.Now()}
+	if err := lockTraceCache(tb, lock); err != nil {
+		t.Fatalf("a free lock past the give-up moment was refused: %v", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
 	}
 }
 
