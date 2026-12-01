@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
-# The second read of the binaries artifact in the shard and alone jobs of
-# .github/workflows/dispatch-browser.yaml, run when actions/download-artifact's first read did
-# not complete within its step's limit.
+# The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
+# its own run, run when actions/download-artifact's first read of it did not complete within its
+# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
+# the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
+# which the shard, alone, two-process, embedder and visual jobs serve.
 #
 # Who runs it, and what it takes:
 #
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-binaries.sh <out-dir> <job>
+#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
 #
 # <out-dir> is the directory the artifact's files are unzipped into, which the step after it
-# copies from. <job> is the id of the job that calls the workflow, its `${{ inputs.job }}`: the
-# artifact is `<job>-binaries`, as the build job names it. Each caller reads its own artifact,
-# even when several callers share a run. GH_TOKEN is the run's own `${{ github.token }}`, a key
-# of the step's `env:` and
-# never an argument: an argument is on the process's command line, which every process of the
-# runner can read in /proc, so the token reaches curl through a header file this script writes
-# with mode 0600. The runner sets the other three names it reads for every step:
-# GITHUB_API_URL, GITHUB_REPOSITORY and GITHUB_RUN_ID.
+# places where the job reads them. It must be absent or empty, so that no file another attempt
+# left there mixes with the artifact's own: one that holds anything is refused before any
+# request. <artifact-name> is the artifact's exact name, as the job that uploads it names it:
+# `${{ inputs.job }}-binaries` or `${{ inputs.job }}-dashboard`, `${{ inputs.job }}` being the id
+# of the job that calls the workflow. Each caller reads its own artifact, even when several
+# callers share a run. The name goes into the artifact list's query and into a file name, so
+# only a name of ASCII letters, digits, `_` and `-` that does not start with `-` is read.
+# GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
+# argument: an argument is on the process's command line, which every process of the runner can
+# read in /proc, so the token reaches curl through a header file this script writes with mode
+# 0600. The runner sets the other three names it reads for every step: GITHUB_API_URL,
+# GITHUB_REPOSITORY and GITHUB_RUN_ID.
 #
 # Why a script and not the action a second time:
 # .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script. In short:
@@ -39,11 +45,14 @@
 # connection was silent or slow and whether packets were lost. The line goes to standard error,
 # because retry_fetch withholds a failed attempt's standard output, and a failed attempt's line
 # is the one a stalled read needs. The finished zip is held to the artifact's own sha256 digest
-# before it is unzipped. An attempt that cannot be continued (curl's exit 33, or more bytes on
-# disk than the artifact's size) and an attempt whose whole zip fails the digest delete the zip,
-# so the next attempt starts again from byte 0.
+# before it is unzipped. An artifact whose record carries no sha256 digest is refused before any
+# byte of it is read, since nothing could then show that the bytes read are the bytes uploaded;
+# each of the 56 artifacts of run 46566060205, its binaries and its dashboard among them, carries
+# one. An attempt that cannot be continued (curl's exit 33, or more bytes on disk than the
+# artifact's size) and an attempt whose whole zip fails the digest delete the zip, so the next
+# attempt starts again from byte 0.
 #
-# The step's `timeout-minutes` holds the ladders of both reads, and the step's own comment
+# Each step's `timeout-minutes` holds the ladders of both reads, and the step's own comment
 # derives it. DISPATCH_BROWSER_FETCH_SPEED_LIMIT (1048576) and DISPATCH_BROWSER_FETCH_SPEED_TIME
 # (10) are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs them at a
 # stand-in server's scale; the workflow sets neither.
@@ -51,18 +60,28 @@
 # Every line this script prints goes to standard error, where it stays in order with the lines
 # and the stop-commands blocks of retry_fetch (ci-retry.sh's header, its third stated limit).
 #
-# Run from anywhere: .github/scripts/dispatch-browser-fetch-binaries.sh <out-dir> <job>
-# CI runs it in dispatch-browser.yaml's shard and alone jobs, at the step "Download the binaries
-# again, after a first attempt that did not complete", and its tests in ci.yaml's test job.
+# Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
+# CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
+# attempt that did not complete" of the shard and alone jobs, and at the step "Download the
+# dashboard again, after a first attempt that did not complete" of each job that serves the
+# dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
-  echo "::error::dispatch-browser-fetch-binaries.sh takes the directory to unzip into and the calling job's" \
-    "id, and was given $# argument(s): .github/scripts/dispatch-browser-fetch-binaries.sh <out-dir> <job>" >&2
+  echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
+    "artifact's exact name, and was given $# argument(s):" \
+    ".github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>" >&2
   exit 1
 fi
 out=$1
-name=$2-binaries
+name=$2
+# Matched in the C locale, where each range holds ASCII characters alone whatever locale the
+# runner sets.
+if ! (LC_ALL=C && [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]); then
+  echo "::error::dispatch-browser-fetch-artifact.sh reads an artifact whose name is ASCII letters," \
+    "digits, '_' and '-' and does not start with '-', and was given $(printf '%q' "$name")" >&2
+  exit 1
+fi
 api=${GITHUB_API_URL:?GITHUB_API_URL must name the REST API}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
 run=${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}
@@ -78,6 +97,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$work/auth")
 mkdir -p "$out"
+if [ -n "$(find "$out" -mindepth 1 -print -quit)" ]; then
+  echo "::error::$out already holds files, and this read unzips only into an empty directory," \
+    "so that no file another attempt left there mixes with the artifact's own" >&2
+  exit 1
+fi
 
 # TCP segments this network namespace has retransmitted so far, or `unknown` where /proc gives
 # no count: an awk program over /proc/net/snmp, which each attempt runs before and after its
@@ -88,7 +112,7 @@ retransmitted='$1 == "Tcp:" { if (!seen) { for (i = 2; i <= NF; i++) if ($i == "
   END { if (!found) print "unknown" }'
 
 # The artifact actions/download-artifact reads under the name: the one with the highest id among
-# the run's artifacts of that name. A re-run uploads the binaries again under the same name, and
+# the run's artifacts of that name. A re-run uploads the artifact again under the same name, and
 # the first read, given a name and no run id, lists the run's artifacts of that name and takes
 # the highest id (@actions/artifact's getArtifactInternal, "returning newest"); run 45306887784
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
@@ -115,8 +139,13 @@ fi
 url=$(jq -r '.archive_download_url' "$work/artifact.json")
 size=$(jq -r '.size_in_bytes' "$work/artifact.json")
 digest=$(jq -r '.digest // ""' "$work/artifact.json")
+if ! (LC_ALL=C && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]); then
+  echo "::error::the newest artifact named $name in run $run, id $id, carries no sha256 digest," \
+    "so nothing could show that the bytes read are the bytes uploaded; it is not read" >&2
+  exit 1
+fi
 echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
-  "digest ${digest:-none given}" >&2
+  "digest $digest" >&2
 
 # The attempts at the zip. retry_fetch runs the `bash -c` text below as its program, so the
 # attempts are the helper's five and no more. The text gets the work directory, the zip's path,
@@ -129,7 +158,7 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # standard output: its line goes to standard error, and curl's answer to the zip and to files of
 # the work directory.
 #
-# THE BOUND, 150 s AN ATTEMPT, IS READ OFF THE ARTIFACT'S SIZE. The zip is about 107 MB. A read
+# THE BOUND, 150 s AN ATTEMPT, IS READ OFF THE BINARIES' SIZE. Their zip is about 107 MB. A read
 # held just above the speed limit of 1 MiB a second, which the low-speed bound never ends, takes
 # 107,000,000 / 1,048,576 = 102 s. curl opens two connections, to the API and then to the blob's
 # host, and each may spend its 10 s connect timeout, so such a read takes 122 s at most. curl's
@@ -137,7 +166,8 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # line and leaves its bytes on disk. retry_fetch's 150 s is the backstop 10 s above it, for the
 # attempt's own work after curl, the digest of the zip and the second read of /proc, as
 # dispatch-browser-run-reads.sh keeps its ladder's bound 10 s above its inner one. An attempt that
-# either bound ends loses nothing, since the next attempt resumes at the byte it reached.
+# either bound ends loses nothing, since the next attempt resumes at the byte it reached. The
+# dashboard's zip is read with the same bound, which holds any zip up to the binaries' size.
 printf '0' > "$work/attempts"
 zip="$work/$name.zip"
 # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $8 and its own variables
@@ -167,7 +197,7 @@ if ! retry_fetch "the $name artifact" 150 -- bash -c '
     exit "$failed"
   fi
   [ "$have" -eq "$4" ] || exit "$failed"
-  if [ -n "$5" ] && [ "sha256:$(sha256sum "$2" | cut -d " " -f 1)" != "$5" ]; then
+  if [ "sha256:$(sha256sum "$2" | cut -d " " -f 1)" != "$5" ]; then
     echo "attempt $attempt read all $4 bytes, and their sha256 is not the one the artifact" \
       "names, $5; the next attempt starts again from byte 0" >&2
     rm -f "$2"
