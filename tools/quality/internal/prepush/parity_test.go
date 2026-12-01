@@ -1,6 +1,7 @@
 package prepush
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -193,5 +194,17 @@ func TestCompareLive(t *testing.T) {
 	}
 	if got := CompareLive(local(localCheck("lint / lint", "Rule", 0, run.StepPassed, "ci")), pr); len(got) != 1 || !strings.HasPrefix(got[0], "UNKNOWN") {
 		t.Fatalf("no live check compared: %v", got)
+	}
+}
+
+// A recorded run read the pull request's labels as they were then: labelsAt replays the issue's
+// labeled and unlabeled events up to the run's time.
+func TestLabelsAtReplaysTheEventsBeforeTheRun(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/issues/7/events?per_page=100": `[{"event":"labeled","label":{"name":"lane:test"},"created_at":"2026-11-20T00:00:00Z"},{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"unlabeled","label":{"name":"lane:test"},"created_at":"2026-11-22T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
+	})
+	got, err := labelsAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
+	if err != nil || !slices.Equal(got, []string{"full-ci"}) {
+		t.Fatalf("labels at the run %v, %v; want [full-ci]", got, err)
 	}
 }

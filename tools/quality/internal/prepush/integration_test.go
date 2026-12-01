@@ -49,8 +49,10 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		Event      string `json:"event"`
 		HeadSHA    string `json:"head_sha"`
 		HeadBranch string `json:"head_branch"`
+		CreatedAt  string `json:"created_at"`
 		Pulls      []struct {
-			Base struct {
+			Number int `json:"number"`
+			Base   struct {
 				Ref string `json:"ref"`
 			} `json:"base"`
 		} `json:"pull_requests"`
@@ -66,8 +68,19 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		t.Fatalf("run %d is a %s run; the driver compares a pull request's or a merge group's", id, meta.Event)
 	}
 	base := "main"
+	// The pull request as the run saw it: its labels then, which decide the lane rewrite.
+	var pull *PullRequest
 	if len(meta.Pulls) > 0 {
 		base = meta.Pulls[0].Base.Ref
+		labels, err := labelsAt(ctx, gh, repo, meta.Pulls[0].Number, meta.CreatedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pull = &PullRequest{Number: meta.Pulls[0].Number, Base: base, Labels: labels}
+	}
+	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
+		// Today's pull request is read as GitHub holds it now: its title and labels.
+		pull = nil
 	}
 	jobs, err := ReadRunJobs(ctx, gh, repo, id)
 	if err != nil {
@@ -121,7 +134,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	runAt := func(selectOnly bool, mutate func(*run.CIPlan) error) run.CIResult {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		res, err := Run(ctx, Options{Repo: dir, Target: base, targetCommit: target, GH: gh, selectOnly: selectOnly, mutate: mutate, load: load}, &stdout, &stderr)
+		res, err := Run(ctx, Options{Repo: dir, Target: base, targetCommit: target, GH: gh, selectOnly: selectOnly, mutate: mutate, load: load, pull: pull}, &stdout, &stderr)
 		if err != nil {
 			t.Fatalf("prepush: %v\n%s", err, stderr.String())
 		}

@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -477,4 +479,35 @@ func CompareLive(local run.CIResult, pr []CIJob) []string {
 		findings = append(findings, "UNKNOWN: no live check of the local run was held to the pull request's run")
 	}
 	return findings
+}
+
+// labelsAt is the labels pull request number of repo held at the time at (RFC 3339), replayed
+// from the issue's labeled and unlabeled events, sorted.
+func labelsAt(ctx context.Context, gh, repo string, number int, at string) ([]string, error) {
+	var events []struct {
+		Event string `json:"event"`
+		Label struct {
+			Name string `json:"name"`
+		} `json:"label"`
+		CreatedAt string `json:"created_at"`
+	}
+	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100", repo, number), &events); err != nil {
+		return nil, err
+	}
+	if len(events) == 100 {
+		return nil, fmt.Errorf("UNKNOWN: #%d has more than one page of issue events, which this reads no further than", number)
+	}
+	held := map[string]bool{}
+	for _, e := range events {
+		if e.CreatedAt > at {
+			continue
+		}
+		switch e.Event {
+		case "labeled":
+			held[e.Label.Name] = true
+		case "unlabeled":
+			delete(held, e.Label.Name)
+		}
+	}
+	return slices.Sorted(maps.Keys(held)), nil
 }

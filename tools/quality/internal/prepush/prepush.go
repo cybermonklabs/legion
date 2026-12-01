@@ -49,6 +49,9 @@ type Options struct {
 	selectOnly   bool
 	mutate       func(*run.CIPlan) error
 	load         func(context.Context, string) (run.CIPlan, error)
+	// pull, for the parity driver, is the pull request as a recorded run saw it (its labels then),
+	// in place of the one GitHub holds now.
+	pull *PullRequest
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -119,6 +122,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	branch := strings.TrimSpace(gitx.Value(ctx, repo, "symbolic-ref", "--short", "-q", "HEAD"))
 	var pr *PullRequest
 	switch {
+	case o.pull != nil:
+		pr = o.pull
 	case o.GH == "":
 		unknown = append(unknown, "no gh is on PATH, so whether this branch has a pull request, and its number, labels and base, are unknown")
 	case branch == "":
