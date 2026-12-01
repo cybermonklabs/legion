@@ -25,6 +25,7 @@ import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { askRow, askWithThread } from "../features/refs/reference-fixture";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
@@ -52,36 +53,15 @@ afterAll(() => {
 });
 
 function ask(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+  return askRow({
     author: { kind: "session", id: "session-1" },
-    block_id: null,
-    created_at: "2026-09-09T00:00:00Z",
-    document: null,
-    edited_at: null,
     id: "ask-1",
-    issue: null,
-    issue_key: "CORE-1",
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: "Which option should ship?",
+    // A row that gives its ask another id keeps ask-1's reference unless it names its own.
     ref: "dispatch://CORE-1/ask/ask-1",
-    state: "open",
     waiting_on: "human",
-    urgency: "med",
     ...overrides,
-  };
+  });
 }
 
 /** `input` answered. `selected` is the answer as the route table carries it, so a submission
@@ -123,18 +103,7 @@ function reply(
 
 /** An ask's thread with nothing in it but `fields`. */
 function threadOf(fields: Partial<AskThread> = {}): AskThread {
-  return {
-    answers: [],
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    ...fields,
-  };
+  return askWithThread({ id: "ask-1" }, fields).thread;
 }
 
 // Every test provides an explicit (usually empty) thread so mounting AskCard

@@ -1,10 +1,4 @@
-import {
-  AGENT_STREAM_LIMITS,
-  DISPATCH_AS_OF_ABSENT_HEADER,
-  DISPATCH_AS_OF_HEADER,
-  DISPATCH_ASKS_HEADER,
-  parseAsOfAbsent,
-} from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import type {
   DeclineAskStateInput,
   paths,
@@ -26,20 +20,24 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type {
-  Actor,
-  AgentMarkV2Input,
-  AnswerAskStateInput,
-  ArtifactText,
-  AskWithThread,
-  DispatchEvent,
-  GatedStep,
-  InboxRow,
-  IssueDetails,
-  IssueMarkV2Input,
-  MarkV2,
+import {
+  type Actor,
+  type AgentMarkV2Input,
+  type AnswerAskStateInput,
+  type ArtifactText,
+  type AskWithThread,
+  type DispatchEvent,
+  type GatedStep,
+  type InboxRow,
+  ISSUE_DETAILS,
+  type IssueDetails,
+  type IssueMarkV2Input,
+  type MarkV2,
 } from "../web/src/api/types";
 import {
+  actKey,
+  byId,
+  byMark,
   type DrawnRow,
   type InstantRead,
   type ItemOf,
@@ -47,6 +45,8 @@ import {
   type PageAt,
   type PageRead,
   type PageRefusal,
+  pageReadOf,
+  questionKey,
   readWhole,
   refusedPage,
   type WholeListHow,
@@ -430,10 +430,6 @@ export type ListedAsk = DrawnRow<
   (typeof DRIVER_INSTANT_READS)["listIssueAsks"]["drawn"][number]
 >;
 
-/** The key of a row that carries its own `id`, as a read that keeps each row once by key takes
- *  it (`by key`, `instant`): the most common key a list has. */
-const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as const;
-
 /** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant its
  *  answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or that
  *  the route refused the page's `as_of` or `after` (`refusedPage`). */
@@ -451,11 +447,7 @@ function pageReader<Row>(
       if (refused !== undefined) return refused;
       throw new Error(`GET ${path} failed: ${response.status} ${refusal}`);
     }
-    return {
-      absent: parseAsOfAbsent(response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)),
-      asOf: response.headers.get(DISPATCH_AS_OF_HEADER),
-      page: (await response.json()) as WholePage<Row>,
-    };
+    return pageReadOf(response.headers, (await response.json()) as WholePage<Row>);
   };
 }
 
@@ -562,17 +554,6 @@ export async function mintAgentToken(name: string, login: string): Promise<strin
   return minted.token;
 }
 
-/** Every member the issue's read can include, which the issue page asks for (`api.getIssue`,
- *  web/src/api/client.ts). */
-const issueDetails = [
-  "open_asks",
-  "children",
-  "progress",
-  "design_gates",
-  "reach",
-  "referenced_by_count",
-] satisfies Query<"/api/v2/issues/{key}", "get">["include"];
-
 /** One issue with every member its read can include - its open asks, its children, its
  *  progress, its design gates, where its route reaches and how many items cite it - as the issue
  *  page reads it. The route answers each only as `include` asks for it, so this read names the
@@ -580,7 +561,7 @@ const issueDetails = [
 export async function getIssue(key: string, options: ApiOptions = {}): Promise<IssueDetails> {
   return (await get(
     "/api/v2/issues/{key}",
-    { params: { key }, query: { include: issueDetails } },
+    { params: { key }, query: { include: [...ISSUE_DETAILS] } },
     options
   )) as IssueDetails;
 }
@@ -787,19 +768,7 @@ export async function getPriorityHistory(id: string, options: ApiOptions = {}) {
     await getWholeList(
       "/api/v2/priorities/{id}/acts",
       { params: { id } },
-      {
-        how: "by key",
-        key: (act) =>
-          JSON.stringify([
-            act.at,
-            act.field,
-            act.issue,
-            act.value,
-            act.asserted,
-            act.actor.kind,
-            act.actor.id,
-          ]),
-      },
+      { how: "by key", key: actKey },
       options
     )
   ).items;
@@ -1340,11 +1309,7 @@ export function getDocumentQuestions(artifactID: string, options: ApiOptions = {
   return getWholeList(
     "/api/v2/asks",
     { query: { source: `artifact:${artifactID}` } },
-    {
-      how: "by key",
-      key: ({ id, question_block_id }) =>
-        question_block_id === undefined ? id : `${id}:${question_block_id}`,
-    },
+    { how: "by key", key: questionKey },
     options
   );
 }
@@ -1675,12 +1640,7 @@ async function marksOf(
   kind: MarkV2["kind"],
   options: ApiOptions
 ): Promise<Readonly<Record<string, MarkV2>>> {
-  const marks = await getWholeList(
-    "/api/v2/me/marks",
-    { query: { kind } },
-    { how: "by key", key: ({ id, kind }) => `${kind}:${id}` },
-    options
-  );
+  const marks = await getWholeList("/api/v2/me/marks", { query: { kind } }, byMark, options);
   return Object.fromEntries(marks.items.map((mark) => [mark.id, mark]));
 }
 

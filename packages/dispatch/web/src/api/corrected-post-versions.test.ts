@@ -104,7 +104,8 @@ test("a version a comment's delete renamed leaves the reads that list no version
   for (const [queryKey, answer, event] of reads) {
     const read = await readAroundAFailedRefetch(queryKey, answer, event, (cached) => cached);
     expect({ after: read.after, queryKey }).toEqual({ after: answer, queryKey });
-    expect(read.kept).not.toContain(WORDS);
+    // The cache still holds the answer exactly as the read gave it: no field of it was written.
+    expect(read.kept).toBe(JSON.stringify(answer));
   }
 });
 

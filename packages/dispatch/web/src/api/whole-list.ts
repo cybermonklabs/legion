@@ -9,7 +9,13 @@
 // (`WholeListHow`), and the census of whole-list reads (`web/src/__tests__/client.test.ts`,
 // `e2e/__tests__/driver-whole-lists.test.ts`) names the class of every read and why.
 
-import { DISPATCH_AS_OF_NOT_SERVED, DISPATCH_INVALID_AS_OF } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  DISPATCH_AS_OF_NOT_SERVED,
+  DISPATCH_INVALID_AS_OF,
+  parseAsOfAbsent,
+} from "@legion/contracts";
 
 import type { Json200, LiveDrawing, Op, PathsOf, QueryParams } from "./paths";
 
@@ -26,7 +32,7 @@ export type ItemOf<P extends ListPattern> =
   Json200<Op<P, "get">> extends { items: readonly (infer T)[] | null } ? T : never;
 
 /** Every list route whose query declares `as_of`: the routes a read can stand at one instant on. */
-export type ListPatternAtACut = {
+type ListPatternAtACut = {
   [P in ListPattern]: "as_of" extends keyof QueryParams<Op<P, "get">> ? P : never;
 }[ListPattern];
 
@@ -79,6 +85,17 @@ export interface PageAt {
 export type PageRead<Page> =
   | { readonly asOf: string | null; readonly absent: readonly string[]; readonly page: Page }
   | PageRefused;
+
+/** What a read of one page answered (`PageRead`), from the page's body and the headers of its
+ *  answer: the instant they name in `Dispatch-As-Of` (`null` where they name none) and the
+ *  members they name in `Dispatch-As-Of-Absent`. */
+export function pageReadOf<Page>(headers: Headers, page: Page): PageRead<Page> {
+  return {
+    absent: parseAsOfAbsent(headers.get(DISPATCH_AS_OF_ABSENT_HEADER)),
+    asOf: headers.get(DISPATCH_AS_OF_HEADER),
+    page,
+  };
+}
 
 /** A page refused for the query key the read sent beyond the route's own: its `as_of`, which the
  *  route cannot answer (`as_of`), or its `after`, which the route does not take (`after`). */
@@ -178,6 +195,44 @@ export type WholeListReadAs<P extends ListPattern> =
       ? { readonly how: "after"; readonly id: (row: ItemOf<P>) => string }
       : never);
 
+/** A read that keeps each row once by a string member the row carries (`by key`, and the key of an
+ *  `instant` read): `keyedBy("login")` keys a row by its `login`. */
+export function keyedBy<Name extends string>(member: Name) {
+  return { how: "by key", key: (row: { readonly [N in Name]: string }) => row[member] } as const;
+}
+
+/** The key most lists have: the `id` each row carries. `byId.key` is the same key for a read at an
+ *  instant. */
+export const byId = keyedBy("id");
+
+/** The key of a mark that `GET /api/v2/me/marks` lists: its kind and its id, which a read of the
+ *  marks of every kind or of one keeps each mark once by. */
+export const byMark = {
+  how: "by key",
+  key: ({ id, kind }: ItemOf<"/api/v2/me/marks">) => `${kind}:${id}`,
+} as const;
+
+// The keys of the reads whose rows carry no single member that names them.
+
+/** A priority's act, named by everything it states: the history carries no id of an act. */
+export function actKey(act: ItemOf<"/api/v2/priorities/{id}/acts">): string {
+  return JSON.stringify([
+    act.at,
+    act.field,
+    act.issue,
+    act.value,
+    act.asserted,
+    act.actor.kind,
+    act.actor.id,
+  ]);
+}
+
+/** A row of a document's question map (`GET /api/v2/asks?source=`): one for each question block,
+ *  so an ask that two blocks hold is two rows. */
+export function questionKey({ id, question_block_id }: ItemOf<"/api/v2/asks">): string {
+  return question_block_id === undefined ? id : `${id}:${question_block_id}`;
+}
+
 /** How many more times a read of `by key`, `instant` or `after` reads the whole list from its first
  *  page when it finds the list changed under it, or (`instant`, `after`) cannot go on as it began:
  *  a list that changes in three reads in a row changes faster than its pages are read, and a
@@ -203,7 +258,7 @@ export class ListChangedError extends Error {
 
 /** One whole list: the first page, whose members the caller reads beside the rows (its counts),
  *  and every row of every page in the route's own order. */
-export interface WholeRead<Page, Row> {
+interface WholeRead<Page, Row> {
   readonly first: Page;
   readonly items: Row[];
 }
@@ -325,6 +380,7 @@ function segmentsOf(path: string): string[] {
  *  row, or a member of the page itself (`/items`, `/total`), leaves out what every read goes by,
  *  and a pointer the page cannot place in a row is read as one of those. */
 export function leavesOutDrawn(absent: readonly string[], drawn: readonly string[]): boolean {
+  if (absent.length === 0) return false;
   const paths = drawn.map(segmentsOf);
   return absent.some((pointer) => {
     const [page, , ...member] = segmentsOf(pointer);
@@ -349,7 +405,7 @@ async function readPass<Row, Page extends WholePage<Row>>(
   for (;;) {
     const answered = await readPage({
       ...(items.length === 0 ? {} : { offset: items.length }),
-      ...(instant === undefined || first === undefined ? {} : { as_of: instant }),
+      ...(instant === undefined ? {} : { as_of: instant }),
     });
     if ("refused" in answered) return { kind: "unusable cut" };
     const { absent, asOf, page } = answered;

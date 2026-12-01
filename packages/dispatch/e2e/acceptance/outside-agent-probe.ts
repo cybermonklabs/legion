@@ -77,19 +77,14 @@
  *                            the time it read it in Unix ms, or {read: null} (row C5).
  */
 import { randomUUID } from "node:crypto";
-import {
-  DISPATCH_AS_OF_ABSENT_HEADER,
-  DISPATCH_AS_OF_HEADER,
-  type Envelope,
-  EnvelopeSchema,
-  parseAsOfAbsent,
-} from "@legion/contracts";
+import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
 import {
   ListChangedError,
   type PageAt,
   type PageRead,
+  pageReadOf,
   readWhole,
   refusedPage,
   type WholeListHow,
@@ -165,14 +160,21 @@ interface Answer {
   readonly body: unknown;
 }
 
+/** An answer with whether it succeeded and the headers it came with, which a page of a list is
+ *  read by. */
+interface Reply extends Answer {
+  readonly headers: Headers;
+  readonly ok: boolean;
+}
+
 /** One call with the session's credential, or `traded`'s: its status and its body, as JSON where
- *  it is JSON. */
+ *  it is JSON, and what it came with (`Reply`). */
 async function call(
   method: string,
   url: string,
   body?: unknown,
   traded?: TradedToken
-): Promise<Answer> {
+): Promise<Reply> {
   const headers = await headersFor(method, url, traded);
   let response: Response;
   try {
@@ -194,7 +196,7 @@ async function call(
   } catch {
     // A body that is not JSON is reported as its text.
   }
-  return { status: response.status, body: parsed };
+  return { body: parsed, headers: response.headers, ok: response.ok, status: response.status };
 }
 
 /** An answer as the leg reads it: its status, the refusal's code where the body names one, and
@@ -236,42 +238,22 @@ function pageReader(path: string, query: Record<string, string>) {
     if (at.offset !== undefined) params.set("offset", String(at.offset));
     if (at.as_of !== undefined) params.set("as_of", at.as_of);
     if (at.after !== undefined) params.set("after", at.after);
-    const url = dispatch(`${path}?${params}`);
-    const headers = await headersFor("GET", url);
-    let response: Response;
-    try {
-      response = await fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(callMs) });
-    } catch (error) {
-      throw new Unreadable(
-        `GET ${url} got no answer: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-    const text = await response.text();
-    let body: unknown = text;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      // A body that is not JSON is reported as its text.
-    }
-    if (!response.ok) {
-      const named = (member: "code" | "key") => {
-        const value =
-          typeof body === "object" && body !== null ? Reflect.get(body, member) : undefined;
-        return typeof value === "string" ? value : undefined;
-      };
-      const refused = refusedPage(at, {
-        code: named("code"),
-        key: named("key"),
-        status: response.status,
-      });
-      if (refused !== undefined) return refused;
-      throw new Refused({ status: response.status, body });
-    }
-    return {
-      absent: parseAsOfAbsent(response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)),
-      asOf: response.headers.get(DISPATCH_AS_OF_HEADER),
-      page: body as WholePage<unknown>,
+    const answer = await call("GET", dispatch(`${path}?${params}`));
+    if (answer.ok) return pageReadOf(answer.headers, answer.body as WholePage<unknown>);
+    const named = (member: "code" | "key") => {
+      const value =
+        typeof answer.body === "object" && answer.body !== null
+          ? Reflect.get(answer.body, member)
+          : undefined;
+      return typeof value === "string" ? value : undefined;
     };
+    const refused = refusedPage(at, {
+      code: named("code"),
+      key: named("key"),
+      status: answer.status,
+    });
+    if (refused !== undefined) return refused;
+    throw new Refused(answer);
   };
 }
 

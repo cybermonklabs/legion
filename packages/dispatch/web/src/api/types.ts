@@ -298,7 +298,7 @@ import type {
   SearchResultsV2 as SearchResultsV2Document,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { Live } from "./paths";
+import type { Live, Query } from "./paths";
 
 /** The shapes below are the document's, as a read that names no `as_of` answers them (`Live`):
  *  the members that only a read at a past time leaves out are present. Each keeps the name the
@@ -332,17 +332,26 @@ export type ReferenceRowV2 = Live<ReferenceRowV2Document>;
 export type SearchResult = Live<SearchResultDocument>;
 export type SearchResultsV2 = Live<SearchResultsV2Document>;
 
+/** What the issue page's read of an issue includes (`include=`) beyond the issue's own fields: its
+ *  open asks, its children, its progress, its design gates, where its route reaches (`reach`) and
+ *  how many items cite it. The route answers each only as `include` asks for it. The page's read
+ *  (`api.getIssue`) and the browser-test driver's (`getIssue`, `e2e/api.ts`) send exactly these. */
+export const ISSUE_DETAILS = [
+  "open_asks",
+  "children",
+  "progress",
+  "design_gates",
+  "reach",
+  "referenced_by_count",
+] as const satisfies readonly NonNullable<
+  Query<"/api/v2/issues/{key}", "get">["include"]
+>[number][];
+
 /** One issue as the issue page reads it (`api.getIssue`): the issue's own read with every member
- *  its `include` adds - its open asks, its children, its progress, its design gates, where its
- *  route reaches (`reach`) and how many items cite it. The route answers each only as it is asked
- *  for, so the document marks each optional; this names the read that asked for all of them. */
+ *  `ISSUE_DETAILS` includes. The route answers each only as it is asked for, so the document marks
+ *  each optional; this names the read that asked for all of them. */
 export type IssueDetails = IssueReadV2 &
-  Required<
-    Pick<
-      IssueReadV2,
-      "children" | "design_gates" | "open_asks" | "progress" | "reach" | "referenced_by_count"
-    >
-  >;
+  Required<Pick<IssueReadV2, (typeof ISSUE_DETAILS)[number]>>;
 
 /** One ask read with its thread (`include=thread`): its replies, rewordings, answers, followers,
  *  claimant and route. The route answers the thread only as it is asked for, so the document

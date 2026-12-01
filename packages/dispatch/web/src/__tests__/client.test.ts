@@ -1,6 +1,4 @@
 import { expect, jest, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { QueryClient } from "@tanstack/react-query";
 
 import {
@@ -10,6 +8,7 @@ import {
   createApiClient,
   type DispatchApiClient,
   type FetchImplementation,
+  isApiV1Ended,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
@@ -18,6 +17,7 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
   isUnauthorized,
+  marksById,
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
@@ -36,6 +36,27 @@ import {
 import { INSTANT_READS } from "../api/whole-list-census";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { emptyPage } from "./network";
+import {
+  at,
+  CENSUS_ORIGIN,
+  type CensusEntry,
+  censusAnswer,
+  censusScripts,
+  changingAfterTheFirstRead,
+  entryProblems,
+  everyRowProblems,
+  FIRST,
+  type InstantCensus,
+  type PageScript,
+  podBeforeAfter,
+  type ReadRoute,
+  routeOf,
+  STEADY,
+  scriptProblems,
+  sentOf,
+  v2ReadRoutes,
+} from "./whole-list-census-support";
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -43,14 +64,12 @@ interface RecordedRequest {
   path: string;
 }
 
-/** A list route's page holding no row, as `/api/v2` answers one. A test's Dispatch answers it to
- *  every request it names no answer for: a list read reads it whole, and any other read or write
- *  takes it as an answer whose members the test does not read. */
-const EMPTY_PAGE = { items: [], limit: 50, offset: 0, total: 0 };
-
+/** A Dispatch that answers every request the handler names no answer for with a list route's page
+ *  holding no row (`emptyPage`): a list read reads it whole, and any other read or write takes it
+ *  as an answer whose members the test does not read. */
 function stubFetch(
   handler: (request: RecordedRequest) => Response | Promise<Response> = () =>
-    Response.json(EMPTY_PAGE)
+    Response.json(emptyPage)
 ): { fetch: FetchImplementation; requests: RecordedRequest[] } {
   const requests: RecordedRequest[] = [];
 
@@ -703,8 +722,8 @@ test("API client sends architecture source requests to their routes", async () =
   const stub = stubFetch((request) =>
     Response.json(
       request.path === "/api/v2/projects"
-        ? { ...EMPTY_PAGE, items: [{ key: "CORE", name: "Core" }], total: 1 }
-        : EMPTY_PAGE
+        ? { ...emptyPage, items: [{ key: "CORE", name: "Core" }], total: 1 }
+        : emptyPage
     )
   );
   const settingsApi = createApiClient(stub.fetch);
@@ -819,6 +838,56 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   ]);
 });
 
+// A document with no version yet answers its text and token with a `null` version (`include=text`
+// gives each document's row its text), so it is the base an upload of the same name replaces and
+// no `NOT_DOCUMENT`; a file or a picture carries no text.
+test("an owner's document with no version yet reads as a document, and a file does not", async () => {
+  const stub = stubFetch(({ path }) =>
+    Response.json({
+      ...emptyPage,
+      items: path.startsWith("/api/v2/issues/")
+        ? [
+            {
+              kind: "doc",
+              markdown: "# New",
+              name: "new.md",
+              slug: "new",
+              token: "t-1",
+              version: null,
+            },
+          ]
+        : [{ kind: "file", name: "chart.png", slug: "chart-png" }],
+      total: 1,
+    })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "new")).toEqual({
+    markdown: "# New",
+    token: "t-1",
+    version: null,
+  });
+  await expect(api.ownerArtifactText({ project: "CORE" }, "chart-png")).rejects.toMatchObject({
+    code: "NOT_DOCUMENT",
+    status: 400,
+  });
+});
+
+// The end of `/api/v1` is the `410` that names `API_V1_ENDED`; another `410`, a gateway's, is no
+// such answer, and a write kept for it is not dropped.
+test("only a 410 that names API_V1_ENDED is the end of /api/v1", () => {
+  expect(isApiV1Ended(new ApiError(410, { code: "API_V1_ENDED", error: "ended" }))).toBe(true);
+  expect(isApiV1Ended(new ApiError(410, { error: "gone" }))).toBe(false);
+  expect(isApiV1Ended(new ApiError(404, { code: "API_V1_ENDED", error: "ended" }))).toBe(false);
+  expect(isApiV1Ended(new Error("API_V1_ENDED"))).toBe(false);
+});
+
+test("marksById keys the marks of a page by the id each names, and a page with none holds none", () => {
+  const mark = { id: "CORE-1", kind: "issue" as const, pinned: true };
+  expect(marksById({ items: [mark] })).toEqual({ "CORE-1": mark });
+  expect(marksById({ items: null })).toEqual({});
+});
+
 test("API client encodes list filters and artifact version query parameters", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
@@ -870,10 +939,10 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const stub = stubFetch((request) => {
     // A slug read is the project's list narrowed to the one document the slug names.
     if (request.path.includes("slug=")) {
-      return Response.json({ ...EMPTY_PAGE, items: [{ id: "artifact-1" }], total: 1 });
+      return Response.json({ ...emptyPage, items: [{ id: "artifact-1" }], total: 1 });
     }
     if (request.path.endsWith("?include=blocks")) return Response.json({ blocks: [] });
-    return Response.json(EMPTY_PAGE);
+    return Response.json(emptyPage);
   });
   const api = createApiClient(stub.fetch);
 
@@ -923,8 +992,8 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   const stub = stubFetch((request) =>
     Response.json(
       request.path.includes("slug=")
-        ? { ...EMPTY_PAGE, items: [{ id: "artifact-9" }], total: 1 }
-        : EMPTY_PAGE
+        ? { ...emptyPage, items: [{ id: "artifact-9" }], total: 1 }
+        : emptyPage
     )
   );
   const api = createApiClient(stub.fetch);
@@ -1320,7 +1389,7 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   const handoff = { ...summary, body: '{"proof":["a"]}' };
   const stub = stubFetch((request) =>
     request.path === "/api/v2/issues/CORE-1/handoffs"
-      ? Response.json({ ...EMPTY_PAGE, items: [summary], total: 1 })
+      ? Response.json({ ...emptyPage, items: [summary], total: 1 })
       : Response.json(handoff)
   );
   const api = createApiClient(stub.fetch);
@@ -1451,6 +1520,7 @@ const CLIENT_PLUMBING = new Set([
   "read",
   "readWholeList",
   "readWholeListAt",
+  "readMarks",
   "patch",
 ]);
 
@@ -1585,133 +1655,6 @@ test("every write method of the client goes through the one keyed path", async (
   expect([...madeMethods].sort()).toEqual([...WRITE_METHODS]);
 });
 
-/** What the whole-list census reads of `dispatch-openapi-v2.json`: each route's GET, and the
- *  schema of its `200` answer, a `$ref` into `components.schemas` or the schema itself. */
-interface OpenApiSchema {
-  $ref?: string;
-  anyOf?: OpenApiSchema[];
-  items?: OpenApiSchema;
-  properties?: Record<string, OpenApiSchema>;
-}
-
-interface OpenApiDocument {
-  components: { schemas: Record<string, OpenApiSchema> };
-  paths: Record<
-    string,
-    {
-      get?: {
-        description?: string;
-        parameters?: { name: string }[];
-        responses?: Record<string, { content?: Record<string, { schema?: OpenApiSchema }> }>;
-      };
-    }
-  >;
-}
-
-/** One GET route of the `/api/v2` document: its path pattern, split into its segments, whether it
- *  is a list route, an operation whose `200` answer holds `items` and `limit` - the page `/api/v2`
- *  answers a list with - whether its query declares `as_of`, the cut it answers a read at, the
- *  members its description says a cut can leave out, each as the JSON Pointer the answer names it
- *  by in `Dispatch-As-Of-Absent`, and whether a row of its list holds a member, named by its path
- *  from the row (`holdsMember`). */
-interface ReadRoute {
-  asOf: boolean;
-  holdsMember: (path: string) => boolean;
-  leftOut: string[];
-  list: boolean;
-  route: string;
-  segments: string[];
-}
-
-/** The members a route's description says its answer can leave out at a cut, as the JSON Pointers
- *  the answer names them by: the list after "can leave out these members, because the records at
- *  the cut do not give them:", none for a route whose description holds no such sentence. */
-function leftOutAtACut(description: string): string[] {
-  const sentence =
-    /can leave out these members, because the records at the cut do not give them: (.*?)\. The answer names each member/u.exec(
-      description.replace(/\s+/gu, " ")
-    );
-  return sentence === null ? [] : (sentence[1] ?? "").split(", ");
-}
-
-/** Every GET route of the `/api/v2` document, read from the contracts package's committed copy
- *  when the census runs, so a route the document gains or loses is in the census as it stands. */
-function v2ReadRoutes(): ReadRoute[] {
-  const document = JSON.parse(
-    readFileSync(
-      fileURLToPath(
-        new URL("../../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
-      ),
-      "utf8"
-    )
-  ) as OpenApiDocument;
-  const resolved = (schema: OpenApiSchema | undefined): OpenApiSchema | undefined =>
-    schema?.$ref === undefined
-      ? schema
-      : resolved(document.components.schemas[schema.$ref.replace("#/components/schemas/", "")]);
-  return Object.entries(document.paths).flatMap(([route, operations]) => {
-    if (operations.get === undefined) return [];
-    const answer = operations.get.responses?.["200"]?.content?.["application/json"]?.schema;
-    const properties = resolved(answer)?.properties ?? {};
-    const list = "items" in properties && "limit" in properties;
-    const row = resolved(resolved(properties.items)?.items);
-    return [
-      {
-        asOf: (operations.get.parameters ?? []).some(({ name }) => name === "as_of"),
-        holdsMember: (path) =>
-          path.split("/").reduce<OpenApiSchema | undefined>((schema, segment) => {
-            const shapes = [resolved(schema), ...(resolved(schema)?.anyOf ?? []).map(resolved)];
-            for (const shape of shapes) {
-              const member = segment === "*" ? shape?.items : shape?.properties?.[segment];
-              if (member !== undefined) return resolved(member);
-            }
-            return undefined;
-          }, row) !== undefined,
-        leftOut: leftOutAtACut(operations.get.description ?? ""),
-        list,
-        route,
-        segments: route.split("/"),
-      },
-    ];
-  });
-}
-
-/** The route of `routes` that `pathname` is an instance of, a `{name}` segment taking any one
- *  segment, or undefined where none is. Where two match, the one with more literal segments wins,
- *  so a path is read as the more specific route's. */
-function routeOf(routes: readonly ReadRoute[], pathname: string): ReadRoute | undefined {
-  const wanted = pathname.split("/");
-  let best: ReadRoute | undefined;
-  let bestLiterals = -1;
-  for (const held of routes) {
-    if (held.segments.length !== wanted.length) continue;
-    let literals = 0;
-    const matches = held.segments.every((segment, index) => {
-      if (segment.startsWith("{") && segment.endsWith("}")) return true;
-      literals += 1;
-      return segment === wanted[index];
-    });
-    if (matches && literals > bestLiterals) {
-      best = held;
-      bestLiterals = literals;
-    }
-  }
-  return best;
-}
-
-/** How many rows the census's Dispatch holds on every list route: it answers them a page of one
- *  row at a time, so a read that holds every row has asked for two pages. */
-const WHOLE_LIST_TOTAL = 2;
-
-/** The rows an answer holds, as the whole-list census counts them: an array's length, or the
- *  length of the `items` array of an object that holds one. Anything else - one row picked out of
- *  a list, rows keyed by id, nothing at all - holds no rows the census can count: undefined. */
-function rowsIn(answer: unknown): number | undefined {
-  if (Array.isArray(answer)) return answer.length;
-  const items = typeof answer === "object" && answer !== null ? Reflect.get(answer, "items") : null;
-  return Array.isArray(items) ? items.length : undefined;
-}
-
 /** The methods that read a list route a page at a time by design, each with the caller that pages
  *  it or the reason one page is all there is. An entry is added only with that caller named. */
 const PAGED_BY_ITS_VIEW: Record<string, string> = {
@@ -1753,9 +1696,6 @@ const COMPOSED_OF_WHOLE_LISTS: Record<string, string> = {
     "(`listProjectArchitectureSources`)",
 };
 
-/** How a whole-list read keeps its rows (`WholeListHow` in `api/whole-list.ts`). */
-type WholeListRead = "instant" | "by key" | "fixed" | "after";
-
 /**
  * The census of whole-list reads: for each client method that reads a list route whole, whether
  * its list can change while its pages are read (a row moves or leaves its place, whoever writes
@@ -1776,7 +1716,7 @@ type WholeListRead = "instant" | "by key" | "fixed" | "after";
  * by its key at a cut or not. Rows, and so a total, can also change between the statement that
  * counts a list and the one that reads its page.
  */
-const WHOLE_LIST_CENSUS: Record<string, { changes: boolean; how: WholeListRead; why: string }> = {
+const WHOLE_LIST_CENSUS: Record<string, CensusEntry> = {
   getArtifactSubscribers: {
     changes: true,
     how: "by key",
@@ -2123,11 +2063,6 @@ const WHOLE_LIST_CENSUS: Record<string, { changes: boolean; how: WholeListRead; 
  */
 test("every read of a list route through the client reads every row, or is one its view pages itself", async () => {
   const routes = v2ReadRoutes();
-  /** The list route `pathname` reads, or undefined where it reads none. */
-  const listOf = (pathname: string) => {
-    const read = routeOf(routes, pathname);
-    return read?.list === true ? read.route : undefined;
-  };
   // The census holds the document's lists, not a handful: with none it would pass by matching none.
   expect(routes.filter(({ list }) => list).length).toBeGreaterThan(50);
   const stub = scriptedDispatch(routes, STEADY);
@@ -2143,379 +2078,58 @@ test("every read of a list route through the client reads every row, or is one i
       .filter(({ init }) => (init?.method ?? "GET") === "GET")
       .map(({ path }) => new URL(path, CENSUS_ORIGIN));
     if (reads.length > 0) readers += 1;
-    for (const { pathname } of reads) {
-      if (/^\/api\/v1(\/|$)/u.test(pathname)) {
-        problems.push(`${name}: GET ${pathname} reads /api/v1`);
-      }
-    }
-    const lists = reads.filter(({ pathname }) => listOf(pathname) !== undefined);
-    if (lists.length === 0 || Object.hasOwn(PAGED_BY_ITS_VIEW, name)) continue;
-    const read = [...new Set(lists.map(({ pathname }) => listOf(pathname)))].join(", ");
-    const rows = "value" in settled ? rowsIn(settled.value) : undefined;
-    if (rows !== undefined) {
-      if (rows < WHOLE_LIST_TOTAL) {
-        problems.push(`${name}: answered ${rows} of the ${WHOLE_LIST_TOTAL} rows of ${read}`);
-      }
-      continue;
-    }
-    const firstPageOnly = lists.some(
-      ({ pathname }) =>
-        !lists.some((page) => page.pathname === pathname && page.searchParams.get("offset") === "1")
+    problems.push(
+      ...everyRowProblems(name, reads, routes, settled, Object.hasOwn(PAGED_BY_ITS_VIEW, name))
     );
-    if (firstPageOnly) {
-      const outcome =
-        "error" in settled ? `threw ${String(settled.error)}` : "answered no rows to count";
-      problems.push(`${name}: read the first page of ${read} alone, and ${outcome}`);
-    }
   }
   // The census went through the client's reads, not a handful.
   expect(readers).toBeGreaterThan(60);
   expect(problems).toEqual([]);
 });
 
-/** What the census's Dispatch answers of one page of a list route: the rows it holds (a number
- *  `n` is `censusRow(n)`, any other value is the row itself), the `limit` and the `total` it
- *  states and, on a route that takes `as_of`, the instant it names in `Dispatch-As-Of` (`named`:
- *  the cut a read at one names, else `INSTANT`, and `null` for an answer that names none) and the
- *  members it names in `Dispatch-As-Of-Absent` (`absent`). A page the route refuses carries the
- *  code of its `400` and, for `QUERY_KEY_UNKNOWN`, the query key it names (`refusedKey`, the `key`
- *  member of that answer's body). */
-interface ScriptedPage {
-  readonly absent?: readonly string[];
-  readonly limit: number;
-  readonly named?: string | null;
-  readonly refusal?: string;
-  readonly refusedKey?: string;
-  readonly rows: readonly (number | object)[];
-  readonly total: number | null;
-}
-
-/** One request for a page of a list route, as the census's Dispatch reads it: which read of the
- *  list it is (`pass`: how many first pages of that path it has answered, an `after` page not a
- *  first), and the `offset`, `as_of` and `after` the request sent. */
-interface ScriptedRequest {
-  readonly after: string | null;
-  readonly asOf: string | null;
-  readonly offset: number;
-  readonly pass: number;
-}
-
-type PageScript = (request: ScriptedRequest) => ScriptedPage;
-
-/** The instant the census's Dispatch names in `Dispatch-As-Of` on each answer at the present of a
- *  route that takes `as_of`. */
-const INSTANT = "2026-12-01T05:00:00.123456Z";
-
-const CENSUS_ORIGIN = "http://dispatch.invalid";
-
-/** One row of the census's Dispatch, number `n`: every member a read goes by to key a row, each
- *  holding the row's own name, so a method's key finds its member whichever list it reads, and
- *  `last_seen` `n`, which the agents list is sorted by. */
-function censusRow(n: number) {
-  const name = `row-${n}`;
-  return {
-    actor: { id: name, kind: "person" },
-    asserted: true,
-    at: name,
-    block_id: name,
-    created_at: name,
-    credential_id: name,
-    direction: "from",
-    field: "title",
-    grant_id: name,
-    id: name,
-    issue: "CORE-1",
-    key: name,
-    kind: "issue",
-    last_seen: n,
-    login: name,
-    node: { id: name, kind: "issue" },
-    record_id: name,
-    ref: name,
-    repo: name,
-    session_id: name,
-    signin_id: name,
-    source_seq: n,
-    task: name,
-    thread_id: name,
-    value: name,
-  };
-}
-
 /** A Dispatch that answers each GET of a list route of the `/api/v2` document as `script` says,
- *  and every other request `{}`. */
+ *  and every other request `{}` (`censusAnswer`). */
 function scriptedDispatch(routes: readonly ReadRoute[], script: PageScript) {
-  const passes = new Map<string, number>();
-  return stubFetch(({ init, path }) => {
-    const url = new URL(path, CENSUS_ORIGIN);
-    const route = routeOf(routes, url.pathname);
-    if ((init?.method ?? "GET") !== "GET" || route?.list !== true) return Response.json({});
-    const offset = Number(url.searchParams.get("offset") ?? "0");
-    const after = url.searchParams.get("after");
-    const cut = url.searchParams.get("as_of");
-    if (offset === 0 && after === null) {
-      passes.set(url.pathname, (passes.get(url.pathname) ?? 0) + 1);
-    }
-    const page = script({ after, asOf: cut, offset, pass: passes.get(url.pathname) ?? 1 });
-    if (page.refusal !== undefined) {
-      // `QUERY_KEY_UNKNOWN` is written as the server writes it (`queryKeyUnknownBody`,
-      // decode_v2.go): the key it names beside a message that lists the keys the route declares,
-      // `after` and `as_of` among them, so no read can tell the key from the message's words.
-      const body =
-        page.refusedKey === undefined
-          ? { code: page.refusal, error: "the route does not answer this as_of" }
-          : {
-              code: page.refusal,
-              declared: ["after", "as_of", "limit", "offset"],
-              error: `this route does not declare the query key "${page.refusedKey}"; it declares after, as_of, limit, offset`,
-              key: page.refusedKey,
-            };
-      return Response.json(body, { status: 400 });
-    }
-    const headers = new Headers();
-    if (route.asOf) {
-      const named = page.named === undefined ? (cut ?? INSTANT) : page.named;
-      if (named !== null) headers.set("Dispatch-As-Of", named);
-      if (page.absent !== undefined && page.absent.length > 0) {
-        headers.set("Dispatch-As-Of-Absent", page.absent.join(","));
-      }
-    }
-    return Response.json(
-      {
-        items: page.rows.map((row) => (typeof row === "number" ? censusRow(row) : row)),
-        limit: page.limit,
-        offset,
-        total: page.total,
-      },
-      { headers }
-    );
-  });
+  const answer = censusAnswer(routes, script);
+  return stubFetch(({ init, path }) => answer(init?.method ?? "GET", new URL(path, CENSUS_ORIGIN)));
 }
 
-/** The list as it stands: two rows, a page of one row each. A page that starts after `row-n`
- *  (`after`) starts at the row `n` rows in, as one at `offset` n does. Every other script below
- *  is this one but for what it names. */
-const STEADY: PageScript = ({ after, offset }) => {
-  const place = after === null ? offset : Number(after.slice("row-".length));
-  return {
-    limit: 1,
-    rows: place < WHOLE_LIST_TOTAL ? [place + 1] : [],
-    total: WHOLE_LIST_TOTAL,
-  };
-};
-
-/** What a read of a list that changes under it meets, each the first read's alone unless it
- *  says it is every read's. */
-const CHANGES: Record<string, PageScript> = {
-  // The page at offset 1 holds row 1 again: it moved down a place after the first page.
-  repeats: (request) =>
-    request.pass === 1 && request.offset === 1
-      ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL }
-      : STEADY(request),
-  // The pages count three rows and hold two: one left, and the total is read before the rows.
-  miscounts: (request) => (request.pass === 1 ? { ...STEADY(request), total: 3 } : STEADY(request)),
-  // a, b, c, d and e at limit 2, and b leaves after the first page: the page at offset 2 holds d
-  // and e and counts four, so a, b, d and e are four rows, the last page's total, and no row
-  // repeats; the first page counted five.
-  leaves: ({ offset, pass }) =>
-    pass === 1 && offset === 0
-      ? { limit: 2, rows: [1, 2], total: 5 }
-      : { limit: 2, rows: offset === 0 ? [1, 3] : offset === 2 ? [4, 5] : [], total: 4 },
-  // Every read meets a repeated row.
-  "never settles": (request) =>
-    request.offset === 1 ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL } : STEADY(request),
-};
-
-/** A page at an instant that names `pointers` in `Dispatch-As-Of-Absent`. A page read at the
- *  present is the steady list. */
-const leavesOut =
-  (pointers: readonly string[]): PageScript =>
-  (request) =>
-    request.asOf === null ? STEADY(request) : { ...STEADY(request), absent: pointers };
-
-/** The scripts of a later page at a cut that a release before this change refuses `400
- *  QUERY_KEY_UNKNOWN`, named by the key the refusal names; the second is also one whose every
- *  later read at the present meets a repeated row. */
-const REFUSED_UNKNOWN_AS_OF = "is refused QUERY_KEY_UNKNOWN naming as_of";
-const REFUSED_UNKNOWN_AS_OF_AND_CHANGING =
-  "is refused QUERY_KEY_UNKNOWN naming as_of, and the list never settles";
-const REFUSED_UNKNOWN_OTHER = "is refused QUERY_KEY_UNKNOWN naming another key";
-
-/** What a read of a list at an instant meets on a page after the first that no member it leaves
- *  out changes: the route refuses its `as_of`, or a release before the header names no instant. Each
- *  is the read at the instant's alone: a page read at the present is the steady list. A release
- *  before this change declares no `as_of` on a list route, so a later page at a cut that reaches
- *  one is refused `400 QUERY_KEY_UNKNOWN`, which names the key it refuses (`key`). */
-const CUTS: Record<string, PageScript> = {
-  "is refused AS_OF_NOT_SERVED": (request) =>
-    request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "AS_OF_NOT_SERVED" },
-  "is refused INVALID_AS_OF": (request) =>
-    request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "INVALID_AS_OF" },
-  [REFUSED_UNKNOWN_AS_OF]: (request) =>
-    request.asOf === null
-      ? STEADY(request)
-      : { ...STEADY(request), refusal: "QUERY_KEY_UNKNOWN", refusedKey: "as_of" },
-  // The read that follows the refusal counts toward the three: every read at the present then
-  // meets a repeated row.
-  [REFUSED_UNKNOWN_AS_OF_AND_CHANGING]: (request) => {
-    if (request.asOf !== null) {
-      return { ...STEADY(request), refusal: "QUERY_KEY_UNKNOWN", refusedKey: "as_of" };
-    }
-    return request.offset === 1
-      ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL }
-      : STEADY(request);
-  },
-  // A refusal that names another key is no refusal of the cut: it is the error it is.
-  [REFUSED_UNKNOWN_OTHER]: (request) =>
-    request.asOf === null
-      ? STEADY(request)
-      : { ...STEADY(request), refusal: "QUERY_KEY_UNKNOWN", refusedKey: "state" },
-  // A release before the header: the first answer names no instant.
-  "names no instant": (request) => ({ ...STEADY(request), named: null }),
-};
-
-/** The scripts of a read that names a member a cut leaves out, named by what they leave out. A
- *  read not at an instant never meets one, whatever the route leaves out. */
-const NAMES_A_MEMBER = "names a member left out";
-/** A later page that leaves out a member a view of the read draws (`drawn` of its entry). */
-const LEAVES_OUT_DRAWN = "leaves out a member a view draws:";
-/** A later page that leaves out a member of the page itself, as `/total`. */
-const LEAVES_OUT_PAGE = "leaves out a member of the page:";
-/** A later page that leaves out only members no view of the read draws. */
-const LEAVES_OUT_UNDRAWN = "leaves out only members no view draws";
-
-/** The scripts a read at an instant meets that leave out members, from its census entry: each
- *  member a view draws alone, a member of the page, and every member the route leaves out that
- *  no view draws, all in one page. */
-function memberScripts(read: InstantRead, route: ReadRoute): [string, PageScript][] {
-  const drawn = read.drawn.map((member) => `/items/*/${member}`);
-  const undrawn = route.leftOut.filter((pointer) => !drawn.includes(pointer));
-  return [
-    ...drawn.map((pointer): [string, PageScript] => [
-      `${LEAVES_OUT_DRAWN} ${pointer}`,
-      leavesOut([pointer]),
-    ]),
-    [`${LEAVES_OUT_PAGE} /total`, leavesOut(["/total"])],
-    ...(undrawn.length === 0
-      ? []
-      : [[LEAVES_OUT_UNDRAWN, leavesOut(undrawn)] as [string, PageScript]]),
-  ];
-}
-
-/** What a request of the census's reads sent beyond the route's own query, as one line:
- *  `offset`, `as_of` and `after`, `-` for each it left out. */
-function sentOf(url: URL): string {
-  const sent = (name: string) => url.searchParams.get(name) ?? "-";
-  return `offset=${sent("offset")} as_of=${sent("as_of")} after=${sent("after")}`;
-}
-
-const FIRST = sentOf(new URL("http://x/"));
-const at = (offset: number, instant = "-") => `offset=${offset} as_of=${instant} after=-`;
-
-/** What each class sends for each script, page by page, and whether the method rejects with the
- *  list-changed error. Under `fixed` a list that changes is read as it came, and under `by key`
- *  and `instant` it is read again from its first page: three reads again at most, and the fourth
- *  read to find it changed rejects. */
-function expectedSent(how: Exclude<WholeListRead, "after">, script: string): string[] {
-  const cut = how === "instant" ? INSTANT : "-";
-  const steady = [FIRST, at(1, cut)];
-  const readAtThePresent = [FIRST, at(1)];
-  if (script.startsWith(LEAVES_OUT_DRAWN) || script.startsWith(LEAVES_OUT_PAGE)) {
-    return [...steady, ...readAtThePresent];
-  }
-  switch (script) {
-    case "steady":
-    case LEAVES_OUT_UNDRAWN:
-      return steady;
-    case "repeats":
-      return how === "fixed" ? steady : [...steady, ...steady];
-    case "miscounts":
-      return how === "fixed" ? [...steady, at(2)] : [FIRST, at(1, cut), at(2, cut), ...steady];
-    case "leaves":
-      return how === "fixed" ? [FIRST, at(2)] : [FIRST, at(2, cut), FIRST, at(2, cut)];
-    case "never settles":
-      return how === "fixed" ? steady : Array.from({ length: 4 }, () => steady).flat();
-    case "is refused AS_OF_NOT_SERVED":
-    case "is refused INVALID_AS_OF":
-    case REFUSED_UNKNOWN_AS_OF:
-      return how === "instant" ? [...steady, ...readAtThePresent] : readAtThePresent;
-    // The read that follows the refusal is the first of the three that a list that never settles
-    // allows, so it and two more meet the repeated row, and the third finds the list changed.
-    case REFUSED_UNKNOWN_AS_OF_AND_CHANGING:
-      if (how === "instant") {
-        return [...steady, ...Array.from({ length: 3 }, () => readAtThePresent).flat()];
-      }
-      return how === "fixed" ? steady : Array.from({ length: 4 }, () => steady).flat();
-    // A refusal that names another key is the error it is, at the page that met it.
-    case REFUSED_UNKNOWN_OTHER:
-      return steady;
-    case NAMES_A_MEMBER:
-    case "names no instant":
-      return readAtThePresent;
-    default:
-      throw new Error(`no expectation for the script ${script}`);
-  }
-}
+/** The client's census of reads at an instant, as the entry checks read it. */
+const INSTANT_CENSUS: InstantCensus = { entries: INSTANT_READS, label: "INSTANT_READS" };
 
 /**
- * One whole-list method of the census, read under each script of `CHANGES` and `CUTS`, under
- * the steady list, and under the pages that leave out members, as its class says it reads. A read
- * at an instant meets the pages that leave out each member a view draws, and the one that leaves
- * out every other member the route leaves out (`memberScripts`); any other read meets a page that
- * names a member and never asks for one at a cut. Answers what it found wrong, each line naming
- * the method; none when the method reads as its census entry says.
+ * One whole-list method of the census, read under each script of `censusScripts` (the steady
+ * list, each change, each cut, and the pages that leave out members) as its class says it reads.
+ * Answers what it found wrong, each line naming the method; none when the method reads as its
+ * census entry says.
  */
 async function censusReadProblems(
   name: string,
-  how: WholeListRead,
+  how: Exclude<CensusEntry["how"], "after">,
   routes: readonly ReadRoute[],
   instant: { read: InstantRead; route: ReadRoute } | undefined
 ): Promise<string[]> {
   const problems: string[] = [];
-  const scripts: [string, PageScript][] = [
-    ["steady", STEADY],
-    ...Object.entries(CHANGES),
-    ...Object.entries(CUTS),
-    ...(instant === undefined
-      ? [[NAMES_A_MEMBER, leavesOut(["/items/*/question"])] as [string, PageScript]]
-      : memberScripts(instant.read, instant.route)),
-  ];
-  for (const [script, run] of scripts) {
+  for (const [script, run] of censusScripts(instant, "/items/*/question")) {
     const dispatch = scriptedDispatch(routes, run);
     const api = createApiClient(dispatch.fetch);
     const settled = await calledWith(api, name, standIn([]));
-    const urls = dispatch.requests
+    const sent = dispatch.requests
       .filter(({ init }) => (init?.method ?? "GET") === "GET")
       .map(({ path }) => new URL(path, CENSUS_ORIGIN))
-      .filter(({ pathname }) => routeOf(routes, pathname)?.list === true);
-    const wanted = expectedSent(how as Exclude<WholeListRead, "after">, script);
-    const sent = urls.map(sentOf);
-    if (sent.join("\n") !== wanted.join("\n")) {
-      problems.push(
-        `${name} (${how}), the list ${script}: sent ${sent.join(" | ")}; wanted ${wanted.join(" | ")}`
-      );
-    }
-    const rejected = "error" in settled && settled.error instanceof ListChangedError;
-    const mustReject =
-      (script === "never settles" || script === REFUSED_UNKNOWN_AS_OF_AND_CHANGING) &&
-      how !== "fixed";
-    if (rejected !== mustReject) {
-      problems.push(
-        `${name} (${how}), the list ${script}: ${rejected ? "rejected" : "did not reject"} with ListChangedError`
-      );
-    }
-    // A `QUERY_KEY_UNKNOWN` that names a key other than `as_of` is no refusal of the cut: the read
-    // at an instant that meets it fails with that refusal, whatever words the message holds.
-    const refused =
-      "error" in settled &&
-      settled.error instanceof ApiError &&
-      settled.error.code === "QUERY_KEY_UNKNOWN";
-    const mustRefuse = script === REFUSED_UNKNOWN_OTHER && how === "instant";
-    if (refused !== mustRefuse) {
-      problems.push(
-        `${name} (${how}), the list ${script}: ${refused ? "failed" : "did not fail"} with the refusal`
-      );
-    }
+      .filter(({ pathname }) => routeOf(routes, pathname)?.list === true)
+      .map(sentOf);
+    const thrown = "error" in settled ? settled.error : undefined;
+    problems.push(
+      ...scriptProblems({
+        how,
+        name,
+        refused: thrown instanceof ApiError && thrown.code === "QUERY_KEY_UNKNOWN",
+        rejected: thrown instanceof ListChangedError,
+        script,
+        sent,
+      })
+    );
   }
   return problems;
 }
@@ -2527,7 +2141,7 @@ async function censusReadProblems(
  * one its view does not page (`PAGED_BY_ITS_VIEW`) - has an entry, and every entry is a method
  * that does. The census's Dispatch (`scriptedDispatch`) answers each page of a route that takes
  * `as_of` at the present with a `Dispatch-As-Of` instant, and each method is read under the
- * scripts above:
+ * scripts of `censusScripts` (`whole-list-census-support.ts`):
  *
  * - `instant`: the first page sends no `as_of`, and every later page sends the instant the first
  *   answer named. `instant` and `by key`: a page whose rows repeat a key an earlier page held, a
@@ -2571,52 +2185,18 @@ test("every whole-list read of the client is in the census and reads as the cens
       continue;
     }
     const route = routeOf(routes, lists[0]?.pathname ?? "");
-    if (new Set(lists.map(({ pathname }) => pathname)).size !== 1) {
-      problems.push(`${name}: reads more than one list; the census names one read`);
-    }
-    const instant =
-      entry.how === "instant" ? (INSTANT_READS as Record<string, InstantRead>)[name] : undefined;
-    if (entry.how === "instant" && route?.asOf !== true) {
-      problems.push(`${name}: is read at an instant, and ${route?.route} takes no as_of`);
-    }
-    if (entry.how === "instant" && instant === undefined) {
-      problems.push(`${name}: is read at an instant and has no entry in INSTANT_READS`);
-    }
-    if (entry.how !== "instant" && Object.hasOwn(INSTANT_READS, name)) {
-      problems.push(`${name}: is read ${entry.how} and has an entry in INSTANT_READS`);
-    }
-    if (instant !== undefined && route !== undefined) {
-      if (instant.route !== route.route) {
-        problems.push(
-          `${name}: reads ${route.route}, and its INSTANT_READS entry says ${instant.route}`
-        );
-      }
-      for (const member of instant.drawn) {
-        if (!route.holdsMember(member)) {
-          problems.push(`${name}: draws ${member}, which a row of ${route.route} does not hold`);
-        }
-      }
-      if (new Set(instant.drawn).size !== instant.drawn.length) {
-        problems.push(`${name}: names a drawn member twice`);
-      }
-    }
-    if (entry.how === "after" && route?.route !== "/api/v2/agents") {
-      problems.push(`${name}: is read by after, and only /api/v2/agents is a log on its key`);
-    }
-    if (entry.changes === (entry.how === "fixed")) {
-      problems.push(
-        `${name}: says its list ${entry.changes ? "changes" : "does not change"}, and is read ${entry.how}`
-      );
-    }
-    if (entry.how === "by key") {
-      const noCut = route?.asOf === true ? /at a cut/u : /takes no `as_of`/u;
-      if (!noCut.test(entry.why)) {
-        problems.push(
-          `${name}: is read by key, and does not say why ${route?.asOf ? "no cut serves it" : "its route takes no `as_of`"}`
-        );
-      }
-    }
-    if (entry.why.length < 60) problems.push(`${name}: names no reason`);
+    const instant = entry.how === "instant" ? INSTANT_CENSUS.entries[name] : undefined;
+    problems.push(
+      ...entryProblems({
+        census: INSTANT_CENSUS,
+        entry,
+        instant,
+        lists,
+        membersFromDescription: false,
+        name,
+        route,
+      })
+    );
     if (entry.how !== "after") {
       problems.push(
         ...(await censusReadProblems(
@@ -2727,25 +2307,6 @@ async function readAgents(script: PageScript) {
   };
 }
 
-/** The agents as a pod of the release before this change answers them: `order` is its sessions,
- *  newest heartbeat first, a page of `limit` of them at the `offset` a request sends. It declares
- *  no `after`, so a request that sends one is refused `400 QUERY_KEY_UNKNOWN` naming `refuses`. */
-const podBeforeAfter =
-  (order: readonly number[], limit: number, refuses = "after"): PageScript =>
-  ({ after, offset }) =>
-    after === null
-      ? { limit, rows: order.slice(offset, offset + limit), total: order.length }
-      : { limit, refusal: "QUERY_KEY_UNKNOWN", refusedKey: refuses, rows: [], total: 0 };
-
-/** `script`, but a read at the present after the first read of the list (`pass` 2 on) meets
- *  `row-2` again where its page at `offset` 2 should begin: the list changed under each read. */
-const changingAfterTheFirstRead =
-  (script: PageScript): PageScript =>
-  (request) =>
-    request.pass > 1 && request.offset === 2 && request.after === null
-      ? { limit: 2, rows: [2], total: 3 }
-      : script(request);
-
 /**
  * A pod of the release before this change declares no `after`, and it refuses one `400
  * QUERY_KEY_UNKNOWN`. A read of the agents whose `after` is refused takes the whole list again by
@@ -2840,9 +2401,9 @@ test("the agents list whose first page is shorter than its limit is kept with no
   expect(read.sessions).toEqual(["row-2", "row-1"]);
 });
 
-/** The order every view of the agents draws, which the route no longer answers (it is a log on the
- *  session id): the newest heartbeat first, and a session id breaks a tie, as the route sorted
- *  them before. */
+/** The order every view of the agents draws: the newest heartbeat first, and a session id breaks a
+ *  tie. The route answers by session id alone (it is a log on it), so the list is sorted from what
+ *  was read. */
 test("the agents list is sorted newest heartbeat first, then by session id, from what it read", async () => {
   const dispatch = scriptedDispatch(v2ReadRoutes(), ({ after }) =>
     after === null

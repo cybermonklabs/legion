@@ -776,14 +776,15 @@ const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
 };
 
 /**
- * Whether the viewer's Inbox thread rows (`["me", "replies"]`: both states of the unpaged read,
- * the unread count and every owner's unread set) can have moved, or changed what they print (a
- * correction of a post a row draws): a write above, or an issue closing, reopening or being
- * reassigned. A reassignment, a hand-on (`ask.asked_of`, among the writes above) and a project's
- * default moving all move the same rows for the same reason: whom an open ask waits on is one
- * expression, `coalesce(a.asked_of, i.assignee, p.default_assignee)`, and the Reply rows leave out
- * an ask the Inbox already lists for the viewer (`myRepliesOwner` in the server's replies.go), so
- * moving that person moves the ask's thread into one person's Reply rows and out of the other's.
+ * Whether the viewer's Inbox thread rows (`["me", "replies"]`: the Inbox's own list and what the
+ * reader has dismissed out of it, the unread count and every owner's unread set) can have moved,
+ * or changed what they print (a correction of a post a row draws): a write above, or an issue
+ * closing, reopening or being reassigned. A reassignment, a hand-on (`ask.asked_of`, among the
+ * writes above) and a project's default moving all move the same rows for the same reason: whom
+ * an open ask waits on is one expression, `coalesce(a.asked_of, i.assignee,
+ * p.default_assignee)`, and the Reply rows leave out an ask the Inbox already lists for the viewer
+ * (`myRepliesOwner` in the server's replies.go), so moving that person moves the ask's thread
+ * into one person's Reply rows and out of the other's.
  *
  * A project-default write moves the person without touching the thread or naming an issue, so
  * it reads it for the two named people's whole Inbox as well, and every other reader's Inbox

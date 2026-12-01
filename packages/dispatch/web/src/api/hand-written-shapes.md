@@ -23,11 +23,23 @@ generated.
 
 - **`client.ts`'s transport** — `FetchImplementation`, `UploadImplementation`,
   `UploadProgress`, `RequestBounds`, `WriteMethod`, `WriteRequest<T>`, `WriteBounds`,
-  `ArtifactOwner`, `WriteVerb`, and the list shapes `ListPage<T>`, `ListPattern`, `ItemOf<P>` and
-  `WholeList<P>` that `readWholeList` pages a list route with. These are the page's rules about how
-  a request is sent and how its answer is kept, not what either carries: the silence deadline, the
-  keepalive bound, the replay shape a kept write is stored as, which of three routes an upload's
-  owner picks, and how the pages of one list are read whole.
+  `ArtifactOwner`, `WriteVerb`, and the list shapes `WholeList<P>` and `WholeListAt<E>` that
+  `readWholeList` and `readWholeListAt` answer. These are the page's rules about how a request is
+  sent and how its answer is kept, not what either carries: the silence deadline, the keepalive
+  bound, the replay shape a kept write is stored as, which of three routes an upload's owner
+  picks, and how the pages of one list are read whole.
+- **`whole-list.ts`'s whole-list read** — `ListPattern`, `ItemOf<P>`, `ListPatternAtACut`,
+  `DocumentItemOf<P>`, `DrawnRow<P, Drawn>`, `InstantRead`, `WholePage<Row>`, `PageAt`,
+  `PageRead<Page>`, `PageRefused`, `PageRefusal`, `WholeListHow<Row>`, `WholeListReadAs<P>`,
+  `WholeRead<Page, Row>` and `Pass<Page, Row>`. How the pages of one list route are read whole,
+  which the web client and the browser-test driver (`e2e/api.ts`) share: which routes answer a
+  page (`ListPattern`) and the row of each (`ItemOf`, `DocumentItemOf`, and `DrawnRow` for a read
+  at a past time, whose rows hold only the members it draws), the members of a page a read goes
+  by (`WholePage`), what one page's request asks beyond the route's query (`PageAt`), what its
+  answer says, or that the route refused a query key (`PageRead`, `PageRefused`, `PageRefusal`),
+  how a read keeps its rows (`WholeListHow`, `WholeListReadAs`, `InstantRead`) and how one read
+  ended (`WholeRead`, `Pass`). Each is a rule for reading pages, and none declares a field the
+  generated row does not.
 - **`client.ts`'s `ErrorPayload`** — what `ApiError` reads from any refusal's body, whatever
   route gave it: the `{code, error}` every refusal carries, and the members the richer refusals
   add, each typed from the generated document. `state` is `STATE_STALE`'s, `candidates` the
@@ -38,7 +50,8 @@ generated.
 - **`client.ts`'s projections of generated types** — `CreateArtifactReviewInput` is
   `Body<"/api/v2/artifacts/{id}/reviews", "post">`, `DeclineAskInput` and `AnswerAskInput` are
   the ask's state write without its `state`, `MarkInput` is `Body<"/api/v2/me/marks/{kind}/{id}",
-  "patch">`, and `ErrorCandidate` is the union of the candidate shapes a refusal carries. Each is
+  "patch">`, `ErrorCandidate` is the union of the candidate shapes a refusal carries, and
+  `issue-cache.ts`'s `IssuePatchAnswer` is `Result<"/api/v2/issues/{key}", "patch">`. Each is
   derived from the document rather than declared beside it.
 - **`client.ts`'s `ReferenceSourceKind`** — the four kinds a reference source is read as
   (`artifact`, `ask`, `comment`, `message`). `GET /api/v2/asks` takes the source as one string
@@ -52,41 +65,52 @@ generated.
   the read that asked for it, and declares no field the generated row does not.
 - **`types.ts`'s live reads** — `AgentMessageV2`, `ArtifactUploadV2`, `ArtifactV2`, `AskListV2`,
   `AskThread`, `AskThreadItemV2`, `AskV2`, `AskWriteV2`, `CheckV2`, `CommentReadV2`,
-  `CommentThreadV2`, `IssueChecksV2`, `IssueDecisionsV2`, `IssueReachV2`, `IssueReadV2`,
-  `IssueSummary`, `MessageReadV2`, `MessageThreadItemV2`, `MessageThreadV2`, `PageOfPersonNode`,
-  `ReferenceRowV2`, `SearchResult` and `SearchResultsV2`, each `Live<…>` of the
-  document's schema of that name (`AskThread`, `IssueSummary` and `SearchResult` of its `…V2`).
-  A read at a past time (`as_of`) can leave out some members, so the document marks them optional;
-  the page never names `as_of`, so none is ever absent from what it reads, and each of these
-  names the shape a read with no `as_of` answers. `Live` (below) does the narrowing, and each of
-  these declares no field the generated row does not.
-- **`types.ts`'s `Marks`** — the person's marks of one kind by the id each names, which is how
-  `["user-state"]` and `["user-agent-state"]` hold the list `GET /api/v2/me/marks` answers. A
-  keying of a generated row, not a shape of its own.
-- **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `CollaboratorV2` with its
-  `legion` entry narrowed to present. The two readers that keep the registry's sessions
-  apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"
-  options - narrow to it with a type guard of their own, so the narrowed shape is named once.
-  It declares no field the generated row does not; it is a refinement of it, as
-  `MyReplyThreadRow` is of `MyReplyRow`.
-- **`paths.ts`** — `PathsOf`, `Op`, `Json200`, `Json201`, `Answer`, `PathParams`, `QueryParams`,
-  `JsonBodyOf`, `RequestBody`, `FormBody`, `Query`, `Body`, `Result`. These are how a route
-  method reads its own shapes **out of** the generated document; each is a projection of
-  `paths`, and none declares a field. `Live<T>` and its two tables, `AbsentAtACut` (the members
-  a read at a past time may leave out, which `asof.AbsentFields` in the server lists) and
-  `NeverNull` (a member the document types `| null` that Dispatch never answers null), with
-  their helpers `OfSchemas` and `MembersOf`, are the one place those members are named, each by
-  the document's own schema and member names, so a rename stops the type checker there; `Json200`
-  and `Json201` answer `Live` of the body, so `e2e/api.ts`, which reads the same helpers, holds
-  the same shapes.
+  `CommentThreadPage`, `CommentThreadV2`, `IssueChecksV2`, `IssueDecisionsV2`, `IssueReachV2`,
+  `IssueReadV2`, `IssueSummary`, `MessageReadV2`, `MessageThreadItemV2`, `MessageThreadPage`,
+  `MessageThreadV2`, `PageOfPersonNode`, `ReferenceRowV2`, `SearchResult` and `SearchResultsV2`,
+  each `Live<…>` of the document's schema of that name (`AskThread`, `IssueSummary` and
+  `SearchResult` of its `…V2`; `CommentThreadPage` and `MessageThreadPage` of its
+  `PageOfCommentThreadV2` and `PageOfMessageThreadItemV2`). A read at a past time (`as_of`) can
+  leave out some members, so the document marks them optional; the page never names `as_of`, so
+  none is ever absent from what it reads, and each of these names the shape a read with no
+  `as_of` answers. `Live` (below) does the narrowing, and each of these declares no field the
+  generated row does not.
+- **`types.ts`'s `Marks` and `IssueReferencesRead`** — the person's marks of one kind by the id
+  each names, which is how `["user-state"]` and `["user-agent-state"]` hold the list `GET
+  /api/v2/me/marks` answers; and an issue's references as the Artifacts tab holds them, the rows
+  of `GET /api/v2/issues/{key}/references` under each of the two `relation`s side by side. A
+  keying and a pairing of generated rows, not shapes of their own.
+- **`types.ts`'s refinements of a generated row** — `IssueCollaboratorLegionAgent` is the
+  generated `CollaboratorV2` with its `legion` entry narrowed to present. The two readers that
+  keep the registry's sessions apart from the rest - the Collaborators tab's Legion sections and
+  the composer's "Not running" options - narrow to it with a type guard of their own, so the
+  narrowed shape is named once. `ListedArtifact` is `ArtifactV2` without the `blocks` that the
+  lists of documents ask for none of. Neither declares a field the generated row does not; each
+  is a refinement of it, as `MyReplyThreadRow` is of `MyReplyRow`.
+- **`paths.ts`** — `Schemas` (the document's `components["schemas"]`), `PathsOf`, `Op`,
+  `Json200`, `Json201`, `Answer`, `PathParams`, `QueryParams`, `JsonBodyOf`, `RequestBody`,
+  `FormBody`, `Query`, `Body`, `Result`. These are how a route method reads its own shapes
+  **out of** the generated document; each is a projection of `paths`, and none declares a field.
+  `Live<T>` and `LiveDrawing<T, Drawn>` (`Live` for a row of a read at an instant, which holds, of
+  the members a past time leaves out, only those `Drawn` names) and their two tables,
+  `AbsentAtACut` (the members a read at a past time may leave out, which `asof.AbsentFields` in
+  the server lists) and `NeverNull` (a member the document types `| null` that Dispatch never
+  answers null), with their helpers `OfSchemas`
+  and `MembersOf`, are the one place those members are named, each by the document's own schema
+  and member names, so a rename stops the type checker there; `Json200` and `Json201` answer
+  `Live` of the body, so `e2e/api.ts`, which reads the same helpers, holds the same shapes.
 - **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
   `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
   `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
   it carries are hand-written too, in `@legion/contracts`, for the reason below.
-- **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
-  `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies` and
-  `ReferenceTargetsAnswer`, and `reachability.ts`'s `Reachable`** — the page's cache, its refresh
-  scheduler and its reachability map.
+- **The page's cache, its refresh scheduler and its read holds** — `event-feed.ts`'s
+  `EventPages`; `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`, `DeferredCheck`,
+  `SchedulerState` and `QueryOwner`; `query-client.ts`'s `ReadHold`, `EndReadHold`, `HeldReads`
+  and `ReadHolds`; `read-bound.ts`'s `BoundHold` and `ListReadHold`; `write-events.ts`'s
+  `WriteEvent`; `corrected-post.ts`'s `PostMark`, `RenamedVersion`, `CorrectedPost`,
+  `FamilyWrite`, `RefusalWrite`, `KeptCorrection` and `PostEvent`; `event-compatibility.ts`'s
+  `ReloadReason`; `queries.ts`'s `DeliveryLiveBodies` and `ReferenceTargetsAnswer`; and
+  `reachability.ts`'s `Reachable`.
 - **A re-export is a hit of the grep and not a declaration of its own.**
   `IdempotencyLandedCode` in `client.ts` is `@legion/contracts`', and `QueryKey`,
   `QueryFunctionContext`, `RefetchOptions` and `RefetchQueryFilters` in `query-client.ts` are
@@ -102,11 +126,15 @@ generated.
 
 ## `e2e`
 
-- **`api.ts`'s harness half** — `ApiOptions`, `CachedSession`, `CallArgs`. The lane's base URL,
-  the dev sign-in's cookie cache, and the argument record the typed call seam takes.
-  `ApprovalRequested` is the `Result<…>` of the approval-request route the lane posts to, read
-  from the document under the path `e2e/api.ts` names. That lane still calls the older API,
-  which the browser suite's own task moves; the dashboard calls `/api/v2` alone.
+- **`api.ts`'s harness half** — `ApiOptions`, `CachedSession`, `CallArgs` and `FileUpload`. The
+  lane's base URL, the dev sign-in's cookie cache, the argument record the typed call seam takes
+  and the file an upload carries. `ApprovalRequested` and `CreatedAsk` are the `Result<…>` of
+  the approval-request route and the ask-create route the lane posts to, read from the document
+  under the path `e2e/api.ts` names. `WholeList<P>` and `WholeListAt<E>` are the shapes of a list
+  route's answer read whole, as `client.ts` has its own (`e2e/api.ts` is compiled by
+  `packages/pi-legion`, which has no DOM, so it cannot take them from `client.ts`), and
+  `ListedComment` and `ListedAsk` are the `DrawnRow` of the rows its reads answer
+  (`DRIVER_INSTANT_READS`). The driver calls `/api/v2` alone, as the dashboard does.
 - **Every other declaration under `e2e/`** is a fixture or a harness type of the test that holds
   it (`FakeSession`, `Seeded`, `ProbeLine`, the Playwright re-exports). None is a Dispatch
   request or response.

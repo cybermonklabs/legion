@@ -24,7 +24,7 @@
 
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
-import { http, type RequestHandler } from "msw";
+import { type HttpResponseResolver, http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import type { Result } from "../api/paths";
 import { TEST_ORIGIN } from "./register-dom";
@@ -42,8 +42,12 @@ export function requestsThatReachedNetwork(): string[] {
 }
 
 /** A list route's page holding no row, as `/api/v2` answers one: its envelope at the route's
- *  default limit. */
-const emptyPage = { items: [], limit: 50, offset: 0, total: 0 };
+ *  default limit. A test's own Dispatch answers it where a read must see a list with no member. */
+export const emptyPage = { items: [], limit: 50, offset: 0, total: 0 };
+
+/** The answer to a read of an owner's documents at a `slug`: an empty page. */
+const noDocumentAtTheSlug: HttpResponseResolver = ({ request }) =>
+  new URL(request.url).searchParams.has("slug") ? Response.json(emptyPage) : undefined;
 
 /**
  * The routes the application shell reads on every rendered page, answered with the API's empty
@@ -124,12 +128,8 @@ const shellHandlers: RequestHandler[] = [
   // `captureUploadBase` takes as no base, so the upload it sends is the one those pages asserted
   // before this read existed. A list read with no `slug` is no base read and is left to the file
   // that answers it. A test about the base spies `api.ownerArtifactText` and never reaches this.
-  http.get("/api/v2/issues/:key/artifacts", ({ request }) =>
-    new URL(request.url).searchParams.has("slug") ? Response.json(emptyPage) : undefined
-  ),
-  http.get("/api/v2/projects/:key/artifacts", ({ request }) =>
-    new URL(request.url).searchParams.has("slug") ? Response.json(emptyPage) : undefined
-  ),
+  http.get("/api/v2/issues/:key/artifacts", noDocumentAtTheSlug),
+  http.get("/api/v2/projects/:key/artifacts", noDocumentAtTheSlug),
   // The navigation rail reads the two fault counts on every page it is drawn on
   // (`features/sidebar/Sidebar.tsx`, `prioritySummaryQuery`), so every test that renders the
   // rail or the shell around it makes this read without being about priorities. The answer is
