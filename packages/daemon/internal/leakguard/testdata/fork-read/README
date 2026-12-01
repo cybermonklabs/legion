@@ -1,7 +1,9 @@
 GitHub's answers to `GET /repos/<owner>/<name>`, as `curl --include` prints them. The status
-line and headers end in CRLF. The cmd/legion credential helper tests and the internal/leakguard
-tests serve these answers from a stand-in curl. cmd/legion's gh_notfound_test.go serves the
-captured 404 the same way.
+line and headers end in CRLF. `ReadRepositoryAnswer` in repository.go parses these answers for
+the cmd/legion credential helper and the leak guard's fork-parent lookup. repository_test.go reads
+each capture through that parser. The cmd/legion credential helper tests and the leak guard tests
+serve these answers from a stand-in curl. cmd/legion's gh_notfound_test.go serves the captured 404
+the same way.
 
 This repository is public, so no file here carries an outside person's login or the company's
 name, or any value that leads back to a captured account or repository: GitHub answers an

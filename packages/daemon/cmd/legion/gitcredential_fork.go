@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,66 +109,20 @@ func forkReadToken(ownersDir string, repo ghrepo.Repository) (string, error) {
 	return token, nil
 }
 
-// forkAnswer is what the fork read takes of GitHub's answer to `GET /repos/<owner>/<name>`: the
-// repository's own full name; whether it is a fork, nil where the answer holds no such field; and
-// the full names of the repository it was forked from (its parent) and of the root of its fork
-// network (its source), which GitHub gives for a fork alone and ghroute.ForkDir routes it by.
-// Message is the one field of an error answer it reads.
-type forkAnswer struct {
-	FullName string       `json:"full_name"`
-	Fork     *bool        `json:"fork"`
-	Parent   forkUpstream `json:"parent"`
-	Source   forkUpstream `json:"source"`
-	Message  string       `json:"message"`
-}
-
-// forkUpstream is a fork's parent or source as GitHub's answer names it.
-type forkUpstream struct {
-	FullName string `json:"full_name"`
-}
-
 // readForkAnswer is GitHub's answer to the fork read of repo, where it is a 200 that says repo is
-// a fork, and an error naming the answer otherwise. In order: a curl that got no answer
-// (CurlResponse.Unreached) or that failed after it heard one, a rate limit, with its reset or its
-// wait (CurlResponse.RateLimit), any status but 200, with GitHub's message and, for a redirect,
-// where it points, since curl follows none; and, of a 200, a body that is not JSON, an answer for
-// another repository than repo (a full_name that differs from it beyond case), and an answer
+// a fork, and an error naming the answer otherwise: each error of leakguard.ReadRepositoryAnswer,
+// which reads GitHub's answer for the helper as it does for the leak guard, and then an answer
 // with no "fork" field or a false one.
-func readForkAnswer(response leakguard.CurlResponse, repo ghrepo.Repository) (forkAnswer, error) {
-	if response.Exit != 0 {
-		if unreached := response.Unreached(); unreached != nil {
-			return forkAnswer{}, fmt.Errorf("the read of %s failed: %w", repo, unreached)
-		}
-		return forkAnswer{}, fmt.Errorf("curl's read of %s exited %d: %s", repo, response.Exit, strings.TrimSpace(response.Stderr))
-	}
-	if limited := response.RateLimit(); limited != nil {
-		return forkAnswer{}, fmt.Errorf("GitHub refused the read of %s: %w", repo, limited)
-	}
-	status, headers := response.Status()
-	if status == 0 {
-		return forkAnswer{}, fmt.Errorf("curl printed no status line for the read of %s", repo)
-	}
-	var answer forkAnswer
-	decodeErr := json.Unmarshal([]byte(response.Body()), &answer)
-	if status != http.StatusOK {
-		said := fmt.Sprintf("GitHub answered the read of %s with the status %d", repo, status)
-		if answer.Message != "" {
-			said += " (" + answer.Message + ")"
-		}
-		if location := headers["location"]; location != "" {
-			said += ", pointing at " + location + ", a redirect the helper does not follow"
-		}
-		return forkAnswer{}, errors.New(said)
+func readForkAnswer(response leakguard.CurlResponse, repo ghrepo.Repository) (leakguard.RepositoryAnswer, error) {
+	answer, err := leakguard.ReadRepositoryAnswer(response, repo.String())
+	if err != nil {
+		return leakguard.RepositoryAnswer{}, err
 	}
 	switch {
-	case decodeErr != nil:
-		return forkAnswer{}, fmt.Errorf("GitHub's answer for %s is not JSON of one repository: %v", repo, decodeErr)
-	case !strings.EqualFold(answer.FullName, repo.String()):
-		return forkAnswer{}, fmt.Errorf("GitHub answered the read of %s with another repository, %q", repo, answer.FullName)
 	case answer.Fork == nil:
-		return forkAnswer{}, fmt.Errorf(`GitHub's answer for %s holds no "fork" field`, repo)
+		return leakguard.RepositoryAnswer{}, fmt.Errorf(`GitHub's answer for %s holds no "fork" field`, repo)
 	case !*answer.Fork:
-		return forkAnswer{}, fmt.Errorf("GitHub answers that %s is no fork, so no repository it was forked from answers for it", repo)
+		return leakguard.RepositoryAnswer{}, fmt.Errorf("GitHub answers that %s is no fork, so no repository it was forked from answers for it", repo)
 	}
 	return answer, nil
 }
