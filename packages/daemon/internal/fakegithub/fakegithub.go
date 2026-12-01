@@ -1,17 +1,17 @@
 // Package fakegithub is GitHub as a test meets it: git's smart HTTP, served by a real git
 // http-backend (upload-pack and receive-pack), and the REST and GraphQL calls the daemon, its
 // pods and the leak guard make (api.go), over TLS with a certificate for github.com and
-// api.github.com that an authority of the server's own signed, and, where Options.PlainHTTP asks,
-// over plain HTTP on a second listener too (PlainAddr). A test reaches it as GitHub itself: a
-// process the test starts through Route's CONNECT proxy and trust file, an in-process client
-// through Client, and a kind cluster's pods through a DNS rule that sends both names to the
-// server's listeners (internal/kindtest), the plain one for a process that trusts no authority of
-// the test's, under a deployment's github_url of http://github.com.
+// api.github.com that an authority of the server's own signed (CAPEM), and, where
+// Options.PlainHTTP asks, over plain HTTP on a second listener too (PlainAddr). A test reaches it
+// as GitHub itself: an in-process client through Client, a process the test starts through a
+// CONNECT proxy to Addr and a trust store holding CAPEM, and a kind cluster's pods through a DNS
+// rule that sends both names to the server's listeners (internal/kindtest), the plain one for a
+// process that trusts no authority of the test's, under a deployment's github_url of
+// http://github.com.
 //
 // What it holds is the test's: the repositories it serves (Serve, NewRepository), the tokens it
-// takes (Grant) and the Apps that mint them (AddApp), the pull requests, reviews, collaborator
-// permissions and branch activity it answers (AddPullRequest, AddReview, SetPermission,
-// AddActivity), and the webhook its push and pull request events go to, signed as GitHub signs
+// takes (Grant) and the Apps that mint them (AddApp), the pull requests it answers
+// (AddPullRequest), and the webhook its push and pull request events go to, signed as GitHub signs
 // them (Webhooks, webhook.go). What it refuses is what GitHub refuses: a git request with no
 // credential, or one GitHub does not take, answers 401 with GitHub's Basic challenge, but a read
 // of a public repository with none; a push with a token that may not write answers 403; a REST
@@ -21,7 +21,6 @@
 package fakegithub
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -33,7 +32,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -90,7 +88,6 @@ type Server struct {
 	plainAddr string
 	ca        *x509.Certificate
 	caPEM     []byte
-	caFile    string
 	backend   *cgi.Handler
 	// home is the home every git the server runs itself reads (fixtureenv.Isolated): empty, and
 	// the server's own.
@@ -159,10 +156,6 @@ func Start(t testing.TB, options Options) *Server {
 	authority := NewAuthority(t, "fake GitHub test authority")
 	s.ca = authority.Certificate
 	s.caPEM = authority.PEM()
-	s.caFile = filepath.Join(t.TempDir(), "fake-github-ca.pem")
-	if err := os.WriteFile(s.caFile, s.caPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(s.serve))
 	_ = server.Listener.Close()
 	server.Listener = listener
@@ -191,7 +184,7 @@ func Start(t testing.TB, options Options) *Server {
 }
 
 // Addr is the TLS listener's host:port. Its certificate names github.com and api.github.com and
-// never this address, so a client reaches it under those names (Client, Route).
+// never this address, so a client reaches it under those names (Client).
 func (s *Server) Addr() string { return s.addr }
 
 // PlainAddr is the plain-HTTP listener's host:port (Options.PlainHTTP), "" where Start was asked
@@ -200,9 +193,6 @@ func (s *Server) PlainAddr() string { return s.plainAddr }
 
 // CAPEM is the server's authority, PEM: what a trust store adds to take its certificate.
 func (s *Server) CAPEM() []byte { return slices.Clone(s.caPEM) }
-
-// CAFile is a file holding CAPEM.
-func (s *Server) CAFile() string { return s.caFile }
 
 // Client is an HTTP client of this test process that reaches the server under any name and
 // trusts its authority alone, so https://github.com and https://api.github.com are the server.
@@ -218,18 +208,6 @@ func (s *Server) Client() *http.Client {
 	}}
 }
 
-// Route has every git this test starts reach the server as GitHub: https_proxy names a CONNECT
-// proxy that tunnels any host to it, GIT_SSL_CAINFO trusts its authority, and no_proxy and
-// NO_PROXY are emptied so no host goes around the proxy. It sets the test process's own
-// environment (t.Setenv), which a child process inherits.
-func (s *Server) Route(t testing.TB) {
-	t.Helper()
-	t.Setenv("GIT_SSL_CAINFO", s.caFile)
-	t.Setenv("https_proxy", "http://"+connectProxy(t, s.addr))
-	t.Setenv("no_proxy", "")
-	t.Setenv("NO_PROXY", "")
-}
-
 // Serve has the server serve repo, from its bare repository, as GitHub serves repo.Slug().
 func (s *Server) Serve(t testing.TB, repo Repository) {
 	t.Helper()
@@ -242,10 +220,7 @@ func (s *Server) Serve(t testing.TB, repo Repository) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.repos[key(repo.Owner, repo.Name)] = &repository{
-		Repository: repo, id: s.nextID(),
-		reviews: map[int][]Review{}, permissions: map[string]string{}, activity: map[string][]Activity{},
-	}
+	s.repos[key(repo.Owner, repo.Name)] = &repository{Repository: repo, id: s.nextID()}
 }
 
 // NewRepository is a repository of its own, served: a bare repository whose default branch, main,
@@ -313,16 +288,13 @@ func (g *grant) live() bool { return g.expires.IsZero() || time.Now().Before(g.e
 // repository is a served repository and what the REST API answers about it.
 type repository struct {
 	Repository
-	id          int64
-	pulls       []*PullRequest
-	reviews     map[int][]Review
-	permissions map[string]string
-	activity    map[string][]Activity
+	id    int64
+	pulls []*PullRequest
 }
 
 func key(owner, name string) string { return strings.ToLower(owner + "/" + name) }
 
-// nextID is a fresh id for a repository, an installation, a review or an App; s.mu is held.
+// nextID is a fresh id for a repository, an installation or an App; s.mu is held.
 func (s *Server) nextID() int64 {
 	s.ids++
 	return 1000 + s.ids
@@ -506,44 +478,6 @@ func newSerial(t testing.TB) *big.Int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-// connectProxy answers each CONNECT, whatever host it names, with a tunnel to target, until the
-// test ends, and returns its address.
-func connectProxy(t testing.TB, target string) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				reader := bufio.NewReader(conn)
-				request, err := http.ReadRequest(reader)
-				if err != nil || request.Method != http.MethodConnect {
-					return
-				}
-				upstream, err := net.Dial("tcp", target)
-				if err != nil {
-					return
-				}
-				defer upstream.Close()
-				if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-					return
-				}
-				go func() { _, _ = io.Copy(upstream, reader) }()
-				_, _ = io.Copy(conn, upstream)
-			}()
-		}
-	}()
-	return listener.Addr().String()
 }
 
 // atoi is s as a positive int, or 0.

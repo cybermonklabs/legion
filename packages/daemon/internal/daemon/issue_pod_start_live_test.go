@@ -236,7 +236,7 @@ func startIssuePodStartRoots(ctx context.Context, t testing.TB, cfg config.Confi
 		for range listener.Events() {
 		}
 	}()
-	if l.rt, _, err = issuePodStartRuntime(ctx, cfg, rc, listener, serveIssuePodStartLeakCheck(t), log, repo); err != nil {
+	if l.rt, _, err = issuePodStartRuntime(ctx, t, cfg, rc, listener, log, repo); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
 	l.prompt = filepath.Join(t.TempDir(), "role.md")

@@ -5,9 +5,7 @@
 // checkpoints, each on a rig of its own and run by a kind leg of its own, since one rig running
 // all thirteen runs past the kind chain's budget. One subtest per checkpoint prints
 // `CHECK <name>: PASS`, and in each test the first that fails ends the test, since every
-// checkpoint reads the state the ones before it left. The checkpoints hold the checks of the
-// deleted devbox script this replaces, scripts/e2e/stage4b-sandbox-tree.sh, in the sections of the
-// same names.
+// checkpoint reads the state the ones before it left.
 //
 // The trees: tree 1 is seeded in planning, its architect and planner launched into its pod by the
 // boot. A second root is seeded in accepting on an open pull request, with two children filed
@@ -15,7 +13,7 @@
 // its acceptance; once both children are on the backlog it goes back to testing and is taken out
 // of the workflow (awaiting_children). Two children filed under tree 1 then move it to
 // awaiting_children too, holding its planning (a parent starts no phase while a Dispatch child of
-// it is open, #4592), and take the cap's two slots, each in a pod and on a disk of its own, while
+// it is open), and take the cap's two slots, each in a pod and on a disk of its own, while
 // tree 2, a root set todo, waits in the line; child 1 closed and child 2 parked free the slots,
 // tree 2 takes one, and tree 1, back in planning, the other. Tree 1's planner completes planning
 // through the `legion` tool, so its implementer starts in the same pod.
@@ -29,40 +27,15 @@
 // rig's stand-in, which answers every turn with a WAITING line and the turns a checkpoint scripts
 // with a call of the tool the checkpoint names.
 //
-// What the devbox script judged in these checkpoints and this test does not, and why:
-//
-//   - What reads a production system, the operator's to prove: preflight, with its read of the
-//     room the cluster's nodes have for the run's pods (no node count is asserted there or here);
-//     the deployment's own pod block; the projected token's rotation; the bot logins GitHub records
-//     for a head's committer and the check runs on it (github-credential); the autoscaler's node
-//     release; and the operator-launched controller's own files on the devbox: its gh bundle and
-//     the pull request state it reads with it, controller.stderr, github-credential.log, and the
-//     operator's profile root it must leave alone (controller). This test reads the
-//     daemon-launched controller's pod instead.
-//   - What judges GitHub itself, which the rig's fake stands in for: the token read before a
-//     refresh answering 401 once its lease expires (github-credential-refresh).
-//   - What a real model's work makes, left to the tests that own it: a task subagent's gh and the
-//     bash commands around it, the pull request's commits (none changing only .legion/), its head
-//     and the implementer's completion recorded at it (github-credential); the MCP servers and the
-//     extension the repository fixture adds to a session's report (full-agent; the fixture is
-//     repository-configuration's); the hold of a tree the controller is told of, which the script
-//     reaches through a spec and a plan a model writes (supervise's
-//     TestLaunchFailuresRunOutIntoFailed and the daemon's
-//     TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRoleTopicOnce); and
-//     the round after a parent's return from awaiting_children (awaiting_children): the tester's
-//     run on the head merged with the base's tip, the head unmoved by it, the reviewer's approval,
-//     the sign-off into retro and the implementer's retro, which admit's
-//     TestTheReturnStartsTheHeldPhaseOrTesting (the return asks for no forward merge and counts no
-//     round) and workflow's TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody and
-//     TestSignOffInAcceptingStartsRetro hold. The base commit the script makes during the wait is
-//     that round's input alone.
-//   - What belongs to a checkpoint this suite does not keep: issue-independence's memory hog,
-//     pod-watch-verdict's control; the planner's and the implementer's sessions it records for
-//     the resident checks; tree 2's planning, which spec-posted drives; and its part (c), whose
-//     covers are the workflow's and supervise's own tests.
-//
-// The file is under the e2e tag only while the live-proof harness its rig builds on
-// (kind_tree_rig_live_test.go's header) is: it leaves the tag when that harness does.
+// The stand-in model makes none of a real model's work, so what that work makes is left to the
+// tests that own it: the round after a parent's return from awaiting_children (the tester's run
+// on the head merged with the base's tip, the head unmoved by it, the reviewer's approval, the
+// sign-off into retro and the implementer's retro) is admit's
+// TestTheReturnStartsTheHeldPhaseOrTesting (the return asks for no forward merge and counts no
+// round) and workflow's TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody and
+// TestSignOffInAcceptingStartsRetro; and the hold of a tree the controller is told of, which a
+// spec and a plan a model writes lead to, is supervise's TestLaunchFailuresRunOutIntoFailed and
+// the daemon's TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRoleTopicOnce.
 package daemon
 
 import (
@@ -82,6 +55,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -136,11 +112,7 @@ type stage4bLive struct {
 // the stage 4b proof up to one role's end and its pod's loss, each a subtest, with the root seeded
 // in accepting through awaiting_children before them. The daemon's restarts are the other tests',
 // each on a rig of its own: one rig running all thirteen checkpoints runs past the kind chain's
-// budget, and with the controller's restart this test's leg took 21.8 minutes in CI runs
-// 44816526076 to 44868985209, 3.2 of them that restart. awaiting_children adds about four minutes
-// to the leg, an estimate until a CI run measures it: two refused sign-offs, the release of the
-// one child that ran, and the tester's launch in the root's pod and its first turn, beside the
-// accepting root's pod and its child's starting at the boot with tree 1's.
+// budget.
 func TestStage4bSandboxTreeOnTheKindRigLive(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (fixtureenv.Live, t.Setenv).
 	// A token lives seventeen minutes, so the daemon's refresh, which comes at least fifteen
@@ -228,10 +200,10 @@ func (r *stage4bLive) bootCheck() {
 		t.Fatalf("the daemon logged no %q before its API served", stage4bProbePassed)
 	}
 	r.note("image probe: %v", probe.Attrs)
-	var state kindState
+	var state api.State
 	r.await("the capability report to carry the probe's verdict on every image row", time.Minute, kindPoll, func() bool {
 		state = r.state()
-		return !slices.ContainsFunc(state.Capabilities, func(row kindCapability) bool {
+		return !slices.ContainsFunc(state.Capabilities, func(row api.CapabilityState) bool {
 			return slices.Contains(stage4bImageRows, row.Name) && row.Status == "unchecked"
 		})
 	})
@@ -289,7 +261,7 @@ func (r *stage4bLive) advertiseHost() {
 	architect := r.awaitLive(r.tree1, claim.RoleArchitect)
 	accepting := r.awaitLive(r.accepting, claim.RoleArchitect)
 	stream := r.stream()
-	var pods map[string]kindPod
+	var pods map[string]corev1.Pod
 	var streams map[string]string
 	r.await("the pod watch to record the architects' pods ready", time.Minute, kindPoll, func() bool {
 		pods, streams = r.watch.recorded()
@@ -337,31 +309,30 @@ func (r *stage4bLive) advertiseHost() {
 	}
 }
 
-// awaiting_children (#4592's checkpoint of the devbox script's children-first-acceptance): no
-// phase of a parent starts while an open Dispatch child stands under it, and a parent in accepting
-// does not wait there for its children. The root seeded in accepting has two children filed under
-// it, todo, before the boot; the boot's listing records both under its live tree (admission's
-// recordChildUnderLiveTree path), one takes the cap's free slot and runs its planner in a pod of
-// its own, and the other waits in the line. The first admission pass moves the root to
-// awaiting_children holding its acceptance: no slot, in admission.blocked with both children and
-// in admission.held as awaiting_children, in neither admission.active nor admission.waiting, and
-// Dispatch in_progress; its architect is told once, by an awaiting-children notice naming the held
-// start of accepting and both children. The architect's sign_off, which the stand-in scripts, is
-// refused WAITING_ON_CHILDREN naming both open children, and the root stays in awaiting_children;
-// after one child moves to the backlog the next refusal names the other alone. Each child the
-// proof human moves to the backlog leaves the workflow, done in the daemon's record, with no
-// Sandbox, pod or disk, the one that ran with its planner suspended. Once both are on the backlog
-// the admission pass takes the root back to testing in place of the acceptance it held, logged
-// once, and the tester it starts in the root's pod is given a task that names that held start and
-// asks for the round on the head merged with the tip of the pull request's base branch. The round
-// itself is a real tester's and reviewer's work (this file's header). The root is then taken out
-// of the workflow from the operator shell (`legion issue status … backlog`), which frees its slot
-// and its pod for issue-independence.
+// awaiting_children: no phase of a parent starts while an open Dispatch child stands under it,
+// and a parent in accepting does not wait there for its children. The root seeded in accepting
+// has two children filed under it, todo, before the boot; the boot's listing records both under
+// its live tree (admission's recordChildUnderLiveTree path), one takes the cap's free slot and
+// runs its planner in a pod of its own, and the other waits in the line. The first admission pass
+// moves the root to awaiting_children holding its acceptance: no slot, in admission.blocked with
+// both children and in admission.held as awaiting_children, in neither admission.active nor
+// admission.waiting, and Dispatch in_progress; its architect is told once, by an
+// awaiting-children notice naming the held start of accepting and both children. The architect's
+// sign_off, which the stand-in scripts, is refused WAITING_ON_CHILDREN naming both open children,
+// and the root stays in awaiting_children; after one child moves to the backlog the next refusal
+// names the other alone. Each child the proof human moves to the backlog leaves the workflow, done
+// in the daemon's record, with no Sandbox, pod or disk, the one that ran with its planner
+// suspended. Once both are on the backlog the admission pass takes the root back to testing in
+// place of the acceptance it held, logged once, and the tester it starts in the root's pod is
+// given a task that names that held start and asks for the round on the head merged with the tip
+// of the pull request's base branch. The round itself is a real tester's and reviewer's work (this
+// file's header). The root is then taken out of the workflow from the operator shell (`legion
+// issue status … backlog`), which frees its slot and its pod for issue-independence.
 func (r *stage4bLive) awaitingChildren() {
 	t := r.t
 	root, children := r.accepting, []string{r.child3, r.child4}
 	architect := r.awaitLive(root, claim.RoleArchitect)
-	var state kindState
+	var state api.State
 	blockedByBoth := func() bool {
 		for _, blocked := range state.Admission.Blocked {
 			if blocked.Issue == root && slices.Contains(blocked.BlockedBy, r.child3) && slices.Contains(blocked.BlockedBy, r.child4) {
@@ -375,12 +346,12 @@ func (r *stage4bLive) awaitingChildren() {
 	r.await(root+" to leave accepting for awaiting_children, held by "+r.child3+" and "+r.child4, 5*time.Minute, kindPoll, func() bool {
 		state = r.state()
 		oneWaits := slices.Contains(state.Admission.Waiting, r.child3) != slices.Contains(state.Admission.Waiting, r.child4)
-		return state.Issues[root].Phase == string(phase.AwaitingChildren) && blockedByBoth() && oneWaits
+		return state.Issues[root].Phase == phase.AwaitingChildren && blockedByBoth() && oneWaits
 	})
 	var held []string
 	for _, h := range state.Admission.Held {
 		if h.Issue == root {
-			held = append(held, h.Reason)
+			held = append(held, string(h.Reason))
 		}
 	}
 	if slices.Contains(state.Admission.Active, root) || slices.Contains(state.Admission.Waiting, root) || !slices.Equal(held, []string{"awaiting_children"}) {
@@ -393,7 +364,7 @@ func (r *stage4bLive) awaitingChildren() {
 		ran, waited = r.child4, r.child3
 	}
 	planner := r.awaitLive(ran, claim.RolePlanner)
-	if now := r.state().Issues[ran].Phase; planner.Tree != root || now != string(phase.Planning) {
+	if now := r.state().Issues[ran].Phase; planner.Tree != root || now != phase.Planning {
 		t.Errorf("%s's planner runs under tree %q with the child in %s, want under %s in planning", ran, planner.Tree, now, root)
 	}
 	r.assertOwnDisk(planner.Locator.Sandbox.Name)
@@ -421,7 +392,7 @@ func (r *stage4bLive) awaitingChildren() {
 		r.model.callOn(func(seen kindSeen) bool { return strings.Contains(seen.turn, marker) }, "legion", map[string]any{"op": "sign_off", "issue": root})
 		r.send(architect.Session, marker+": sign off "+root+" now.")
 		r.await(fmt.Sprintf("the daemon to refuse %s's sign_off WAITING_ON_CHILDREN naming %v", root, open), 5*time.Minute, kindSlowPoll, func() bool { return refusedNaming(since, open) })
-		if now := r.state().Issues[root].Phase; now != string(phase.AwaitingChildren) {
+		if now := r.state().Issues[root].Phase; now != phase.AwaitingChildren {
 			t.Errorf("%s is %s after the refused sign_off, want it still in awaiting_children", root, now)
 		}
 	}
@@ -433,7 +404,7 @@ func (r *stage4bLive) awaitingChildren() {
 	r.setStatus(ran, "backlog")
 
 	r.await(root+" to go back to testing once neither child is open", 5*time.Minute, kindPoll, func() bool {
-		return r.state().Issues[root].Phase == string(phase.Testing)
+		return r.state().Issues[root].Phase == phase.Testing
 	})
 	if returned := r.logged(stage4bReturned, map[string]string{"issue": root, "held": string(phase.Accepting), "to": string(phase.Testing)}); len(returned) != 1 {
 		t.Errorf("the daemon logged %q for %s with held=accepting to=testing %d times, want once", stage4bReturned, root, len(returned))
@@ -463,7 +434,7 @@ func (r *stage4bLive) awaitingChildren() {
 // record, with no Sandbox or pod, and with no disk of pod where it ran in one. A child that ran
 // has its planner suspended, as a park leaves it.
 func (r *stage4bLive) awaitLeft(child, pod string) {
-	r.await(child+" to leave the workflow", 5*time.Minute, kindPoll, func() bool { return r.state().Issues[child].Phase == string(phase.Done) })
+	r.await(child+" to leave the workflow", 5*time.Minute, kindPoll, func() bool { return r.state().Issues[child].Phase == phase.Done })
 	if pod == "" {
 		r.await(child+" to have no Sandbox and no pod", 5*time.Minute, kindSlowPoll, func() bool {
 			out, err := r.kubectl("get", "sandboxes,pods", "-l", "legion.dev/project="+r.project+",legion.dev/issue="+child, "-o", "name")
@@ -511,12 +482,11 @@ func (r *stage4bLive) assertClaimEndpoints(held api.OperatorClaim) {
 // issue-independence: while tree 1's planner holds, two children filed under tree 1 and set todo
 // are entered by the daemon under the live tree, each its planner in an issue pod of its own, its
 // Oh My Pi on the run's own services. Their opening moves tree 1 to awaiting_children holding its
-// planning (#4592): tree 1 gives its slot back, so the two children hold the whole cap of two, and
+// planning: tree 1 gives its slot back, so the two children hold the whole cap of two, and
 // tree 2, set todo, waits in the line. The three pods, the root's still running its architect,
 // are Running with no affinity, each its own disk Bound and owned by the pod, and no pod lists
 // another issue's workspace, each way. Where the pods landed is noted and no node count is
-// asserted. Tree 1's planning, which the devbox script's issue-independence completed here,
-// completes once tree 1 is back in planning (child-release).
+// asserted. Tree 1's planning completes once tree 1 is back in planning (child-release).
 func (r *stage4bLive) issueIndependence() {
 	t := r.t
 	r.awaitLive(r.tree1, claim.RolePlanner)
@@ -538,7 +508,7 @@ func (r *stage4bLive) issueIndependence() {
 		active := slices.Sorted(slices.Values(state.Admission.Active))
 		want := slices.Sorted(slices.Values([]string{r.child1, r.child2}))
 		return state.Admission.Cap == 2 && slices.Equal(active, want) && slices.Equal(state.Admission.Waiting, []string{r.tree2}) &&
-			state.Issues[r.tree1].Phase == string(phase.AwaitingChildren)
+			state.Issues[r.tree1].Phase == phase.AwaitingChildren
 	})
 	architect, _ := r.claimOf(r.tree1, claim.RoleArchitect)
 	one, _ := r.claimOf(r.child1, claim.RolePlanner)
@@ -555,8 +525,8 @@ func (r *stage4bLive) issueIndependence() {
 		if err != nil {
 			t.Fatalf("read pod %s: %v", name, err)
 		}
-		if pod.Status.Phase != "Running" || (len(pod.Spec.Affinity) > 0 && string(pod.Spec.Affinity) != "null") {
-			t.Errorf("pod %s is %s with affinity %s, want Running with none", name, pod.Status.Phase, pod.Spec.Affinity)
+		if pod.Status.Phase != corev1.PodRunning || pod.Spec.Affinity != nil {
+			t.Errorf("pod %s is %s with affinity %s, want Running with none", name, pod.Status.Phase, stage4bJSON(pod.Spec.Affinity))
 		}
 		nodes[pod.Spec.NodeName] = true
 		disk := r.assertOwnDisk(name)
@@ -608,7 +578,7 @@ func (r *stage4bLive) assertOwnDisk(pod string) string {
 // volume is reported; the root's Sandbox stays Running, its own disk Bound and its pod the same.
 // Child 2 parked in backlog leaves no Sandbox, pod or disk either, and opens no retro, since a
 // backlog is no close. The two slots go, and tree 2, first in the line, takes one. With neither
-// child open, tree 1 goes back to planning, the start it held (#4592), logged once, and takes the
+// child open, tree 1 goes back to planning, the start it held, logged once, and takes the
 // other slot. Its planner, handed that start, completes planning through the `legion` tool, naming
 // the plan record written under its session, and its implementer starts in the same pod.
 func (r *stage4bLive) childRelease() {
@@ -643,8 +613,8 @@ func (r *stage4bLive) childRelease() {
 		t.Errorf("the root's Sandbox %s is %q (%v) after %s's release, want Running", r.rootPod, mode, err, r.child1)
 	}
 	r.assertOwnDisk(r.rootPod)
-	if now, err := r.pod(r.rootPod); err != nil || now.Metadata.UID != root.Metadata.UID {
-		t.Errorf("the root's pod %s changed from uid %s across %s's release: %+v %v", r.rootPod, root.Metadata.UID, r.child1, now.Metadata, err)
+	if now, err := r.pod(r.rootPod); err != nil || now.UID != root.UID {
+		t.Errorf("the root's pod %s changed from uid %s to %s across %s's release (%v)", r.rootPod, root.UID, now.UID, r.child1, err)
 	}
 	// The daemon logs the deletion once the API server has answered it, so the line can land a
 	// moment after the Sandbox, the pod and the disk read gone (CI run 44656539661: 02:17:01.77,
@@ -681,13 +651,13 @@ func (r *stage4bLive) childRelease() {
 	r.await("tree 2 to take a slot the two children freed, and tree 1 back in planning the other", 5*time.Minute, kindPoll, func() bool {
 		state := r.state()
 		return slices.Contains(state.Admission.Active, r.tree2) && !slices.Contains(state.Admission.Waiting, r.tree2) &&
-			slices.Contains(state.Admission.Active, r.tree1) && state.Issues[r.tree1].Phase == string(phase.Planning)
+			slices.Contains(state.Admission.Active, r.tree1) && state.Issues[r.tree1].Phase == phase.Planning
 	})
 	if returned := r.logged(stage4bReturned, map[string]string{"issue": r.tree1, "held": string(phase.Planning), "to": string(phase.Planning)}); len(returned) != 1 {
 		t.Errorf("the daemon logged %q for %s with held=planning to=planning %d times, want once", stage4bReturned, r.tree1, len(returned))
 	}
 	r.note("%s done ran its retro after the close in its pod and, with %s in backlog, left no Sandbox, pod or disk; the root kept pod uid %s; tree 2 took a slot and tree 1, back in planning, the other",
-		r.child1, r.child2, root.Metadata.UID)
+		r.child1, r.child2, root.UID)
 
 	// The planner completes planning on the entry the return raised: its start reaches it first,
 	// as a turn that names the phase, and the plan record is written under its session after it.
@@ -699,10 +669,10 @@ func (r *stage4bLive) childRelease() {
 	r.model.callOn(func(seen kindSeen) bool { return strings.Contains(seen.turn, marker) }, "legion",
 		map[string]any{"op": "handoff_complete", "summary": "Planned the one-file smoke change."})
 	r.send(planner.Session, marker+": complete planning now.")
-	r.await(r.tree1+" in implementing", kindTreeWait, kindPoll, func() bool { return r.state().Issues[r.tree1].Phase == string(phase.Implementing) })
+	r.await(r.tree1+" in implementing", kindTreeWait, kindPoll, func() bool { return r.state().Issues[r.tree1].Phase == phase.Implementing })
 	implementer := r.awaitLive(r.tree1, claim.RoleImplementer)
-	if implementer.Locator.Sandbox.PodUID != root.Metadata.UID {
-		t.Errorf("tree 1's implementer runs in pod uid %s, not its issue's pod %s", implementer.Locator.Sandbox.PodUID, root.Metadata.UID)
+	if implementer.Locator.Sandbox.PodUID != string(root.UID) {
+		t.Errorf("tree 1's implementer runs in pod uid %s, not its issue's pod %s", implementer.Locator.Sandbox.PodUID, root.UID)
 	}
 	r.note("tree 1's planner completed planning naming its record %s (version %d); its implementer runs in pod %s", record.ID, record.Version, implementer.Locator.Sandbox.Name)
 }
@@ -721,19 +691,19 @@ func (r *stage4bLive) awaitReleased(issue, pod string) {
 
 // github-credential: each role's GitHub App token is a file its plain gh and git read. In tree 1's
 // pod the implementer's namespaces hold the implement App's hosts.yml and the architect's the
-// review App's (the devbox script read the reviewer's, a role tree 1 here never reaches; the
-// architect holds the review App too), each its own role directory's copy, which differ; each
-// role's gh answers its own App's bot; each role's bundle holds the repository owner's directory
-// with its two gh files and nothing else, the kubelet's `..data` of the projection the refresh
-// rewrites in place and the renames file (stage4bGhBundleProblems); the agent's environment names
-// GH_CONFIG_DIR and no grant file or tool pin, its PATH the image's legion directory first and no
-// worker-bin shim; inside a role's namespaces the roles directory is covered empty and /proc lists
-// one worker-shim, its own, while the container holds all six roles' directories; the daemon wrote
-// every role's credential and serves no token route; the real gh with no files is nobody; the
-// planner's handoff is the Dispatch record its completion named, written under its claim session,
-// at review round 0; the implementer's own bash runs jj undo --help and reads jj's own first help
-// line; and the implementer's push, made with its App's token, reaches the listener as a signed
-// webhook the listener takes.
+// review App's (the architect holds the review App, as a reviewer does), each its own role
+// directory's copy, which differ; each role's gh answers its own App's bot; each role's bundle
+// holds the repository owner's directory with its two gh files and nothing else, the kubelet's
+// `..data` of the projection the refresh rewrites in place and the renames file
+// (stage4bGhBundleProblems); the agent's environment names GH_CONFIG_DIR and no grant file or tool
+// pin, its PATH the image's legion directory first and no worker-bin shim; inside a role's
+// namespaces the roles directory is covered empty and /proc lists one worker-shim, its own, while
+// the container holds all six roles' directories; the daemon wrote every role's credential and
+// serves no token route; the real gh with no files is nobody; the planner's handoff is the
+// Dispatch record its completion named, written under its claim session, at review round 0; the
+// implementer's own bash runs jj undo --help and reads jj's own first help line; and the
+// implementer's push, made with its App's token, reaches the listener as a signed webhook the
+// listener takes.
 func (r *stage4bLive) githubCredential() {
 	t := r.t
 	implementer := r.awaitLive(r.tree1, claim.RoleImplementer)
@@ -823,7 +793,11 @@ func (r *stage4bLive) githubCredential() {
 	// The planner's handoff is a record on the Dispatch issue written under the planner's claim
 	// session, which its completion named, at review round 0: no phase pushes a commit to hand off.
 	planner, _ := r.claimOf(r.tree1, claim.RolePlanner)
-	id, version := r.handoffRecordOf(r.tree1, claim.RolePlanner)
+	var id string
+	var version int
+	if record := r.state().Issues[r.tree1].Workers[claim.RolePlanner].HandoffRecord; record != nil {
+		id, version = record.ID, record.Version
+	}
 	var handoff handoffRecord
 	if id != "" {
 		r.dispatch.agentGet("/api/v1/handoffs/"+id, &handoff)
@@ -858,30 +832,6 @@ func (r *stage4bLive) githubCredential() {
 	})
 	r.note("in %s the implementer's gh is %s[bot] and the architect's %s[bot], from their own hosts.yml; the planner's handoff is record %s version %d under its session; the implementer's push by its App reached the listener",
 		pod, r.implement.Slug, r.review.Slug, id, version)
-}
-
-// handoffRecordOf is the handoff record the daemon's state names for role's worker of issue, its
-// id and version: the record the worker's completion named.
-func (r *stage4bLive) handoffRecordOf(issue string, role claim.Role) (string, int) {
-	_, body := r.d.request("GET", "/legion/v1/state", nil, true)
-	var state struct {
-		Issues map[string]struct {
-			Workers map[string]struct {
-				HandoffRecord *struct {
-					ID      string `json:"id"`
-					Version int    `json:"version"`
-				} `json:"handoffRecord"`
-			} `json:"workers"`
-		} `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state: %v", err)
-	}
-	record := state.Issues[issue].Workers[string(role)].HandoffRecord
-	if record == nil {
-		return "", 0
-	}
-	return record.ID, record.Version
 }
 
 // viewer is the login gh answers GraphQL's viewer with in role's namespaces of pod, run as the
@@ -1013,7 +963,7 @@ func (r *stage4bLive) githubCredentialRefresh() {
 		refreshed = r.hostsToken(pod, claim.RoleArchitect)
 		return refreshed != "" && refreshed != token
 	})
-	if now, err := r.pod(pod); err != nil || now.Metadata.UID != uid {
+	if now, err := r.pod(pod); err != nil || string(now.UID) != uid {
 		t.Errorf("the architect's pod %s was replaced while the refresh was awaited", pod)
 	}
 	if viewer := r.viewer(pod, claim.RoleArchitect); viewer != r.review.Slug+"[bot]" {
@@ -1041,7 +991,7 @@ func stage4bTime(t *testing.T, value any) time.Time {
 // read open.
 func (r *stage4bLive) fullAgent() {
 	t := r.t
-	var rows []kindCapability
+	var rows []api.CapabilityState
 	r.await("the six live capability rows to read present", 5*time.Minute, kindPoll, func() bool {
 		rows = rows[:0]
 		for _, row := range r.state().Capabilities {
@@ -1049,7 +999,7 @@ func (r *stage4bLive) fullAgent() {
 				rows = append(rows, row)
 			}
 		}
-		return len(rows) == len(stage4bLiveRows) && !slices.ContainsFunc(rows, func(row kindCapability) bool {
+		return len(rows) == len(stage4bLiveRows) && !slices.ContainsFunc(rows, func(row api.CapabilityState) bool {
 			return row.Status != "present"
 		})
 	})
@@ -1059,30 +1009,28 @@ func (r *stage4bLive) fullAgent() {
 			t.Errorf("the live row %s's detail names no pod of a live claim: %s", row.Name, row.Detail)
 		}
 	}
-	view := r.workerView(r.tree1, "planner")
-	var capabilities struct {
-		OK          []string `json:"ok"`
-		Open        []string `json:"open"`
-		Incarnation string   `json:"incarnation"`
+	planner := r.state().Issues[r.tree1].Workers[claim.RolePlanner].Claim
+	var report api.CapabilityReportView
+	if planner.Capabilities != nil {
+		report = *planner.Capabilities
 	}
-	_ = json.Unmarshal(view["capabilities"], &capabilities)
-	var locator struct {
-		Incarnation string `json:"incarnation"`
+	var incarnation string
+	if planner.Locator != nil {
+		incarnation = planner.Locator.Incarnation
 	}
-	_ = json.Unmarshal(view["locator"], &locator)
-	if !slices.Equal(slices.Sorted(slices.Values(capabilities.OK)), slices.Sorted(slices.Values(stage4bLiveRows))) || len(capabilities.Open) != 0 ||
-		capabilities.Incarnation != locator.Incarnation {
-		t.Errorf("tree 1's planner view carries %+v at incarnation %s, want every live row proved by its running process", capabilities, locator.Incarnation)
+	if !slices.Equal(slices.Sorted(slices.Values(report.OK)), slices.Sorted(slices.Values(stage4bLiveRows))) || len(report.Open) != 0 ||
+		report.Incarnation != incarnation {
+		t.Errorf("tree 1's planner view carries %+v at incarnation %s, want every live row proved by its running process", report, incarnation)
 	}
-	if len(r.logged(stage4bReported, map[string]string{"incarnation": locator.Incarnation})) == 0 {
-		t.Errorf("the daemon log holds no %q line for tree 1's planner process %s", stage4bReported, locator.Incarnation)
+	if len(r.logged(stage4bReported, map[string]string{"incarnation": incarnation})) == 0 {
+		t.Errorf("the daemon log holds no %q line for tree 1's planner process %s", stage4bReported, incarnation)
 	}
 	if opened := r.logs(func(l loggedRecord) bool {
 		return stage4bLiveRowOpen.MatchString(l.Message)
 	}); len(opened) > 0 {
 		t.Errorf("the daemon log holds a live row open: %+v", opened[0])
 	}
-	r.note("the six live rows read present; tree 1's planner (process %s) carries them proved", locator.Incarnation)
+	r.note("the six live rows read present; tree 1's planner (process %s) carries them proved", incarnation)
 }
 
 // slicesContainsFunc is whether any claim of live satisfies f.
@@ -1095,22 +1043,6 @@ func slicesContainsFunc(live map[claim.Token]api.OperatorClaim, f func(api.Opera
 	return false
 }
 
-// workerView is the claim of role's worker of issue as GET /legion/v1/state shows it, by field.
-func (r *stage4bLive) workerView(issue, role string) map[string]json.RawMessage {
-	_, body := r.d.request("GET", "/legion/v1/state", nil, true)
-	var state struct {
-		Issues map[string]struct {
-			Workers map[string]struct {
-				Claim map[string]json.RawMessage `json:"claim"`
-			} `json:"workers"`
-		} `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state: %v", err)
-	}
-	return state.Issues[issue].Workers[role].Claim
-}
-
 // kill-role-resume: one kill, sent from the roles container outside every role's namespaces, of
 // every process but role-init in the process group of the role-init of tree 1's planner's
 // generation (killRole): the worker-shim, its agent and each process they started in that group.
@@ -1118,9 +1050,7 @@ func (r *stage4bLive) workerView(issue, role string) map[string]json.RawMessage 
 // drains the generation and then leaves the roles container, so the wait below is for that
 // leaving and not for the kill; the pod, that container (its id and restart count) and every
 // other role's role-init (its role, generation and pid) stay; the claim resumes the same session
-// in the same pod; and every other role of the pod keeps its generation and process. The devbox
-// script killed the merger's generation, a role tree 1 here never reaches; the planner is one of
-// the roles its pod runs.
+// in the same pod; and every other role of the pod keeps its generation and process.
 func (r *stage4bLive) killRoleResume() {
 	t := r.t
 	planner := r.awaitLive(r.tree1, claim.RolePlanner)
@@ -1158,8 +1088,8 @@ func (r *stage4bLive) killRoleResume() {
 	if resumed.Locator.Sandbox.PodUID != uid || resumed.Session != planner.Session {
 		t.Errorf("the planner resumed in pod uid %s with session %s, want %s and %s", resumed.Locator.Sandbox.PodUID, resumed.Session, uid, planner.Session)
 	}
-	if after, err := r.pod(pod); err != nil || after.rolesContainer() != before.rolesContainer() {
-		t.Errorf("the planner's kill and relaunch changed the roles container of %s: %s to %s (%v)", pod, before.rolesContainer(), after.rolesContainer(), err)
+	if after, err := r.pod(pod); err != nil || stage4bRolesContainer(after) != stage4bRolesContainer(before) {
+		t.Errorf("the planner's kill and relaunch changed the roles container of %s: %s to %s (%v)", pod, stage4bRolesContainer(before), stage4bRolesContainer(after), err)
 	}
 	if now := r.peers(uid, planner.Token); !maps.Equal(now, peers) {
 		t.Errorf("the planner's kill changed another role's process: before %v, after %v", peers, now)
@@ -1257,8 +1187,8 @@ func (r *stage4bLive) restartMidTree() {
 			continue
 		}
 		pod, err := r.pod(held.Locator.Sandbox.Name)
-		if err != nil || pod.Metadata.UID != held.Locator.Sandbox.PodUID {
-			t.Errorf("%s's pod %s is uid %s, not its recorded %s (%v)", token, held.Locator.Sandbox.Name, pod.Metadata.UID, held.Locator.Sandbox.PodUID, err)
+		if err != nil || string(pod.UID) != held.Locator.Sandbox.PodUID {
+			t.Errorf("%s's pod %s is uid %s, not its recorded %s (%v)", token, held.Locator.Sandbox.Name, pod.UID, held.Locator.Sandbox.PodUID, err)
 		}
 	}
 	if n := len(r.logs(func(l loggedRecord) bool { return l.Message == stage4bStale })); n != stale {
@@ -1277,7 +1207,7 @@ func (r *stage4bLive) controllerCheck() {
 	r.controller = true
 	since := time.Now()
 	r.restart()
-	var state kindState
+	var state api.State
 	r.await("the controller's locator in the state", kindTreeWait, kindPoll, func() bool {
 		state = r.state()
 		return state.ControllerLocator != nil && state.ControllerLocator.SessionID != ""
@@ -1370,7 +1300,7 @@ func (r *stage4bLive) podShape() {
 	if missing := r.watch.unseen(append(slices.Clone(launched), unread)); !slices.Equal(missing, []string{unread}) {
 		t.Errorf("the pod watch's missing pods read %v once a pod it never read is named beside the %d launched, want that one alone", missing, len(launched))
 	}
-	var last kindPod
+	var last corev1.Pod
 	for uid, pod := range pods {
 		for _, departure := range stage4bPodShape(pod, r.shape(streams[uid])) {
 			t.Errorf("%s", departure)
@@ -1414,7 +1344,7 @@ func (r *stage4bLive) podShape() {
 					for _, container := range append(slices.Clone(pod.Spec.Containers), pod.Spec.InitContainers...) {
 						text := strings.Join(append(append(slices.Clone(container.Command), container.Args...), stage4bEnvValues(container)...), "\n")
 						if strings.Contains(text, credential) {
-							t.Errorf("pod %s's container %s carries a credential of Secret %s's %s", pod.Metadata.Name, container.Name, secret.Metadata.Name, key)
+							t.Errorf("pod %s's container %s carries a credential of Secret %s's %s", pod.Name, container.Name, secret.Metadata.Name, key)
 						}
 					}
 				}
@@ -1425,30 +1355,29 @@ func (r *stage4bLive) podShape() {
 	if hostTokens == 0 {
 		t.Errorf("no role Secret of %s held an oauth_token in a gh hosts.yml key: the credential check judged %d values and no GitHub token", r.project, judged)
 	}
-	shape := r.shape(streams[last.Metadata.UID])
+	shape := r.shape(streams[string(last.UID)])
 	bursting := last
 	bursting.Spec.Containers = slices.Clone(last.Spec.Containers)
 	for i, container := range bursting.Spec.Containers {
 		if container.Name == runtime.IssuePodContainer {
-			limits := map[string]string{}
-			for k, v := range container.Resources.Limits {
-				limits[k] = v
-			}
-			limits["cpu"] = "4"
+			limits := corev1.ResourceList{}
+			maps.Copy(limits, container.Resources.Limits)
+			limits[corev1.ResourceCPU] = resource.MustParse("4")
 			bursting.Spec.Containers[i].Resources.Limits = limits
 		}
 	}
-	bursting.Status.QOSClass = "Burstable"
+	bursting.Status.QOSClass = corev1.PodQOSBurstable
 	if verdict := strings.Join(stage4bPodShape(bursting, shape), "; "); !strings.Contains(verdict, "container roles requests") || !strings.Contains(verdict, "qosClass Burstable") {
 		t.Errorf("the pod shape did not refuse a pod whose roles container bursts past its request: %q", verdict)
 	}
 	pinned := last
-	pinned.Spec.Affinity = json.RawMessage(`{"podAffinity":{}}`)
+	pinned.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{}}
 	if verdict := strings.Join(stage4bPodShape(pinned, shape), "; "); !strings.Contains(verdict, "affinity ") {
 		t.Errorf("the pod shape did not refuse a pod pinned by an affinity: %q", verdict)
 	}
 	wrong := last
-	wrong.Spec.RuntimeClassName = "runc"
+	runc := "runc"
+	wrong.Spec.RuntimeClassName = &runc
 	if len(stage4bPodShape(wrong, shape)) == 0 {
 		t.Errorf("the pod shape did not refuse a pod under the runc runtime class")
 	}
@@ -1459,19 +1388,23 @@ func (r *stage4bLive) podShape() {
 // shape is what this run holds an issue pod to beside the rules every issue pod keeps
 // (stage4bShape): stream, the worker stream its launcher was handed, the ServiceAccount and the
 // model token's audience the rig gave the operator route's pod block, the route's ConfigMap, and
-// the issue reservation as the daemon's loader settled the run's file.
+// the issue reservation as the daemon's loader settled the run's file, translated for the runtime
+// as the daemon translates it (requirements).
 func (r *stage4bLive) shape(stream string) stage4bShape {
+	reservation, err := requirements("runtime.kubernetes.resources.issue", r.cfg.Runtime.Kubernetes.Resources.Issue)
+	if err != nil {
+		r.t.Fatalf("translate the run's issue reservation: %v", err)
+	}
 	return stage4bShape{stream: stream, account: kindTreeWorkerAccount, audience: kindTreeModelAudience, route: kindTreeRouteConfigMap,
-		reservation: r.cfg.Runtime.Kubernetes.Resources.Issue}
+		reservation: reservation}
 }
 
-// stage4bCredentials is what of a claim Secret's key value is a credential, as the devbox proof
-// this replaces judged it: each oauth_token of a bundle directory's hosts.yml
-// (sandbox.GitHubHostsKey), never the rest of that file, which names the host and the login;
-// nothing of its config.yml, of the default owner (sandbox.GitHubDefaultKey) or of the renames
-// (sandbox.GitHubPairsKey), which name owners and repositories the init container's arguments
-// name too; and every other key's whole value: the launcher, boot, provisioning,
-// Dispatch and cache tokens.
+// stage4bCredentials is what of a claim Secret's key value is a credential: each oauth_token of a
+// bundle directory's hosts.yml (sandbox.GitHubHostsKey), never the rest of that file, which names
+// the host and the login; nothing of its config.yml, of the default owner
+// (sandbox.GitHubDefaultKey) or of the renames (sandbox.GitHubPairsKey), which name owners and
+// repositories the init container's arguments name too; and every other key's whole value: the
+// launcher, boot, provisioning, Dispatch and cache tokens.
 func stage4bCredentials(key, value string) []string {
 	if _, hosts := sandbox.GitHubHostsDir(key); hosts {
 		var tokens []string
@@ -1489,7 +1422,7 @@ func stage4bCredentials(key, value string) []string {
 }
 
 // stage4bEnvValues is the literal values of container's environment.
-func stage4bEnvValues(container kindContainer) []string {
+func stage4bEnvValues(container corev1.Container) []string {
 	var values []string
 	for _, env := range container.Env {
 		values = append(values, env.Value)

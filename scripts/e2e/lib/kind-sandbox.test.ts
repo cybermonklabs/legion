@@ -27,9 +27,12 @@ kind_node_pulls "$2"
 `;
 
 /** The reader over the one journal of a case: the node its file names, its exit status and what
- *  it printed. */
+ *  it printed. A case directory that holds no journal fails the test, naming it. */
 function pulls(name: string): { node: string; code: number; lines: string[] } {
   const [file] = readdirSync(join(journals, name)).filter((entry) => entry.endsWith(".journal"));
+  if (file === undefined) {
+    throw new Error(`testdata/kind-node-pulls/${name} holds no .journal file`);
+  }
   const node = file.replace(/^containerd-/, "").replace(/\.journal$/, "");
   const run = Bun.spawnSync(
     ["bash", "-c", reader, "kind-node-pulls", library, join(journals, name, file)],

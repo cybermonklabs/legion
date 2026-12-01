@@ -9,11 +9,11 @@ import { rowWaits, stateOf, untilGone, untilTrue } from "./row-waits";
 
 // The POSIX sh programs of role-namespaces.sh that reach one role of an issue pod. role_kill_sh
 // sends SIGKILL to every process of one role-init's process group but the role-init, the group
-// runRoleShim (internal/launcher/roleinit_linux.go) runs the worker-shim in since
-// cybermonklabs/legion#5173. It runs here on real processes this test starts, a stand-in
-// role-init leading a group of its own whose members are a stand-in shim (argv `legion
-// worker-shim`), the shim's child and a helper the agent detached, beside a child in a session of
-// its own; and on fake /proc trees, for its refusals and for the members of the group it signals.
+// runRoleShim (internal/launcher/roleinit_linux.go) runs the worker-shim in. It runs here on real
+// processes this test starts, a stand-in role-init leading a group of its own whose members are a
+// stand-in shim (argv `legion worker-shim`), the shim's child and a helper the agent detached,
+// beside a child in a session of its own; and on fake /proc trees, for its refusals and for the
+// members of the group it signals.
 // role_enter_sh and its second hop, role_shim_sh, run on fake /proc trees with a stand-in nsenter.
 const lib = join(import.meta.dir, "role-namespaces.sh");
 const dir = temporaryDirectory("role-namespaces-test");
@@ -306,12 +306,12 @@ describe("role_kill_sh reads the proc root it is given", () => {
       if (alive(pid)) process.kill(pid, "SIGKILL");
     }
   });
-  const sleeps = (count: number) =>
-    Array.from({ length: count }, () => {
-      const { pid } = Bun.spawn(["sleep", "300"], { stdout: "ignore", stderr: "ignore" });
-      started.push(pid);
-      return pid;
-    });
+  // sleep starts one sleep the row's afterEach ends, and answers its pid.
+  const sleep = () => {
+    const { pid } = Bun.spawn(["sleep", "300"], { stdout: "ignore", stderr: "ignore" });
+    started.push(pid);
+    return pid;
+  };
 
   test("two worker-shims of the role-init are refused, nothing signalled", () => {
     const root = fakeProc("kill-two", [
@@ -326,7 +326,7 @@ describe("role_kill_sh reads the proc root it is given", () => {
   test("a shim in a process group of its own is refused, nothing signalled", () => {
     // The helper the agent detached stays in the role-init's group, so a kill that went on past
     // the refusal would end it.
-    const [init, shim, agent, helper] = sleeps(4);
+    const [init, shim, agent, helper] = [sleep(), sleep(), sleep(), sleep()];
     const root = fakeProc("kill-own-group", [
       { pid: init, ppid: 1, argv: initArgv },
       { pid: shim, ppid: init, argv: ["legion", "worker-shim"] },
@@ -343,7 +343,7 @@ describe("role_kill_sh reads the proc root it is given", () => {
   });
 
   test("the role-init's group of the init, the shim and its child: each but the init signalled", async () => {
-    const [init, shim, agent] = sleeps(3);
+    const [init, shim, agent] = [sleep(), sleep(), sleep()];
     const root = fakeProc("kill-members", [
       { pid: init, ppid: 1, argv: initArgv },
       { pid: shim, ppid: init, pgrp: init, argv: ["legion", "worker-shim"] },

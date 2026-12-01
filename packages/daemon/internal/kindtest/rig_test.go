@@ -3,14 +3,20 @@
 package kindtest_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/kindtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub brings the rig up on the runner
@@ -25,12 +31,12 @@ import (
 // a tool, not a test, so no CI step runs it: every check it makes, every kind test must pass
 // anyway, and a person runs it by name with -bench, as the file's first line says.
 func BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub(b *testing.B) {
-	b.Logf("df -h before the rig:\n%s", kindtest.DiskFree(b))
+	b.Logf("df -h before the rig:\n%s", diskFree())
 	rig := kindtest.Start(b)
 	// Registered after Start's teardown, so it runs before it, with the rig still up.
 	b.Cleanup(func() {
-		b.Logf("df -h with the rig up:\n%s", kindtest.DiskFree(b))
-		b.Logf("df -h of the node %s:\n%s", rig.Node, rig.NodeDiskFree(b))
+		b.Logf("df -h with the rig up:\n%s", diskFree())
+		b.Logf("df -h of the node %s:\n%s", rig.Node, nodeDiskFree(rig))
 		rig.Report(b)
 	})
 
@@ -88,7 +94,7 @@ spec:
 		b.Cleanup(func() {
 			rig.Kubectl(b, "-n", "legion", "delete", "sandbox/rig-clone", "secret/rig-clone-token", "--wait=false")
 		})
-		pod := rig.WaitPod(b, "legion", "legion.dev/rig=clone", 5*time.Minute)
+		pod := waitPod(b, rig, "legion", "legion.dev/rig=clone", 5*time.Minute)
 		logs := rig.Kubectl(b, "-n", "legion", "logs", pod.Name)
 		b.Logf("the clone pod %s ended %s (exit %d), QoS %s, runtime class %s:\n%s",
 			pod.Name, pod.Phase, pod.ExitCode, pod.QOSClass, pod.RuntimeClassName, logs)
@@ -141,4 +147,78 @@ spec:
 func revParse(tb testing.TB, bare, ref string) string {
 	tb.Helper()
 	return fixturegit.Isolated(tb, tb.TempDir()).Run("", "git", "--git-dir="+bare, "rev-parse", ref)
+}
+
+// readPod is what the benchmark reads of a pod that ended.
+type readPod struct {
+	Name             string
+	Phase            string
+	QOSClass         string
+	RuntimeClassName string
+	// ExitCode is the first container's, once it terminated; -1 before.
+	ExitCode int
+}
+
+// waitPod waits up to within for the one pod of namespace that selector selects on rig's cluster
+// to end (Succeeded or Failed), and returns it; at the bound it fails tb with the pod's
+// description and its namespace's events.
+func waitPod(tb testing.TB, rig *kindtest.Rig, namespace, selector string, within time.Duration) readPod {
+	tb.Helper()
+	kubectl := func(args ...string) (string, error) { return rig.KubectlContext(context.Background(), nil, args...) }
+	var pod readPod
+	if testwait.Holds(within, 2*time.Second, func() bool {
+		out, err := kubectl("-n", namespace, "get", "pods", "-l", selector, "-o", "json")
+		if err != nil {
+			return false
+		}
+		var ended bool
+		pod, ended = endedPod(out)
+		return ended
+	}) {
+		return pod
+	}
+	described, _ := kubectl("-n", namespace, "describe", "pods", "-l", selector)
+	events, _ := kubectl("-n", namespace, "get", "events", "--sort-by=.lastTimestamp")
+	tb.Fatalf("no pod %s of %s ended within %s:\n%s\n%s", selector, namespace, within, described, events)
+	return readPod{}
+}
+
+// endedPod is the one pod a `kubectl get pods -o json` list holds, once it ended.
+func endedPod(out string) (readPod, bool) {
+	var list corev1.PodList
+	if json.Unmarshal([]byte(out), &list) != nil || len(list.Items) != 1 {
+		return readPod{}, false
+	}
+	item := list.Items[0]
+	if item.Status.Phase != corev1.PodSucceeded && item.Status.Phase != corev1.PodFailed {
+		return readPod{}, false
+	}
+	pod := readPod{Name: item.Name, Phase: string(item.Status.Phase), QOSClass: string(item.Status.QOSClass), ExitCode: -1}
+	if item.Spec.RuntimeClassName != nil {
+		pod.RuntimeClassName = *item.Spec.RuntimeClassName
+	}
+	if statuses := item.Status.ContainerStatuses; len(statuses) > 0 && statuses[0].State.Terminated != nil {
+		pod.ExitCode = int(statuses[0].State.Terminated.ExitCode)
+	}
+	return pod, true
+}
+
+// diskFree is `df -h` of this host, for the benchmark to log what the rig took of the runner's
+// disk.
+func diskFree() string {
+	out, err := exec.Command("df", "-h").CombinedOutput()
+	if err != nil {
+		return fmt.Sprintf("df -h: %v: %s", err, out)
+	}
+	return string(out)
+}
+
+// nodeDiskFree is `df -h` of rig's node's root and of its containerd's store, which hold the
+// images the node pulled and every pod's writable layer.
+func nodeDiskFree(rig *kindtest.Rig) string {
+	out, err := exec.Command("docker", "exec", rig.Node, "df", "-h", "/", "/var/lib/containerd").CombinedOutput()
+	if err != nil {
+		return fmt.Sprintf("docker exec %s df -h: %v: %s", rig.Node, err, out)
+	}
+	return string(out)
 }

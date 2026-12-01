@@ -63,6 +63,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -134,13 +135,13 @@ var kindHTTP = &http.Client{Timeout: 10 * time.Second}
 const kindLiveCache = "    repository_cache:\n      resources: {cpu: 250m, memory: 512Mi, ephemeral_storage: 2Gi, ephemeral_storage_request: 512Mi}\n"
 
 // kindLiveLeakCheck is the top-level leak_check block the rig's file writes: the rig's stand-in
-// shared public leak check (kindtest.LeakCheckSetting), its repository and the manifest digest of
+// shared public leak check (kindtest.RigLeakCheck), its repository and the manifest digest of
 // its files. Under it the runtime pushes the stand-in to each pod's launcher and tells every role
 // the install as PUBLIC_LEAK_CHECK and the digest beside it, so each role's `legion gh` and push
 // run the stand-in; a file that names no check is a deployment whose pods are pushed none.
 func kindLiveLeakCheck(t *testing.T) string {
 	t.Helper()
-	setting := kindtest.LeakCheckSetting(t)
+	setting := kindtest.RigLeakCheck.Setting(t)
 	return fmt.Sprintf("leak_check:\n  repository: %s\n  manifest_sha256: %s\n", setting.Repository, setting.ManifestSHA256)
 }
 
@@ -646,46 +647,14 @@ func (r *kindTreeRig) restart() {
 	r.boot()
 }
 
-// kindState is the part of GET /legion/v1/state the checkpoints read.
-type kindState struct {
-	Admission struct {
-		Cap     int      `json:"cap"`
-		Active  []string `json:"active"`
-		Waiting []string `json:"waiting"`
-		// Blocked is each issue Legion waits on unfinished Dispatch issues for, with them, and
-		// Held each issue of the workflow that is neither active nor waiting, with why.
-		Blocked []struct {
-			Issue     string   `json:"issue"`
-			BlockedBy []string `json:"blockedBy"`
-		} `json:"blocked"`
-		Held []struct {
-			Issue  string `json:"issue"`
-			Reason string `json:"reason"`
-		} `json:"held"`
-	} `json:"admission"`
-	Capabilities      []kindCapability `json:"capabilities"`
-	ControllerLocator *struct {
-		SessionID string `json:"sessionId"`
-	} `json:"controllerLocator"`
-	Issues map[string]struct {
-		Phase string `json:"phase"`
-	} `json:"issues"`
-}
-
-// kindCapability is one row of the state's capabilities.
-type kindCapability struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Detail string `json:"detail"`
-}
-
-func (r *kindTreeRig) state() kindState {
+// state is GET /legion/v1/state now, read as the operator.
+func (r *kindTreeRig) state() api.State {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		r.t.Fatalf("GET /legion/v1/state = %d %s", status, body)
 	}
-	var state kindState
+	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		r.t.Fatalf("decode the state: %v", err)
 	}
@@ -838,12 +807,12 @@ func (r *kindTreeRig) killRole(pod string, role claim.Role, generation uint64) (
 }
 
 // pod is the pod as the API server holds it now.
-func (r *kindTreeRig) pod(name string) (kindPod, error) {
+func (r *kindTreeRig) pod(name string) (corev1.Pod, error) {
 	out, err := r.kubectl("get", "pod", name, "-o", "json")
 	if err != nil {
-		return kindPod{}, err
+		return corev1.Pod{}, err
 	}
-	var pod kindPod
+	var pod corev1.Pod
 	return pod, json.Unmarshal([]byte(out), &pod)
 }
 
@@ -914,7 +883,7 @@ func (r *kindTreeRig) logged(msg string, attrs map[string]string) []loggedRecord
 // ready.
 type kindPodWatch struct {
 	mu   sync.Mutex
-	pods map[string]kindPod
+	pods map[string]corev1.Pod
 	// streams is the worker stream each recorded pod was handed, by uid, as the run's file named
 	// it when the pod was first read Running.
 	streams map[string]string
@@ -922,7 +891,7 @@ type kindPodWatch struct {
 }
 
 func startKindPodWatch(t *testing.T, r *kindTreeRig) *kindPodWatch {
-	w := &kindPodWatch{pods: map[string]kindPod{}, streams: map[string]string{}, seen: map[string]bool{}}
+	w := &kindPodWatch{pods: map[string]corev1.Pod{}, streams: map[string]string{}, seen: map[string]bool{}}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	t.Cleanup(func() { stop(); <-done })
@@ -930,20 +899,19 @@ func startKindPodWatch(t *testing.T, r *kindTreeRig) *kindPodWatch {
 		defer close(done)
 		for ctx.Err() == nil {
 			out, err := r.kubectl("get", "pods", "-l", "legion.dev/project="+r.project, "-o", "json")
-			var list struct {
-				Items []kindPod `json:"items"`
-			}
+			var list corev1.PodList
 			if err == nil && json.Unmarshal([]byte(out), &list) == nil {
 				w.mu.Lock()
 				for _, pod := range list.Items {
-					w.seen[pod.Metadata.UID] = true
-					if pod.Status.Phase == "Running" && slices.ContainsFunc(pod.Status.ContainerStatuses, func(s kindContainerStatus) bool {
+					uid := string(pod.UID)
+					w.seen[uid] = true
+					if pod.Status.Phase == corev1.PodRunning && slices.ContainsFunc(pod.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
 						return s.Name == runtime.IssuePodContainer && s.Ready
 					}) {
-						if _, seen := w.streams[pod.Metadata.UID]; !seen {
-							w.streams[pod.Metadata.UID] = r.stream()
+						if _, seen := w.streams[uid]; !seen {
+							w.streams[uid] = r.stream()
 						}
-						w.pods[pod.Metadata.UID] = pod
+						w.pods[uid] = pod
 					}
 				}
 				w.mu.Unlock()
@@ -958,7 +926,7 @@ func startKindPodWatch(t *testing.T, r *kindTreeRig) *kindPodWatch {
 }
 
 // recorded is every pod the watch has recorded, and the stream each was handed.
-func (w *kindPodWatch) recorded() (map[string]kindPod, map[string]string) {
+func (w *kindPodWatch) recorded() (map[string]corev1.Pod, map[string]string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return maps.Clone(w.pods), maps.Clone(w.streams)

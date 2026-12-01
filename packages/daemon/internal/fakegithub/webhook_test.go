@@ -46,7 +46,7 @@ func TestAPushAndAnOpenedPullRequestReachTheWebhookSignedWithItsSecret(t *testin
 	repo := s.NewRepository(t, "acme", "widgets", false)
 	s.Grant("ghs_writer", true)
 	s.Webhooks(receiver.URL, secret)
-	s.Route(t)
+	route(t, s)
 	env := gitEnv(t, s)
 	clone := filepath.Join(t.TempDir(), "widgets")
 	if out, err := git(t, t.TempDir(), env, append(presenting("ghs_writer"), "clone", "--quiet", repo.URL(), clone)...); err != nil {

@@ -2,6 +2,7 @@ package fakegithub_test
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,11 +42,70 @@ func TestMain(m *testing.M) {
 
 // gitEnv is the environment of a real git that reaches the server as GitHub: an isolated home of
 // the test's (fixtureenv.Isolated), with https as the one transport, the server's authority as the
-// one it trusts, and no prompt for a credential git lacks. https_proxy is Route's, which the
-// process holds and Isolated keeps.
+// one it trusts (caFile), and no prompt for a credential git lacks. https_proxy is route's, which
+// the process holds and Isolated keeps.
 func gitEnv(t *testing.T, s *fakegithub.Server) []string {
 	t.Helper()
-	return append(fixtureenv.Isolated(t.TempDir()), "GIT_ALLOW_PROTOCOL=https", "GIT_SSL_CAINFO="+s.CAFile(), "GIT_TERMINAL_PROMPT=0")
+	return append(fixtureenv.Isolated(t.TempDir()), "GIT_ALLOW_PROTOCOL=https", "GIT_SSL_CAINFO="+caFile(t, s), "GIT_TERMINAL_PROMPT=0")
+}
+
+// caFile is a file of the test's holding the server's authority (CAPEM).
+func caFile(t *testing.T, s *fakegithub.Server) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fake-github-ca.pem")
+	if err := os.WriteFile(path, s.CAPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// route has every git this test starts reach the server as GitHub: https_proxy names a CONNECT
+// proxy that tunnels any host to it (connectProxy), and no_proxy and NO_PROXY are emptied so no
+// host goes around the proxy. It sets the test process's own environment (t.Setenv), which a child
+// process inherits; the trust is gitEnv's, since Isolated drops every GIT_ variable of the process.
+func route(t *testing.T, s *fakegithub.Server) {
+	t.Helper()
+	t.Setenv("https_proxy", "http://"+connectProxy(t, s.Addr()))
+	t.Setenv("no_proxy", "")
+	t.Setenv("NO_PROXY", "")
+}
+
+// connectProxy answers each CONNECT, whatever host it names, with a tunnel to target, until the
+// test ends, and returns its address.
+func connectProxy(t *testing.T, target string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				request, err := http.ReadRequest(reader)
+				if err != nil || request.Method != http.MethodConnect {
+					return
+				}
+				upstream, err := net.Dial("tcp", target)
+				if err != nil {
+					return
+				}
+				defer upstream.Close()
+				if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+					return
+				}
+				go func() { _, _ = io.Copy(upstream, reader) }()
+				_, _ = io.Copy(conn, upstream)
+			}()
+		}
+	}()
+	return listener.Addr().String()
 }
 
 // git runs the real git in dir under env and returns what it printed and its failure
@@ -79,14 +140,14 @@ func commitIn(t *testing.T, dir string, env []string, name string) {
 }
 
 // A real git clones a private repository over TLS from the server as https://github.com, through
-// the proxy and the trust Route gives it, presenting a token that may write; a commit it pushes
-// back is the bare repository's main, and so is a branch it pushes. Every request reached the
-// server under the name github.com.
+// the proxy route gives it and the trust gitEnv gives it, presenting a token that may write; a
+// commit it pushes back is the bare repository's main, and so is a branch it pushes. Every request
+// reached the server under the name github.com.
 func TestARealGitClonesAndPushesOverTLSWithATokenThatMayWrite(t *testing.T) {
 	s := fakegithub.Start(t, fakegithub.Options{})
 	repo := s.NewRepository(t, "acme", "widgets", false)
 	s.Grant("ghs_writer", true)
-	s.Route(t)
+	route(t, s)
 	env := gitEnv(t, s)
 	clone := filepath.Join(t.TempDir(), "widgets")
 
@@ -125,7 +186,7 @@ func TestAGitRequestWithNoCredentialIsRefused401WithGitHubsChallenge(t *testing.
 	private := s.NewRepository(t, "acme", "widgets", false)
 	public := s.NewRepository(t, "acme", "gadgets", true)
 	s.Grant("ghs_reader", false)
-	s.Route(t)
+	route(t, s)
 	client := s.Client()
 
 	for _, tc := range []struct {
@@ -186,7 +247,7 @@ func TestAPushWithAReadOnlyTokenIsRefused403(t *testing.T) {
 	s := fakegithub.Start(t, fakegithub.Options{})
 	repo := s.NewRepository(t, "acme", "widgets", false)
 	s.Grant("ghs_reader", false)
-	s.Route(t)
+	route(t, s)
 	env := gitEnv(t, s)
 	clone := filepath.Join(t.TempDir(), "widgets")
 	if out, err := git(t, t.TempDir(), env, append(presenting("ghs_reader"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
@@ -266,15 +327,15 @@ func call(t *testing.T, s *fakegithub.Server, method, path, token string, body a
 // Each REST and GraphQL answer is read by the daemon's own code that reads it from GitHub: an App's
 // key mints its installation's write and read tokens through internal/appauth, the tokens a push
 // is held to; token mode's reads of a token; ghbranch's read of a repository and its create of a
-// branch; githubrest's pull request, review, permission and activity reads; and the leak guard's
-// visibility reads and its check's tarball.
+// branch; githubrest's pull request reads, and its review and activity reads, each an empty list;
+// and the leak guard's visibility reads and its check's tarball.
 func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 	s := fakegithub.Start(t, fakegithub.Options{})
 	repo := s.NewRepository(t, "acme", "widgets", false)
 	public := s.NewRepository(t, "acme", "gadgets", true)
 	s.Grant("ghs_writer", true)
 	s.Grant("ghs_reader", false)
-	s.Route(t)
+	route(t, s)
 	githubAPI(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -418,7 +479,7 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 		}
 	})
 
-	t.Run("pull requests, their reviews, a collaborator's permission and a branch's activity", func(t *testing.T) {
+	t.Run("pull requests, and their reviews and a branch's activity, each empty", func(t *testing.T) {
 		mergeable := true
 		open := s.AddPullRequest(t, repo.Slug(), fakegithub.PullRequest{Head: "legion/feature", Base: "main", Body: "the change", Mergeable: &mergeable})
 		merged := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -440,49 +501,14 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 			t.Errorf("GET /pulls/2 = %+v, %v; want it merged", done, err)
 		}
 
-		review := s.AddReview(t, repo.Slug(), open.Number, fakegithub.Review{User: "octo-reviewer", State: "APPROVED", Body: "ship it", CommitID: main,
-			SubmittedAt: time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)})
 		type githubReview struct {
-			ID   int64 `json:"id"`
-			User struct {
-				Login string `json:"login"`
-			} `json:"user"`
-			State    string `json:"state"`
-			CommitID string `json:"commit_id"`
+			ID int64 `json:"id"`
 		}
-		reviews, err := githubrest.GetPages[githubReview](ctx, reader, fmt.Sprintf("/pulls/%d/reviews", open.Number))
-		if err != nil || len(reviews) != 1 || reviews[0].ID != review.ID || reviews[0].User.Login != "octo-reviewer" || reviews[0].State != "APPROVED" || reviews[0].CommitID != main {
-			t.Errorf("the reviews read %+v, %v; want the one approval", reviews, err)
+		if reviews, err := githubrest.GetPages[githubReview](ctx, reader, fmt.Sprintf("/pulls/%d/reviews", open.Number)); err != nil || len(reviews) != 0 {
+			t.Errorf("the reviews read %+v, %v; want none", reviews, err)
 		}
-		var body struct {
-			Body string `json:"body"`
-		}
-		if err := reader.Get(ctx, fmt.Sprintf("/pulls/%d/reviews/%d", open.Number, review.ID), &body); err != nil || body.Body != "ship it" {
-			t.Errorf("the review's body reads %q, %v", body.Body, err)
-		}
-
-		s.SetPermission(t, repo.Slug(), "octo-reviewer", "write")
-		var permission struct {
-			Permission string `json:"permission"`
-			User       struct {
-				Login string `json:"login"`
-			} `json:"user"`
-		}
-		if err := reader.Get(ctx, "/collaborators/octo-reviewer/permission", &permission); err != nil || permission.Permission != "write" || permission.User.Login != "octo-reviewer" {
-			t.Errorf("octo-reviewer's permission reads %+v, %v; want write", permission, err)
-		}
-		var refused *githubrest.Answer
-		if err := reader.Get(ctx, "/collaborators/stranger/permission", &permission); !errors.As(err, &refused) || refused.Status != http.StatusNotFound {
-			t.Errorf("a stranger's permission = %v, want GitHub's 404", err)
-		}
-
-		pushed := time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)
-		s.AddActivity(t, repo.Slug(), "main", fakegithub.Activity{Type: "push", Before: strings.Repeat("0", 40), After: main,
-			Actor: "legion-test-implement[bot]", ActorType: "Bot", Timestamp: pushed})
-		activity, err := reader.BranchActivity(ctx, "main")
-		if err != nil || len(activity) != 1 || activity[0].Type != "push" || activity[0].After != main ||
-			activity[0].Actor.Login != "legion-test-implement[bot]" || !activity[0].Timestamp.Equal(pushed) {
-			t.Errorf("main's activity reads %+v, %v; want the one push", activity, err)
+		if activity, err := reader.BranchActivity(ctx, "main"); err != nil || len(activity) != 0 {
+			t.Errorf("main's activity reads %+v, %v; want none", activity, err)
 		}
 	})
 

@@ -612,41 +612,55 @@ const postgresNodePortWithin = time.Minute
 const leakCheckToken = "ghs_kind-leak-check-not-a-secret"
 
 // LeakCheckRepository is the repository the rig's stand-in shared public leak check is published
-// from (LeakCheckSetting), as a deployment names its own (leakguard.Setting.Repository): a neutral
+// from (RigLeakCheck), as a deployment names its own (leakguard.Setting.Repository): a neutral
 // one, under an owner no other repository of the rig's has, so a whole daemon reads it with the
 // implement App's read lease on that owner's installation alone (ServeLeakCheck).
 var LeakCheckRepository = ghrepo.MustParse("example-org/deployment")
 
-// standInLeakCheck is the shared public leak check a kind test's pods install: the real check is a
-// script of a private repository no CI run reads (leakguardtest says so), so this stand-in, under
-// the real one's name, answers `--help` as the real one does, naming the two shapes a launcher's
-// install verifies (leakguard.InstallServed), and clears every write it is asked about, reading
-// its standard input as the real one does (leakguardtest.Passes).
-const standInLeakCheck = `case "${1:-}" in --help) echo '# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL.'; exit 1 ;; esac
-` + leakguardtest.Passes
-
-// standInFiles are the stand-in's leak-check directory, each file under its name: the launcher
-// (standInLeakCheck), executable, and the three files beside it that the check's manifest digest
-// covers too (leakguard.ManifestFiles), with leakguardtest's stand-in bodies. Every pod's install
-// of the stand-in holds these bytes, and so the manifest digest LeakCheckSetting names.
-var standInFiles = map[string]leakguardtest.Member{
-	leakguardtest.CheckName:    {Body: "#!/bin/sh\n" + standInLeakCheck, Mode: 0o755},
-	leakguardtest.ProgramName:  {Body: leakguardtest.Program, Mode: 0o644},
-	leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
-	leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
+// LeakCheckStandIn is a stand-in for the shared public leak check, published from Repository: the
+// real check is a script of a private repository no CI run reads (leakguardtest says so), so a
+// test's pods install this one under the real one's name. Its leak-check directory (files) holds
+// Launcher as the check itself, executable, and the three files beside it that the check's
+// manifest digest covers too (leakguard.ManifestFiles), with leakguardtest's stand-in bodies.
+// Every install of it holds these bytes, and so the manifest digest Setting names. The rig's own
+// is RigLeakCheck.
+type LeakCheckStandIn struct {
+	Repository ghrepo.Repository
+	// Launcher is the check's body, which /bin/sh runs. A launcher's install verifies the check's
+	// `--help` (leakguard.InstallServed), so a Launcher answers it as the real one does.
+	Launcher string
 }
 
-// LeakCheckSetting is the deployment setting that names the rig's stand-in (leakguard.Setting,
-// legion.yaml's leak_check): LeakCheckRepository, which LeakCheckAPI and ServeLeakCheck serve it
-// from, and the manifest digest of standInFiles, computed by leakguard.Manifest as the runtime and
-// every role's shim compute it of an install. A runtime under it pushes the stand-in to each pod's
-// launcher and tells every role the install as PUBLIC_LEAK_CHECK and this digest beside it, so each
-// role's `legion gh` and push run the stand-in; a runtime under the zero Setting pushes no check,
-// and its roles start without one.
-func LeakCheckSetting(t testing.TB) leakguard.Setting {
+// RigLeakCheck is the rig's stand-in, published from LeakCheckRepository: its launcher answers
+// `--help` as the real one does, naming the two shapes a launcher's install verifies, and clears
+// every write it is asked about, reading its standard input as the real one does
+// (leakguardtest.Passes). LeakCheck reads it, and ServeLeakCheck serves it from the rig's fake
+// GitHub.
+var RigLeakCheck = LeakCheckStandIn{Repository: LeakCheckRepository,
+	Launcher: `case "${1:-}" in --help) echo '# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL.'; exit 1 ;; esac
+` + leakguardtest.Passes}
+
+// files is s's leak-check directory, each file under its name.
+func (s LeakCheckStandIn) files() map[string]leakguardtest.Member {
+	return map[string]leakguardtest.Member{
+		leakguardtest.CheckName:    {Body: "#!/bin/sh\n" + s.Launcher, Mode: 0o755},
+		leakguardtest.ProgramName:  {Body: leakguardtest.Program, Mode: 0o644},
+		leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
+		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
+	}
+}
+
+// Setting is the deployment setting that names s (leakguard.Setting, legion.yaml's leak_check):
+// its repository, and the manifest digest of its files, computed by leakguard.Manifest as the
+// runtime and every role's shim compute it of an install. A runtime under it pushes the stand-in
+// to each pod's launcher and tells every role the install as PUBLIC_LEAK_CHECK and this digest
+// beside it, so each role's `legion gh` and push run the stand-in; a runtime under the zero
+// Setting pushes no check, and its roles start without one.
+func (s LeakCheckStandIn) Setting(t testing.TB) leakguard.Setting {
 	t.Helper()
+	files := s.files()
 	digest, err := leakguard.Manifest(func(name string) ([]byte, error) {
-		member, held := standInFiles[name]
+		member, held := files[name]
 		if !held {
 			return nil, fs.ErrNotExist
 		}
@@ -655,20 +669,21 @@ func LeakCheckSetting(t testing.TB) leakguard.Setting {
 	if err != nil {
 		t.Fatalf("the manifest digest of the stand-in leak check: %v", err)
 	}
-	return leakguard.Setting{Repository: LeakCheckRepository, ManifestSHA256: digest}
+	return leakguard.Setting{Repository: s.Repository, ManifestSHA256: digest}
 }
 
-// LeakCheckAPI serves GitHub's tarball route of LeakCheckRepository on this host's loopback, over
-// plain HTTP, until the test ends: at any tag, to a request carrying token as its bearer, a tarball
-// shaped as GitHub's (leakguardtest.GitHubTarball) holding standInFiles. It returns the REST root a
-// daemon reads the check at (leakguard.Source.API), for a runtime under LeakCheckSetting whose pods'
-// launchers name the worker image's pin: a launcher installs the check its daemon read before it
-// starts any role of its pod, and a runtime that reads none starts no role.
-func LeakCheckAPI(t *testing.T, token string) string {
+// API serves GitHub's tarball route of s's repository on this host's loopback, over plain HTTP,
+// until the test ends: at any tag, to a GET carrying token as its bearer, a tarball shaped as
+// GitHub's (leakguardtest.GitHubTarball) holding s's files. It returns the REST root a daemon
+// reads the check at (leakguard.Source.API), for a runtime under s's Setting whose pods' launchers
+// name the worker image's pin: a launcher installs the check its daemon read before it starts any
+// role of its pod, and a runtime that reads none starts no role.
+func (s LeakCheckStandIn) API(t testing.TB, token string) string {
 	t.Helper()
-	tarball := leakguardtest.GitHubTarball(t, standInFiles)
+	tarball := leakguardtest.GitHubTarball(t, s.files())
+	route := "/repos/" + s.Repository.String() + "/tarball/"
 	return githubtest.Server(t, githubtest.Spec{Token: token, Handle: func(w http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, "/repos/"+LeakCheckRepository.String()+"/tarball/") {
+		if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, route) {
 			githubtest.Unexpected(t, w, request)
 			return
 		}
@@ -678,12 +693,12 @@ func LeakCheckAPI(t *testing.T, token string) string {
 }
 
 // LeakCheck is the reader of the shared public leak check a kind test's runtime is built with
-// (sandbox.Options.LeakCheck), beside LeakCheckSetting (sandbox.Options.LeakCheckSetting): the
-// daemon's own reader, leakguard.Source, of LeakCheckRepository over LeakCheckAPI's stand-in with
+// (sandbox.Options.LeakCheck), beside RigLeakCheck's Setting (sandbox.Options.LeakCheckSetting):
+// the daemon's own reader, leakguard.Source, of LeakCheckRepository over RigLeakCheck's API with
 // its token.
 func LeakCheck(t *testing.T) *leakguard.Source {
 	t.Helper()
-	return &leakguard.Source{Repository: LeakCheckRepository, API: LeakCheckAPI(t, leakCheckToken),
+	return &leakguard.Source{Repository: LeakCheckRepository, API: RigLeakCheck.API(t, leakCheckToken),
 		Token: func(context.Context) (string, error) { return leakCheckToken, nil }}
 }
 
@@ -691,11 +706,11 @@ func LeakCheck(t *testing.T) *leakguard.Source {
 // packages/daemon/docker/worker.Dockerfile writes it (leakguard.TagVariable's source).
 var leakCheckTagPin = regexp.MustCompile(`(?m)^ARG LEAK_CHECK_TAG=(\S+)$`)
 
-// ServeLeakCheck serves LeakCheckRepository from the rig's fake GitHub, private, with standInFiles
-// as its leak-check directory, at the tag the worker image pins, and returns that tag: the check a
-// whole daemon under LeakCheckSetting reads through its GitHub REST root with the implement App's
-// read lease on LeakCheckRepository's owner, which that App must be installed on
-// (fakegithub.Server.AddApp), and pushes to each pod's launcher.
+// ServeLeakCheck serves LeakCheckRepository from the rig's fake GitHub, private, with
+// RigLeakCheck's files as its leak-check directory, at the tag the worker image pins, and returns
+// that tag: the check a whole daemon under RigLeakCheck's Setting reads through its GitHub REST
+// root with the implement App's read lease on LeakCheckRepository's owner, which that App must be
+// installed on (fakegithub.Server.AddApp), and pushes to each pod's launcher.
 func (r *Rig) ServeLeakCheck(t testing.TB) string {
 	t.Helper()
 	dockerfile, err := os.ReadFile(filepath.Join(RepositoryRoot(t), "packages", "daemon", "docker", "worker.Dockerfile"))
@@ -721,8 +736,9 @@ func (r *Rig) ServeLeakCheck(t testing.TB) string {
 		return strings.TrimSpace(string(out))
 	}
 	var entries strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(standInFiles)) {
-		member := standInFiles[name]
+	files := RigLeakCheck.files()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		member := files[name]
 		mode := "100644"
 		if member.Mode&0o111 != 0 {
 			mode = "100755"
@@ -801,59 +817,6 @@ func (r *Rig) IssuerClient(t testing.TB) *http.Client {
 		t.Fatal("the cluster's kubeconfig holds no authority certificate")
 	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-}
-
-// Pod is what a test reads of a pod.
-type Pod struct {
-	Name             string
-	Phase            string
-	QOSClass         string
-	RuntimeClassName string
-	// ExitCode is the first container's, once it terminated; -1 before.
-	ExitCode int
-}
-
-// WaitPod waits up to within for the one pod of namespace that selector selects to end
-// (Succeeded or Failed), and returns it; at the bound it fails t with the pod's description and
-// its namespace's events.
-func (r *Rig) WaitPod(t testing.TB, namespace, selector string, within time.Duration) Pod {
-	t.Helper()
-	var pod Pod
-	if testwait.Holds(within, 2*time.Second, func() bool {
-		out, err := r.kubectl(nil, "-n", namespace, "get", "pods", "-l", selector, "-o", "json")
-		if err != nil {
-			return false
-		}
-		var ended bool
-		pod, ended = endedPod(out)
-		return ended
-	}) {
-		return pod
-	}
-	described, _ := r.kubectl(nil, "-n", namespace, "describe", "pods", "-l", selector)
-	events, _ := r.kubectl(nil, "-n", namespace, "get", "events", "--sort-by=.lastTimestamp")
-	t.Fatalf("no pod %s of %s ended within %s:\n%s\n%s", selector, namespace, within, described, events)
-	return Pod{}
-}
-
-// endedPod is the one pod a `kubectl get pods -o json` list holds, once it ended.
-func endedPod(out string) (Pod, bool) {
-	var list corev1.PodList
-	if json.Unmarshal([]byte(out), &list) != nil || len(list.Items) != 1 {
-		return Pod{}, false
-	}
-	item := list.Items[0]
-	if item.Status.Phase != corev1.PodSucceeded && item.Status.Phase != corev1.PodFailed {
-		return Pod{}, false
-	}
-	pod := Pod{Name: item.Name, Phase: string(item.Status.Phase), QOSClass: string(item.Status.QOSClass), ExitCode: -1}
-	if item.Spec.RuntimeClassName != nil {
-		pod.RuntimeClassName = *item.Spec.RuntimeClassName
-	}
-	if statuses := item.Status.ContainerStatuses; len(statuses) > 0 && statuses[0].State.Terminated != nil {
-		pod.ExitCode = int(statuses[0].State.Terminated.ExitCode)
-	}
-	return pod, true
 }
 
 // podStateBound bounds the reads PodState makes of one pod, so a cluster that answers slowly still
@@ -1033,27 +996,6 @@ func writeIndented(text *strings.Builder, prefix, block string) {
 	for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
 		text.WriteString(prefix + line + "\n")
 	}
-}
-
-// DiskFree is `df -h` of this host, for a test to log what the rig took of the runner's disk.
-func DiskFree(t testing.TB) string {
-	t.Helper()
-	out, err := exec.Command("df", "-h").CombinedOutput()
-	if err != nil {
-		return fmt.Sprintf("df -h: %v: %s", err, out)
-	}
-	return string(out)
-}
-
-// NodeDiskFree is `df -h` of the node's root and of its containerd's store, which hold the images
-// the node pulled and every pod's writable layer.
-func (r *Rig) NodeDiskFree(t testing.TB) string {
-	t.Helper()
-	out, err := dockerOutput(context.Background(), "exec", r.Node, "df", "-h", "/", "/var/lib/containerd")
-	if err != nil {
-		return err.Error()
-	}
-	return out
 }
 
 // libraryPrelude opens every bash a rig runs a function of its library in: the caller's note and

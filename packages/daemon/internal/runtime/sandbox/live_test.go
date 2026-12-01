@@ -1014,7 +1014,7 @@ type liveRig struct {
 	// leakCheck is the shared public leak check every runtime of the run hands its launchers
 	// (Options.LeakCheck): the rig's stand-in, read as the daemon reads the real one
 	// (kindtest.LeakCheck). leakCheckSetting is the deployment setting that names it
-	// (Options.LeakCheckSetting, kindtest.LeakCheckSetting): its repository and the manifest
+	// (Options.LeakCheckSetting, kindtest.RigLeakCheck's Setting): its repository and the manifest
 	// digest of its files, under which the runtime pushes it to each launcher and tells every role
 	// the install as PUBLIC_LEAK_CHECK and the digest beside it, as a deployment that names its
 	// check has it done.
@@ -1140,7 +1140,7 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 	if r.dyn, err = dynamic.NewForConfig(own); err != nil {
 		t.Fatal(err)
 	}
-	r.leakCheck, r.leakCheckSetting = kindtest.LeakCheck(t), kindtest.LeakCheckSetting(t)
+	r.leakCheck, r.leakCheckSetting = kindtest.LeakCheck(t), kindtest.RigLeakCheck.Setting(t)
 	// The run logs in as the daemon does, with legion-daemon's token for the broker; no person
 	// approves it, and the client keeps logging in for as long as the run lasts.
 	client := &cipher.Client{URL: env.agentSecretsURL, TokenFile: env.agentSecretsTokenFile, Log: r.log}

@@ -2681,7 +2681,7 @@ Each item below names a program as it runs, then what it does.
 - `sh -c "$role_kill_sh" role-kill INIT`
 
   sends SIGKILL to every process of role-init INIT's process group but INIT itself.
-  role-init, its PID namespace's init, leads that group (`Setpgid`, `roleNamespaceAttr`), and since cybermonklabs/legion#5173 it runs the worker-shim in it (`runRoleShim`, `packages/daemon/internal/launcher/roleinit_linux.go`), so the shim, Oh My Pi and every process they start without a group of their own die.
+  role-init, its PID namespace's init, leads that group (`Setpgid`, `roleNamespaceAttr`), and it runs the worker-shim in it (`runRoleShim`, `packages/daemon/internal/launcher/roleinit_linux.go`), so the shim, Oh My Pi and every process they start without a group of their own die.
   role-init stays, as `kill -- -1` inside the role's PID namespace leaves it, to reap the shim, report its death and drain the role, as it does for any shim that ends.
   The shim is found first, the child of INIT whose argv[1] is `worker-shim`: no shim, two of them, or a shim in any group but INIT's is refused, naming why, and nothing is signalled.
   A process gone between the scan and its kill is not a failure; any other failed kill is named, the rest are still sent theirs, and the exit is 1

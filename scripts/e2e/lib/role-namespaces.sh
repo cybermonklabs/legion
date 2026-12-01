@@ -78,10 +78,10 @@ exec nsenter -t "$init" -U -m -p -i --preserve-credentials -- sh -c '"'$role_shi
 # SIGKILL to every process of role-init INIT's process group but INIT itself. role-init is its
 # PID namespace's init and leads that group (Setpgid, internal/launcher/roleinit_linux.go
 # roleNamespaceAttr), and it runs the role's worker-shim in that group, not in one of its own
-# (runRoleShim, since cybermonklabs/legion#5173): the shim, Oh My Pi and every process they start
-# without a group of their own are its members. INIT is spared as `kill -- -1` inside the role's
-# PID namespace spares it (runRoleShim's comment), so role-init stays to reap the shim, report its
-# death and drain the role, as it does for any shim that ends; a process of the role in a group of
+# (runRoleShim): the shim, Oh My Pi and every process they start without a group of their own are
+# its members. INIT is spared as `kill -- -1` inside the role's PID namespace spares it
+# (runRoleShim's comment), so role-init stays to reap the shim, report its death and drain the
+# role, as it does for any shim that ends; a process of the role in a group of
 # its own is left to that drain. The shim is found first, as role_enter_sh finds it: the child of
 # INIT whose argv[1] is worker-shim (role-init reaps every orphan of its namespace, so a process
 # the agent detached is a child of it too and is skipped). No shim, two of them, or a shim whose

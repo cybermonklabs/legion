@@ -4,8 +4,7 @@ package daemon
 // rig) read of a pod, and the judgements they make of what they read that need no cluster: the
 // issue pod's shape (stage4bPodShape), a role's gh bundle as its namespaces list it
 // (stage4bGhBundleProblems) and the open children a WAITING_ON_CHILDREN refusal names
-// (stage4bRefusedChildren). They live outside the e2e tag, beside their unit tests, so the
-// package's ordinary tests hold each rule against a pod that keeps it and one that breaks it.
+// (stage4bRefusedChildren).
 
 import (
 	"encoding/json"
@@ -17,7 +16,9 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -46,116 +47,13 @@ var stage4bOwner = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}$`)
 // stage4bHostsKey is a role Secret's key holding an owner's hosts.yml.
 var stage4bHostsKey = regexp.MustCompile(`^github-hosts-([a-z0-9][a-z0-9_-]{0,38})$`)
 
-// kindPod is what the checkpoints read of a pod.
-type kindPod struct {
-	Metadata struct {
-		Name   string            `json:"name"`
-		UID    string            `json:"uid"`
-		Labels map[string]string `json:"labels"`
-	} `json:"metadata"`
-	Spec struct {
-		NodeName                     string              `json:"nodeName"`
-		RuntimeClassName             string              `json:"runtimeClassName"`
-		ServiceAccountName           string              `json:"serviceAccountName"`
-		AutomountServiceAccountToken *bool               `json:"automountServiceAccountToken"`
-		NodeSelector                 map[string]string   `json:"nodeSelector"`
-		Tolerations                  []kindToleration    `json:"tolerations"`
-		Affinity                     json.RawMessage     `json:"affinity"`
-		ShareProcessNamespace        *bool               `json:"shareProcessNamespace"`
-		SecurityContext              kindSecurityContext `json:"securityContext"`
-		Volumes                      []kindVolume        `json:"volumes"`
-		Containers                   []kindContainer     `json:"containers"`
-		InitContainers               []kindContainer     `json:"initContainers"`
-	} `json:"spec"`
-	Status struct {
-		Phase             string                `json:"phase"`
-		QOSClass          string                `json:"qosClass"`
-		ContainerStatuses []kindContainerStatus `json:"containerStatuses"`
-	} `json:"status"`
-}
+// stage4bResources are the resources an issue pod's every container reserves.
+var stage4bResources = []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage}
 
-// kindToleration is what the checkpoints read of a pod's toleration.
-type kindToleration struct {
-	Key string `json:"key"`
-}
-
-// kindSecurityContext is what the checkpoints read of a pod's or a container's security context.
-type kindSecurityContext struct {
-	RunAsNonRoot             *bool `json:"runAsNonRoot"`
-	AllowPrivilegeEscalation *bool `json:"allowPrivilegeEscalation"`
-	SeccompProfile           *struct {
-		Type string `json:"type"`
-	} `json:"seccompProfile"`
-	Capabilities *struct {
-		Drop []string `json:"drop"`
-	} `json:"capabilities"`
-}
-
-// kindVolume is what the checkpoints read of a pod's volume.
-type kindVolume struct {
-	Name      string `json:"name"`
-	ConfigMap *struct {
-		Name string `json:"name"`
-	} `json:"configMap"`
-	Secret    *kindSecretVolume `json:"secret"`
-	Projected *struct {
-		Sources []struct {
-			ServiceAccountToken *struct {
-				Audience string `json:"audience"`
-			} `json:"serviceAccountToken"`
-		} `json:"sources"`
-	} `json:"projected"`
-}
-
-// kindSecretVolume is what the checkpoints read of a Secret volume.
-type kindSecretVolume struct {
-	SecretName  string        `json:"secretName"`
-	DefaultMode *int          `json:"defaultMode"`
-	Items       []kindKeyPath `json:"items"`
-}
-
-// kindKeyPath is one key of a Secret volume and the path it is projected at.
-type kindKeyPath struct {
-	Key  string `json:"key"`
-	Path string `json:"path"`
-}
-
-// kindVolumeMount is what the checkpoints read of a container's volume mount.
-type kindVolumeMount struct {
-	Name      string `json:"name"`
-	MountPath string `json:"mountPath"`
-	ReadOnly  bool   `json:"readOnly"`
-}
-
-// kindContainerStatus is what the checkpoints read of a container's status.
-type kindContainerStatus struct {
-	Name         string `json:"name"`
-	ContainerID  string `json:"containerID"`
-	Ready        bool   `json:"ready"`
-	RestartCount int    `json:"restartCount"`
-}
-
-// kindContainer is what the checkpoints read of a container.
-type kindContainer struct {
-	Name    string   `json:"name"`
-	Command []string `json:"command"`
-	Args    []string `json:"args"`
-	Env     []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"env"`
-	VolumeMounts    []kindVolumeMount   `json:"volumeMounts"`
-	SecurityContext kindSecurityContext `json:"securityContext"`
-	Resources       struct {
-		Requests map[string]string `json:"requests"`
-		Limits   map[string]string `json:"limits"`
-	} `json:"resources"`
-}
-
-// rolesContainer is the pod's roles container's id and restart count, which a role's kill and
+// stage4bRolesContainer is pod's roles container's id and restart count, which a role's kill and
 // relaunch keeps and a launcher's end changes for every role.
-func (p kindPod) rolesContainer() string {
-	for _, status := range p.Status.ContainerStatuses {
+func stage4bRolesContainer(pod corev1.Pod) string {
+	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name == runtime.IssuePodContainer {
 			return fmt.Sprintf("%s (restarts %d)", status.ContainerID, status.RestartCount)
 		}
@@ -163,9 +61,9 @@ func (p kindPod) rolesContainer() string {
 	return ""
 }
 
-// connect is the --connect the pod's launcher dials, from the roles container's command.
-func (p kindPod) connect() string {
-	for _, container := range p.Spec.Containers {
+// stage4bConnect is the --connect pod's launcher dials, from the roles container's command.
+func stage4bConnect(pod corev1.Pod) string {
+	for _, container := range pod.Spec.Containers {
 		argv := append(slices.Clone(container.Command), container.Args...)
 		if i := slices.Index(argv, "--connect"); i >= 0 && i+1 < len(argv) {
 			return argv[i+1]
@@ -177,10 +75,10 @@ func (p kindPod) connect() string {
 // stage4bShape is what an issue pod of a run is held to beside the rules every issue pod keeps:
 // the worker stream its launcher was handed when it was created, the ServiceAccount, the model
 // token's audience and the ConfigMap the operator route's pod block names, and the issue pod's
-// reservation as the daemon's loader settled the run's file.
+// reservation as the daemon translates the loader's settled value for the runtime (requirements).
 type stage4bShape struct {
 	stream, account, audience, route string
-	reservation                      config.Reservation
+	reservation                      corev1.ResourceRequirements
 }
 
 // stage4bPodShape is every departure of pod from an issue pod's shape: the gvisor runtime class;
@@ -196,14 +94,18 @@ type stage4bShape struct {
 // container, the init container included, reserving the issue pod's reservation, cpu and memory
 // as both request and limit and ephemeral-storage as a request no greater than its limit, so the
 // pod is Guaranteed and asks nothing of its placement.
-func stage4bPodShape(pod kindPod, want stage4bShape) []string {
+func stage4bPodShape(pod corev1.Pod, want stage4bShape) []string {
 	var departures []string
 	depart := func(format string, args ...any) {
-		departures = append(departures, "pod "+pod.Metadata.Name+": "+fmt.Sprintf(format, args...))
+		departures = append(departures, "pod "+pod.Name+": "+fmt.Sprintf(format, args...))
 	}
 	spec := pod.Spec
-	if spec.RuntimeClassName != "gvisor" {
-		depart("runtime class %q, not gvisor", spec.RuntimeClassName)
+	runtimeClass := ""
+	if spec.RuntimeClassName != nil {
+		runtimeClass = *spec.RuntimeClassName
+	}
+	if runtimeClass != "gvisor" {
+		depart("runtime class %q, not gvisor", runtimeClass)
 	}
 	if spec.ServiceAccountName != want.account {
 		depart("serviceAccountName %q, not the operator's %q", spec.ServiceAccountName, want.account)
@@ -212,7 +114,7 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 		depart("automountServiceAccountToken is not false")
 	}
 	var audiences []string
-	volumes := map[string]kindVolume{}
+	volumes := map[string]corev1.Volume{}
 	var routeVolumes []string
 	for _, volume := range spec.Volumes {
 		volumes[volume.Name] = volume
@@ -237,13 +139,13 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	if names := stage4bContainerNames(spec.InitContainers); !slices.Equal(names, []string{issuePodInit}) {
 		depart("init containers %q, want only %q", names, issuePodInit)
 	}
-	var roles kindContainer
-	if i := slices.IndexFunc(spec.Containers, func(c kindContainer) bool { return c.Name == runtime.IssuePodContainer }); i >= 0 {
+	var roles corev1.Container
+	if i := slices.IndexFunc(spec.Containers, func(c corev1.Container) bool { return c.Name == runtime.IssuePodContainer }); i >= 0 {
 		roles = spec.Containers[i]
 	}
 	if len(routeVolumes) != 1 {
 		depart("volumes %q of the route ConfigMap %s, want one", routeVolumes, want.route)
-	} else if n := len(slices.DeleteFunc(slices.Clone(roles.VolumeMounts), func(m kindVolumeMount) bool {
+	} else if n := len(slices.DeleteFunc(slices.Clone(roles.VolumeMounts), func(m corev1.VolumeMount) bool {
 		return m.Name != routeVolumes[0] || m.MountPath != stage4bModelsMount
 	})); n != 1 {
 		depart("the roles container mounts models.yml of %s at %s %d times, want once", want.route, stage4bModelsMount, n)
@@ -251,7 +153,7 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	if value, ok := spec.NodeSelector[stage4bPoolKey]; ok {
 		depart("nodeSelector %s=%s: a Legion pod selects no Legion pool", stage4bPoolKey, value)
 	}
-	if slices.ContainsFunc(spec.Tolerations, func(t kindToleration) bool { return t.Key == stage4bPoolKey }) {
+	if slices.ContainsFunc(spec.Tolerations, func(t corev1.Toleration) bool { return t.Key == stage4bPoolKey }) {
 		depart("a toleration of %s: a Legion pod tolerates no Legion pool taint", stage4bPoolKey)
 	}
 	for _, container := range append(slices.Clone(spec.InitContainers), spec.Containers...) {
@@ -259,7 +161,7 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 			depart("container %s is not restricted: %s", container.Name, problem)
 		}
 	}
-	if got := pod.connect(); got != want.stream {
+	if got := stage4bConnect(pod); got != want.stream {
 		depart("launcher dials %s, not advertise_host at %s", got, want.stream)
 	}
 	for _, container := range spec.InitContainers {
@@ -283,7 +185,7 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	}
 	for _, role := range claim.Roles {
 		wantGhMounts = append(wantGhMounts, fmt.Sprintf("gh-%s at %s/%s/gh read-only true", role, sandbox.RolesDir, role))
-		departures = append(departures, stage4bGhVolumeProblems(pod.Metadata.Name, role, volumes)...)
+		departures = append(departures, stage4bGhVolumeProblems(pod.Name, role, volumes)...)
 	}
 	sort.Strings(ghMounts)
 	sort.Strings(wantGhMounts)
@@ -306,19 +208,28 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 		}
 	}
 	for _, container := range append(slices.Clone(spec.InitContainers), spec.Containers...) {
-		departures = append(departures, stage4bReservationProblems(pod.Metadata.Name, container, want.reservation)...)
+		departures = append(departures, stage4bReservationProblems(pod.Name, container, want.reservation)...)
 	}
-	if pod.Status.QOSClass != "Guaranteed" {
+	if pod.Status.QOSClass != corev1.PodQOSGuaranteed {
 		depart("qosClass %s, not Guaranteed", pod.Status.QOSClass)
 	}
-	if len(spec.Affinity) > 0 && string(spec.Affinity) != "null" {
-		depart("affinity %s: a Legion pod asks nothing of its placement beyond the operator's scheduling", spec.Affinity)
+	if spec.Affinity != nil {
+		depart("affinity %s: a Legion pod asks nothing of its placement beyond the operator's scheduling", stage4bJSON(spec.Affinity))
 	}
 	return departures
 }
 
+// stage4bJSON is v as JSON, as the API server writes it, for a departure that names a value.
+func stage4bJSON(v any) string {
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%+v", v)
+	}
+	return string(encoded)
+}
+
 // stage4bContainerNames is the names of containers, in order.
-func stage4bContainerNames(containers []kindContainer) []string {
+func stage4bContainerNames(containers []corev1.Container) []string {
 	names := []string{}
 	for _, container := range containers {
 		names = append(names, container.Name)
@@ -329,8 +240,14 @@ func stage4bContainerNames(containers []kindContainer) []string {
 // stage4bUnrestricted is how a container's security context, read over its pod's, departs from
 // Pod Security "restricted", "" when it does not: no privilege escalation, a non-root user and
 // the RuntimeDefault seccomp profile, each of the last two set on the container or on the pod, and
-// every capability dropped.
-func stage4bUnrestricted(container, pod kindSecurityContext) string {
+// every capability dropped. A context that is not there sets nothing.
+func stage4bUnrestricted(container *corev1.SecurityContext, pod *corev1.PodSecurityContext) string {
+	if container == nil {
+		container = &corev1.SecurityContext{}
+	}
+	if pod == nil {
+		pod = &corev1.PodSecurityContext{}
+	}
 	nonRoot := container.RunAsNonRoot
 	if nonRoot == nil {
 		nonRoot = pod.RunAsNonRoot
@@ -339,7 +256,7 @@ func stage4bUnrestricted(container, pod kindSecurityContext) string {
 	if container.SeccompProfile != nil {
 		seccomp = container.SeccompProfile
 	}
-	var drop []string
+	var drop []corev1.Capability
 	if container.Capabilities != nil {
 		drop = container.Capabilities.Drop
 	}
@@ -350,10 +267,10 @@ func stage4bUnrestricted(container, pod kindSecurityContext) string {
 	if nonRoot == nil || !*nonRoot {
 		problems = append(problems, "runAsNonRoot is not true")
 	}
-	if seccomp == nil || seccomp.Type != "RuntimeDefault" {
+	if seccomp == nil || seccomp.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		problems = append(problems, "the seccomp profile is not RuntimeDefault")
 	}
-	if !slices.Equal(drop, []string{"ALL"}) {
+	if !slices.Equal(drop, []corev1.Capability{"ALL"}) {
 		problems = append(problems, fmt.Sprintf("capabilities drop %q, not [ALL]", drop))
 	}
 	return strings.Join(problems, ", ")
@@ -363,7 +280,7 @@ func stage4bUnrestricted(container, pod kindSecurityContext) string {
 // shape in the pod named pod: gh-<role> projects the role Secret its launcher token comes from
 // (launcher-<role>'s), an owner's hosts.yml and config.yml for each owner it holds beside the
 // one renames file in the root and nothing else, at mode 0440.
-func stage4bGhVolumeProblems(pod string, role claim.Role, volumes map[string]kindVolume) []string {
+func stage4bGhVolumeProblems(pod string, role claim.Role, volumes map[string]corev1.Volume) []string {
 	gh, ok := volumes["gh-"+string(role)]
 	if !ok {
 		return []string{fmt.Sprintf("pod %s: no gh-%s volume", pod, role)}
@@ -375,7 +292,7 @@ func stage4bGhVolumeProblems(pod string, role claim.Role, volumes map[string]kin
 	}
 	secret := gh.Secret
 	if secret == nil {
-		secret = &kindSecretVolume{}
+		secret = &corev1.SecretVolumeSource{}
 	}
 	if own == "" || secret.SecretName != own {
 		problems = append(problems, fmt.Sprintf("pod %s: gh-%s projects Secret %q, not the role Secret %q its launcher token comes from", pod, role, secret.SecretName, own))
@@ -394,7 +311,7 @@ func stage4bGhVolumeProblems(pod string, role claim.Role, volumes map[string]kin
 		want["github-config-"+owner] = owner + "/config.yml"
 	}
 	if len(owners) == 0 || len(secret.Items) != 2*len(owners)+1 || !maps.Equal(items, want) {
-		problems = append(problems, fmt.Sprintf("pod %s: gh-%s projects %v, not <owner>/hosts.yml and <owner>/config.yml for each owner beside renames.txt", pod, role, secret.Items))
+		problems = append(problems, fmt.Sprintf("pod %s: gh-%s projects %v, not <owner>/hosts.yml and <owner>/config.yml for each owner beside renames.txt", pod, role, items))
 	}
 	if secret.DefaultMode == nil || *secret.DefaultMode != 0o440 {
 		problems = append(problems, fmt.Sprintf("pod %s: gh-%s has no defaultMode 0440", pod, role))
@@ -403,44 +320,46 @@ func stage4bGhVolumeProblems(pod string, role claim.Role, volumes map[string]kin
 }
 
 // stage4bReservationProblems is each way container of the pod named pod departs from the issue
-// pod's reservation: cpu, memory and ephemeral-storage each set as a request and a limit; cpu and
-// memory requested as their limits; ephemeral-storage requested no more than its limit; and each
-// value the reservation's.
-func stage4bReservationProblems(pod string, container kindContainer, want config.Reservation) []string {
+// pod's reservation, want: cpu, memory and ephemeral-storage each set as a request and a limit;
+// cpu and memory requested as their limits; ephemeral-storage requested no more than its limit;
+// and each quantity want's.
+func stage4bReservationProblems(pod string, container corev1.Container, want corev1.ResourceRequirements) []string {
 	requests, limits := container.Resources.Requests, container.Resources.Limits
-	for _, kind := range []string{"cpu", "memory", "ephemeral-storage"} {
-		if _, err := resource.ParseQuantity(requests[kind]); err != nil {
-			return []string{fmt.Sprintf("pod %s: container %s reserves requests %v and limits %v, want cpu, memory and ephemeral-storage as both", pod, container.Name, requests, limits)}
+	for _, kind := range stage4bResources {
+		_, requested := requests[kind]
+		_, limited := limits[kind]
+		if !requested || !limited {
+			return []string{fmt.Sprintf("pod %s: container %s reserves requests %s and limits %s, want cpu, memory and ephemeral-storage as both",
+				pod, container.Name, stage4bJSON(requests), stage4bJSON(limits))}
 		}
-		if _, err := resource.ParseQuantity(limits[kind]); err != nil {
-			return []string{fmt.Sprintf("pod %s: container %s reserves requests %v and limits %v, want cpu, memory and ephemeral-storage as both", pod, container.Name, requests, limits)}
-		}
+	}
+	quantity := func(list corev1.ResourceList, kind corev1.ResourceName) string {
+		held := list[kind]
+		return held.String()
 	}
 	var problems []string
-	for _, kind := range []string{"cpu", "memory"} {
-		if !stage4bSameQuantity(requests[kind], limits[kind]) {
-			problems = append(problems, fmt.Sprintf("pod %s: container %s requests %s %q, limited to %q", pod, container.Name, kind, requests[kind], limits[kind]))
+	for _, kind := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		if request := requests[kind]; request.Cmp(limits[kind]) != 0 {
+			problems = append(problems, fmt.Sprintf("pod %s: container %s requests %s %q, limited to %q", pod, container.Name, kind, quantity(requests, kind), quantity(limits, kind)))
 		}
 	}
-	request, limit := resource.MustParse(requests["ephemeral-storage"]), resource.MustParse(limits["ephemeral-storage"])
-	if request.Cmp(limit) > 0 {
-		problems = append(problems, fmt.Sprintf("pod %s: container %s requests ephemeral-storage %q over its limit %q", pod, container.Name, requests["ephemeral-storage"], limits["ephemeral-storage"]))
+	if request := requests[corev1.ResourceEphemeralStorage]; request.Cmp(limits[corev1.ResourceEphemeralStorage]) > 0 {
+		problems = append(problems, fmt.Sprintf("pod %s: container %s requests ephemeral-storage %q over its limit %q",
+			pod, container.Name, quantity(requests, corev1.ResourceEphemeralStorage), quantity(limits, corev1.ResourceEphemeralStorage)))
 	}
-	if !stage4bSameQuantity(requests["cpu"], want.CPURequest) || !stage4bSameQuantity(limits["cpu"], want.CPU) ||
-		!stage4bSameQuantity(requests["memory"], want.MemoryRequest) || !stage4bSameQuantity(limits["memory"], want.Memory) ||
-		!stage4bSameQuantity(requests["ephemeral-storage"], want.EphemeralStorageRequest) || !stage4bSameQuantity(limits["ephemeral-storage"], want.EphemeralStorage) {
+	if slices.ContainsFunc(stage4bResources, func(kind corev1.ResourceName) bool {
+		request, limit := requests[kind], limits[kind]
+		return request.Cmp(want.Requests[kind]) != 0 || limit.Cmp(want.Limits[kind]) != 0
+	}) {
 		problems = append(problems, fmt.Sprintf("pod %s: container %s reserves cpu %s of %s, memory %s of %s, ephemeral-storage %s of %s, not the configured issue reservation cpu %s of %s, memory %s of %s, ephemeral-storage %s of %s",
-			pod, container.Name, requests["cpu"], limits["cpu"], requests["memory"], limits["memory"], requests["ephemeral-storage"], limits["ephemeral-storage"],
-			want.CPURequest, want.CPU, want.MemoryRequest, want.Memory, want.EphemeralStorageRequest, want.EphemeralStorage))
+			pod, container.Name, quantity(requests, corev1.ResourceCPU), quantity(limits, corev1.ResourceCPU),
+			quantity(requests, corev1.ResourceMemory), quantity(limits, corev1.ResourceMemory),
+			quantity(requests, corev1.ResourceEphemeralStorage), quantity(limits, corev1.ResourceEphemeralStorage),
+			quantity(want.Requests, corev1.ResourceCPU), quantity(want.Limits, corev1.ResourceCPU),
+			quantity(want.Requests, corev1.ResourceMemory), quantity(want.Limits, corev1.ResourceMemory),
+			quantity(want.Requests, corev1.ResourceEphemeralStorage), quantity(want.Limits, corev1.ResourceEphemeralStorage)))
 	}
 	return problems
-}
-
-// stage4bSameQuantity is whether two quantities are set and equal.
-func stage4bSameQuantity(a, b string) bool {
-	x, err1 := resource.ParseQuantity(a)
-	y, err2 := resource.ParseQuantity(b)
-	return err1 == nil && err2 == nil && x.Cmp(y) == 0
 }
 
 // stage4bGhBundleProblems is each way a role's gh bundle, as its namespaces list it, departs from
@@ -507,46 +426,50 @@ func stage4bRefusedChildren(text string) [][]string {
 
 // stage4bShapedPod is an issue pod that keeps every rule of stage4bPodShape under shape, its
 // roles each holding the gh bundle of owners.
-func stage4bShapedPod(t *testing.T, shape stage4bShape, owners ...string) kindPod {
-	t.Helper()
-	restricted := `{"allowPrivilegeEscalation": false, "seccompProfile": {"type": "RuntimeDefault"}, "capabilities": {"drop": ["ALL"]}}`
-	resources := fmt.Sprintf(`{"requests": {"cpu": %q, "memory": %q, "ephemeral-storage": %q}, "limits": {"cpu": %q, "memory": %q, "ephemeral-storage": %q}}`,
-		shape.reservation.CPURequest, shape.reservation.MemoryRequest, shape.reservation.EphemeralStorageRequest,
-		shape.reservation.CPU, shape.reservation.Memory, shape.reservation.EphemeralStorage)
-	body := fmt.Sprintf(`{
-  "metadata": {"name": "sb-issue-pod", "uid": "uid-1"},
-  "spec": {
-    "runtimeClassName": "gvisor", "serviceAccountName": %[1]q, "automountServiceAccountToken": false,
-    "securityContext": {"runAsNonRoot": true},
-    "volumes": [
-      {"name": "operator-route", "configMap": {"name": %[2]q}},
-      {"name": "operator-token", "projected": {"sources": [{"serviceAccountToken": {"audience": %[3]q}}]}},
-      {"name": "provision", "secret": {"secretName": "sb-issue-pod", "defaultMode": 288}}
-    ],
-    "initContainers": [{"name": "workspace-init", "command": ["legion", "workspace-init", "provision", "--credential-helper", %[4]q],
-      "volumeMounts": [{"name": "provision", "mountPath": %[5]q, "readOnly": true}], "securityContext": %[6]s, "resources": %[7]s}],
-    "containers": [{"name": "roles", "command": ["legion", "launcher", "--connect", %[8]q],
-      "volumeMounts": [{"name": "operator-route", "mountPath": %[9]q, "readOnly": true}], "securityContext": %[6]s, "resources": %[7]s}]
-  },
-  "status": {"qosClass": "Guaranteed"}
-}`, shape.account, shape.route, shape.audience, workspace.GitHubCredentialHelper, sandbox.ProvisionDir, restricted, resources, shape.stream, stage4bModelsMount)
-	var pod kindPod
-	if err := json.Unmarshal([]byte(body), &pod); err != nil {
-		t.Fatalf("decode the shaped pod: %v", err)
+func stage4bShapedPod(shape stage4bShape, owners ...string) corev1.Pod {
+	no, yes := false, true
+	restricted := func() *corev1.SecurityContext {
+		return &corev1.SecurityContext{AllowPrivilegeEscalation: &no, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
 	}
-	mode := 0o440
+	runtimeClass := "gvisor"
+	mode := int32(0o440)
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-issue-pod", UID: "uid-1"},
+		Spec: corev1.PodSpec{
+			RuntimeClassName: &runtimeClass, ServiceAccountName: shape.account, AutomountServiceAccountToken: &no,
+			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes},
+			Volumes: []corev1.Volume{
+				{Name: "operator-route", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: shape.route}}}},
+				{Name: "operator-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+					Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: shape.audience}}}}}},
+				{Name: "provision", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "sb-issue-pod", DefaultMode: &mode}}},
+			},
+			InitContainers: []corev1.Container{{Name: issuePodInit,
+				Command:         []string{"legion", "workspace-init", "provision", "--credential-helper", workspace.GitHubCredentialHelper},
+				VolumeMounts:    []corev1.VolumeMount{{Name: "provision", MountPath: sandbox.ProvisionDir, ReadOnly: true}},
+				SecurityContext: restricted(), Resources: *shape.reservation.DeepCopy()}},
+			Containers: []corev1.Container{{Name: runtime.IssuePodContainer,
+				Command:         []string{"legion", "launcher", "--connect", shape.stream},
+				VolumeMounts:    []corev1.VolumeMount{{Name: "operator-route", MountPath: stage4bModelsMount, ReadOnly: true}},
+				SecurityContext: restricted(), Resources: *shape.reservation.DeepCopy()}},
+		},
+		Status: corev1.PodStatus{QOSClass: corev1.PodQOSGuaranteed},
+	}
 	for _, role := range claim.Roles {
 		secret := "sb-issue-pod-" + string(role)
-		items := []kindKeyPath{}
+		items := []corev1.KeyToPath{}
 		for _, owner := range owners {
-			items = append(items, kindKeyPath{Key: "github-hosts-" + owner, Path: owner + "/hosts.yml"}, kindKeyPath{Key: "github-config-" + owner, Path: owner + "/config.yml"})
+			items = append(items, corev1.KeyToPath{Key: "github-hosts-" + owner, Path: owner + "/hosts.yml"}, corev1.KeyToPath{Key: "github-config-" + owner, Path: owner + "/config.yml"})
 		}
-		items = append(items, kindKeyPath{Key: "github-renames", Path: "renames.txt"})
+		items = append(items, corev1.KeyToPath{Key: "github-renames", Path: "renames.txt"})
 		pod.Spec.Volumes = append(pod.Spec.Volumes,
-			kindVolume{Name: "launcher-" + string(role), Secret: &kindSecretVolume{SecretName: secret, DefaultMode: &mode, Items: []kindKeyPath{{Key: "launcher-token", Path: "launcher-token"}}}},
-			kindVolume{Name: "gh-" + string(role), Secret: &kindSecretVolume{SecretName: secret, DefaultMode: &mode, Items: items}})
+			corev1.Volume{Name: "launcher-" + string(role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secret, DefaultMode: &mode,
+				Items: []corev1.KeyToPath{{Key: "launcher-token", Path: "launcher-token"}}}}},
+			corev1.Volume{Name: "gh-" + string(role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secret, DefaultMode: &mode, Items: items}}})
 		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
-			kindVolumeMount{Name: "gh-" + string(role), MountPath: sandbox.RolesDir + "/" + string(role) + "/gh", ReadOnly: true})
+			corev1.VolumeMount{Name: "gh-" + string(role), MountPath: sandbox.RolesDir + "/" + string(role) + "/gh", ReadOnly: true})
 	}
 	return pod
 }
@@ -556,76 +479,85 @@ func stage4bShapedPod(t *testing.T, shape stage4bShape, owners ...string) kindPo
 // read against the configured value rather than the daemon's default.
 func TestTheIssuePodShapeNamesEachDeparture(t *testing.T) {
 	t.Parallel()
+	reservation, err := requirements("runtime.kubernetes.resources.issue",
+		config.Reservation{CPU: "750m", CPURequest: "750m", Memory: "1536Mi", MemoryRequest: "1536Mi", EphemeralStorage: "6Gi", EphemeralStorageRequest: "2Gi"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	shape := stage4bShape{stream: "tcp://172.18.0.1:7001", account: "legion-worker", audience: "legion-model-gateway", route: "legion-operator-route",
-		reservation: config.Reservation{CPU: "750m", CPURequest: "750m", Memory: "1536Mi", MemoryRequest: "1536Mi", EphemeralStorage: "6Gi", EphemeralStorageRequest: "2Gi"}}
-	if departures := stage4bPodShape(stage4bShapedPod(t, shape, "legion-kind", "example-org"), shape); len(departures) != 0 {
+		reservation: reservation}
+	if departures := stage4bPodShape(stage4bShapedPod(shape, "legion-kind", "example-org"), shape); len(departures) != 0 {
 		t.Fatalf("the shaped pod departs from the shape: %q", departures)
 	}
 	yes := true
+	runc := "runc"
 	for _, tc := range []struct {
 		name, want string
-		edit       func(*kindPod)
+		edit       func(*corev1.Pod)
 	}{
-		{"another runtime class", `runtime class "runc"`, func(p *kindPod) { p.Spec.RuntimeClassName = "runc" }},
-		{"another account", `serviceAccountName "default"`, func(p *kindPod) { p.Spec.ServiceAccountName = "default" }},
-		{"an automounted token", "automountServiceAccountToken is not false", func(p *kindPod) { p.Spec.AutomountServiceAccountToken = &yes }},
-		{"a second projected token", "projected ServiceAccount tokens", func(p *kindPod) {
+		{"another runtime class", `runtime class "runc"`, func(p *corev1.Pod) { p.Spec.RuntimeClassName = &runc }},
+		{"another account", `serviceAccountName "default"`, func(p *corev1.Pod) { p.Spec.ServiceAccountName = "default" }},
+		{"an automounted token", "automountServiceAccountToken is not false", func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = &yes }},
+		{"a second projected token", "projected ServiceAccount tokens", func(p *corev1.Pod) {
 			p.Spec.Volumes = append(p.Spec.Volumes, p.Spec.Volumes[1])
 		}},
-		{"a second container", "containers [\"roles\" \"sidecar\"]", func(p *kindPod) {
-			p.Spec.Containers = append(p.Spec.Containers, kindContainer{Name: "sidecar"})
+		{"a second container", "containers [\"roles\" \"sidecar\"]", func(p *corev1.Pod) {
+			p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: "sidecar"})
 		}},
-		{"a feed init container", "init containers [\"workspace-init\" \"workspace-fetch\"]", func(p *kindPod) {
-			p.Spec.InitContainers = append(p.Spec.InitContainers, kindContainer{Name: "workspace-fetch", SecurityContext: p.Spec.InitContainers[0].SecurityContext,
-				Resources: p.Spec.InitContainers[0].Resources, VolumeMounts: []kindVolumeMount{{Name: "provision", MountPath: sandbox.ProvisionDir}}})
+		{"a feed init container", "init containers [\"workspace-init\" \"workspace-fetch\"]", func(p *corev1.Pod) {
+			p.Spec.InitContainers = append(p.Spec.InitContainers, corev1.Container{Name: "workspace-fetch", SecurityContext: p.Spec.InitContainers[0].SecurityContext,
+				Resources: p.Spec.InitContainers[0].Resources, VolumeMounts: []corev1.VolumeMount{{Name: "provision", MountPath: sandbox.ProvisionDir}}})
 		}},
-		{"models.yml elsewhere", "mounts models.yml", func(p *kindPod) { p.Spec.Containers[0].VolumeMounts[0].MountPath = "/home/legion/models.yml" }},
-		{"the Legion pool's selector", "nodeSelector legion.dev/pool=legion", func(p *kindPod) { p.Spec.NodeSelector = map[string]string{stage4bPoolKey: "legion"} }},
-		{"the Legion pool's toleration", "a toleration of legion.dev/pool", func(p *kindPod) {
-			p.Spec.Tolerations = []kindToleration{{Key: stage4bPoolKey}}
+		{"models.yml elsewhere", "mounts models.yml", func(p *corev1.Pod) { p.Spec.Containers[0].VolumeMounts[0].MountPath = "/home/legion/models.yml" }},
+		{"the Legion pool's selector", "nodeSelector legion.dev/pool=legion", func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{stage4bPoolKey: "legion"} }},
+		{"the Legion pool's toleration", "a toleration of legion.dev/pool", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: stage4bPoolKey}}
 		}},
-		{"an escalating container", "container roles is not restricted: allowPrivilegeEscalation is not false", func(p *kindPod) {
+		{"an escalating container", "container roles is not restricted: allowPrivilegeEscalation is not false", func(p *corev1.Pod) {
 			p.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation = &yes
 		}},
-		{"a launcher dialling the bound address", "launcher dials tcp://0.0.0.0:7001, not advertise_host at tcp://172.18.0.1:7001", func(p *kindPod) {
+		{"a launcher dialling the bound address", "launcher dials tcp://0.0.0.0:7001, not advertise_host at tcp://172.18.0.1:7001", func(p *corev1.Pod) {
 			p.Spec.Containers[0].Command[3] = "tcp://0.0.0.0:7001"
 		}},
-		{"the provision volume in the roles container", "the roles container mounts the provision volume", func(p *kindPod) {
-			p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, kindVolumeMount{Name: "provision", MountPath: sandbox.ProvisionDir})
+		{"the provision volume in the roles container", "the roles container mounts the provision volume", func(p *corev1.Pod) {
+			p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "provision", MountPath: sandbox.ProvisionDir})
 		}},
-		{"a gh volume of another role's Secret", `gh-tester projects Secret "sb-issue-pod-merger"`, func(p *kindPod) {
+		{"a gh volume of another role's Secret", `gh-tester projects Secret "sb-issue-pod-merger"`, func(p *corev1.Pod) {
 			for i, volume := range p.Spec.Volumes {
 				if volume.Name == "gh-tester" {
-					p.Spec.Volumes[i].Secret = &kindSecretVolume{SecretName: "sb-issue-pod-merger", DefaultMode: volume.Secret.DefaultMode, Items: volume.Secret.Items}
+					p.Spec.Volumes[i].Secret = &corev1.SecretVolumeSource{SecretName: "sb-issue-pod-merger", DefaultMode: volume.Secret.DefaultMode, Items: volume.Secret.Items}
 				}
 			}
 		}},
-		{"a gh volume with no renames", "gh-planner projects", func(p *kindPod) {
+		{"a gh volume with no renames", "gh-planner projects", func(p *corev1.Pod) {
 			for i, volume := range p.Spec.Volumes {
 				if volume.Name == "gh-planner" {
-					p.Spec.Volumes[i].Secret = &kindSecretVolume{SecretName: volume.Secret.SecretName, DefaultMode: volume.Secret.DefaultMode,
+					p.Spec.Volumes[i].Secret = &corev1.SecretVolumeSource{SecretName: volume.Secret.SecretName, DefaultMode: volume.Secret.DefaultMode,
 						Items: volume.Secret.Items[:len(volume.Secret.Items)-1]}
 				}
 			}
 		}},
-		{"a writable gh mount", "the roles container mounts gh volumes", func(p *kindPod) {
+		{"a writable gh mount", "the roles container mounts gh volumes", func(p *corev1.Pod) {
 			p.Spec.Containers[0].VolumeMounts[len(p.Spec.Containers[0].VolumeMounts)-1].ReadOnly = false
 		}},
-		{"a shared process namespace", "shareProcessNamespace is set", func(p *kindPod) { p.Spec.ShareProcessNamespace = &yes }},
-		{"another clone helper", "the --credential-helper of workspace-init is store", func(p *kindPod) { p.Spec.InitContainers[0].Command[4] = "store" }},
-		{"the daemon's default reservation", "container workspace-init reserves cpu 2 of 2, memory 8Gi of 8Gi", func(p *kindPod) {
-			p.Spec.InitContainers[0].Resources.Requests = map[string]string{"cpu": "2", "memory": "8Gi", "ephemeral-storage": "2Gi"}
-			p.Spec.InitContainers[0].Resources.Limits = map[string]string{"cpu": "2", "memory": "8Gi", "ephemeral-storage": "6Gi"}
+		{"a shared process namespace", "shareProcessNamespace is set", func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = &yes }},
+		{"another clone helper", "the --credential-helper of workspace-init is store", func(p *corev1.Pod) { p.Spec.InitContainers[0].Command[4] = "store" }},
+		{"the daemon's default reservation", "container workspace-init reserves cpu 2 of 2, memory 8Gi of 8Gi", func(p *corev1.Pod) {
+			p.Spec.InitContainers[0].Resources = corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("2Gi")},
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
+			}
 		}},
-		{"a bursting roles container", `container roles requests cpu "750m", limited to "4"`, func(p *kindPod) {
-			p.Spec.Containers[0].Resources.Limits = map[string]string{"cpu": "4", "memory": "1536Mi", "ephemeral-storage": "6Gi"}
+		{"a bursting roles container", `container roles requests cpu "750m", limited to "4"`, func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"),
+				corev1.ResourceMemory: resource.MustParse("1536Mi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")}
 		}},
-		{"a Burstable pod", "qosClass Burstable", func(p *kindPod) { p.Status.QOSClass = "Burstable" }},
-		{"an affinity", "affinity {}", func(p *kindPod) { p.Spec.Affinity = json.RawMessage(`{}`) }},
+		{"a Burstable pod", "qosClass Burstable", func(p *corev1.Pod) { p.Status.QOSClass = corev1.PodQOSBurstable }},
+		{"an affinity", "affinity {}", func(p *corev1.Pod) { p.Spec.Affinity = &corev1.Affinity{} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pod := stage4bShapedPod(t, shape, "legion-kind")
+			pod := stage4bShapedPod(shape, "legion-kind")
 			tc.edit(&pod)
 			if verdict := strings.Join(stage4bPodShape(pod, shape), "; "); !strings.Contains(verdict, tc.want) {
 				t.Fatalf("the shape answered %q, want a departure naming %q", verdict, tc.want)

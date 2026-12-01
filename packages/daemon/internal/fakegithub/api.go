@@ -39,9 +39,10 @@ import (
 //     /repos/{owner}/{repo}/git/refs (ghbranch.Create), read from and written to the bare
 //     repository git serves;
 //   - pull requests: GET /repos/{owner}/{repo}/pulls?head=&state= (githubrest.OpenPullRequestOn and
-//     the daemon's pull request reads), GET .../pulls/{number}, GET .../pulls/{number}/reviews and
-//     GET .../pulls/{number}/reviews/{id};
-//   - GET .../collaborators/{login}/permission and GET .../activity?ref= (the review round's reads);
+//     the daemon's pull request reads) and GET .../pulls/{number};
+//   - GET .../pulls/{number}/reviews and GET .../activity?ref= (the review round's reads), each
+//     an empty list: the server holds no review and no branch activity, so the daemon makes none
+//     of the reads a listed review leads to (the review's body and its author's permission);
 //   - GET .../tarball/{ref} (the leak check's source), a gzipped tar git archive writes.
 //
 // Anything else answers 404 with GitHub's Not Found body, so a call this list lacks fails loudly
@@ -117,26 +118,6 @@ type PullRequest struct {
 	UpdatedAt      time.Time
 }
 
-// Review is a review of a pull request.
-type Review struct {
-	ID          int64
-	User        string
-	State       string
-	Body        string
-	CommitID    string
-	SubmittedAt time.Time
-}
-
-// Activity is an entry of a branch's activity (GET /activity): what moved it, from which commit to
-// which, when, and who.
-type Activity struct {
-	Type          string
-	Before, After string
-	Actor         string
-	ActorType     string
-	Timestamp     time.Time
-}
-
 // AddPullRequest adds pr to the repository slug names and returns it as the server holds it: the
 // next number when it names none, open when it names no state, updated now when it names no time.
 func (s *Server) AddPullRequest(t testing.TB, slug string, pr PullRequest) PullRequest {
@@ -164,38 +145,6 @@ func (s *Server) AddPullRequest(t testing.TB, slug string, pr PullRequest) PullR
 	}
 	s.opened(repo, pr, strings.TrimSpace(head))
 	return pr
-}
-
-// AddReview adds review to pull request number of slug and returns it with its id.
-func (s *Server) AddReview(t testing.TB, slug string, number int, review Review) Review {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	repo := s.served(t, slug)
-	if review.ID == 0 {
-		review.ID = s.nextID()
-	}
-	repo.reviews[number] = append(repo.reviews[number], review)
-	return review
-}
-
-// SetPermission gives login permission (admin, maintain, write, triage or read) on slug; a login
-// given none is no collaborator, which GitHub answers 404.
-func (s *Server) SetPermission(t testing.TB, slug, login, permission string) {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.served(t, slug).permissions[strings.ToLower(login)] = permission
-}
-
-// AddActivity adds entry, the newest, to branch's activity on slug.
-func (s *Server) AddActivity(t testing.TB, slug, branch string, entry Activity) {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	repo := s.served(t, slug)
-	ref := "refs/heads/" + branch
-	repo.activity[ref] = append([]Activity{entry}, repo.activity[ref]...)
 }
 
 // served is the repository slug names, failing the test when the server serves none; s.mu is held.
@@ -530,54 +479,9 @@ func (s *Server) repositoryAPI(w http.ResponseWriter, r *http.Request, who calle
 	case len(rest) == 2 && rest[0] == "pulls" && get:
 		s.withPull(w, repo, rest[1], func(pr *PullRequest) { answer(w, http.StatusOK, s.pullJSON(repo, pr, false)) })
 	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "reviews" && get:
-		s.withPull(w, repo, rest[1], func(pr *PullRequest) {
-			listed := []map[string]any{}
-			if atoi(r.URL.Query().Get("page")) <= 1 {
-				s.mu.Lock()
-				for _, review := range repo.reviews[pr.Number] {
-					listed = append(listed, reviewJSON(review))
-				}
-				s.mu.Unlock()
-			}
-			answer(w, http.StatusOK, listed)
-		})
-	case len(rest) == 4 && rest[0] == "pulls" && rest[2] == "reviews" && get:
-		s.withPull(w, repo, rest[1], func(pr *PullRequest) {
-			id, _ := strconv.ParseInt(rest[3], 10, 64)
-			s.mu.Lock()
-			reviews := slices.Clone(repo.reviews[pr.Number])
-			s.mu.Unlock()
-			for _, review := range reviews {
-				if review.ID == id {
-					answer(w, http.StatusOK, reviewJSON(review))
-					return
-				}
-			}
-			notFound(w)
-		})
-	case len(rest) == 3 && rest[0] == "collaborators" && rest[2] == "permission" && get:
-		s.mu.Lock()
-		permission, ok := repo.permissions[strings.ToLower(rest[1])]
-		s.mu.Unlock()
-		if !ok {
-			refuse(w, http.StatusNotFound, rest[1]+" is not a user")
-			return
-		}
-		answer(w, http.StatusOK, map[string]any{"permission": permission, "role_name": permission,
-			"user": map[string]any{"login": rest[1], "type": "User"}})
+		s.withPull(w, repo, rest[1], func(*PullRequest) { answer(w, http.StatusOK, []map[string]any{}) })
 	case len(rest) == 1 && rest[0] == "activity" && get:
-		listed := []map[string]any{}
-		if atoi(r.URL.Query().Get("page")) <= 1 {
-			ref := r.URL.Query().Get("ref")
-			s.mu.Lock()
-			for _, entry := range repo.activity[ref] {
-				listed = append(listed, map[string]any{"activity_type": entry.Type, "before": entry.Before, "after": entry.After,
-					"ref": ref, "timestamp": entry.Timestamp.UTC().Format(time.RFC3339),
-					"actor": map[string]any{"login": entry.Actor, "type": cmp.Or(entry.ActorType, "User")}})
-			}
-			s.mu.Unlock()
-		}
-		answer(w, http.StatusOK, listed)
+		answer(w, http.StatusOK, []map[string]any{})
 	case len(rest) == 2 && rest[0] == "tarball" && get:
 		s.tarball(w, repo, rest[1])
 	default:
@@ -733,11 +637,6 @@ func (s *Server) pullJSON(repo *repository, pr *PullRequest, listed bool) map[st
 		body["mergeable_state"] = cmp.Or(pr.MergeableState, "unknown")
 	}
 	return body
-}
-
-func reviewJSON(review Review) map[string]any {
-	return map[string]any{"id": review.ID, "user": map[string]any{"login": review.User}, "state": review.State,
-		"body": review.Body, "commit_id": review.CommitID, "submitted_at": review.SubmittedAt.UTC().Format(time.RFC3339)}
 }
 
 // tarball is GET /tarball/{ref}: git archive's gzipped tar of the commit ref names, under the
