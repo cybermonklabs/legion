@@ -136,11 +136,6 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 	}
 	prefix, suffix, _ := strings.Cut(filepath.Clean(template), manifest.ShardToken)
 	const sep = string(filepath.Separator)
-	// This directory already covers every expansion when it is not the root.
-	if dir := filepath.Dir(strings.TrimSuffix(prefix, sep)); dir != "." {
-		return slices.ContainsFunc(changed, func(path string) bool { return pathsOverlap(dir, path) })
-	}
-
 	ending, tail, _ := strings.Cut(suffix, sep)
 	return slices.ContainsFunc(changed, func(path string) bool {
 		path = filepath.Clean(path)

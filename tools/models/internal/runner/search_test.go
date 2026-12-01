@@ -250,6 +250,65 @@ func TestApalacheVersionReadOnce(t *testing.T) {
 	}
 }
 
+func TestSimulationOnlyEndsDecidedPropertiesWithPass(t *testing.T) {
+	for _, tc := range []struct {
+		name, depth string
+		stages      []string
+	}{
+		{name: "depth_sim", depth: "sim"},
+		{name: "ci_stage_simulate", depth: "ci", stages: []string{"simulate"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{
+				{Name: "mutex", Kind: "hold"},
+				{Name: "reached", Kind: "witness"},
+				{Name: "expected", Kind: "violate"},
+			}
+			path := filepath.Join(t.TempDir(), "report.jsonl")
+			options := Options{Depth: tc.depth, Jobs: 1, Report: path}
+			choose := selection.Options{All: true, Depth: tc.depth, Jobs: options.Jobs, Stages: tc.stages}
+			if tc.depth == "sim" {
+				options.Seed, options.Samples = "0x51a7", 100
+				choose.Seed, choose.Samples = &options.Seed, &options.Samples
+			}
+			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, choose, nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
+				if java {
+					t.Fatal("simulate-only run requested Java")
+				}
+				return s.env, nil
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				switch {
+				case c.Args[1] == "run" && slices.Contains(c.Args, "--invariants"):
+					return checker.Output{Text: simOK}
+				case c.Args[1] == "run" && slices.Contains(c.Args, "--witnesses"):
+					return checker.Output{Text: simOK + "reached was observed in 1 trace(s) out of 30 explored (3.33%)\n"}
+				case c.Args[1] == "run" && slices.Contains(c.Args, "--invariant=expected"):
+					return checker.Output{Text: "[violation] Found an issue (2ms).\n  ❌ expected\n", Code: 1}
+				default:
+					t.Fatalf("unexpected checker: %v", c.Args)
+					return checker.Output{}
+				}
+			}
+			run(t, s.Runner, models, options, 0)
+			var ended []string
+			for _, e := range reportEvents(t, path) {
+				if e.Test != "" && (e.Action == "pass" || e.Action == "fail" || e.Action == "skip") {
+					ended = append(ended, e.Test+":"+e.Action)
+				}
+			}
+			if want := []string{"mutex:pass", "reached:pass", "expected:pass"}; !slices.Equal(ended, want) {
+				t.Fatalf("property end events = %v, want %v", ended, want)
+			}
+		})
+	}
+}
+
 func TestCompletedSampleUsesItsTimeInEveryOutput(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "expected", Kind: "violate"}, {Name: "reached", Kind: "witness"}}

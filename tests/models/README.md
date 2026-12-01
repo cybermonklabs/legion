@@ -226,9 +226,7 @@ Otherwise it exits `0`.
 `--changed-since <rev>` compares the named commit with `HEAD`, not with uncommitted changes.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
 Other changes select models whose model, code, fault, input or axioms script paths match.
-For a family's `path` or generator argument with `{shard}`, take the text before `{shard}` and remove any trailing slash.
-If that prefix has a directory other than `.`, any change under that directory selects the model.
-Otherwise, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
+For a family's `path` or generator argument with `{shard}`, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
 The text on either side of the shard number must match the template.
 For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
 Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.

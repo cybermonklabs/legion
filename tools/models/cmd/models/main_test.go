@@ -347,6 +347,7 @@ func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/sub/approved_{shard}.qnt","shards":16,
 		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","data/{shard}.json","unrelated.txt"]},
+		{"family":"nested","path":"tests/models/shards/{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"},
 		{"family":"root","path":"approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	root := runRepo(t, catalog)
 	if err := os.Mkdir(filepath.Join(root, "data"), 0o700); err != nil {
@@ -367,7 +368,7 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 		want int
 	}{
 		{"shards/sub/approved_3.qnt", 1},
-		{"shards/sub/other.qnt", 1},
+		{"shards/sub/other.qnt", 0},
 		{"approved_3.qnt", 1},
 		{"approved_16.qnt", 0},
 		{"generate", 1},
@@ -375,6 +376,7 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 		{"data/3.json", 1},
 		{"data/16.json", 0},
 		{"shards/elsewhere.qnt", 0},
+		{"tests/models/other/x.qnt", 0},
 		{"unrelated.txt", 0},
 	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
