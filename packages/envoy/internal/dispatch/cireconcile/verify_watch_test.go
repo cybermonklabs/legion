@@ -151,7 +151,7 @@ func (h *harness) waitListed(head contracts.CIHead, revision uint64) contracts.C
 // made no watch because it never listed does not count as one that made none.
 func TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, verdictAppID)
+	h := newVerifyHarness(t, reviewerAppID)
 	creates := h.followVerifyCreates()
 
 	for range 20 {
@@ -170,7 +170,7 @@ func TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests(t *testing.T) {
 // follows the bucket's puts and deletes rather than keeping what its first read found.
 func TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, verdictAppID)
+	h := newVerifyHarness(t, reviewerAppID)
 	if first := h.listing(); first.Err != nil || len(first.Requests) != 0 {
 		t.Fatalf("the first listing of an empty bucket answered %+v", first)
 	}
@@ -198,7 +198,7 @@ func TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted(t *testing.T)
 // requests wrong.
 func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, verdictAppID)
+	h := newVerifyHarness(t, reviewerAppID)
 	old := verifyHead(1)
 	stale := h.waitListed(old, h.mustPutVerifyRequest(h.ciBucket(), old, 1))
 
@@ -240,7 +240,7 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	h := newVerifyHarnessOn(t, verdictAppID, uri)
+	h := newVerifyHarnessOn(t, reviewerAppID, uri)
 	before := verifyHead(1)
 	h.waitListed(before, h.mustPutVerifyRequest(h.ciBucket(), before, 1))
 	creates := h.followVerifyCreates()
@@ -276,7 +276,7 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testin
 // more.
 func TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, verdictAppID)
+	h := newVerifyHarness(t, reviewerAppID)
 	head := verifyHead(1)
 	revision := h.mustPutVerifyRequest(h.ciBucket(), head, 1)
 	h.waitListed(head, revision)

@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -48,10 +48,9 @@ const (
 	pullNumber = "7"
 	headSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 
-	// The verdict App's id, the App that writes `legion-verdict` and that GitHub makes a check
-	// suite for on every push, and another App's, as GitHub's own JSON carries them: a number.
-	verdictApp = 5341240
-	otherApp   = 98765
+	// The review App's id, and another App's, as GitHub's own JSON carries them: a number.
+	reviewerApp = 15368
+	otherApp    = 98765
 
 	webhookSecret = "cireconcile-secret"
 )
@@ -67,9 +66,9 @@ const (
 	checkSuitesPath = "/repos/" + gitHubRepository + "/commits/" + headSHA + "/check-suites"
 )
 
-// verdictAppID is the verdict App's id as a Reconciler and the listener's webhook take it: the
+// reviewerAppID is the review App's id as a Reconciler and the listener's webhook take it: the
 // text of the number GitHub's own objects carry.
-var verdictAppID = strconv.Itoa(verdictApp)
+var reviewerAppID = strconv.Itoa(reviewerApp)
 
 // harness is one test's whole stack: the GitHub stand-in, a Postgres of this test's own with no
 // delivery_settings row, the package's shared NATS under a JetStream account of this test's own
@@ -85,8 +84,8 @@ type harness struct {
 	webhook    http.HandlerFunc
 	logs       *syncBuffer
 	reconciler *Reconciler
-	// verdict is the verdict App's id this test's listener and pass were built with, "" for none,
-	// which startListener gives the webhook handler it mounts, as cmd/listener does.
+	// verdict is the verdict App's id this test's listener was built with, "" for none:
+	// startListener gives it to the webhook handler, as cmd/listener does.
 	verdict string
 	// issues counts the issues issueInRepository has recorded, so each one it records has a key
 	// and a number of its own without its caller passing them.
@@ -107,9 +106,9 @@ type harness struct {
 
 // newHarness is the whole stack with the listener already running, which every test wants but
 // the one about a pass that runs before the listener has made the CI bucket.
-func newHarness(t *testing.T, verdict string) *harness {
+func newHarness(t *testing.T, reviewer string) *harness {
 	t.Helper()
-	h := newHarnessBeforeTheListener(t, verdict)
+	h := newHarnessBeforeTheListener(t, reviewer)
 	h.startListener()
 	return h
 }
@@ -118,16 +117,16 @@ func newHarness(t *testing.T, verdict string) *harness {
 // repository's installation and identity under any casing of its name, and a verify request names
 // the repository as GitHub spells it, where a pass reads it under its lower-cased row;
 // the stand-in answers only the names it was given, so it is given GitHub's spelling too.
-func newVerifyHarness(t *testing.T, verdict string) *harness {
+func newVerifyHarness(t *testing.T, reviewer string) *harness {
 	t.Helper()
-	return newVerifyHarnessOn(t, verdict, testnats.URL(t))
+	return newVerifyHarnessOn(t, reviewer, testnats.URL(t))
 }
 
 // newVerifyHarnessOn is newVerifyHarness on the NATS server at uri: a test that stops and starts
 // its server passes one of its own (testnats.Start).
-func newVerifyHarnessOn(t *testing.T, verdict, uri string) *harness {
+func newVerifyHarnessOn(t *testing.T, reviewer, uri string) *harness {
 	t.Helper()
-	h := newHarnessOn(t, verdict, uri)
+	h := newHarnessOn(t, reviewer, uri)
 	h.verify = true
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.startListener()
@@ -140,16 +139,24 @@ func (h *harness) verifyPass() {
 	h.reconciler.Verify(h.ctx)
 }
 
+// clockAt sets the clock the Reconciler's waits are timed by (Reconciler.now) to start, and
+// answers what moves it on. The passes and the verify loop read it on the test's own goroutine.
+func (h *harness) clockAt(start time.Time) (advance func(time.Duration)) {
+	now := start
+	h.reconciler.now = func() time.Time { return now }
+	return func(by time.Duration) { now = now.Add(by) }
+}
+
 // newHarnessBeforeTheListener is the stack with no CI bucket: NATS is up, so a pass runs, but
 // nothing has made envoy_ci_state yet, which is where a Dispatch process booted ahead of the
 // listener stands. startListener then makes the bucket, as the listener itself does.
-func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
+func newHarnessBeforeTheListener(t *testing.T, reviewer string) *harness {
 	t.Helper()
-	return newHarnessOn(t, verdict, testnats.URL(t))
+	return newHarnessOn(t, reviewer, testnats.URL(t))
 }
 
 // newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri.
-func newHarnessOn(t *testing.T, verdict, uri string) *harness {
+func newHarnessOn(t *testing.T, reviewer, uri string) *harness {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -169,7 +176,7 @@ func newHarnessOn(t *testing.T, verdict, uri string) *harness {
 		pool:    database.Pool,
 		bus:     client,
 		logs:    logs,
-		verdict: verdict,
+		verdict: reviewer,
 		reconciler: &Reconciler{
 			Pool:   database.Pool,
 			GitHub: github.client(limits),
@@ -177,7 +184,7 @@ func newHarnessOn(t *testing.T, verdict, uri string) *harness {
 			// The writer is bound by the first pass that finds NATS connected and the bucket
 			// made, as the running pass binds it, rather than here.
 			Open:         openWriter(t, client),
-			VerdictAppID: verdict,
+			VerdictAppID: reviewer,
 			Logger:       slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			// A test waits for no pace.
 			Pace: 0,
@@ -325,110 +332,82 @@ func (h *harness) replica() *Reconciler {
 	}
 }
 
-// seedProjectDefault gives repository a project of its own whose default repository it is, as
-// PUT /api/v1/projects/{key}/default-repository sets it. A project has one default repository,
-// so each repository a test covers this way takes a project of its own.
-func (h *harness) seedProjectDefault(repository string) {
+// longAgo is the event time a seeded head row carries: older than UnreadGrace, so a pass takes the
+// head up at once.
+var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+
+// seedHead stores one pull request's head row as a `pull_request` event's write stores it
+// (delivery.UpsertPullRequestHead), in state, with its event at eventAt: the row a pass takes up
+// once its head is unread for CI. The repository is GitHub's own spelling, which is what the
+// intake stores and every CI record is keyed by.
+func (h *harness) seedHead(repository string, number int64, sha, state string, eventAt time.Time) {
 	h.t.Helper()
-	h.defaults++
-	key := fmt.Sprintf("CIR%d", h.defaults)
-	if _, err := h.pool.Exec(h.ctx, `
-		insert into projects (key, name, default_assignee, default_repo) values ($1, 'CI reconcile', 'alice', $2)
-	`, key, repository); err != nil {
-		h.t.Fatalf("make %s the default repository of project %s: %v", repository, key, err)
+	read := time.Now()
+	if err := delivery.UpsertPullRequestHead(h.ctx, h.pool, nil, delivery.PullRequestHead{
+		Repo: repository, Number: int(number), HeadSHA: sha, HeadRef: fmt.Sprintf("topic-%d", number), BaseRef: "main",
+		State: state, AttributionSource: "none", AttributionComplete: true, Title: "the work",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repository, number), EventAt: &eventAt, CheckedAt: &read,
+	}); err != nil {
+		h.t.Fatalf("store the head row of %s#%d: %v", repository, number, err)
 	}
 }
 
-// seedRenamePair records that the repository called repository was renamed to the full
-// `owner/name` renamedTo, as a repo_projects row with a renamed_to: that table is the one place
-// Dispatch holds a rename, and a person declared it, since GitHub answers 404 for the
-// installation of the name the repository was renamed away from. The harness's Reconciler then
-// takes the pairs read after the seed, as a boot reads them (store.ReadRepoRenames). The pair
-// covers no repository: a test that wants the old name read names it by a project's default
-// repository or an issue's own, as a row the boot's rename pass missed does.
-func (h *harness) seedRenamePair(repository, renamedTo string) {
+// ciReadSHA is the head commit a pass last took up for one row (pull_request_heads.ci_read_sha),
+// and "" where no pass has.
+func (h *harness) ciReadSHA(repository string, number int64) string {
 	h.t.Helper()
-	h.seedProject()
-	if _, err := h.pool.Exec(h.ctx, `
-		insert into repo_projects (repo, project, created_by, renamed_to)
-		values ($1, 'CIR', '{"kind":"system","id":"test"}'::jsonb, $2)
-	`, repository, renamedTo); err != nil {
-		h.t.Fatalf("record that %s is called %s today: %v", repository, renamedTo, err)
+	var sha *string
+	if err := h.pool.QueryRow(h.ctx, `select ci_read_sha from pull_request_heads where repo = $1 and number = $2`, repository, number).Scan(&sha); err != nil {
+		h.t.Fatalf("read the CI read of %s#%d: %v", repository, number, err)
 	}
-	pairs, err := store.ReadRepoRenames(h.ctx, h.pool)
-	if err != nil {
-		h.t.Fatalf("read the rename pairs: %v", err)
+	if sha == nil {
+		return ""
 	}
-	h.reconciler.Renames = refs.NewRenames(pairs)
+	return *sha
 }
 
-// seedProject makes the project CIR, which holds the issues issueInRepository records and the
-// rename pairs seedRenamePair records. It names no default repository, so no repository is
-// covered through it. It does nothing where the project is made already.
-func (h *harness) seedProject() {
-	h.t.Helper()
-	if _, err := h.pool.Exec(h.ctx, `
-		insert into projects (key, name, default_assignee) values ('CIR', 'CI reconcile', 'alice') on conflict (key) do nothing
-	`); err != nil {
-		h.t.Fatalf("seed the project: %v", err)
-	}
-}
-
-// issueInRepository records one issue naming repository as its own, as an issue write does: an
-// issue's repository is any `owner/name`, and no project's default has to name it
-// (api/issue_repo.go, migration 20261112004945_issue_repo_needs_no_mapping). The issue is of the
-// project CIR, which names no default repository (seedProject).
-func (h *harness) issueInRepository(repository string) {
-	h.t.Helper()
-	h.seedProject()
-	h.issues++
-	key := fmt.Sprintf("CIR-%d", h.issues)
-	if _, err := h.pool.Exec(h.ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank, repo)
-		values ($1, 'CIR', $2, 'A head of its own', '{"kind":"system","id":"test"}'::jsonb, 'U', $3)
-	`, key, h.issues, repository); err != nil {
-		h.t.Fatalf("record %s in %s: %v", key, repository, err)
-	}
-}
-
-// listHead makes the stand-in answer with one open pull request at one head, of the repository
-// the row names and of the name GitHub gives it.
+// listHead makes the App installed on the harness's repository and stores one open pull request
+// at one head, its event long ago, so a pass takes it up.
 func (h *harness) listHead() {
-	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
-	h.github.setPullRequests(gitHubRepository, fakePull{number: 7, sha: headSHA})
+	h.listHeads(fakePull{number: 7, sha: headSHA})
 }
 
-// listHeads makes the stand-in answer with these open pull requests of the harness's repository,
-// as listHead does for the one head most tests reconcile. The pass reads a repository's heads
-// in pull request number order whatever order they are given in here, which is what a test of
-// the cursor reads back out of the stand-in's own log of the requests it was sent.
+// listHeads is listHead for each of these open pull requests of the harness's repository.
 func (h *harness) listHeads(pulls ...fakePull) {
-	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
-	h.github.setPullRequests(gitHubRepository, pulls...)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	for _, pull := range pulls {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	}
 }
 
-// queriesFor is how many GraphQL queries the stand-in was asked about one repository, however
-// many pages those queries covered.
-func (h *harness) queriesFor(repository string) int {
-	asked := 0
-	for _, query := range h.github.queriesAsked() {
-		if query.repository == repository {
-			asked++
-		}
-	}
-	return asked
+// head is open pull request number of the harness's repository, at a head commit of its own.
+func head(number int64) fakePull {
+	return fakePull{number: number, sha: fmt.Sprintf("%040x", number)}
 }
 
-// pagesAsked is the pages of one repository the stand-in was queried for since the query at
-// from, in the order it was asked: the slice of the one order a pass took.
-func (h *harness) pagesAsked(from int, repository string) []int {
-	var asked []int
-	for _, query := range h.github.queriesAsked()[from:] {
-		if query.repository == repository {
-			asked = append(asked, query.page)
-		}
+// heads is the open pull requests 1..count.
+func heads(count int64) []fakePull {
+	made := make([]fakePull, 0, count)
+	for number := int64(1); number <= count; number++ {
+		made = append(made, head(number))
 	}
-	return asked
+	return made
+}
+
+// atHead is item, a check object, as GitHub lists it for sha of repository.
+func atHead(repository, sha string, item object) object {
+	item["head_sha"] = sha
+	item["html_url"] = fmt.Sprintf("https://github.com/%s/runs/%v", repository, item["id"])
+	return item
+}
+
+// runsOf and suitesOf are the paths the stand-in lists one head's check runs and check suites at.
+func runsOf(pull fakePull) string {
+	return "/repos/" + gitHubRepository + "/commits/" + pull.sha + "/check-runs"
+}
+
+func suitesOf(pull fakePull) string {
+	return "/repos/" + gitHubRepository + "/commits/" + pull.sha + "/check-suites"
 }
 
 // pass runs one reconcile pass.
@@ -550,6 +529,25 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("the record is not JSON: %v", err)
 	}
 	return &state, entry.Revision()
+}
+
+// putUnmarkedRecord writes the head's record as a writer that does not know the webhook mark
+// leaves it: one check run, named test, of id and conclusion, and no `webhook` field. Every record
+// in the bucket when this release is deployed is such a record, and so is one a listener or a
+// Dispatch of the release before writes again.
+func (h *harness) putUnmarkedRecord(id int, conclusion string) {
+	h.t.Helper()
+	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		h.t.Fatalf("open the CI bucket: %v", err)
+	}
+	raw := fmt.Sprintf(`{"owner":%q,"repo":%q,"number":%q,"sha":%q,`+
+		`"checks":{"test":{"name":"test","check_run_id":%d,"url":"","status":"completed","conclusion":%q,"observed_at":"2026-11-05T03:01:00Z"}},`+
+		`"suites":{},"last_event_at":%d,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`,
+		gitHubOwner, gitHubName, pullNumber, headSHA, id, conclusion, time.Now().UnixMilli())
+	if _, err := kv.Put(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), []byte(raw)); err != nil {
+		h.t.Fatalf("store the record written without the webhook mark: %v", err)
+	}
 }
 
 // post sends the listener's real webhook handler one GitHub event, as GitHub sends it, and fails

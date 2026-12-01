@@ -20,38 +20,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// verdictAppID is the verdict App's id as a reconcile pass takes it, from DISPATCH_VERDICT_APP_ID
-// or, while that is unset or blank, its former name DISPATCH_REVIEWER_APP_ID (envconf.Renamed). The
-// pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run
-// from any App (contracts.ReviewerVerdictDecision), and leaves that App's own check suites out of
-// the record (contracts.VerdictAppsOwnSuite). Unset it is empty: the pass then records no verdict
-// check run and every App's completed suite.
-//
-// A positive decimal number is read as the number GitHub's own objects carry under app.id, so a
-// value written with a leading zero still matches that App, as DISPATCH_APP_ID's own reader reads
-// one (auth.LoadAppFromEnv). The listener reads a leading zero as no App id, so that is the one
-// value the two programs read apart. Any other value of DISPATCH_VERDICT_APP_ID refuses startup
-// naming it. Any other value of DISPATCH_REVIEWER_APP_ID is named at WARN and kept as it was set,
-// which matches no App: the Dispatch compose file fills that name from the listener's
-// ENVOY_REVIEWER_APP_ID, a running deployment may hold a value there that is not a positive
-// decimal number, and refusing it would stop Dispatch at the upgrade.
+// A malformed legacy setting must not stop an upgrade. It matches no GitHub App.
 func verdictAppID(env settingValues) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return "", nil
 	}
-	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id != 0 {
+	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
 		return strconv.FormatUint(id, 10), nil
 	}
 	if name == "DISPATCH_REVIEWER_APP_ID" {
-		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number: it matches no App, so the CI reconcile pass records no tester or architect check run and leaves no App's check suites out; set DISPATCH_VERDICT_APP_ID to the verdict App's id", "value", raw)
+		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number: it matches no App; set DISPATCH_VERDICT_APP_ID to the verdict App's id", "value", raw)
 		return raw, nil
 	}
 	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
@@ -90,25 +75,20 @@ func (r *registeredInstance) get() string {
 // since GitHub budgets the App rather than a process.
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
-// for one interval ends on it, logs its line and leaves the next pass the cursor it reached, so
-// the loop's lease is never held past the pass that is due next. It is also what the pass spreads
-// its requests over: the gap it leaves between two of them is a share of this interval divided by
-// the requests the work it knows of will take (cireconcile.RequestPace is the slowest it will
-// read, cireconcile.FastestRequestPace the fastest).
+// for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
+// next, so the loop's lease is never held past the pass that is due next. The pass leaves
+// cireconcile.RequestPace between two of its requests.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
-// id rather than be handed it.
-//
-// renames is the rename pairs the boot read, which each pass names its repositories by
-// (cireconcile.Reconciler.Renames). counted is the process's one count of its calls to GitHub,
-// which the pass's client counts on for the rate reading (nil counts none).
+// id rather than be handed it. counted is the process's one count of its calls to GitHub, which
+// the pass's client counts on for the rate reading (nil counts none).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -137,7 +117,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	return &cireconcile.Reconciler{
 		Pool:         database.Pool,
-		Renames:      renames,
 		GitHub:       github,
 		Limits:       limits,
 		Open:         open,
