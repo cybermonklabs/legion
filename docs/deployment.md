@@ -7,7 +7,7 @@ Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
-Raw key secrets are not used.
+This runbook's daemon holds no App private key.
 Configure each App with `app_id` and `token_command`, as [the App section](#the-legion-implementer-and-legion-reviewer-apps) shows.
 
 `secrets` and `agent-secrets` are two CLIs over two stores, and a name can exist in both.
@@ -172,7 +172,7 @@ The controller's default owner is refused at once instead, because `ControllerCr
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 
-Each App needs its own `app_id` and `token_command`, with no second credential source.
+Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
 See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rotation procedure.
 
 ## What a pane's `gh`, `git` and `jj` are

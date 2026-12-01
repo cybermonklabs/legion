@@ -659,7 +659,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", message)
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			return noCheck(t, "PATH="+filepath.Dir(git)).Push(bound(t), PushRequest{
-				Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
 		}
@@ -788,7 +788,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", "a commit of nothing in particular")
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			err = guard.Push(bound(t), PushRequest{
-				Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
 			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {

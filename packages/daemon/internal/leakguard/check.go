@@ -360,9 +360,7 @@ func found(path, source string) (string, error) {
 // its bound ran out instead of answering. GIT_TERMINAL_PROMPT=0 refuses git's own prompt, and the
 // two askpass programs point at one that exits without an answer, which both git and ssh read as
 // "no credential". SSH_ASKPASS_REQUIRE=force is what makes ssh use its askpass where it has a
-// terminal of its own. The reads of what a push's destination holds keep the rest of the push's
-// environment, and these names are what keeps them from prompting for a credential
-// (Guard.heldRead).
+// terminal of its own.
 func promptsNothing(noAnswer string) []string {
 	return []string{
 		"GIT_TERMINAL_PROMPT=0",
@@ -401,7 +399,8 @@ func modeArgv(path, mode string, args ...string) []string {
 // repository's visibility (gh's REST read; where that is refused for a rate limit, gh's GraphQL
 // read and git's ls-remote; where gh failed on its connection, gh's token answer, curl's REST read
 // and git's ls-remote; and where `legion gh` refuses it for an owner the project does not serve,
-// git's ls-remote), or a git command a push's records are read with.
+// git's ls-remote), a read of what a push's destination holds, or a git command a push's records
+// are read with.
 type child struct {
 	// argv is the command and its arguments, argv[0] naming the program.
 	argv []string
@@ -413,14 +412,12 @@ type child struct {
 	// child which of that base's entries the child keeps, each read as its name and its value,
 	// which Guard.env splits once. It is made from the whole base because what one entry may keep
 	// can depend on another, as ALL_PROXY does on what HTTPS_PROXY names (TokenChildKeeps). The
-	// guard's own names and env go on top either way. Nil keeps the whole base, which is what
-	// every child keeps but the visibility read made with no credential (Guard.lsRemote), which
-	// keeps what lsRemoteInherits allows, the read through curl (Guard.CurlGet), the read of the
-	// push's configuration (Guard.pushConfiguration), which keeps all of the base but GIT_CONFIG
-	// (withoutConfigFile), and the read of git's own exec path (Guard.ownExecPath), which keeps
-	// all of the base but GIT_EXEC_PATH (withoutExecPath). The gits of the two reads of what a
-	// push's destination holds keep the whole base, and must, since they connect as the push
-	// connects and read the clone under the hook's GIT_DIR (Guard.heldRead, Guard.gitFed).
+	// guard's own names and env go on top either way. Nil keeps the whole base. The anonymous
+	// visibility read (Guard.lsRemote) uses lsRemoteInherits, the curl read (Guard.CurlGet) uses
+	// TokenChildKeeps, and the destination read (Guard.advertised) uses heldReadInherits. The read
+	// of the push's configuration (Guard.pushConfiguration) keeps all of the base but GIT_CONFIG
+	// (withoutConfigFile), and the read of git's own exec path (Guard.ownExecPath) keeps all of the
+	// base but GIT_EXEC_PATH (withoutExecPath).
 	inherit func(base []string) func(name, value string) bool
 	// stdin is the child's standard input, nil for none.
 	stdin io.Reader
@@ -433,8 +430,9 @@ type child struct {
 	// curl curl's answer alone (Guard.CurlGet), the token read quotes gh's error without its output
 	// (Guard.ghToken), a git read of a push's records quotes git's error without the push's content
 	// (Guard.git), the read of git's own exec path reads git's answer alone (Guard.ownExecPath),
-	// and the two reads of what a push's destination holds read git's list of its refs and of the
-	// commits it holds alone (Guard.advertised, Guard.negotiated). Nil answers the two together.
+	// and the read of what a push's destination holds reads git's list of its refs, and git's
+	// answer of which of them the clone holds, alone (Guard.advertised). Nil answers the two
+	// together.
 	stderr io.Writer
 }
 

@@ -87,18 +87,18 @@ engine="$work/legion"
 # The stand-in shared check: it clears every write, so the rule file is the only thing that can
 # refuse one here. PUBLIC_LEAK_CHECK is the first place the guard looks (leakguard's Resolve).
 export PUBLIC_LEAK_CHECK="$work/public-leak-check.sh"
+# The stand-in matches no deployment's manifest digest: under a pod's, the guard refuses each write.
+unset LEGION_LEAK_CHECKER_MANIFEST_SHA256
 printf '#!/usr/bin/env bash\nexit 0\n' > "$PUBLIC_LEAK_CHECK"
 chmod +x "$PUBLIC_LEAK_CHECK"
-# The stand-in is no check a deployment names. An issue pod names its deployment's checker in
-# LEGION_LEAK_CHECKER_MANIFEST_SHA256 (leakguard's CheckerVar), and under it the guard refuses
-# every write as a setup failure ("the shared public leak check found is not the one the
-# deployment names"), so the suite run in a pod compared nothing; a CI runner names none.
-unset LEGION_LEAK_CHECKER_MANIFEST_SHA256
-# The push door's URL. `legion leak-check pre-push`, the command the pod's pre-push hook runs,
-# clears a push that can only write to a local path, so the door's refusals are read at a URL with a
-# host that names no GitHub repository: the guard reads that destination as public (its fail-closed
-# answer) and scans, without a gh call.
-remote_url="https://example.invalid/o/n.git"
+# The push door's URL: a bare repository of the suite's own, which the guard reads what it already
+# holds from (leakguard's Guard.advertised). A local path names no GitHub repository, so the guard
+# reads the destination as public (its fail-closed answer) and scans, without a gh call. `legion
+# leak-check pre-push`, the command the pod's pre-push hook runs, clears a push that can only write
+# to a local path, so every repository the door pushes from also has a remote at a host
+# (push_fixture), which keeps the push guarded.
+remote_url="$work/remote.git"
+git init --quiet --bare "$remote_url"
 # The engine's private-name rules: the rule file this suite compares against, named as a
 # deployment names its own (the header says why every run needs it). The path is absolute, since
 # the engine runs from each fixture's own directory.
@@ -525,7 +525,8 @@ check "the engine passes it too, having never been handed it" "$(is "$(verdicts 
 # commit holds a file of its own, because git's diff of a root commit against no parent lists no
 # file at all and the guard's push records are that diff.
 
-# push_fixture <name>: a repository with a root commit, and the frozen script symlinked in.
+# push_fixture <name>: a repository with a root commit, the frozen script symlinked in, and a remote
+# at a host, so that the push door's push from it is one the hook's command guards (remote_url).
 push_fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -536,6 +537,7 @@ push_fixture() {
   git -C "$root" init -q
   git -C "$root" config user.email author@example.com
   git -C "$root" config user.name "A Author"
+  git -C "$root" remote add upstream https://example.invalid/o/n.git
   printf 'seed\n' > "$root/seed.txt"
   git -C "$root" add seed.txt
   git -C "$root" commit -q -m "chore: seed"

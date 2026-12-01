@@ -790,12 +790,6 @@ func lsRemoteInherits(name, _ string) bool {
 	return !strings.HasPrefix(name, "GIT_")
 }
 
-// readsNoConfigFile is the environment of the read with no credential (Guard.lsRemote), which
-// must read neither the machine's git configuration nor the user's: GIT_CONFIG_NOSYSTEM=1 and
-// GIT_CONFIG_GLOBAL=/dev/null take away the system file and the user's, the second also the one
-// under XDG_CONFIG_HOME, and with them every file either includes.
-var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-
 // rateLimitError is a read GitHub refused for a rate limit: whether it is GitHub's secondary
 // limit (githubrest.BudgetSecondary); for the core limit, when it resets (X-RateLimit-Reset),
 // zero where GitHub gave no reset; and for the secondary limit, the wait its Retry-After asks

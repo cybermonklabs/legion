@@ -103,16 +103,16 @@ type Options struct {
 	// audit logging and leaves it nil when it has no audit record of its own.
 	OnVisibility func(VisibilitySource)
 	// Env is the environment the guard's children start from: the shared check, the visibility
-	// reads, and the git commands a push's records are read with. Nil means this process's own
-	// (os.Environ()). Every child keeps all of it but the read with no credential (Guard.lsRemote),
-	// which keeps only the entries lsRemoteInherits allows, the read through curl (Guard.CurlGet),
-	// which keeps only those TokenChildKeeps allows, the read of the push's configuration
-	// (Guard.pushConfiguration), which keeps all of it but GIT_CONFIG (withoutConfigFile), and the
-	// read of git's own exec path (Guard.ownExecPath), which keeps all of it but GIT_EXEC_PATH
-	// (withoutExecPath). The two reads of what a push's destination holds keep all of it, so that
-	// they connect as the push connects (Guard.heldRead). The guard adds to it the names that make
-	// a credential prompt fail closed (promptsNothing) and RunByRealGhVar blanked, and each child's
-	// own names on top of those. It is also where the guard reads RulesFileVar (Guard.rules).
+	// reads, the read of what a push's destination holds, and the git commands that read the
+	// push's records. Nil means this process's own environment (os.Environ()). Five children
+	// filter it: the read with no credential (Guard.lsRemote) uses lsRemoteInherits, the curl
+	// read (Guard.CurlGet) uses TokenChildKeeps, the destination read (Guard.advertised) uses
+	// heldReadInherits, the read of the push's configuration (Guard.pushConfiguration) keeps all
+	// of it but GIT_CONFIG (withoutConfigFile), and the read of git's own exec path
+	// (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath). The guard adds the
+	// names that make a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and
+	// adds each child's own names on top of those. Env is also where the guard reads RulesFileVar
+	// (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
 	// case, curlProgram: the system's own curl at a fixed path, never the first curl on the

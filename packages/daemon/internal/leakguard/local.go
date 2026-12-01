@@ -20,11 +20,8 @@ import (
 // `--<P>=<value>` where `<P>` is a non-empty prefix of `receive-pack` or of `exec`. git hands its
 // environment to the pre-push hook, where Guard.writesOnlyToItsURL reads the variable being set —
 // with any value, empty included — as a push that can write somewhere other than its URL: one
-// Guard.StaysLocal does not clear as local, and one whose commits the guard bounds as the base
-// does, by the remote-tracking refs and the update's remote commit, with no read of what the URL
-// holds (Guard.readsReachItsRepository).
-// The wrapper never unsets it, so a caller that sets it by hand changes only that: the push is not
-// cleared, and its URL is not read.
+// Guard.StaysLocal does not clear as local. The wrapper never unsets it, so a caller that sets it
+// by hand changes only that: the push is not cleared.
 const PushNamesReceivePackVar = "LEGION_PUSH_NAMES_RECEIVE_PACK"
 
 // execPathVar is the variable git reads its exec path from, the directory whose git-receive-pack a
@@ -85,16 +82,9 @@ func (g *Guard) StaysLocal(ctx context.Context, dir, url string) bool {
 // path's git-receive-pack, each of which can write somewhere else, a host included, while the hook
 // gets url. A push to a host can also connect through a program or a proxy between git and the
 // server, which can send its git-receive-pack to another repository; none serves a push to a
-// local path, the one push Guard.StaysLocal clears, and Guard.readsReachItsRepository adds them
-// for the reads of what url holds. Guard.StaysLocal clears no push it answers false for, and
-// Guard.pushRecords makes neither read of what url holds (destinationHolds) for one: url then says
-// nothing of what the repository the push writes to holds, and a url that holds the push's
-// commits (`.`, the clone itself, a local mirror) would have every commit read as held while the
-// push wrote them where none is held. The review of cybermonklabs/legion#5914 reproduced that:
-// with the reads made for every push,
-// `git push --receive-pack="git-receive-pack <another path> #" . main:refs/heads/leak` of a
-// commit the rules refuse passed, and the other path took the ref. It answers true only when
-// every one of these holds, and false when any read it makes fails:
+// local path, the one push Guard.StaysLocal clears. Guard.StaysLocal clears no push it answers
+// false for. It answers true only when every one of these holds, and false when any read it
+// makes fails:
 //
 //   - The guard's environment does not set PushNamesReceivePackVar. A push whose command line
 //     names its own receive-pack program writes where that program writes: measured by both
@@ -129,9 +119,7 @@ func (g *Guard) StaysLocal(ctx context.Context, dir, url string) bool {
 // taken out and with no GIT_EXEC_PATH (withoutExecPath), so that no git of a foreign exec path runs
 // for it. Its one read after that is the push's configuration (Guard.pushConfiguration), a read of
 // its own. Guard.StaysLocal, which asks it, is a step of the hook before Guard.Push and shares no
-// read with it, so a push whose configuration this reads and which the hook then does not clear
-// has its configuration read twice: once here, and once by Guard.pushRecords, which hands that
-// read to Guard.readsReachItsRepository, where these conditions are asked again of it.
+// read with it.
 func (g *Guard) writesOnlyToItsURL(ctx context.Context, dir, url string) bool {
 	base := g.base()
 	if !g.receivesAtItsURL(ctx, dir, url, base) {
@@ -152,8 +140,8 @@ func (g *Guard) writesOnlyToItsURL(ctx context.Context, dir, url string) bool {
 // environment and the configuration (knowsEveryInput), git's own git-receive-pack of url's
 // repository receives the push under base, the guard's environment: base does not set
 // PushNamesReceivePackVar, url holds no `::`, and the exec path is git's own (ownExecPath, which
-// runs a git). Guard.writesOnlyToItsURL and Guard.readsReachItsRepository each ask it, and each
-// asks knowsEveryInput of base and of the configuration it holds.
+// runs a git). Guard.writesOnlyToItsURL asks it, and asks knowsEveryInput of base and of the
+// configuration it holds.
 func (g *Guard) receivesAtItsURL(ctx context.Context, dir, url string, base []string) bool {
 	if _, marked := lookup(base, PushNamesReceivePackVar); marked || strings.Contains(url, "::") {
 		return false
@@ -227,14 +215,14 @@ func withoutExecPath([]string) func(name, value string) bool {
 // get-url` prints its URL and a push by its name goes there (measured with git 2.47.3 on
 // 2026-11-27: a .git/remotes/gh holding `URL: https://example.invalid/o/n.git` and a
 // .git/branches/br each printed their URL, and `git remote` printed neither). Every entry but a
-// directory is taken, as legacyFetchDestinations takes them: a name that is no remote fails its
-// URL read, which keeps the push guarded.
+// directory is taken: a name that is no remote fails its URL read, which keeps the push guarded.
 func (g *Guard) remoteNames(ctx context.Context, dir string) ([]string, error) {
 	out, err := g.git(ctx, dir, "remote")
 	if err != nil {
 		return nil, err
 	}
-	// One name a line; a remote's name holds no space (heldRemotes).
+	// One name a line; a remote's name holds no space, since git refuses a remote whose tracking
+	// refs would have an invalid name.
 	names := strings.Fields(out)
 	paths, err := g.git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "remotes", "--git-path", "branches")
 	if err != nil {
@@ -264,7 +252,7 @@ func (g *Guard) remoteNames(ctx context.Context, dir string) ([]string, error) {
 
 // remoteStaysLocal is whether the remote name has a URL and every fetch and push URL git prints
 // for it is one localURL takes. A URL can hold a space (a path on this machine), so the URLs are
-// read one a line, as heldRemotes reads them, and an empty line is an empty URL, which is none.
+// read one a line, and an empty line is an empty URL, which is none.
 func (g *Guard) remoteStaysLocal(ctx context.Context, dir, name string) bool {
 	urls := 0
 	for _, args := range [][]string{
@@ -301,8 +289,7 @@ func (g *Guard) remoteStaysLocal(ctx context.Context, dir, name string) bool {
 // remote..receivepack.url at a local path and remote..receivepack a receive-pack program that
 // wrote to another repository, `git push .receivepack` wrote there, and a guard that skipped the
 // key cleared the push. The hook clears no push this function answers false for
-// (Guard.StaysLocal, through writesOnlyToItsURL), and Guard.readsReachItsRepository makes
-// neither read of what the destination holds for one.
+// (Guard.StaysLocal, through writesOnlyToItsURL).
 func knowsEveryInput(env []string, config string) bool {
 	for _, entry := range env {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "GIT_") && !knownGitName(name) {
@@ -320,6 +307,30 @@ func knowsEveryInput(env []string, config string) bool {
 		}
 	}
 	return true
+}
+
+// configKey is a key of git's configuration in its three parts, as `git config -z --list` writes
+// one (keyParts): its section, its subsection and its variable.
+type configKey struct{ section, subsection, variable string }
+
+// keyParts is key, a key as `git config -z --list` writes it, in its three parts: its first
+// dot-part the section, its last the variable, and what lies between them the subsection, which
+// can hold dots and can be empty. subsectioned is whether key has a subsection part at all, as a
+// key with a second dot has: git reads remote..receivepack, whose subsection is empty (a
+// `[remote ""]` section), apart from remote.pushdefault, which has none (config.c's
+// parse_config_key), and applies the first to the remote named .receivepack (knowsEveryInput).
+// git writes the section and the variable in lower case and the subsection as it was written. A
+// key with no dot is none git writes, and answers false.
+func keyParts(key string) (parts configKey, subsectioned, ok bool) {
+	section, rest, found := strings.Cut(key, ".")
+	if !found {
+		return configKey{}, false, false
+	}
+	last := strings.LastIndexByte(rest, '.')
+	if last < 0 {
+		return configKey{section: section, variable: rest}, false, true
+	}
+	return configKey{section: section, subsection: rest[:last], variable: rest[last+1:]}, true, true
 }
 
 // knownGitName is whether name is one an entry of knownGitNames stands for: the entry itself; for
@@ -343,19 +354,18 @@ func knownGitName(name string) bool {
 }
 
 // knownGitNames are the names beginning GIT_ that the guard's environment may hold for a push
-// Guard.StaysLocal clears or whose destination Guard.readsReachItsRepository reads (R1 (e) of
-// dispatch://INFRA-3524's spec, knowsEveryInput). An entry ending in `*` stands for every name
-// that begins with what comes before it, and one ending in `<n>` for every name that is what
-// comes before it and one or more decimal digits (knownGitName). Each is a name that an issue
-// pod's push, jj's push, a script of this repository or a fixture of its tests hands the hook, and
-// none changes where a push the guard clears or reads writes in a way the guard does not read as
-// the push does: the guard's gits inherit each one, and its read of the configuration reads every
-// scope the push reads (Guard.pushConfiguration). Measured by dispatch://INFRA-3524's implementer
-// and tester on 2026-11-28 in an issue pod, with git 2.47.3 and jj 0.46.0, through the pod's git
-// and jj wrappers and a pre-push hook that recorded the GIT_ names of its environment: the pushes
-// of check c2, a `git push` and a `jj git push` among them, and the rows of R4, each in the role's
-// environment and with no shared check; and the rows of checks c1 and c10, through the guard they
-// call.
+// Guard.StaysLocal clears (R1 (e) of dispatch://INFRA-3524's spec, knowsEveryInput). An entry
+// ending in `*` stands for every name that begins with what comes before it, and one ending in
+// `<n>` for every name that is what comes before it and one or more decimal digits
+// (knownGitName). Each is a name that an issue pod's push, jj's push, a script of this repository
+// or a fixture of its tests hands the hook, and none changes where a push the guard clears writes
+// in a way the guard does not read as the push does: the guard's gits inherit each one, and its
+// read of the configuration reads every scope the push reads (Guard.pushConfiguration). Measured
+// by dispatch://INFRA-3524's implementer and tester on 2026-11-28 in an issue pod, with git 2.47.3
+// and jj 0.46.0, through the pod's git and jj wrappers and a pre-push hook that recorded the GIT_
+// names of its environment: the pushes of check c2, a `git push` and a `jj git push` among them,
+// and the rows of R4, each in the role's environment and with no shared check; and the rows of
+// checks c1 and c10, through the guard they call.
 //
 // Absent on purpose, among the names git reads: GIT_CONFIG, which of the gits a push and the guard
 // run only `git config` reads, as the one file it reads in place of every scope, so that a read of
@@ -364,7 +374,7 @@ func knownGitName(name string) bool {
 // GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES, which name where git reads and writes
 // objects; and GIT_PROXY_COMMAND, the proxy command of a git:// URL, a program between git and
 // the server that sees whether it serves a read (git-upload-pack) or the push (git-receive-pack)
-// and can send the two to different repositories, as core.gitProxy can (routedKeys).
+// and can send the two to different repositories, as core.gitProxy can.
 var knownGitNames = []string{
 	// The repository the hook runs in, which git sets for `git --git-dir` and `git --work-tree`:
 	// jj's push through the pod's wrappers handed the hook GIT_DIR (c2, measured), as c1's and
@@ -406,9 +416,8 @@ var knownGitNames = []string{
 	// GIT_CONFIG_COUNT block rewrites the deploy remote git@github.com:example/repo.git to a local
 	// bare repository, held it in both environments of R4 (measured by dispatch://INFRA-3524's
 	// tester, dispatch://INFRA-3524/comment/1ed5511a-e269-4411-9612-4a5c7ba1874d). Neither names
-	// a program for a push the guard clears or reads: R1 clears only a push to a local path, for
-	// which git runs no ssh, and the reads are made only over a transport git serves itself
-	// (gitServesItsTransport), where neither acts, while a URL over ssh keeps the base's bound.
+	// a program for a push the guard clears: R1 clears only a push to a local path, for which git
+	// runs no ssh.
 	"GIT_SSH_COMMAND", "GIT_SSH",
 	// Whether git checks an https server's certificate: c10's tenth case sets it for its
 	// https_proxy row, whose proxy answers with a certificate of the test's own
@@ -419,24 +428,20 @@ var knownGitNames = []string{
 }
 
 // knownRemoteKeys are the variables that a key remote.<name>.<variable> of the push's
-// configuration may have for a push Guard.StaysLocal clears or whose destination
-// Guard.readsReachItsRepository reads (R1 (e) of dispatch://INFRA-3524's spec, knowsEveryInput),
-// each as `git config -z --list` writes a variable, in lower case. Each is one that git, jj, gh or
-// a fixture of this repository's tests writes, and none names a program, or a place a push writes
-// to but the URLs that R1 (a) reads (remoteStaysLocal) and the refs the hook's update lines name,
-// or makes a read of a URL go elsewhere.
+// configuration may have for a push Guard.StaysLocal clears (R1 (e) of dispatch://INFRA-3524's
+// spec, knowsEveryInput), each as `git config -z --list` writes a variable, in lower case. Each is
+// one that git, jj, gh or a fixture of this repository's tests writes, and none names a program,
+// or a place a push writes to but the URLs that R1 (a) reads (remoteStaysLocal) and the refs the
+// hook's update lines name, or makes a read of a URL go elsewhere.
 //
 // Absent on purpose: receivepack, a program of the remote's own that a push runs in place of the
 // URL's git-receive-pack and that writes where it writes, as `--receive-pack` does, and vcs,
 // which makes git push through a remote helper whatever the URL holds (R1 (b) of the spec); and
-// proxy and proxyauthmethod, which a push by the remote's name applies and a read of a URL does
-// not (R10 of the spec): such a proxy sees whether it serves a read (git-upload-pack) or the push
-// (git-receive-pack) and can send the two to different repositories, as the remote.origin.proxy
-// row of c10's tenth case shows
-// (TestAPushThatNamesAProgramOrProxyBetweenGitAndTheServerKeepsTheBasesBound). uploadpack, a
+// proxy and proxyauthmethod, which a push by the remote's name applies: such a proxy sees whether
+// it serves a read (git-upload-pack) or the push (git-receive-pack) and can send the two to
+// different repositories, as the remote.origin.proxy row of c10's tenth case showed. uploadpack, a
 // program that a read by the remote's name runs in place of the URL's git-upload-pack, stays out
-// too: c10's row of a remote named the push's URL with an uploadpack sets it, and gets no read
-// (urlNamesARemote).
+// too.
 var knownRemoteKeys = []string{
 	// What `git remote add`, `git clone` and `jj git remote add` write: each repository of c2's
 	// pushes held both (measured), and an issue pod's clone of this repository holds both.

@@ -43,7 +43,7 @@ func (p aPush) through(guard *Guard) error {
 	return guard.Push(bound(p.t), p.req)
 }
 
-// aPushOf is a repository whose one commit holds files (path to content), and its push.
+// aPushOf makes one commit with the given files and a push to an empty bare repository.
 func aPushOf(t *testing.T, files map[string]string) aPush {
 	t.Helper()
 	dir := t.TempDir()
@@ -64,7 +64,7 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 	return aPush{t: t, req: PushRequest{
 		Dir:     dir,
 		Remote:  "origin",
-		URL:     "https://github.com/invented-org/invented-repo.git",
+		URL:     destinationAt(t, fixture, dir),
 		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 	}}
 }

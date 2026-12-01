@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The guard's reads of what a push's destination holds in these tests: under the
-// GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets for the package's tests (TestMain), where
-// a test sets no protocol of its own, neither read reaches an https:// URL (theURL among them), so
-// both fail there, and the remote-tracking refs and the update's remote commit bound such a push,
-// as R10 of dispatch://INFRA-3524's spec says for that case. A push to a local path or a file://
-// URL where a repository is gets both reads, unless the guard makes neither for it (a push that
-// can write elsewhere than its URL, or whose reads its configuration would lead elsewhere:
-// readsReachItsRepository), and where one of them answers, the remote-tracking refs bound nothing.
-
 // Resolve looks in the order the shared check documents — PUBLIC_LEAK_CHECK, then
 // public-leak-check.sh on PATH, then the pointer file under the configuration home — with the
 // guard's own Check option in front of all three, and it answers nothing where none of them
@@ -684,10 +675,9 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 // (TestTheServedChecksHelpIsReadFromItsStandardOutputAlone), and Guard.ownExecPath (local.go),
 // which parses `git --exec-path` through Guard.run with its standard error apart and which no row
 // holds, are the reads of this package that parse another program's answer through Guard.run or
-// Guard.git. The reads of what a push's destination holds (Guard.advertised and
-// Guard.negotiated, through Guard.gitFed and Guard.heldRead) keep git's standard error apart the
-// same way, and held_test.go holds them. Guard.lsRemote reads only git's exit status and parses
-// no output.
+// Guard.git. The read of what a push's destination holds (Guard.advertised, through Guard.run and
+// Guard.gitFed) keeps git's standard error apart the same way. Guard.lsRemote reads only git's exit
+// status and parses no output.
 //
 // The fixtures under testdata/gh-rest-read/ were captured on 2026-11-27 with gh 2.98.0:
 //
@@ -831,18 +821,14 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh", began))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
-		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, neverAnswers(t, "git"))
+		guard := gitFirst(t, `case " $* " in
+*" ls-remote "*) exit 0 ;;
+esac
+exec sleep 86400
+`)
+		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		// A local commit and a ref the destination does not hold yet: the guard first asks git
-		// for the push's configuration (Guard.pushConfiguration), a read the stand-in git never
-		// answers, so it reads neither the remotes nor the destination nor the push's commits.
-		req := PushRequest{
-			Dir:     t.TempDir(),
-			Remote:  "origin",
-			URL:     "https://github.com/invented-org/invented-repo.git",
-			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-		}
 		var err error
 		began := time.Now()
 		answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })
