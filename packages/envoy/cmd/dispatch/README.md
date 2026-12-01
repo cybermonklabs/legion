@@ -1840,10 +1840,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build serves manifest version 13 and reads `check.branches` from version 13.
+  This build serves manifest version 14.
+  It reads `check.branches` from version 13 and creates it from version 14.
   It reads `decision`, `reading`, the `decision` attributes, and `ask.shaped` from version 12.
-  All these elements stay staged until version 14.
-  Version 13 refuses a write that adds one to a document that does not already hold it.
+  Those elements stay staged until version 15.
+  Version 14 refuses a write that adds one to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -4740,6 +4741,9 @@ Migration `20261201075000` follows `20261129151022`.
 It adds the `check/branches` attribute node, read from version 13 and created from 14.
 It moves all seven block types to version 13 and appends a version-13 tuple to each, leaving the version-12 tuples in history.
 It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to version 14 because their writer is not on `main`.
+Migration `20261201171000` moves all seven block types to version 14 and appends a version-14 tuple to each.
+This makes `check.branches` creatable without changing its node.
+It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to version 15 and appends their new value tuples.
 
 ### The view over the store
 

@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Dispatch block schema version 13 reads `check.branches`. Version 14 can create it.
-  Version 13 keeps `decision`, `reading`, the `decision` attributes, and `ask.shaped`
-  uncreatable until version 14 because their writer is not on `main`.
+  Version 14 keeps `decision`, `reading`, the `decision` attributes, and `ask.shaped`
+  uncreatable until version 15 because their writer is not on `main`.
   The Dispatch results contract adds `branches` to checks and adds `not_yet_due` and
   `no_pull_request_on_branches` to the comparison and standing reasons. The standing
   answer still uses `yes`, `no`, or `unknown`. The tool descriptions explain branch scope

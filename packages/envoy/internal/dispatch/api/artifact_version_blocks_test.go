@@ -37,6 +37,25 @@ type versionBlocksAnswer struct {
 	Blocks   *[]model.ArtifactBlock `json:"blocks"`
 }
 
+// Catches: the shipped manifest refuses check.branches on upload or the stored version omits it.
+func TestAVerificationDocumentStoresAndListsCheckBranches(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+
+	const branches = "legion/ACME-1-p1 release/part"
+	verification := createIssueDocument(t, handler, issue.Key, "verification.md", ":::check{#part branches=\""+branches+"\"}\nCheck the part.\n:::\n")
+	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+verification.ID+"/versions/1?blocks=true")
+	blocks := *version.Blocks
+	if len(blocks) != 1 || blocks[0].ID != "part" || blocks[0].Type != "check" {
+		t.Fatalf("version 1 lists %+v, want the check block part alone", blocks)
+	}
+	want := model.BlockAttributeValue{Name: "branches", Value: branches, Kind: "string"}
+	if !slices.Contains(blocks[0].Attributes, want) {
+		t.Fatalf("check part carries attributes %+v, want %+v", blocks[0].Attributes, want)
+	}
+}
+
 // A version read with ?blocks=true carries the blocks of that version's own text, not the live
 // document's: each typed block under the id its opening line writes, with its attributes and the
 // byte range of its rendering in the markdown the same answer carries. Two versions of a plan

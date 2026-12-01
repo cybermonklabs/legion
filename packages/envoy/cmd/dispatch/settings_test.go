@@ -2541,8 +2541,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// The shipped manifest reads decision and check.branches but creates them
-			// only with the hook. It creates plan_task.merges with or without the hook.
+			// The shipped manifest reads decision but creates it only with the hook.
+			// It creates check.branches and plan_task.merges with or without the hook.
 			// TestATestProcessCreatesAStagedElementOnlyWhenTold tests the hook on a
 			// made-up element.
 			t.Run("process", func(t *testing.T) {
@@ -2581,7 +2581,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					process.createProject(t, "ACME", "Acme")
 					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
 					answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(decision), asUser(dispatchTestLogin))
-					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), run.status)
+					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), http.StatusCreated)
 					var refused struct {
 						Error string `json:"error"`
 					}

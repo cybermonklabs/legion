@@ -53,6 +53,11 @@ Migration `20261129151022_graph_supertags_decision_reading` requires `2026112903
 
 Migration `20261201075000_graph_supertags_check_branches` adds `check/branches`, which version 13 reads and version 14 can create. It moves all seven block types to version 13 and appends a version-13 value tuple to each. It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to 14. Version 12 still reads them.
 
+Migration `20261201171000_graph_supertags_schema_14` moves all seven block types to version 14 and appends a version-14 value tuple to each.
+This makes `check/branches` creatable without changing its node.
+It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to 15 and appends their new value tuples.
+Version 12 still reads them.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.
