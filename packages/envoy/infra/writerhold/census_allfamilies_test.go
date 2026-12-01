@@ -21,10 +21,9 @@ import (
 // each daemon/<P>, and reads the fresh names of each. --family values are optional; given, they must
 // be exactly the rows' families, or the census is UNKNOWN, naming each missing or extra family,
 // before it reads or removes anything. So it never removes a consumer of a family whose fresh names
-// it did not read. The reader here models t-7's (consumernames.ReadRecordedNames), which this row
-// uses until t-7's head is merged: it reads Dispatch's store only when the families name dispatch,
-// and then only from --dispatch-database-file, refusing without one. With the session and dispatch
-// rows done:
+// it did not read. The reader here models t-7's (cybermonklabs/legion#4945), which this build does
+// not carry: it reads Dispatch's store only when the families name dispatch, and then only from
+// --dispatch-database-file, refusing without one. With the session and dispatch rows done:
 //   - --family session, dispatch left out: UNKNOWN, naming dispatch; Dispatch's fresh consumer kept;
 //   - no --family and no --dispatch-database-file: the reader is asked for dispatch and refuses, so
 //     UNKNOWN; the consumer kept;

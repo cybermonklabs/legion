@@ -39,8 +39,8 @@
 # line 6 with the count it last read, at that bound; (k) a probe that says "not admitted" in words
 # that are not the server's FAILs lines 3 and 4; (l) with no stack exported, a --database-url
 # reaches the dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; and (m)
-# brokers whose connections name their build after envoy-broker-callout pass line 6, as the bare
-# name does.
+# brokers whose connections name their build after `envoy-auth <build> hold-aware` pass line 6, as
+# the bare name does.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"

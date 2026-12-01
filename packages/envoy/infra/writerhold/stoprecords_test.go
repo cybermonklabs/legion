@@ -14,9 +14,8 @@ import (
 // hold abort prints what each stopped command left in the journal's order of the stops, as its
 // intent carries them under `left.<the stop's index>` (holdrecord's Entry.Left). A hold whose
 // command stopped twelve times puts stops at indexes past 9, which a sort of the keys as strings
-// puts out of order ("left.11" before "left.3"). The control is printStopRecords as it stood
-// (journalread.go's stopRecords, the keys sorted as strings), which printed the stop at index 11
-// before the one at index 3.
+// puts out of order ("left.11" before "left.3"). The control is printStopRecords as it stood, which
+// sorted the keys as strings and printed the stop at index 11 before the one at index 3.
 func TestHoldAbortPrintsEachStopsRecordInTheJournalsOrder(t *testing.T) {
 	d := holdrecord.Done{Workflow: holdrecord.WorkflowBucketsCreate, Ops: []holdrecord.Operation{
 		{Command: holdrecord.CommandSet, State: holdrecord.StateIntent},

@@ -101,8 +101,9 @@ type Render struct {
 	// config_digest). A server absent here has a variable the operator cannot read (Unresolved).
 	Digests map[string]string
 	// Unresolved names, for each server, each variable the render references that the reader could
-	// not resolve from the pod spec, with its source (a secretKeyRef, for the route credentials of
-	// t-13): the proof skips that server's digest equality, and the report says why.
+	// not resolve from the pod spec, with its source (a secretKeyRef, as the route credentials of
+	// route authorization are): the proof skips that server's digest equality, and the report says
+	// why.
 	Unresolved map[string][]string
 	// AuthUser is the auth service's own static user, the one user auth_callout's auth_users lists,
 	// as nats-server's /connz?auth=1 shows its authorized_user: its public nkey for an nkey user,
@@ -129,10 +130,10 @@ type natsSpec struct {
 }
 
 // Precondition is step 1's reading of the render (§3a, "The precondition"): it reads the clustered
-// hub's ConfigMap and StatefulSet through hub.Client, the two gets t-11's Role grants by name, and
-// returns the render the hub's pods run once check finds nothing in it that admits a writer past
-// the hold. A read that fails or a render that does not parse is UNKNOWN; a finding is a Refusal
-// naming each finding.
+// hub's ConfigMap and StatefulSet through hub.Client, the two gets by name the deployment grants
+// the operator, and returns the render the hub's pods run once check finds nothing in it that
+// admits a writer past the hold. A read that fails or a render that does not parse is UNKNOWN; a
+// finding is a Refusal naming each finding.
 func Precondition(ctx context.Context, hub KubeHub) (*Render, error) {
 	r, err := readRender(ctx, hub)
 	if err != nil {
@@ -805,8 +806,8 @@ type staticUser struct {
 }
 
 // staticUsers are the entries of a users list, each named by its username, or else by the comment
-// line core.Authorization's render writes before it (infra/core/nats_auth.go:311), or else by its
-// nkey.
+// line core.Authorization's render writes before it (Authorization.render, infra/core/nats_auth.go),
+// or else by its nkey.
 func staticUsers(v any, files map[string]string) []staticUser {
 	list, _ := v.([]any)
 	var out []staticUser
@@ -849,9 +850,9 @@ func commentName(files map[string]string, key string) string {
 	return ""
 }
 
-// moveUser is the deployment's static move user (envoy-cluster/hub.go hubMovePublish), which holds
-// $JS.API.STREAM.UPDATE.* and $JS.API.STREAM.DELETE.* and connects past the callout; the callout
-// cutover removes it.
+// moveUser is the deployment's static move user, which its own hub program renders (no program of
+// this repository does): it holds $JS.API.STREAM.UPDATE.* and $JS.API.STREAM.DELETE.* and connects
+// past the callout; the callout cutover removes it.
 const moveUser = "envoy-move"
 
 // authorizationFindings names, in the top-level authorization block key: no auth_callout, a

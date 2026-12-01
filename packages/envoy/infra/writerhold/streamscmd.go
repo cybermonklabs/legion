@@ -33,8 +33,8 @@ const (
 
 // RecordedSessionConsumers reads the session consumers the hold records (KV_envoy_session_consumers),
 // on nc, after the bucket barrier: the census keeps each as a declared consumer. Its reader is
-// package consumernames' (envoy-infra consumer-names), which imports this package, so
-// cmd/envoy-infra passes it in.
+// envoy-infra consumer-names' (t-7, cybermonklabs/legion#4945), which this build does not carry
+// (CensusReaders).
 type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]streams.ConsumerShape, error)
 
 // ErrNoRecordReader is a census run with no reader of the recorded session consumers: it cannot
@@ -97,8 +97,8 @@ type streamsOptions struct {
 // family of families, in exactly one list (StreamIDResult.Covers). A malformed daemonDatabases
 // entry, a listing of the Deployments it cannot read, and a stream with no identity are its error,
 // and it then writes nothing; a result answered with an error carries no promise, and no caller
-// reads it. It is consumernames.ReconcileDaemonStreamIDs, whose package imports this one, so
-// cmd/envoy-infra passes it in.
+// reads it. The one such writer is envoy-infra consumer-names' (t-7, cybermonklabs/legion#4945),
+// which this build does not carry (CensusReaders).
 type StreamIDWriter func(ctx context.Context, conn *nats.Conn, deployments DaemonDeployments, families, daemonDatabases []string) (StreamIDResult, error)
 
 // StreamIDResult is what a StreamIDWriter did to the daemon stores, each list in the order of the
@@ -277,8 +277,8 @@ var ErrNoStoreWriter = errors.New("this build passes the census no writer of the
 // address its one source names, as StreamIDWriter reads it). A store it cannot read is its error,
 // and so is a daemon store it cannot match with its source; a daemon store whose database is
 // gone holds no names, and the reader names that daemon's consumers instead (FreshNamesRead.Gone).
-// It is consumernames.RecordedFreshNames, whose package imports this one, so cmd/envoy-infra
-// passes it in.
+// The one such reader is envoy-infra consumer-names' (t-7, cybermonklabs/legion#4945), which this
+// build does not carry (CensusReaders).
 type FreshNames func(ctx context.Context, conn *nats.Conn, deployments DaemonDeployments, families []string, dispatchDatabaseFile string, daemonDatabases []string) (FreshNamesRead, error)
 
 // FreshNamesRead is what a FreshNames reader read, as the census takes it.
@@ -286,8 +286,8 @@ type FreshNamesRead struct {
 	// Names are family to its sorted fresh names `<base>~<nuid>` (CensusInput's
 	// RecordedFreshNames).
 	Names map[string][]string
-	// Gone are the consumer names of each daemon whose store is gone, each to why
-	// (CensusInput's GoneNames): the census keeps each of their consumers and names it.
+	// Gone are the consumer names of each daemon whose store is gone, each to why (the gone map
+	// CensusInput.RecordedFreshNames returns): the census keeps each of their consumers and names it.
 	Gone map[string]string
 }
 
@@ -296,10 +296,13 @@ type FreshNamesRead struct {
 // and removes nothing.
 var ErrNoFreshNamesReader = errors.New("this build passes the census no reader of the recorded fresh consumer names")
 
-// CensusReaders are the census's readers and writer from package consumernames (t-7), which
-// imports this package and so cannot be imported here: the recorded session consumers, the
-// recorded fresh names, and the writer of the daemon stores' stream ids. A census with any of the
-// three nil is UNKNOWN (exit 2) and removes nothing.
+// CensusReaders are the census's readers and writer: the recorded session consumers, the recorded
+// fresh names, and the writer of the daemon stores' stream ids. A census with any of the three nil
+// is UNKNOWN (exit 2) and removes nothing. They are envoy-infra consumer-names' (t-7,
+// cybermonklabs/legion#4945), whose package imports this one, so only cmd/envoy-infra can pass
+// them. This build does not carry that package, and cmd/envoy-infra passes CensusReaders{}: so
+// every `streams census` is UNKNOWN before it sets or takes a hold (censusReady), and a hub-restore
+// abort with daemon stores to reconcile is UNKNOWN (ErrNoStoreWriter), until t-7 passes its readers.
 type CensusReaders struct {
 	Recorded   RecordedSessionConsumers
 	FreshNames FreshNames

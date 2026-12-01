@@ -60,19 +60,26 @@ changes one only inside the writer hold ([`envoy-infra buckets`](#envoy-infra-bu
 nothing needs stopping by hand and no writer gets past it. A `create` that finds every bucket it
 names already there changes nothing and needs no hold.
 
-- **A first deployment:** once the hub is up, run `envoy-infra buckets create`, which sets its
-  own `buckets-create` hold, creates every copied bucket, and leaves the hold set for
-  `envoy-infra hold release`.
+Each held command below also takes the hold's flags
+([`envoy-infra buckets`](#envoy-infra-buckets)); `--break-glass` takes none of them but `--nats`.
+
+- **A first deployment:** once the hub is up, run `envoy-infra buckets create --reason <why>`,
+  which sets its own `buckets-create` hold, creates every copied bucket, and leaves the hold set
+  for `envoy-infra hold release`.
 - **Deleting a bucket under running listeners does not empty it for them:** each serves its last
   copy for reads within its stale bound, answers every write that needs the bucket 503, and never
   brings the bucket back. To empty a bucket, or to replace one, back it up first with
-  `envoy-infra buckets backup --workflow recreate --to <dir> --bucket <name>`, which sets a
-  buckets-recreate hold, then run `envoy-infra buckets recreate --hold <id> --bucket <name>` in it.
+  `envoy-infra buckets backup --workflow recreate --reason <why> --to <new-dir> --bucket <name>`,
+  which sets a buckets-recreate hold, then run
+  `envoy-infra buckets recreate --hold <id> --reason <why> --bucket <name>` in it.
   Never delete one with `nats kv rm` or `nats stream rm`.
-- **A bucket from a backup:** `envoy-infra buckets backup --workflow restore --to <dir>`, which
-  sets a buckets-restore hold and backs up as its first command, then
-  `envoy-infra buckets restore --hold <id> --from <dir> --bucket <name>` in the same hold. Never
-  restore one with `nats stream restore`, which nothing holds.
+- **A bucket from a backup:** first
+  `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a
+  buckets-restore hold and, as its first command, backs the buckets up as they are now; then
+  `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in
+  the same hold. `<backup-dir>` is the earlier backup to restore, and `<new-dir>` a new directory,
+  since a backup refuses one that already holds a manifest. Never restore one with
+  `nats stream restore`, which nothing holds.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
   which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
@@ -80,10 +87,15 @@ names already there changes nothing and needs no hold.
   listener of the hub runs this release, read from the running images, so no listener can create
   the bucket; then the users' render that carries the bucket's grant (`envoy-infra` 10.33.0 or
   later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
-  hub), by `envoy-infra buckets create --bucket envoy_known_sessions` in its own hold (above), and
-  `nats stream info KV_envoy_known_sessions` reads every copy. Each listener's known-session store
-  then opens it with no restart, within about six minutes: its retry backs off to five minutes,
-  and the listener's check, every 30 seconds, wakes it once a read finds the bucket there.
+  hub), and `nats stream info KV_envoy_known_sessions` reads every copy. On a clustered hub that
+  runs the writer hold, `envoy-infra buckets create --reason <why> --bucket envoy_known_sessions`
+  creates it in its own hold (above), and each listener's known-session store then opens it with
+  no restart, within about six minutes: its retry backs off to five minutes, and the listener's
+  check, every 30 seconds, wakes it once a read finds the bucket there. A hub that runs no hold
+  (the VM hub, or the clustered hub before the hold runs there) makes it with
+  `envoy-infra buckets create --break-glass --bucket envoy_known_sessions` (below), which creates
+  only while no other client is connected, so with every listener and Dispatch stopped first, in
+  the order [docs/nats-hub.md](docs/nats-hub.md) gives for its hub.
 
 One machine with no auth service or hold (the single-node compose file) makes its missing buckets
 with `envoy-infra buckets create --break-glass` ([One machine](#one-machine-create---break-glass)),
@@ -4009,23 +4021,32 @@ every decision and, while it holds `held`, refuses every client but the operator
 and its refusals, and how to read a hold with `envoy-infra hold status`.
 
 ```text
-envoy-infra hold status   [--hold ID]
-envoy-infra hold prepare  --workflow W --reason R --minters-job J
-envoy-infra hold set      (--hold ID | --workflow W --reason R) --minters-job J [--restored T=D]... [--snapshot T=S]...
-envoy-infra hold abort    --hold ID --reason R --nats URL...
-envoy-infra hold release  --hold ID --reason R
-envoy-infra hold restore  [--bootstrap | --hold ID] --reason R
-envoy-infra hold prove    --hold ID --restored T=D...
-envoy-infra hold keygen   --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
+envoy-infra hold status        [--hold ID]
+envoy-infra hold prepare       --workflow W --reason R --minters-job J
+envoy-infra hold set           (--hold ID | --workflow W --reason R) --minters-job J
+                               --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+                               [--restored T=D]... [--snapshot T=S]...
+envoy-infra hold abort         --hold ID --reason R --nats URL...
+envoy-infra hold release       --hold ID --reason R
+envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
+envoy-infra hold prove         --hold ID --restored T=D...
+envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
+envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
 ```
 
-Every command but `keygen` takes `--broker-url`, `--token-file` (the operator's ServiceAccount
-token, read at each use) and `--verify-keys` (`BROKER_NATS_HOLD_SIGNING_KEYS`); every command that
-writes the hold takes `--signing-key-secret`; `set` and `prove` take `--nats` (repeatable) and
-`--probe-token-file`, and `abort` takes `--nats` too, since a hub-restore abort connects to the hub
-to reconcile the daemon stores; the hub's Kubernetes objects are `--kube-namespace` (`envoy`),
-`--statefulset` (`envoy-nats`) and `--configmap` (`envoy-nats-config`), read with the in-cluster
-configuration or KUBECONFIG's. `prepare` and `set` take `--minters-job J`: they create the Job `J`
+Every command but `keygen` and `broker-check` takes `--broker-url`, `--token-file` (the operator's
+ServiceAccount token, read at each use) and `--verify-keys` (`BROKER_NATS_HOLD_SIGNING_KEYS`);
+every command that writes the hold takes `--signing-key-secret`; `set` and `prove` take `--nats`
+(repeatable) and `--probe-token-file`, and `abort` takes `--nats` too, since a hub-restore abort
+connects to the hub to reconcile the daemon stores; `set` and `broker-check` take the serving
+broker, `--broker-cluster`, `--broker-namespace`, `--broker-deployment` and `--broker-digest`, the
+digest its build was checked at: every running pod of that Deployment must run it in every
+container, read through the operator's in-cluster client alone, and only when the cluster is the
+one the operator's Job runs in (writerhold/README.md, "The serving broker's read").
+`broker-check` makes that read alone and writes nothing; `set` makes it last before its intent.
+The hub's Kubernetes objects are `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`) and
+`--configmap` (`envoy-nats-config`), read with the in-cluster configuration or KUBECONFIG's.
+`prepare` and `set` take `--minters-job J`: they create the Job `J`
 from the CronJob `envoy-minters-audit/minters-auditor`, as `kubectl create job --from=cronjob` does,
 wait for it to finish, refuse its one pod unless the Job controls it and it is in the auditor's
 pinned form, take the check's exit code (0 or 1, else UNKNOWN) from that pod's status, and read the
@@ -4135,15 +4156,17 @@ envoy-infra buckets create --break-glass --operator <you> --nats nats://127.0.0.
 
 - With every `--bucket` there it changes nothing and exits 0, so every `up` after the first passes
   beside the running listener.
-- With every one missing, it reads each `--connz` server's connection list and refuses while it
-  lists any client but the command's own connection, naming each; a list it cannot read whole, or
-  that does not show its own connection, refuses too. Then it creates each bucket with `create`'s
-  configuration, and logs one line to standard error for each, naming the operator (`--operator`,
-  required), the server, the bucket and `break-glass`.
-- With some there and some missing, or a read that answers anything but "not found", it refuses
-  and creates none. It never updates or deletes a bucket, and takes its replies on the default
-  `_INBOX.` prefix.
-- It is refused with `recreate` or `restore`, beside a hold flag, without `--operator`,
+- With any missing, it reads each `--connz` server's connection list and refuses while it lists
+  any client but the command's own connection, naming each; a list it cannot read whole, or that
+  does not show its own connection, refuses too. Then it creates each missing bucket with
+  `create`'s configuration, and logs one line to standard error for each, naming the operator
+  (`--operator`, required), the server, the bucket and `break-glass`; each `--bucket` already there
+  it leaves as it is, printing `<bucket> exists; left as it is`.
+- A read that answers anything but "not found" refuses the run, and it creates none. A bucket
+  another client makes between its read and its create refuses the run there, and it creates none
+  after it. It never updates or deletes a bucket, and takes its replies on the default `_INBOX.`
+  prefix.
+- It is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`,
   `--bucket` or `--connz`, and without exactly one `--nats`.
 
 ## `envoy-infra streams`
@@ -4153,8 +4176,11 @@ answers every other connection without a stream create, update, delete or restor
 (`natsgrant.ForCallout`), and a create or an update would carry a configuration of the caller's
 choosing, whose source or republish reads every stream of the account. Every stream Envoy declares
 is therefore made at deploy time, by the operator, and every program beside the auth service
-starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none, stopping, naming the
-stream and `envoy-infra streams update`, when one is missing.
+starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
+named, with `envoy-infra streams update`: a listener's start stops there, and Dispatch, which
+connects in the background, fails its reconnect hook, which its client runs again
+([the deploy README](../deploy/README.md)). A missing copied bucket is `envoy-infra buckets
+create`'s to make, and a listener waits for it.
 
 The declared set is built from the code's own names, never written as a list:
 `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, `ENVOY_MEASURE` and the
@@ -4213,6 +4239,13 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
   the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
   and each value no row holds, before it reads or removes anything.
+
+In this build no census runs to its end. Its three readers (the recorded session consumers, the
+recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`'
+(t-7, cybermonklabs/legion#4945), which this build does not carry, and `cmd/envoy-infra` passes
+none. So every `streams census` ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets
+or takes a hold; a hub-restore `hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and
+writes its stop. Both stay so until t-7 passes its readers.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`. Its
 settings are `--replicas`, `--stream-max-bytes` and `--session-max-age`, which default to

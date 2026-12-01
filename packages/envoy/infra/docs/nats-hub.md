@@ -949,22 +949,35 @@ creates only while the hub's connection list shows no client but its own. So:
 
 1. Before `pulumi up`, stop every listener and envoy-dispatch that reaches the hub.
 2. `pulumi up`. The new VM starts its own listener with the VM (`envoy-listener.service`), which
-   waits for its buckets; stop it on the VM: `sudo systemctl stop envoy-listener.service`.
-3. Run the create as the in-cluster `gke` listener's NATS user, its seed `envoy-nats-seed-gke` read
-   from Secret Manager for that run alone, through a pipe, and never written to disk, with
-   `--connz` the hub's monitoring URL (port 8222):
+   waits for its buckets. Reach the VM through IAP, as step 4 of
+   [Repairing the data disk](#repairing-the-data-disk) does (the firewall rule `<h>-repair-ssh`
+   for IAP's range, then `gcloud compute ssh <vm> --zone <zone> --tunnel-through-iap`), and stop
+   the listener there: `sudo systemctl stop envoy-listener.service`.
+3. Port 8222 answers on the VM alone: the tailnet reaches 4222 and nothing else
+   ([What the hub's VM runs](#what-the-hubs-vm-runs)). So forward the VM's own monitoring port,
+   `127.0.0.1:8222`, to this machine through the same IAP connection, and leave it running:
+
+   ```sh
+   gcloud compute ssh <vm> --zone <zone> --tunnel-through-iap -- -N -L 8222:127.0.0.1:8222
+   ```
+
+   Then run the create as the in-cluster `gke` listener's NATS user, its seed `envoy-nats-seed-gke`
+   read from Secret Manager for that run alone, through a pipe, and never written to disk, with
+   `--connz` the forwarded port:
 
    ```sh
    NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=envoy-nats-seed-gke \
        --project=<the deployment's project>) \
      envoy-infra buckets create --break-glass --operator <you> --bucket envoy_interests \
      --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions \
-     --bucket envoy_ci_state --nats nats://<h>.<tailnetDnsName>:4222 --connz http://<h>:8222
+     --bucket envoy_ci_state --nats nats://<h>.<tailnetDnsName>:4222 --connz http://127.0.0.1:8222
    ```
 
    It refuses, naming each, while any other client is connected, so step 1's stop is what lets
    it run.
-4. Start the hub's listener (`sudo systemctl start envoy-listener.service`), then every other.
+4. Start the hub's listener (`sudo systemctl start envoy-listener.service` on the VM), then every
+   other. Stop the forward, and delete the firewall rule:
+   `gcloud compute firewall-rules delete <h>-repair-ssh`.
 
 A first deployment of a hub is the same from step 2. A replacement that keeps the disk
 (`recreate-instances`, a new template) keeps every bucket, and needs none of this.
@@ -1189,14 +1202,15 @@ VM rendered, with `ListenerPermissions(envoy-hub)`, and its durable is the VM li
 `listener-envoy-hub`, so a durable restored with the streams is the one the new listener binds.
 The hub runs one listener, in a pod of its own, as that machine id.
 
-A move that restores the VM hub's streams into the clustered hub restores each key-value bucket
-from its snapshot, a bucket created again, so every writer of the buckets must have ended first: a
-write the old hub acknowledged after the snapshot is in no restored bucket (the module README's
-[`envoy-infra buckets`](../README.md#envoy-infra-buckets)). Back each bucket up on the old hub with
-`envoy-infra buckets backup --to <dir>` and restore it with `envoy-infra buckets restore --from
-<dir> --bucket <B>`, which runs inside the writer hold on the clustered hub, so no writer of either
-hub's clients can write it from the hold's start to its release. Never restore one with `nats stream
-restore`, which nothing holds.
+A move from the VM hub to the clustered hub carries no key-value bucket in this build.
+`envoy-infra buckets backup` runs only inside the writer hold, and the VM hub runs none, so no
+bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
+directory whose `manifest.json` a `buckets backup` wrote (the module README's
+[`envoy-infra buckets`](../README.md#envoy-infra-buckets)). So the clustered hub's buckets are
+made new and empty: inside its writer hold with `envoy-infra buckets create --reason <why>`, or,
+before the hold runs there, with `create --break-glass` as
+[A lost bucket on the clustered hub, before the writer hold runs there](#a-lost-bucket-on-the-clustered-hub-before-the-writer-hold-runs-there)
+gives. Never restore a bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.

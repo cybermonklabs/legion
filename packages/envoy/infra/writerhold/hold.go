@@ -193,8 +193,8 @@ func preflightMinters(ctx context.Context, op *Operator, job string, now func() 
 
 // abort is `hold abort`. From prepare, and only while the hold's journal holds no `hold set` done
 // entry (a row that reads prepare after it was put back by a database writer, which abort refuses),
-// it deletes the hold's cohort record, then moves the row to released under its hold id; the
-// thresholds a prepare raised stay. A prepared hold with no journal at all, which startHold leaves
+// it deletes the hold's cohort record, then moves the row to released under its hold id; it
+// changes no stream or consumer. A prepared hold with no journal at all, which startHold leaves
 // when its journal insert after the row's move did not land, takes the same path: no journal holds
 // no `hold set` entry. A held row is aborted through the hold's table
 // (holdrecord.Admit): in every workflow once a command has stopped and no intent is pending, the way
@@ -364,15 +364,16 @@ func abortPrepared(ctx context.Context, records *holdrecord.Client, row holdreco
 // before the release admits the daemons. Its families are the cutover rows' daemon/<P> families;
 // each store is read at the address its one source names (KubeDaemonDeployments, the hold's own
 // Kubernetes client: its daemon's Deployment, or a retired project's entry of
-// RetiredStoresConfigMap), with the operator's own --daemon-database entries, by the writer
-// cmd/envoy-infra passes in (stores). The abort goes on only when the writer's result places every
-// daemon family in exactly one list (StreamIDResult.Covers), each store it places at an address
-// exactly one source names, and leaves none unreconciled (reconcileStreamIDs); any other answer, a
-// writer missing among them, is UNKNOWN or a refusal naming each store, and the abort
-// writes its stop, whose reason names each store found gone with the server's answer and its
-// address. Otherwise it returns the abort's done outputs: stream_id.daemon/<P> for each store it
-// rewrote and gone.daemon/<P> for each found gone, as the census records them. A rerun of a crashed
-// abort runs it again from the start, trusting nothing the crashed run wrote.
+// RetiredStoresConfigMap), with the operator's own --daemon-database entries, by stores, the
+// writer Deps.Readers.Stores names (none in this build: CensusReaders). The abort goes on only when
+// the writer's result places every daemon family in exactly one list (StreamIDResult.Covers), each
+// store it places at an address exactly one source names, and leaves none unreconciled
+// (reconcileStreamIDs); any other answer, a writer missing among them, is UNKNOWN or a refusal
+// naming each store, and the abort writes its stop, whose reason names each store found gone with
+// the server's answer and its address. Otherwise it returns the abort's done outputs:
+// stream_id.daemon/<P> for each store it rewrote and gone.daemon/<P> for each found gone, as the
+// census records them. A rerun of a crashed abort runs it again from the start, trusting nothing
+// the crashed run wrote.
 func abortReconcile(ctx context.Context, records *holdrecord.Client, op *Operator, stores StreamIDWriter, o options, stdout io.Writer) (map[string]string, error) {
 	cutovers, err := records.Cutovers(ctx)
 	if err != nil {

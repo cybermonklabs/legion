@@ -63,8 +63,9 @@ if [ "$CALLOUT" = true ]; then
   # natsd runs behind the auth callout, making its seeds in callout_dir, and serves its monitor
   # port too, the kernel's choice, whose connection list (/connz?auth=true) names the user the
   # auth service admitted each connection as. Once it serves it makes every declared stream as an
-  # admin user of its own (internal/testnats/cmd/natsd), before the listener and Dispatch start, as
-  # the operator's update makes them in a deployment.
+  # admin user of its own (internal/testnats/cmd/natsd), the copied buckets first, before the
+  # listener and Dispatch start, as the operator makes them in a deployment: the copied buckets
+  # with `envoy-infra buckets create`, every other stream with `envoy-infra streams update`.
   callout_natsd_args=(-callout-keys "$callout_dir" -m -1)
 fi
 

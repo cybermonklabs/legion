@@ -14,10 +14,9 @@ var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 
 // Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|census` and
 // `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
-// routes and the hub that HubFlags names. A test, of this package or another (writerhold/holdtest,
-// t-7's), gives its own and runs the command through CommandOn, StreamsCommandOn or
-// buckets.CommandOn. The hold's flags are required and checked whatever Deps a run takes; a test's
-// functions need not read them.
+// routes and the hub that HubFlags names. A test, of this package or of infra/buckets, gives its
+// own and runs the command through CommandOn, StreamsCommandOn or buckets.CommandOn. The hold's
+// flags are required and checked whatever Deps a run takes; a test's functions need not read them.
 type Deps struct {
 	// Records opens the operator's client of the broker's hold routes h names, with the signing key
 	// when signing.
@@ -31,8 +30,9 @@ type Deps struct {
 	// Now is the clock the minter report is checked by; time.Now when nil.
 	Now func() time.Time
 	// Readers are the census's readers. Readers.Stores is the daemon stores' stream-id writer, which
-	// hub-restore's abort runs too (consumernames.ReconcileDaemonStreamIDs, which cmd/envoy-infra
-	// passes in); nil for none.
+	// hub-restore's abort runs too; nil for none. A real run has none in this build: cmd/envoy-infra
+	// passes CensusReaders{}, since their package, t-7's (cybermonklabs/legion#4945), is not in it,
+	// so the census, and a hub-restore abort with daemon stores to reconcile, are UNKNOWN.
 	Readers CensusReaders
 	// ServingBroker is the serving broker's read (BrokerRoute.Read), the one read of it that `hold
 	// set`'s preflight and `hold broker-check` make: a real run's reads through InClusterRoute, the

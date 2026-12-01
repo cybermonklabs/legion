@@ -22,14 +22,14 @@ import (
 )
 
 // fakeStores are daemon stores whose StreamIDs the census reconciles, by family daemon/<P>, as
-// consumernames.ReconcileDaemonStreamIDs does: it reads ENVOY_NOTIFICATIONS' identity on the
-// census's connection and the daemons' Deployments through the listing the census hands it, and
-// answers its StreamIDResult with each daemon family in exactly one list: each store gone (gone),
-// each already at the identity (Reconciled), and each left unreconciled (unreconciled, and each
-// family no --daemon-database entry names); while any is unreconciled it writes nothing, and each
-// stale store is unreconciled too, not written; otherwise it writes the identity where a store's
-// differs, a write failing for each store failWrite names, which leaves it and each stale store
-// after it unreconciled.
+// t-7's writer (cybermonklabs/legion#4945, which this build does not carry) does: it reads
+// ENVOY_NOTIFICATIONS' identity on the census's connection and the daemons' Deployments through the
+// listing the census hands it, and answers its StreamIDResult with each daemon family in exactly
+// one list: each store gone (gone), each already at the identity (Reconciled), and each left
+// unreconciled (unreconciled, and each family no --daemon-database entry names); while any is
+// unreconciled it writes nothing, and each stale store is unreconciled too, not written; otherwise
+// it writes the identity where a store's differs, a write failing for each store failWrite names,
+// which leaves it and each stale store after it unreconciled.
 type fakeStores struct {
 	mu           sync.Mutex
 	ids          map[string]string

@@ -404,13 +404,14 @@ func TestStreamsCommandOnRunsAHeldWordOnTheCallersStack(t *testing.T) {
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase, "control: a hold was set with no hub")
 }
 
-// The census reads the recorded fresh consumer names (consumernames.RecordedFreshNames, passed
-// in) before it removes anything, and passes them to streams.Census as RecordedFreshNames. It gives
-// the reader its --family values, --dispatch-database-file and each --daemon-database entry. With
-// no reader, or a reader that cannot read a store, the census is UNKNOWN (exit 2) and writes no
-// done entry. The control is the same census with a reader, which is done. That an unrecorded
-// fresh-form consumer is removed and a recorded one kept is streams.Census's own rule, which #4687
-// tests, and t-7's rows test with the real reader.
+// The census reads the recorded fresh consumer names (CensusReaders.FreshNames; t-7's reader,
+// cybermonklabs/legion#4945, which this build does not carry) before it removes anything, and
+// passes them to streams.Census as RecordedFreshNames. It gives the reader its --family values,
+// --dispatch-database-file and each --daemon-database entry. With no reader, or a reader that
+// cannot read a store, the census is UNKNOWN (exit 2) and writes no done entry. The control is the
+// same census with a reader, which is done. That an unrecorded fresh-form consumer is removed and a
+// recorded one kept is streams.Census's own rule, which #4687 tests, and t-7's rows test with the
+// real reader.
 func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

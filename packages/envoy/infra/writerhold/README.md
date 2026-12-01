@@ -205,7 +205,8 @@ the one-command lock and writes a new intent before it restarts anything, then r
 again, and its done entry follows that intent. A buckets or streams command given `--hold` of a
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
 first, and that set runs the minter auditor from `--minters-job` as `hold set` does, printing each
-allowance on stderr and recording it in its done entry.
+allowance, credit, residual and render on stderr and recording each allowance and each render in
+its done entry.
 
 ### Every exit after an intent writes its stop
 
@@ -296,6 +297,13 @@ check refuses one whose row is not `done`. `--family` is optional; when any is g
 must be exactly the rows' families, or the census is UNKNOWN, naming each one missing or extra,
 before it reads or removes anything.
 
+The census's three readers (the recorded session consumers, the recorded fresh names and the daemon
+stores' stream-id writer) are `envoy-infra consumer-names`' (t-7, cybermonklabs/legion#4945),
+which this build does not carry: `cmd/envoy-infra` passes none (`CensusReaders{}`). So in this
+build every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or
+takes a hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort").
+Both stay UNKNOWN until t-7 passes its readers.
+
 ## Abort
 
 `hold abort` ends a hold:
@@ -317,7 +325,8 @@ before it reads or removes anything.
   (the server's SQLSTATE 3D000 answer, at the database and instance its source and the operator's
   file both name) is recorded in the journal: in the stop's reason beside the stores left
   unreconciled, and in the done entry as `gone.daemon/<P>`, beside `stream_id.daemon/<P>` for each
-  store it rewrote.
+  store it rewrote. This build passes no writer of the stores (see the census above), so with any
+  `daemon/<P>` cutover row this abort ends UNKNOWN (exit 2) and writes its stop.
 - On a row restored `released` with its hold id while its journal shows `prepare` (no done
   `hold set`, not ended), it is admitted, deletes the cohort record and writes its `done` entry,
   which ends the hold. With no journal at all (a row lost in `prepare` before its journal was
@@ -400,6 +409,6 @@ reads "no suitable peers for placement" alone.
   record the broker answers below its floor; a daemon store left unreconciled; a monitoring page
   missing.
 
-The operator's grant per phase is `natsgrant.Operator(phase)`; plan E's t-e-55 names the table's
-source (`t-e-55-plan-v130.md`). Only the clustered hub is built: no VM hub path, no
-`compute.instances.*` read, and no IAP forwarding.
+The operator's grant per phase is `natsgrant.Operator(phase)`; plan E's task t-e-55 names the
+table's source. Only the clustered hub is built: no VM hub path, no `compute.instances.*` read, and
+no IAP forwarding.

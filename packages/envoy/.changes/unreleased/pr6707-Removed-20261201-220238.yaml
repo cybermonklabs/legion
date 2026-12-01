@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  `envoy-infra buckets check` is removed, and with it the best-effort writer proof that
+  `buckets create` and `recreate` took before a change: `--kube-context`, `--host`, `--ssh`,
+  `--this-machine` and `--first-deployment`. The writer hold replaces them: on the clustered hub
+  `create`, `recreate`, `backup` and `restore --from` change the buckets only inside a hold of
+  their workflow, while the auth service admits no client but the operator (`envoy-infra hold`).
+  The buckets user's grant (`buckets.Grant`) and its reply prefix `_INBOX_envoy_buckets`
+  (`buckets.InboxPrefix`) are removed too: each held command runs as the operator, under
+  `natsgrant.Operator`'s grant, with its replies under `natsgrant.OperatorInbox`.
+  `create --break-glass` no longer refuses when some of the named buckets exist: it creates the
+  missing ones and leaves the others as they are. It now needs `--connz`, and creates only while
+  the server lists no client but its own connection. The single-node compose file's `buckets`
+  service runs `create --break-glass` in place of `create --this-machine`.
+time: 2026-12-01T22:02:38Z
+custom:
+    Issue: pr6707

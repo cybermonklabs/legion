@@ -2013,7 +2013,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 	}
 }
 
-// dispatchNatsSettings are the NATS settings one container's environment holds: of the five keys
+// dispatchNatsSettings are the NATS settings one container's environment holds: of the six keys
 // the two clients share, the ones that are there, an absent key left out rather than read as an
 // empty value, so a key one side does not render never matches the other side's empty one.
 func dispatchNatsSettings(env map[string]any) map[string]any {

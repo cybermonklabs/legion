@@ -2,8 +2,12 @@
 // but one operator process and the auth service is connected to any server of the clustered hub,
 // no other client can connect, and every declared server has restarted since the hold began. So no
 // work a client left inside a server can land after the hold's listings, and a held command
-// (envoy-infra consumer-names, envoy-infra streams, envoy-infra buckets) changes the hub's streams
-// with no other writer.
+// (envoy-infra streams, envoy-infra buckets) changes the hub's streams with no other writer.
+//
+// The census's readers and the daemon stores' stream-id writer are envoy-infra consumer-names'
+// (t-7, cybermonklabs/legion#4945), which this build does not carry: cmd/envoy-infra passes
+// CensusReaders{}, so `streams census`, and a hub-restore abort with daemon stores to reconcile,
+// end UNKNOWN until t-7 passes its readers.
 //
 // The hold row and its journal live in the secrets broker's Postgres, signed by the operator's key,
 // and are read and written through internal/holdrecord alone; nothing the hold trusts is in NATS.

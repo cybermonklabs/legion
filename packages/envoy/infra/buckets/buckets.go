@@ -10,13 +10,15 @@
 // server, so no writer gets past it by running where nobody looked, under another name, after a
 // check, or during a restore.
 //
-// `create`, `recreate` and `restore` each run as their workflow's one command (buckets-create,
-// buckets-recreate, buckets-restore): with no --hold, the command prepares and sets a hold of its
-// workflow itself, its preflight recording each target bucket as possibly absent; with --hold it
-// runs in that hold, set already or set again (writerhold.RunHeld). Each then changes the buckets on
-// the operator's one connection under the held grant (natsgrant.Operator(held)), checks each
-// protected stream against what it did (writerhold.Postcheck), and writes its done entry. The hold
-// stays set; `envoy-infra hold release --hold <id>` ends it.
+// `create`, `recreate` and `restore` each run as their workflow's final command (buckets-create,
+// buckets-recreate, buckets-restore). With no --hold, `create` and `restore` prepare and set a hold
+// of their workflow themselves, the preflight recording each target bucket as possibly absent;
+// `recreate` deletes each bucket, so it runs only with --hold, in the buckets-recreate hold whose
+// `backup` is done. With --hold each runs in that hold, set already or set again
+// (writerhold.RunHeld). Each then changes the buckets on the operator's one connection under the
+// held grant (natsgrant.Operator(held)), checks each protected stream against what it did
+// (writerhold.Postcheck), and writes its done entry. The hold stays set; `envoy-infra hold release
+// --hold <id>` ends it.
 //
 // A create that finds every bucket it names already there changes nothing, so it needs no hold:
 // it reads each bucket's stream under the operator's released grant, says that every one exists,
@@ -82,8 +84,8 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return CommandOn(ctx, args, stdout, stderr, writerhold.RealDeps(writerhold.CensusReaders{}))
 }
 
-// CommandOn is Command with deps in place of the broker and hub its flags name: a test of another
-// package runs `envoy-infra buckets` on its own stack with them (writerhold/holdtest). The hold's
+// CommandOn is Command with deps in place of the broker and hub its flags name: this package's
+// tests run `envoy-infra buckets` with them on a writerhold/holdtest stack. The hold's
 // flags are still required and checked. A break-glass create reads --connz as Command does.
 func CommandOn(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
 	return command(ctx, args, stdout, stderr, deps)
@@ -111,17 +113,17 @@ const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --
   backup     snapshot each --bucket (default: every one) into --to DIR, inside a buckets-recreate or
              buckets-restore hold (--workflow recreate|restore, or --hold ID), as its first command
 
-With no --hold, create, recreate and restore prepare and set a hold of their workflow themselves
-(--minters-job, the minter auditor's Job, as envoy-infra hold set takes it); with --hold they run
-in that hold, setting it first, with --minters-job too, when its hold set is not done. The hold
-stays set: envoy-infra hold release --hold ID ends it.
+With no --hold, create and restore prepare and set a hold of their workflow themselves
+(--minters-job, the minter auditor's Job, as envoy-infra hold set takes it); recreate is refused
+without --hold. With --hold they run in that hold, setting it first, with --minters-job too, when
+its hold set is not done. The hold stays set: envoy-infra hold release --hold ID ends it.
 
   --hold ID            the hold to run in
   --reason R           why, as the hold records it
   --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create and backup)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
   --from DIR           restore's backup directory
-  --to DIR             backup's directory, new or empty
+  --to DIR             backup's directory; one that already holds a manifest.json is refused
 
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
 --signing-key-secret, --minters-job, --nats URL (repeatable), --probe-token-file,
@@ -129,8 +131,9 @@ The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --
 
 On one machine with no auth service, a missing bucket is created as the environment's NATS user
 (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) instead:
-  --break-glass        create each --bucket the server reports missing; refused when any --bucket
-                       exists or any client but this one is connected; updates and deletes nothing
+  --break-glass        create each --bucket the server reports missing, and leave each one that
+                       exists as it is; refused while any client but this one is connected, or when
+                       a bucket's read is not whole; updates and deletes nothing
   --operator NAME      who runs it, named in the line the run logs
   --connz URL          the server's monitoring URL, whose connections it reads first, repeatable
 `

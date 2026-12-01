@@ -1194,11 +1194,15 @@ nothing and exits 0, and its log (`docker compose -f single-node.compose.yml log
 `every bucket named exists (...): nothing to create`, so `up -d --wait` goes on while the listener
 serves. When a bucket is missing, such as one deleted by hand under the running listener, `buckets`
 refuses while the listener is connected, and `up` fails with
-`service "buckets" didn't complete successfully: exit 1`. Its log names the listener's connection:
+`service "buckets" didn't complete successfully: exit 1`. Its log names each of the listener's
+connections, each by its client's name with the listener's build after it: its main client
+(`envoy`), its role lane (`envoy-role-lane`) and its session consumers (`envoy-session-consumers`):
 
 ```text
 envoy-infra buckets create --break-glass: refused: it creates only while the server has no client but this one, so no listener runs at the create
-  refused: connection 7 (name "listener", user "") on server NAB...
+  refused: connection 7 (name "envoy legion@<commit>", user "") on server NAB...
+  refused: connection 8 (name "envoy-role-lane legion@<commit>", user "") on server NAB...
+  refused: connection 9 (name "envoy-session-consumers legion@<commit>", user "") on server NAB...
 ```
 
 Stop the listener, then run `up` again, which makes the missing bucket, leaves the others as they

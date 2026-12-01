@@ -75,7 +75,7 @@ func (f *forcedHub) connect(t *testing.T, i int, name string) *natsgo.Conn {
 	return nc
 }
 
-// metaLeader is the index of the member that leads the meta group, by /varz.
+// metaLeader is the index of the member that leads the meta group, by /raftz (metaLeaderMember).
 func (f *forcedHub) metaLeader(t *testing.T) int {
 	t.Helper()
 	return metaLeaderMember(t, f.hub, f.declared)

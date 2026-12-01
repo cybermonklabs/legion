@@ -36,8 +36,8 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 
-# nobody: the scan reads each process's /proc/<pid>/comm, which every user may read, and the
-# command needs no other privilege.
+# nobody: `create --break-glass` reads the server's connection list (--connz) and makes its missing
+# buckets over NATS, and needs no privilege of the container's.
 USER 65534:65534
 
 ENTRYPOINT ["envoy-infra"]

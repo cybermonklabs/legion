@@ -484,7 +484,7 @@ func restoreUnknown(err error) error {
 	return fmt.Errorf("%w%s", err, brokerSays(err))
 }
 
-// brokerSays is the message of err's route refusal (RouteError.Message, #4679 round 8), which
+// brokerSays is the message of err's route refusal (RouteError.Message, #4679), which
 // names what the broker refused: a hold and whether a held restore is admitted, the rows a database
 // admin repairs by hand, a key id, the times compared. It is printed beside the code, quoted as
 // data, since part of it (a record's hold id) is a database writer's choice. "" for none.

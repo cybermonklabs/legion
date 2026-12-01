@@ -17,8 +17,9 @@ import (
 
 // The accepted list (§3a, "Who can mint the operator's token"): the ConfigMap
 // envoy-operator-accepted-minters in namespace envoy-operator, which the deployment's
-// cluster-grants/ renders (t-11, part 3), under one data key, AcceptedMintersKey, whose value is a
-// JSON array of AcceptedMinter, [] until Sami answers plan F's items 8(d) and 8(f).
+// cluster-grants/ renders, under one data key, AcceptedMintersKey, whose value is a JSON array of
+// AcceptedMinter, each entry accepted by an answer to plan F's item 8(d) or 8(f)
+// (AcceptedMinter.Answer). An empty array accepts no finding.
 const (
 	AcceptedMintersNamespace = "envoy-operator"
 	AcceptedMintersConfigMap = "envoy-operator-accepted-minters"
@@ -139,15 +140,15 @@ type MinterReading struct {
 	Renders    []MinterRender
 }
 
-// AcceptedMinter is one entry of the accepted list, as t-11's cluster-grants/ renders it: a
-// principal, its Right (the role a finding names for it), the clause of plan
-// F's go-live items it falls under (8(d) for a minter, 8(f) for a hold writer), and the link to
-// Sami's answer that accepts it, each required; and two optional fields. Cluster, when set, names
-// the one cluster the entry accepts its principal on, as the minter report names a cluster in a
-// finding's resource after "cluster:" (the operator's cluster by its bare name, every other as
-// <project>/<location>/<name>); only such an entry may take Right "*", every right there. Reason
-// is text for its reader alone, which changes no match. No entry names a person, because the
-// report never does.
+// AcceptedMinter is one entry of the accepted list, as the deployment's cluster-grants/ renders it:
+// a principal, its Right (the role a finding names for it), the clause of plan F's go-live items
+// it falls under (8(d) for a minter, 8(f) for a hold writer), and the link to the answer that
+// accepts it, each required; and two optional fields. Cluster, when set, names the one cluster the
+// entry accepts its principal on, as the minter report names a cluster in a finding's resource
+// after "cluster:" (the operator's cluster by its bare name, every other as
+// <project>/<location>/<name>); only such an entry may take Right "*", every right there. Reason is
+// text for its reader alone, which changes no match. No entry names a person, because the report
+// never does.
 type AcceptedMinter struct {
 	Principal string  `json:"principal"`
 	Right     string  `json:"right"`
@@ -188,16 +189,16 @@ func PreflightMinters(ctx context.Context, op *Operator, job string, now func() 
 }
 
 // checkMinterReport checks data, the report source names, which the check that wrote it ended
-// with exit, and the accepted list through client (t-11's get on that one ConfigMap). The check
-// exits 0 with no finding and no unknown step and 1 with a finding (operator-token-minters.sh), so
-// a report that does not say what its exit says, a finding or an unknown step after 0 or no finding
-// after 1, is UNKNOWN naming both. It stops the hold unless the report ran under one hour before
-// now, its unknown list is empty, and every finding, the hold writers included, has an accepted
-// entry that accepts it (AcceptedMinter.accepts); a finding with none is named by its principal,
-// role and resource. A person never appears in the report, so no accepted entry names one. A report
-// or a list that does not read whole is UNKNOWN, and so is a report whose unknown list names a
-// step. It returns the report's allowances, credits, residuals and renders, none of which refuses
-// anything.
+// with exit, and the accepted list through client (the get on that one ConfigMap the deployment
+// grants the operator). The check exits 0 with no finding and no unknown step and 1 with a finding
+// (operator-token-minters.sh), so a report that does not say what its exit says, a finding or an
+// unknown step after 0 or no finding after 1, is UNKNOWN naming both. It stops the hold unless the
+// report ran under one hour before now, its unknown list is empty, and every finding, the hold
+// writers included, has an accepted entry that accepts it (AcceptedMinter.accepts); a finding with
+// none is named by its principal, role and resource. A person never appears in the report, so no
+// accepted entry names one. A report or a list that does not read whole is UNKNOWN, and so is a
+// report whose unknown list names a step. It returns the report's allowances, credits, residuals
+// and renders, none of which refuses anything.
 func checkMinterReport(ctx context.Context, client kubernetes.Interface, source string, data []byte, exit int32, now func() time.Time) (MinterReading, error) {
 	runAt, findings, unknown, reading, err := readMinterReport(source, data)
 	if err != nil {

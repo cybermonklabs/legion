@@ -230,9 +230,10 @@ func (w *writer) refusedTime() time.Time { return time.Unix(0, w.refusedAt.Load(
 // The old fence's first bypass, a writer on a machine nobody listed: a listener connected before the
 // hold is disconnected by its server's restart, its reconnect is refused, and `buckets recreate`
 // loses no acknowledged write, since none is acknowledged from the hold's move to held to its
-// release. The control is the same recreate's change with nothing held (the change alone, on the
-// operator's connection, beside the same listener): the listener's writes are acknowledged by the
-// new bucket throughout, so a writer nobody named gets past a command that holds nothing.
+// release. The control is the same recreate's change under a hold whose steps never ran
+// (HoldWithoutTheSteps: the row held, no server restarted), on the operator's connection, beside
+// the same listener: the listener's writes are acknowledged by the new bucket throughout, so a
+// writer connected before the row turned held gets past a hold that restarted no server.
 func TestHoldBypassUnlistedMachine(t *testing.T) {
 	h := newHeldBuckets(t)
 	w := h.startWriter(holdtest.ListenerMachines[2], "envoy-listener", bus.SessionBucket)
@@ -255,7 +256,7 @@ func TestHoldBypassUnlistedMachine(t *testing.T) {
 	w.end()
 	h.release()
 
-	// The control: the change with nothing held, beside a running listener.
+	// The control: the change under a hold whose steps never ran, beside a running listener.
 	w = h.startWriter(holdtest.ListenerMachines[2], "envoy-listener", bus.SessionBucket)
 	nc, err := h.s.ConnectOperator(context.Background())
 	if err != nil {
@@ -364,11 +365,13 @@ func (h *heldBuckets) recreateHeld(buckets ...string) (int, string, string) {
 
 // `buckets recreate` deletes only a bucket its hold's backup covered: before any delete it reads
 // the hold's done `buckets backup` entry and that backup's manifest, and refuses, naming the
-// bucket, unless the manifest holds the bucket with its stream's name and last sequence. A backup
-// of envoy_roles alone, then a recreate of envoy_roles and envoy_interests: refused naming
-// envoy_interests, and neither bucket is deleted (each keeps its created time). A manifest that is
-// gone refuses every bucket. The control is the recreate of the bucket the backup covered, which
-// is done. At 36e8cf250e the recreate deleted envoy_interests, which no backup held.
+// bucket, unless the manifest hashes to the sha256 that signed entry records, the entry records
+// the bucket's archive sha256, and the archive is there, of the bucket's stream, hashing to it
+// (backupCovers). A backup of envoy_roles alone, then a recreate of envoy_roles and
+// envoy_interests: refused naming envoy_interests, and neither bucket is deleted (each keeps its
+// created time). A manifest that is gone refuses every bucket. The control is the recreate of the
+// bucket the backup covered, which is done. At 36e8cf250e the recreate deleted envoy_interests,
+// which no backup held.
 func TestHoldRecreateDeletesOnlyWhatItsBackupCovered(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
@@ -480,8 +483,9 @@ func TestHoldBypassUnheldRestore(t *testing.T) {
 // Backup and restore through jsm.go, inside one buckets-restore hold: `buckets backup` runs as its
 // first command under exactly Operator(OperatorPhaseHeld), its done entry naming the archive's
 // sha256, and `buckets restore --from` in the same hold, and the backup's every message comes back.
-// No snapshot runs under the released grant. The control is a user holding the held grant without
-// $JS.SNAPSHOT.RESTORE.KV_<B>.*: its restore is refused, naming the bucket.
+// No snapshot runs under the released grant. The control, on a server of the test's own: a user
+// holding exactly the held grant restores the backup, and the same user without
+// $JS.SNAPSHOT.RESTORE.KV_<B>.* is refused, naming the bucket.
 func TestHoldBackupAndRestoreThroughJsm(t *testing.T) {
 	h := newHeldBuckets(t)
 	w := h.startWriter(holdtest.ListenerMachines[0], "envoy-listener", bus.InterestBucket)

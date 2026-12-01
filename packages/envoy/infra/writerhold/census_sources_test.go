@@ -21,9 +21,10 @@ import (
 // reconciled) whose project both sources name, or neither, is left unreconciled, named with each
 // source, and the census is UNKNOWN with no done entry, its stop naming each store the writer
 // changed. A project its entry alone names has one source and is reconciled beside them. This is a
-// check beside the writer's own (consumernames reads a store only where one source names it). Red
-// before the check: the census was done (exit 0), with BOTH and NEITHER reconciled. The control is
-// the rerun with one source for each project, which is done.
+// check beside the writer's own: t-7's writer (cybermonklabs/legion#4945), which this build does
+// not carry, reads a store only where one source names it. Red before the check: the census was
+// done (exit 0), with BOTH and NEITHER reconciled. The control is the rerun with one source for
+// each project, which is done.
 func TestHoldTheCensusReconcilesAStoreOnlyWhereOneSourceNamesIt(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -81,7 +82,7 @@ func TestHoldTheCensusReconcilesAStoreOnlyWhereOneSourceNamesIt(t *testing.T) {
 	require.Contains(t, h.journalCommands(id), CommandStreamsCensus+" done")
 }
 
-// lineFrom is the text of out from the first mark to the next "; " or line end.
+// lineFrom is the text of out from the first mark to the next ";" or line end.
 func lineFrom(out, mark string) string {
 	_, after, ok := strings.Cut(out, mark)
 	if !ok {

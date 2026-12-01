@@ -113,14 +113,15 @@ func lists(t *testing.T, hub KubeHub, pod, name string) bool {
 
 // TestHoldDiscovery shows step 1's discovery of the declared servers through their monitoring
 // ports: each pod's own /varz names the declared servers (n1 to n3 on pods envoy-nats-0 to -2, so
-// a name is never taken from a pod); a declared server whose /varz does not answer is UNKNOWN; a
+// no declared name is a pod's name); a declared server whose /varz does not answer is UNKNOWN; a
 // fourth server that routes to one declared server is listed by the declared servers' /routez and
 // stops the hold, named; a leafnode in /leafz or a gateway in /gatewayz stops the hold; and, with
 // the cluster's route authorization, a route without the credential is refused by the cluster
 // and so never listed, while the same server with the credential joins and stops the hold. Each
-// refusal's control is the same cluster read clean before. It fails when Discover reads the
-// declared names from the pods, skips a route whose remote is not declared, counts a leafnode or a
-// gateway as harmless, or reads a server that does not answer as clean.
+// refusal but the gateway's has its control, the same cluster read clean before; the gateway is in
+// its cluster's configuration from the start. It fails when Discover takes a declared name from a
+// pod's name, skips a route whose remote is not declared, counts a leafnode or a gateway as
+// harmless, or reads a server that does not answer as clean.
 func TestHoldDiscovery(t *testing.T) {
 	t.Run("declared servers and strangers", func(t *testing.T) {
 		cluster := testnats.StartCluster(t, 3)

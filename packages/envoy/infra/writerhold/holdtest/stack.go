@@ -34,12 +34,13 @@ const (
 	ProbeAudience = "envoy-nats"
 	// MeasureAccount is the measurement job's, which runs `envoy-infra streams check`.
 	MeasureAccount = "system:serviceaccount:envoy:envoy-measure"
-	// ListenerMachines are the machine ids of the listener entries the stack lists; a test
-	// connects a listener of each through ConnectListener.
+	// listenerAccountPrefix, followed by a machine id of ListenerMachines, is that listener entry's
+	// account.
 	listenerAccountPrefix = "system:serviceaccount:holdtest:listener-"
 )
 
-// ListenerMachines are the listener entries the stack's auth service lists, by machine id.
+// ListenerMachines are the machine ids of the listener entries the stack's auth service lists; a
+// test connects a listener of each with ListenerCredential.
 var ListenerMachines = []string{"hub-a", "hub-b", "hub-c"}
 
 // Stack is the writer hold's whole surrounding, real but for the platform tokens: a test Postgres

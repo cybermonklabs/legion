@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// HoldRead is a reading of the hold row, natscallout.Deps.HoldRead's type.
+// HoldRead is a reading of the hold row, the read natscallout.NewHoldView takes.
 type HoldRead = func(ctx context.Context) (natshold.Reading, bool, error)
 
 // ReplicaConfig is how a replica StartReplica starts differs from the stack's own (Stack.Auth):

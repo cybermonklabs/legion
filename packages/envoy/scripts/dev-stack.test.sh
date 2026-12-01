@@ -2000,7 +2000,8 @@ grep -q "fake listener: machine=dev-stack-${run_suffix} nats-token=${work_dir}/l
   fail "the --callout run's listener was not started with its NATS token"
 grep -q "nats-token=${work_dir}/dispatch-nats-token$" "${work_dir}/logs/dispatch.log" ||
   fail "the --callout run's Dispatch was not started with its NATS token"
-# Neither makes a stream beside the auth service, and natsd made them before either started.
+# Neither makes a stream beside the auth service: each is started with ENVOY_STREAMS_OPERATOR_MADE=1.
+# This checks that setting alone, not that natsd made the streams before either started.
 grep -qx 'fake listener: operator-made=1' "${work_dir}/logs/listener.log" ||
   fail "the --callout run's listener was not started with ENVOY_STREAMS_OPERATOR_MADE=1"
 grep -qx 'fake dispatch: operator-made=1' "${work_dir}/logs/dispatch.log" ||

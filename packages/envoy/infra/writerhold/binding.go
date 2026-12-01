@@ -55,7 +55,7 @@ func parseVolumeHandle(handle string) (DiskRef, bool) {
 
 // Disks reads a persistent disk's numeric id, which Compute Engine gives each disk at its creation
 // and never reuses: a disk deleted and made again under its old name, a restored one among them,
-// has a new id, so the hold compares disks by id and never by name or handle (round 26, R26-D).
+// has a new id, so the hold compares disks by id and never by name or handle.
 type Disks interface {
 	// DiskID is the disk's id as compute.disks.get (a zonal disk) or compute.regionDisks.get (a
 	// regional one) answers it, and an error wrapping ErrDiskNotFound for the API's 404.
@@ -66,7 +66,7 @@ type Disks interface {
 var ErrDiskNotFound = errors.New("no disk of that name (404)")
 
 // ComputeDisks is Disks on the Compute Engine API, with the operator's Google identity's
-// compute.disks.get (t-11, part 2).
+// compute.disks.get, which the deployment grants it.
 type ComputeDisks struct {
 	Service *compute.Service
 }
@@ -102,9 +102,10 @@ type ClaimBinding struct {
 
 // ReadClaims is step 1's reading of the declared servers' JetStream claims, for the step-1 map:
 // each server's claim, the volume it is bound to (spec.volumeName), and that volume's disk with its
-// id. It reads each claim and each volume by name, t-11's get on persistentvolumeclaims and on
-// persistentvolumes, and each disk through disks. A claim the hold cannot read whole is UNKNOWN:
-// `hold set` refuses a target it cannot read, so the map names every target (R28-H).
+// id. It reads each claim and each volume by name, with the gets on persistentvolumeclaims and on
+// persistentvolumes the deployment grants the operator, and each disk through disks. A claim the
+// hold cannot read whole is UNKNOWN: `hold set` refuses a target it cannot read, so the map names
+// every target.
 func ReadClaims(ctx context.Context, hub KubeHub, r *Render, disks Disks) (map[string]ClaimBinding, error) {
 	out := map[string]ClaimBinding{}
 	for _, pod := range r.Servers {
@@ -157,11 +158,11 @@ func readClaim(ctx context.Context, hub KubeHub, claim string, disks Disks, step
 }
 
 // ProveBinding is step 4's "It runs the checked binary and configuration" for one restarted
-// cluster-hub pod, read from the hub's own records with t-11's gets (the ConfigMap, the
-// StatefulSet, the pod, its claim and volume) and the disk's id through disks. varz is the pod's
-// /varz read after its restart, and want its claim's expected binding: step 1's, or, for a claim
-// hub-restore restored, the one the prove expects (Volume "" compares the disk alone). Each is a
-// finding it names:
+// cluster-hub pod, read from the hub's own records with the gets the deployment grants the
+// operator (the ConfigMap, the StatefulSet, the pod, its claim and volume) and the disk's id
+// through disks. varz is the pod's /varz read after its restart, and want its claim's expected
+// binding: step 1's, or, for a claim hub-restore restored, the one the prove expects (Volume ""
+// compares the disk alone). Each is a finding it names:
 //
 //   - the ConfigMap's resourceVersion or content changed since step 1;
 //   - the StatefulSet's status.updateRevision changed since step 1, or the pod's

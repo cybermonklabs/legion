@@ -54,9 +54,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return buckets.Command(ctx, args[1:], stdout, stderr)
 	}
 	// The writer hold's commands; hub-restore's abort and the census reconcile the daemon stores'
-	// stream ids with the writer CensusReaders.Stores names. The census's reader of the recorded
-	// session consumers and that writer are envoy-infra consumer-names' (t-7), which this build does
-	// not carry, so its census, and an abort that has daemon stores to reconcile, is UNKNOWN.
+	// stream ids with the writer CensusReaders.Stores names. The census's readers of the recorded
+	// session consumers and fresh names, and that writer, are envoy-infra consumer-names' (t-7,
+	// cybermonklabs/legion#4945), which this build does not carry, so every census, and an abort
+	// that has daemon stores to reconcile, is UNKNOWN until t-7 passes them.
 	if len(args) > 0 && args[0] == "hold" {
 		return writerhold.Command(ctx, args[1:], stdout, stderr, writerhold.CensusReaders{})
 	}
