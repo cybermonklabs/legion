@@ -62,11 +62,11 @@ func awaitKept(t *testing.T, js nats.JetStreamContext, stream, what string, kept
 // whose pass is still running has armed none and is left to end it. The wait ends on that fact
 // alone: a keeper pass and the cluster's change of the stream take what they take on a loaded
 // machine, and the test binary's deadline is the one bound (testwait.Until). Each ask is one
-// STREAM.INFO the stream's leader answers, and it waits the bus's RequestTimeout, not js's own
-// wait, which for a context the row needs answered runs to the test's give-up and would hold the
-// row there on one lost read. The short wait ends a try, not the row: a read changes nothing on
-// the server, so a read sent again, or an earlier one answered late, cannot change what the row
-// reads, and no verdict reads how many reads the wait made.
+// STREAM.INFO the stream's leader answers, and it waits the bus's RequestTimeout (pollWait), not
+// js's own wait, which for a context the row needs answered runs to the test's give-up and would
+// hold the row there on one lost read. The short wait ends a try, not the row: a read changes
+// nothing on the server, so a read sent again, or an earlier one answered late, cannot change what
+// the row reads, and no verdict reads how many reads the wait made.
 func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
 	t.Helper()
 	clocks := make([]*clocktest.Fake, len(keepers))
@@ -74,7 +74,7 @@ func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stre
 		clocks[i] = keepClockOf(t, keeper)
 	}
 	return testwait.Until(t, stream+": "+what+" kept", func() (infoRead, bool) {
-		read := readOf(js, stream, nats.MaxWait(RequestTimeout))
+		read := readOf(js, stream, pollWait(js)...)
 		if read.err == nil && kept(read.info) {
 			return read, true
 		}
@@ -83,6 +83,17 @@ func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stre
 		}
 		return read, false
 	}).info
+}
+
+// pollWait is the wait of each read a poll sends through js: the bus's RequestTimeout, so that one
+// read the server leaves unanswered ends a try and not the row. A context requestsUnder made takes
+// none: it adds its own context to every read, nats.go refuses a context and a wait on one call
+// (requestsUnder), and each of its reads ends with that context.
+func pollWait(js nats.JetStreamContext) []nats.JSOpt {
+	if _, bounded := js.(contextRequests); bounded {
+		return nil
+	}
+	return []nats.JSOpt{nats.MaxWait(RequestTimeout)}
 }
 
 // answeredRead reads stream until the server answers, and returns that answer, an error included:
