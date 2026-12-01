@@ -20,7 +20,11 @@ body: |-
   already wrote no line, is counted `cancelled` in place of `failed`. The airlock proxy writes
   `airlock proxy: the caller ended before a grant could be read` and
   `airlock proxy: the caller ended before whether Dispatch holds a person could be read` at
-  INFO in place of its ERROR lines, and still answers `503`, counted `cancelled`.
+  INFO in place of its ERROR lines, and still answers `503`, counted `cancelled`; and it writes
+  `proxy: the caller ended before the grant of a placeholder left after the swap could be read`
+  at INFO in place of
+  `proxy: the grant of a placeholder left after the swap could not be read`, and still refuses
+  that request `403 PLACEHOLDER_NOT_SWAPPED`.
 
   Seven routes now end before their callers give up, so a store or an upstream that stalls
   ends the request as the broker's own failure, with its line, while the caller still waits:
@@ -32,7 +36,10 @@ body: |-
   `upstream` in `broker_mint_attempts_total`, where it was counted `cancelled`, and its line
   names class `upstream`. A mint makes a retry only when the time left holds its wait and a
   whole attempt of 5 seconds, so under the release's bound its three attempts all fit when it
-  starts less than 4 seconds in.
+  starts less than 4 seconds in. A read of Dispatch made under one of these bounds ends early
+  enough to leave the rest of the request its time, so against a Dispatch that does not
+  answer, a token exchange, a person's revoke of a grant and an airlock release still decide
+  from the answer the broker kept, inside the bound.
 time: 2026-12-01T11:46:53.000000000Z
 custom:
     Issue: pr6663
