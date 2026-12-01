@@ -375,8 +375,8 @@ func TestLoadReadsTheDrainSeconds(t *testing.T) {
 // TestLoadRefusesALeaseAnOutageCanRunOut pins the exact boundary of the lease refusal at the two
 // sweeps the documents and the tests name, from the model of the renewers' own retry schedules
 // (internal/cipher/leasetime): the largest refused lease is refused naming both settings, the
-// gap and the floor, and one second more is accepted. The defaults pass, and so does the pair
-// cmd/cipherd's outage test runs at, so no deployment and no test stops on this refusal.
+// gap and the floor, and one second more is accepted. The defaults pass, so no deployment stops on
+// this refusal.
 func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	model := leasetime.Production()
 	for _, sweep := range []int{5, 60} {
@@ -406,12 +406,9 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 		}
 		t.Logf("lease %s at a sweep of %d is accepted", accepted, sweep)
 	}
-	// The defaults, and the lease and sweep TestABrokerOutageLongerThanALease runs at, which it
-	// takes from the same model.
-	outageLease := int(model.Shortest(time.Second) / time.Second)
+	// The defaults, and the default lease at the longest sweep.
 	for _, c := range []struct{ lease, sweep string }{
 		{"", ""},
-		{strconv.Itoa(outageLease), "1"},
 		{"900", "60"},
 	} {
 		e := validEnv()
@@ -424,6 +421,33 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 			continue
 		}
 		t.Logf("lease %d at a sweep of %d is accepted", cfg.LeaseSeconds, cfg.SweepSeconds)
+	}
+}
+
+// TestLoadReadsTheLeaseTestSeconds pins BROKER_LEASE_TEST_SECONDS: unset it is 0, and
+// BROKER_LEASE_SECONDS holds; a whole number of seconds from 1 to 3600 is read, a lease the floor
+// refuses as BROKER_LEASE_SECONDS at the same sweep among them; anything else refuses the start
+// naming the variable.
+func TestLoadReadsTheLeaseTestSeconds(t *testing.T) {
+	if cfg, err := Load(env(validEnv())); err != nil || cfg.LeaseTestSeconds != 0 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load with BROKER_LEASE_TEST_SECONDS unset = (test %d, lease %d, %v), want 0 and the default 900", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	e := validEnv()
+	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS (30) is too short") {
+		t.Fatalf("Load(BROKER_LEASE_SECONDS=30, BROKER_SWEEP_SECONDS=1) = %v, want the floor's refusal", err)
+	}
+	e = validEnv()
+	e["BROKER_LEASE_TEST_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if cfg, err := Load(env(e)); err != nil || cfg.LeaseTestSeconds != 30 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30, BROKER_SWEEP_SECONDS=1) = (test %d, lease %d, %v), want 30 read beside the default lease", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	for _, bad := range []string{"0", "3601", "thirty", "-1", "2.5"} {
+		e := validEnv()
+		e["BROKER_LEASE_TEST_SECONDS"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") {
+			t.Errorf("BROKER_LEASE_TEST_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
+		}
 	}
 }
 

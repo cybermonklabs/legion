@@ -1,18 +1,15 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
-  focusBorder,
   focusVisibleRing,
-  pageFailedText,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { HELP_LINES, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -160,11 +157,12 @@ function EditorForm({
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
-        if (inputMethodKey(event.nativeEvent)) {
+        if (inputMethodKey(event)) {
           // The input method's Escape that arrives after its compositionend (Safari's keyCode 229,
-          // `isComposing` false) is marked with preventDefault, so the key registry, which skips
-          // only a press still composing (`shell/keymap.ts`), leaves it alone too, and the editor
-          // is not cancelled. A press still composing is the input method's alone.
+          // `isComposing` false) is marked with preventDefault, so an enclosing Escape that passes
+          // over a press already taken leaves it alone too, as the key registry does with every
+          // input method's key (`shell/keymap.ts`), and the editor is not cancelled. A press still
+          // composing is the input method's alone.
           if (!event.nativeEvent.isComposing) event.preventDefault();
           return;
         }

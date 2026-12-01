@@ -44,6 +44,7 @@ func unsignedToken(expiry time.Time) string {
 // that is admitted, so the auth service is presented the later token twice, by that probe and by
 // the connection's one reconnect.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	dir := t.TempDir()
@@ -234,6 +235,8 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 // until its token's renewal, and the row fails on it as soon as the client's Close has returned
 // (requireNoNatscredGoroutine), not when a span runs out.
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
+	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")
