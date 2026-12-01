@@ -179,11 +179,11 @@ func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.Iss
 	return nil, nil
 }
 
-// GetIssue answers Dispatch's issue read. Dispatch names the project of every issue it answers and
+// IssueRow answers Dispatch's issue read. Dispatch names the project of every issue it answers and
 // a sequence of 1 or more, and an API route's read of an issue is a reading of the copy only with
 // both (intake.ReadingOf, record.PutDispatchIssue), so an issue a case gives no project answers its
 // key's, and one a case gives no sequence answers 1.
-func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (r *statusRecorder) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	r.reads = append(r.reads, "issue:"+key)
 	if err, fails := r.readFails[key]; fails {
 		return dispatch.Issue{}, err

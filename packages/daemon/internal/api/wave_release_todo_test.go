@@ -94,11 +94,11 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 }
 
 // A todo child whose repository cannot be read before it is recorded (the daemon's preparation
-// reads Dispatch's issue detail, the repository's Apps and its default branch from GitHub) is not
-// released: the answer names the read that failed, whatever answered it, and records nothing, so
-// the architect's retry of release_children records it. A child held back for GitHub's rate limit
-// on its repository's default-branch read (intake.RetryLater) is answered the release's backoff,
-// naming the wait.
+// reads the issue's row (IssueRow) from Dispatch, the repository's Apps and its default branch from
+// GitHub) is not released: the answer names the read that failed, whatever answered it, and records
+// nothing, so the architect's retry of release_children records it. A child held back for GitHub's
+// rate limit on its repository's default-branch read (intake.RetryLater) is answered the release's
+// backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, want string

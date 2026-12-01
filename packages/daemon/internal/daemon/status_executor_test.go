@@ -116,7 +116,7 @@ func newKeyRuleDispatch(t *testing.T, issue dispatch.Issue, script ...keyAnswer)
 		bodies: map[string]dispatch.StatusChange{}, stored: map[string]keyAnswer{}}
 }
 
-func (d *keyRuleDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *keyRuleDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.reads++
@@ -564,7 +564,7 @@ func TestAnOptionWriteWaitsForTheStatusChangeRoute(t *testing.T) {
 			if !stepBefore || !stepAfter {
 				t.Fatalf("the person's write at %d landed outside the call (a step before it %t, a write after it %t): nothing was refused midway", retitled.LastSeq, stepBefore, stepAfter)
 			}
-			shown, err := dispatch.New(r.baseURL, dispatch.BearerTransport(r.dispatch.token, nil)).GetIssue(t.Context(), parent.Key)
+			shown, err := dispatch.New(r.baseURL, dispatch.BearerTransport(r.dispatch.token, nil)).IssueRow(t.Context(), parent.Key)
 			if err != nil || !strings.Contains(shown.Title, "retitled by a person") {
 				t.Fatalf("the parent's title = %q (%v), want the person's write kept", shown.Title, err)
 			}

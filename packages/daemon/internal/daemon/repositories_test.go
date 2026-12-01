@@ -127,9 +127,9 @@ func (i *installations) asks() []string {
 
 // repositoryDispatch is a Dispatch whose project listing is listed (counted in listings, its next
 // listFailures reads failing, and the next one holdListing names kept unanswered until released),
-// whose issue detail is issues' entry for a key it names, failing's error for a key it names, and
-// the embedded issue for any other, each key it is asked recorded in detailAsked, and whose webhook
-// App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
+// whose row of an issue (IssueRow) is issues' entry for a key it names, failing's error for a key
+// it names, and the embedded issue for any other, each key it is asked recorded in rowAsked,
+// and whose webhook App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
 // without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
 // each repository it was asked the check for: the name each preparation read a repository under,
 // in GitHub's spelling (prepareName), and each repository a read of the live records added
@@ -142,7 +142,7 @@ type repositoryDispatch struct {
 	listFailures   int
 	issues         map[string]dispatch.Issue
 	failing        map[string]error
-	detailAsked    []string
+	rowAsked       []string
 	webhookMissing map[string]bool
 	webhookAsked   []string
 	// hold is what the next listing waits on once it has read what it lists, nil for none
@@ -224,9 +224,9 @@ func (d *repositoryDispatch) listingCount() int {
 	return d.listings
 }
 
-func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *repositoryDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
-	d.detailAsked = append(d.detailAsked, key)
+	d.rowAsked = append(d.rowAsked, key)
 	issue, named := d.issues[key]
 	failure := d.failing[key]
 	d.mu.Unlock()
@@ -236,15 +236,15 @@ func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch
 	if named {
 		return issue, nil
 	}
-	return d.outboxDispatch.GetIssue(ctx, key)
+	return d.outboxDispatch.IssueRow(ctx, key)
 }
 
-// detailReads is how many times Dispatch was asked the detail of key.
-func (d *repositoryDispatch) detailReads(key string) int {
+// rowReads is how many times Dispatch was asked to read key alone (IssueRow).
+func (d *repositoryDispatch) rowReads(key string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	count := 0
-	for _, asked := range d.detailAsked {
+	for _, asked := range d.rowAsked {
 		if asked == key {
 			count++
 		}
@@ -1195,12 +1195,12 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 	if repo, branch, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || branch != "release/v7.1" {
 		t.Fatalf("LEGION-9's launch works %s@%s, %v; want its resolved Acme/Widgets@release/v7.1", repo, branch, err)
 	}
-	if repo, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.detailReads("LEGION-9") != 1 {
-		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.detailReads("LEGION-9"))
+	if repo, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.rowReads("LEGION-9") != 1 {
+		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.rowReads("LEGION-9"))
 	}
 	held = false
-	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || client.detailReads("LEGION-9") != 2 {
-		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.detailReads("LEGION-9"))
+	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || client.rowReads("LEGION-9") != 2 {
+		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.rowReads("LEGION-9"))
 	}
 
 	for _, tc := range []struct{ key, want string }{
@@ -1251,7 +1251,7 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 	if err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
 		t.Fatalf("LEGION-9's second launch works %s@%s, %v; want the kept Acme/Widgets@main", repo, branch, err)
 	}
-	if reads, asked := client.detailReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
+	if reads, asked := client.rowReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
 		t.Fatalf("Dispatch was read %d times and GitHub's installation %d times for LEGION-9, want once each: the second launch answers from what is kept", reads, asked)
 	}
 	if got := cached(); !slices.Equal(got, []string{"Acme/Widgets"}) {

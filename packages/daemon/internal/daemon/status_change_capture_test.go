@@ -119,7 +119,7 @@ func openChildren(t *testing.T, d *scratchDispatch, name string, count int) (str
 	// into moves key into work at the sequence of a read of it, as every status write is fenced.
 	into := func(key string) {
 		t.Helper()
-		issue, err := client.GetIssue(ctx, key)
+		issue, err := client.IssueRow(ctx, key)
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
@@ -132,7 +132,7 @@ func openChildren(t *testing.T, d *scratchDispatch, name string, count int) (str
 	for child := 1; child <= count; child++ {
 		into(createScratchDispatchIssueUnder(t, d.base, fmt.Sprintf("%s: child %d", name, child), parent))
 	}
-	issue, err := client.GetIssue(ctx, parent)
+	issue, err := client.IssueRow(ctx, parent)
 	if err != nil {
 		t.Fatalf("read %s: %v", parent, err)
 	}
@@ -162,7 +162,7 @@ func awaitSteps(t *testing.T, d *scratchDispatch, parent string, seq int64, step
 	t.Helper()
 	client := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil))
 	testwait.WithinPolling(t, time.Minute, 5*time.Millisecond, fmt.Sprintf("%d steps of the call over %s to commit", steps, parent), func() bool {
-		issue, err := client.GetIssue(context.Background(), parent)
+		issue, err := client.IssueRow(context.Background(), parent)
 		return err == nil && issue.LastSeq >= seq+int64(steps)
 	})
 }

@@ -28,10 +28,11 @@ const liveRepo = "acme/widgets"
 // liveDispatch is workflowConfig's Dispatch stand-in — the calls every boot makes and an empty
 // issue list — grown into the board the daemon reads and writes: it holds each issue's status, parent and
 // labels, and the priorities of an issue a test gives them (prioritize), as Dispatch's own board does,
-// answers the issue reads the daemon makes (the outbox's
+// answers the read of one issue's row the daemon makes (dispatch.Client.IssueRow: the outbox's
 // before a status write, a release's walk up an issue's parent chain, an event's walk up its
-// Dispatch chain to the top) and 404s an issue it does not hold, serves each issue's event log as
-// a driver published it (logEvent, events), records every status and message
+// Dispatch chain to the top) and Dispatch's /api/v1 detail of an issue, and 404s an issue it does
+// not hold, serves each issue's event log as a driver published it (logEvent, events), records
+// every status and message
 // the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, and takes the record of each step the daemon
@@ -312,7 +313,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// answered with an issue body the caller would read as an empty field and carry on with. A
 	// broad arm answering a narrow route is worse than no arm at all, which at least fails here.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key:
-		b.showIssue(key, req, w)
+		b.showIssue(key, "NOT_FOUND", req, w)
+	// The read of the issue's row alone, its path and its query exactly, for the reason above: any
+	// other read of /api/v2/issues/{key}, the issue's detail among them, is reported.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
@@ -368,14 +373,14 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	}
 }
 
-// showIssue answers Dispatch's issue read of key from the board, and 404 for an issue it does not
-// hold.
-func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseWriter) {
+// showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
+// the code the read's route answers with, for an issue it does not hold.
+func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.issues[key]; !ok {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"NOT_FOUND","error":"no such issue"}`)
+		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
 		return
 	}
 	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
@@ -383,9 +388,9 @@ func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseW
 	}
 }
 
-// issueBody is one issue as Dispatch answers it, the listing's row and the detail read alike, with
-// its three priority keys only where the test gave it priorities (prioritize). The caller holds the
-// lock.
+// issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
+// read alike, with its three priority keys only where the test gave it priorities (prioritize).
+// The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
@@ -665,9 +670,12 @@ func (b *liveDispatch) wrote(issue, status string) bool {
 	return false
 }
 
-// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...].
+// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...] or /api/v2/issues/<key>[/...].
 func issueOfDispatchPath(path string) string {
-	rest := strings.TrimPrefix(path, "/api/v1/issues/")
+	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
+	if !ok {
+		rest = strings.TrimPrefix(path, "/api/v2/issues/")
+	}
 	key, _, _ := strings.Cut(rest, "/")
 	return key
 }

@@ -570,7 +570,7 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Issue{}, false
 	}
-	current, err := s.dispatch.GetIssue(r.Context(), issue)
+	current, err := s.dispatch.IssueRow(r.Context(), issue)
 	if err != nil {
 		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
 		return dispatch.Issue{}, false
@@ -860,14 +860,13 @@ type issueReader func(w http.ResponseWriter, r *http.Request, key string) (dispa
 // calls: set_status, rerun_child and release_children). A wave's children share the issues above
 // them, and the walk up each chain would read every one of them again for every child.
 //
-// An issue whose detail read fails, other than one Dispatch says does not exist, is read from the
-// project's listing instead, once per request (listedIssues). Dispatch's detail read loads the
-// issue's documents, asks, children and references beside it; in a deployment it failed for some
-// children again and again while the listing, which the daemon's boot reads in full, still carried
-// them, so every release_children naming one of them answered 502 and the child, already todo,
-// was never recorded. A call needs only what the listing carries: the status, the parent chain,
-// the blockers and the issue's sequence. An issue the listing does not carry either is a failed
-// read (listingMiss).
+// An issue whose read fails (dispatch.Client.IssueRow), other than one Dispatch says does not
+// exist, is read from the project's listing instead, once per request (listedIssues). The read of
+// one issue can fail while the listing, which the daemon's boot reads in full, still carries the
+// issue; reading it from the listing keeps release_children from answering 502 for such a child
+// and leaving it, already todo, unrecorded. A call needs only what the listing carries: the
+// status, the parent chain, the blockers and the issue's sequence. An issue the listing does not
+// carry either is a failed read (listingMiss).
 type dispatchReads struct {
 	s       *server
 	seen    map[string]dispatch.Issue
@@ -879,8 +878,8 @@ func (s *server) dispatchReads() *dispatchReads {
 	return &dispatchReads{s: s, seen: map[string]dispatch.Issue{}}
 }
 
-// listingMiss is a failed detail read of key that the project's listing does not answer either:
-// read is the detail read's failure, and list the listing's, nil where the listing was read and
+// listingMiss is a failed read of key that the project's listing does not answer either: read is
+// the failure of the issue's own read, and list the listing's, nil where the listing was read and
 // does not carry key.
 type listingMiss struct {
 	key        string
@@ -895,14 +894,14 @@ func (m *listingMiss) Error() string {
 	return fmt.Sprintf("Dispatch read of %s failed (%v), and the project listing %s", m.key, m.read, listing)
 }
 
-// get is Dispatch's issue key, read once for the request: its detail read, else the project's
-// listing's summary of it, under the daemon's own project, which the listing is of. A detail read
-// Dispatch answers with a missing issue fails as it is (dispatch.Missing).
+// get is Dispatch's issue key, read once for the request: its row (dispatch.Client.IssueRow),
+// else the project's listing's summary of it, under the daemon's own project, which the listing is
+// of. A read Dispatch answers with a missing issue fails as it is (dispatch.Missing).
 func (d *dispatchReads) get(ctx context.Context, key string) (dispatch.Issue, error) {
 	if issue, read := d.seen[key]; read {
 		return issue, nil
 	}
-	issue, err := d.s.dispatch.GetIssue(ctx, key)
+	issue, err := d.s.dispatch.IssueRow(ctx, key)
 	switch {
 	case dispatch.Missing(err):
 		return dispatch.Issue{}, err
@@ -914,7 +913,7 @@ func (d *dispatchReads) get(ctx context.Context, key string) (dispatch.Issue, er
 		if !inListing {
 			return dispatch.Issue{}, &listingMiss{key: key, read: err, list: d.listErr}
 		}
-		d.s.log.Warn("api: Dispatch's detail read of an issue failed, so the call read it from the project listing", "issue", key, "error", err)
+		d.s.log.Warn("api: Dispatch's read of an issue failed, so the call read it from the project listing", "issue", key, "error", err)
 		issue = summary.Issue()
 		issue.Project = d.s.dispatchProject
 	}

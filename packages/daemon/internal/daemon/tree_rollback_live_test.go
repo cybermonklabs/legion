@@ -105,11 +105,11 @@ func (h *treeHiddenParent) refused(key string) error {
 		Message: "the token lacks the scope Dispatch asks of a write of a Legion issue's status"}
 }
 
-func (h *treeHiddenParent) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (h *treeHiddenParent) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if h.hidden(key) {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is unavailable"}
 	}
-	return h.Client.GetIssue(ctx, key)
+	return h.Client.IssueRow(ctx, key)
 }
 
 func (h *treeHiddenParent) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {

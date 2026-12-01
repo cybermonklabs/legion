@@ -57,11 +57,11 @@ type childLogDispatch struct {
 	logReads   int
 }
 
-func (d *childLogDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *childLogDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if key == d.parent.Key {
 		return d.parent, nil
 	}
-	child, err := d.issueLogDispatch.GetIssue(ctx, key)
+	child, err := d.issueLogDispatch.IssueRow(ctx, key)
 	child.Project = "LEGION"
 	return child, err
 }

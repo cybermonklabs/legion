@@ -268,12 +268,13 @@ func (w *workflowRuntime) foreignReads(ctx context.Context, tx pgx.Tx, keys []st
 }
 
 // readObserved is Dispatch's answer for waiting's keys and parents' children. Where no issue has
-// started a phase, it is one GetIssue for each key while they number blockerReadFanout or fewer;
-// above that it is one whole-project listing, whose every summary is taken — it is one request
-// for all of them, and a summary of a key not asked for is a reading of Dispatch like any other,
-// which changes a value only where the copy holds it from an older reading or from none
-// (record.Store.PutDispatchIssue). A key of another project is read one at a time in every
-// branch, since the listing is of this daemon's project alone and names no issue of another.
+// started a phase, it is one read of the issue's row (IssueRow) for each key while they number
+// blockerReadFanout or fewer; above that it is one whole-project listing, whose every summary is
+// taken — it is one request for all of them, and a summary of a key not asked for is a reading of
+// Dispatch like any other, which changes a value only where the copy holds it from an older
+// reading or from none (record.Store.PutDispatchIssue). A key of another project is read one at a
+// time in every branch, since the listing is of this daemon's project alone and names no issue of
+// another.
 //
 // The children of parents are read from the listing, which is the one read of Dispatch the daemon
 // makes that names an issue's children (dispatch.IssueSummary.Parent). Above the bound the listing
@@ -399,7 +400,7 @@ func (w *workflowRuntime) readObserved(ctx context.Context, waiting waitingSet) 
 // keys the turn reads singly (ownDispatchKey); the project a mirror row carries is the one this
 // read saw on the issue.
 func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.IssueStatus, error) {
-	issue, err := w.dispatch.GetIssue(ctx, key)
+	issue, err := w.dispatch.IssueRow(ctx, key)
 	if dispatch.Missing(err) {
 		return intake.IssueStatus{}, fmt.Errorf("Dispatch no longer serves it: %w", err)
 	}

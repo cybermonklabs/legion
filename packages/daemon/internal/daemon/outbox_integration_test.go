@@ -281,7 +281,7 @@ type blockingDispatch struct {
 func (d *blockingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *blockingDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *blockingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
 func (d *blockingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
@@ -491,7 +491,7 @@ type refusingDispatch struct {
 func (d *refusingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *refusingDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *refusingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.reads++
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
@@ -564,7 +564,7 @@ type boardDispatch struct {
 func (d *boardDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *boardDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *boardDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
 func (d *boardDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {

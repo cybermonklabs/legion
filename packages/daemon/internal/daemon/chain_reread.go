@@ -99,7 +99,7 @@ func (w *workflowRuntime) rereadDue(ctx context.Context, pending map[string]*cha
 }
 
 // rereadChain reads key's chain from Dispatch and applies what it read, and says whether the copy
-// holds the chain known afterwards. It reads the issue and each issue above it, one GetIssue each
+// holds the chain known afterwards. It reads the issue and each issue above it, one IssueRow each
 // (intake.ReadChain): the re-read reads and writes nothing of another project. A link Dispatch no
 // longer serves (404) ends the read there and leaves the chain unknown, logged once per key
 // (reread.logged); any other failed read ends it too, and the chain is read again at its next turn.
@@ -115,7 +115,7 @@ func (w *workflowRuntime) rereadDue(ctx context.Context, pending map[string]*cha
 // what is newer than the copy holds (record.PutDispatchIssue).
 func (w *workflowRuntime) rereadChain(ctx context.Context, key string, reread *chainReread) (bool, error) {
 	read, err := intake.ReadChain(ctx, key, map[string]bool{}, func(ctx context.Context, link string) (dispatch.Issue, error) {
-		issue, err := w.dispatch.GetIssue(ctx, link)
+		issue, err := w.dispatch.IssueRow(ctx, link)
 		if dispatch.Missing(err) && !reread.logged[link] {
 			reread.logged[link] = true
 			w.log.Info("a link of a Dispatch chain the copy cannot read to its top is no issue Dispatch serves; the chain stays unknown and is read again",

@@ -1314,7 +1314,7 @@ func (r *outbox) movedToUndo(ctx context.Context, row record.OutboxRow, moved []
 	}
 	var undo []record.MovedStatus
 	for _, issue := range moved {
-		shown, err := r.dispatch.GetIssue(ctx, issue.Issue)
+		shown, err := r.dispatch.IssueRow(ctx, issue.Issue)
 		if err != nil {
 			if _, gone := dispatch.PermanentRefusal(err); gone {
 				continue
@@ -4712,7 +4712,7 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	// a failed read of the approval is, and the seed is retried on its backoff. The read's own time
 	// is taken before the approval too, so the verdict it carries is marked no earlier than the
 	// moment Dispatch gave it.
-	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before the approval of %s: %w", row.Issue, payload.ArtifactID, err)
 	}
@@ -4915,7 +4915,7 @@ func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingB
 	if err != nil {
 		return intake.BasisRead{}, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
 	}
-	ancestor, err := client.GetIssue(ctx, approval.IssueKey)
+	ancestor, err := client.IssueRow(ctx, approval.IssueKey)
 	if err != nil {
 		return intake.BasisRead{}, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
 	}
@@ -5015,7 +5015,7 @@ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload
 // register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one, the
 // version a basis names (api's registrationBasis).
 func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
-	issue, err := r.dispatch.GetIssue(ctx, parent)
+	issue, err := r.dispatch.IssueRow(ctx, parent)
 	if err != nil {
 		return 0, fmt.Errorf("read Dispatch issue %s, a new parent: %w", parent, err)
 	}

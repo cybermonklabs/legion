@@ -117,7 +117,7 @@ func (d *bootClaimDispatch) ListIssues(context.Context, string, []string) ([]dis
 	return slices.Clone(d.listing), nil
 }
 
-func (d *bootClaimDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *bootClaimDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.shown[key], nil
@@ -366,7 +366,7 @@ func testASecondBootQueuesASecondRelease(t *testing.T) {
 	if got := rig.client.releasesOf(parked.key); got != 2 {
 		t.Fatalf("Dispatch was sent %d claim releases in all, want the refused one and the one it took", got)
 	}
-	if shown, _ := rig.client.GetIssue(context.Background(), parked.key); shown.Claim != nil {
+	if shown, _ := rig.client.IssueRow(context.Background(), parked.key); shown.Claim != nil {
 		t.Fatalf("%s is still claimed by %s, want the claim off the board", parked.key, shown.Claim.Holder())
 	}
 }

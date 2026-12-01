@@ -1001,11 +1001,11 @@ func (c *subArchitectSession) complete(summary, handoffID string) (int, api.Fail
 
 // linkedDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),
 // with the blocked_by links of each issue an event of the driver's gave it added to every read of
-// that issue, as Dispatch's own issue detail carries them (dispatch.Client.GetIssue). The board
-// keeps no links, and the daemon prepares a todo event of an unrecorded issue from Dispatch's
-// view of it rather than from the event (repositories.go's prepareIssue), so without them the
-// link the event carried would never reach the daemon's mirror. Every other request is the
-// board's own.
+// that issue the board answers, the daemon's read of the issue's row (dispatch.Client.IssueRow)
+// and the /api/v1 detail, as Dispatch's own reads of an issue carry them. The board keeps no
+// links, and the daemon prepares a todo event of an unrecorded issue from Dispatch's view of it
+// rather than from the event (repositories.go's prepareIssue), so without them the link the event
+// carried would never reach the daemon's mirror. Every other request is the board's own.
 type linkedDispatch struct {
 	board *liveDispatch
 	mu    sync.Mutex
@@ -1033,7 +1033,8 @@ func (d *linkedDispatch) of(key string) []string {
 func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	key := issueOfDispatchPath(req.URL.Path)
 	blockers := d.of(key)
-	if req.Method != http.MethodGet || key == "" || req.URL.Path != "/api/v1/issues/"+key || len(blockers) == 0 {
+	issueRead := req.URL.Path == "/api/v1/issues/"+key || (req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts")
+	if req.Method != http.MethodGet || key == "" || !issueRead || len(blockers) == 0 {
 		d.board.ServeHTTP(w, req)
 		return
 	}

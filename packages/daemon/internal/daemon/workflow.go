@@ -847,7 +847,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
-	var client dispatch.Client = daemonDispatchClient(cfg, dispatchTransport, release)
+	var client dispatch.Client = daemonDispatchClient(cfg, dispatchTransport, release, log)
 	if wrapDispatch != nil {
 		client = wrapDispatch(client)
 	}

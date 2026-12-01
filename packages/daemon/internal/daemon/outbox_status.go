@@ -60,7 +60,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		if issue, done, err = r.callFence(ctx, row, payload, rule); err != nil || done {
 			return err
 		}
-	} else if issue, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
+	} else if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
@@ -97,7 +97,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
+		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -203,7 +203,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 			if read, done, err = r.callFence(ctx, row, payload, rule); err != nil || done {
 				return err
 			}
-		} else if read, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
+		} else if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -355,7 +355,7 @@ func (r *outbox) awaitParentInWork(ctx context.Context, row record.OutboxRow, pa
 	if parentRec == nil || !record.InLegionsWork(*parentRec) {
 		return nil
 	}
-	parent, err := r.dispatch.GetIssue(ctx, above)
+	parent, err := r.dispatch.IssueRow(ctx, above)
 	if err != nil {
 		if _, permanent := dispatch.PermanentRefusal(err); permanent {
 			return nil
@@ -614,7 +614,7 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 			if read == nil {
 				read, fenced = fenced, nil
 				if read == nil {
-					issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+					issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 					if err != nil {
 						return fmt.Errorf("read Dispatch issue %s for a new attempt of its status change: %w", row.Issue, err)
 					}
@@ -696,7 +696,7 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 // whatever Dispatch answered. A write on the status-change route leaves its log line as
 // changeStatus's do (sendAttempt).
 func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule) (dispatch.Issue, bool, error) {
-	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return dispatch.Issue{}, false, fmt.Errorf("read Dispatch issue %s before the status write at its caller's reading: %w", row.Issue, err)
 	}

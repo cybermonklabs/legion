@@ -51,7 +51,7 @@ type issueLogEntry struct {
 }
 
 // issueLogDispatch is the child as Dispatch shows it, from one event log, and its parent, the root,
-// at in_progress as the rig records it. GetIssue answers the child at the status of the last event
+// at in_progress as the rig records it. IssueRow answers the child at the status of the last event
 // and its sequence, and the root to a read of the root, such as a set-back's read of the parent it
 // waits on (the outbox's awaitParentInWork). SetStatusAt writes only at the sequence of the read it
 // is given, and refuses a write at any other sequence with ISSUE_CHANGED, as Dispatch does.
@@ -110,7 +110,7 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 	return raw
 }
 
-func (d *issueLogDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *issueLogDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	if key == ownerMoveRoot {
 		return dispatch.Issue{Key: ownerMoveRoot, Status: "in_progress", Title: ownerMoveRoot, Rank: "A", Labels: []string{dispatch.LegionLabel},
 			ResolvedRepo: "acme/widgets", LastSeq: 1}, nil
@@ -134,7 +134,7 @@ func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, s
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 	}
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
-	return d.GetIssue(context.Background(), ownerMoveChild)
+	return d.IssueRow(context.Background(), ownerMoveChild)
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {

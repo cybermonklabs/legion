@@ -357,7 +357,7 @@ func dispatchAnswered(err error) (*dispatch.Error, bool) {
 // leaves its cursor where it was. A window with an event its handlers failed on finishes the root
 // with the cursor just below the first such event, so the next boot reads it again.
 func (w *workflowRuntime) catchUpRoot(ctx context.Context, root catchUpRoot) error {
-	current, err := w.dispatch.GetIssue(ctx, root.issue.Key)
+	current, err := w.dispatch.IssueRow(ctx, root.issue.Key)
 	if err != nil {
 		return fmt.Errorf("read the latest sequence of %s: %w", root.issue.Key, err)
 	}

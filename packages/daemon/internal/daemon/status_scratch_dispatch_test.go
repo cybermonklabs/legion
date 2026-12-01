@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,8 +30,8 @@ type interleaving struct {
 	done bool
 }
 
-func (d *interleaving) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
-	issue, err := d.Client.GetIssue(ctx, key)
+func (d *interleaving) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	issue, err := d.Client.IssueRow(ctx, key)
 	if err != nil || d.done {
 		return issue, err
 	}
@@ -75,6 +77,63 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	}
 	if rows := statusRowsOf(t, pool, issue); rows != 0 {
 		t.Fatalf("status rows after the write = %d, want the boot's finished", rows)
+	}
+}
+
+// detailRefusing is a transport that refuses, with an error, every read of issue's detail — any
+// GET /api/v1/issues/<issue>, and GET /api/v2/issues/<issue> with any query but exclude=artifacts —
+// and counts those reads and the reads of the issue's row, which it sends on through base, as it
+// sends every other request.
+type detailRefusing struct {
+	issue         string
+	base          http.RoundTripper
+	rows, details atomic.Int64
+}
+
+func (d *detailRefusing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if key, row := oneIssueRead(r); key == d.issue {
+		if !row {
+			d.details.Add(1)
+			return nil, fmt.Errorf("the test refuses a read of the detail of %s: GET %s", d.issue, r.URL.RequestURI())
+		}
+		d.rows.Add(1)
+	}
+	return d.base.RoundTrip(r)
+}
+
+// The boot's status write reads the issue from the real server's read of its row alone, and the
+// write Dispatch fences on that read's sequence lands: Dispatch shows the phase's status, with no
+// read of the issue's detail made, so the write lands as well on an issue whose detail Dispatch
+// cannot answer.
+func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, baseURL)
+	setDispatchStatus(t, baseURL, issue, "todo")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	seedPlanningRoot(t, pool, records, issue)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	bootQueuesTheWrite(t, pool, issue, engine)
+	seenAsDispatchShows(t, pool, baseURL, token, issue)
+
+	base := &http.Transport{}
+	t.Cleanup(base.CloseIdleConnections)
+	reads := &detailRefusing{issue: issue, base: base}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, reads)),
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the boot's status write: %v", err)
+	}
+
+	if got := dispatchStatusOf(t, baseURL, token, issue); got != "in_progress" {
+		t.Fatalf("Dispatch shows %s at %q, want in_progress: the status row read the issue's row and wrote", issue, got)
+	}
+	if rows := statusRowsOf(t, pool, issue); rows != 0 {
+		t.Fatalf("status rows after the write = %d, want the boot's finished", rows)
+	}
+	if rows, details := reads.rows.Load(), reads.details.Load(); rows < 1 || details != 0 {
+		t.Fatalf("the daemon made %d reads of %s's row and tried %d of its detail, want at least one of its row and none of its detail", rows, issue, details)
 	}
 }
 
@@ -199,7 +258,7 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 // runs none of. A queued write waits for that cursor before it writes (the outbox's awaitSeen).
 func seenAsDispatchShows(t *testing.T, pool *store.Pool, baseURL, token, issue string) {
 	t.Helper()
-	shown, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).GetIssue(context.Background(), issue)
+	shown, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read %s: %v", issue, err)
 	}
@@ -230,7 +289,7 @@ func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *wo
 // dispatchStatusOf is the status Dispatch itself shows for key.
 func dispatchStatusOf(t *testing.T, baseURL, token, key string) string {
 	t.Helper()
-	issue, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).GetIssue(context.Background(), key)
+	issue, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).IssueRow(context.Background(), key)
 	if err != nil {
 		t.Fatalf("read %s from Dispatch: %v", key, err)
 	}

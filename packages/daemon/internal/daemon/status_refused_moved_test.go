@@ -36,10 +36,10 @@ type movedDispatch struct {
 	fails int
 }
 
-func (d *movedDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *movedDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	status, moved := d.shown[key]
 	if !moved {
-		return d.keyRuleDispatch.GetIssue(ctx, key)
+		return d.keyRuleDispatch.IssueRow(ctx, key)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -677,7 +677,7 @@ func (d *fixtureDispatch) ListIssues(_ context.Context, project string, _ []stri
 	return listed, nil
 }
 
-func (d *fixtureDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *fixtureDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	issue, ok := d.issues[key]
 	if !ok {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: key + " is not an issue"}

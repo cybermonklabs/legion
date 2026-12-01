@@ -196,7 +196,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	before, err := client.GetIssue(context.Background(), issue)
+	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	if len(bodies) != 0 {
 		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
 	}
-	after, err := client.GetIssue(context.Background(), issue)
+	after, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue after the run: %v", err)
 	}
@@ -248,19 +248,19 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 
 // The daemon's Dispatch client names itself to a real Dispatch: the access-log line of its call
 // carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
-// binary) sends, and the /api/v1 path the client still calls.
+// binary) sends, and the /api/v2 path of the issue's row, which the client reads one issue on.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	t.Parallel()
 	served := &syncBuffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)
-	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).GetIssue(context.Background(), issue); err != nil {
+	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read %s through the daemon's client: %v", issue, err)
 	}
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
 	// reached the client.
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 		line = accessLogLine(served.String(), http.MethodGet, path)
@@ -425,7 +425,7 @@ func readEachStatusChangeAnswer(t *testing.T, d *scratchDispatch, ruleOn bool) {
 	}
 	read := func(key string) dispatch.Issue {
 		t.Helper()
-		issue, err := client.GetIssue(ctx, key)
+		issue, err := client.IssueRow(ctx, key)
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}

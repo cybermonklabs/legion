@@ -21,7 +21,7 @@ type parentRuleDispatch struct {
 	refused []string
 }
 
-func (d *parentRuleDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *parentRuleDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return d.issues[key], nil
 }
 

@@ -32,10 +32,10 @@ type keptShown struct {
 	read  []string
 }
 
-func (d *keptShown) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *keptShown) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	status, moved := d.shown[key]
 	if !moved {
-		return d.keyRuleDispatch.GetIssue(ctx, key)
+		return d.keyRuleDispatch.IssueRow(ctx, key)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
