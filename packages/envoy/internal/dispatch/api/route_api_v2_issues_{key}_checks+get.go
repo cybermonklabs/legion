@@ -55,7 +55,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one: ci is the read of the open pull request of the highest number, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. at=<commit> compares the " +
+			"the head it was read at. A check that names branches takes these reads only at the heads on its " +
+			"branches, and a check that is not yet due carries no ci. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves then carries as ci the read at the head that commit is, or where it " +
 			"is none of them no_result for the case not_derived_at, whose commit is that commit and whose detail " +
