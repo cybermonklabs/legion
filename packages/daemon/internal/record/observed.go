@@ -146,15 +146,8 @@ func issueChanges(before *IssueObservation, after IssueObservation) ([]StateFiel
 // so a write that moves one of them alone moves nothing Dispatch observes. The step role is the
 // one field read from a column of its own rather than from the record it is the view of: it lives
 // in the plan rows, which the workflow moves before it writes the issue, so only the column still
-// holds the role before the write (PutIssue writes it, stepRoleObserved).
+// holds the role before the write (PutIssue writes it, putIssueSQL).
 const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role`
-
-// stepRoleObserved is the value PutIssue writes to issues.observed_step_role, over its parameters
-// $1 (the key), $6 (the phase), $7 (the generation) and $13 (the phase a hold left): at step, or
-// held from it, the role of the running step of the issue's plan rows of that generation, as
-// issueColumns reads Issue.StepRole, and empty at every other phase (ObservationOf).
-const stepRoleObserved = `case when $6::text = 'step' or ($6::text = 'held' and $13::text = 'step') then coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position ` +
-	`where t.issue = $1 and t.generation = $7 and t.running_kind = 'step'), '') else '' end`
 
 // scanObservedIssue reads one row of observedIssueColumns, then extra: the destinations of any
 // columns the statement selects after them. It builds the record's wait from the columns as

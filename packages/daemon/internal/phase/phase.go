@@ -45,7 +45,7 @@ const (
 	Held      Phase = "held"
 )
 
-// All is every phase the daemon writes, in the transition table's order.
+// All is every phase, in the transition table's order.
 var All = []Phase{
 	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Step, Accepting,
 	Retro, Merging, Done, Held,

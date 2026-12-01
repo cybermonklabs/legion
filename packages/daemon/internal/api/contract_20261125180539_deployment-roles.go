@@ -11,7 +11,7 @@ package api
 // (stateevent.FieldStepRole), its `old` and `new` the role or null. So a move from one step of the
 // deployment to another, which moves no phase, publishes an event that names `stepRole` and no
 // phase (record.IssueObservation, which reads the role before the write from
-// `issues.observed_step_role`, the column the migration 20261127224354_observed_step_role adds).
+// `issues.observed_step_role`, the column the migration 20261130141611_observed_step_role adds).
 // An issue names, in a new key `issues.<key>.startWaitsForPod`, the roles whose
 // start waits because its pod was built before the deployment defined them, absent where none
 // waits. A caller whose contract is below this entry's number is served an issue at step as at

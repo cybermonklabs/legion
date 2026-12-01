@@ -604,7 +604,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 }
 
 // PodKeep is what an update round's keep of an issue's pod reads (R7 of #5285, internal/daemon's
-// keepPodForRound): the issue's phase and the role of its running step (issueStepRoleColumn),
+// keepPodForRound): the issue's phase and the role of its running step (pods.StepRoleSQL),
 // whose open phase's worker (workflow.OpenRoleAt) is the role the keep tells where it runs in the
 // pod ("" where the store holds no such issue).
 type PodKeep struct {
@@ -612,12 +612,15 @@ type PodKeep struct {
 	StepRole claim.Role
 }
 
+// podKeepSQL is PodKeepOf's read of the issue's phase and of the role of the step its task stands
+// at, over the issue's own key and generation.
+var podKeepSQL = `select i.phase, ` + pods.StepRoleSQL("i.key", "i.generation") + ` from issues i where i.key = $1 and lower(i.project) = $2`
+
 // PodKeepOf reads issue's PodKeep.
 func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, error) {
 	var issuePhase, stepRole string
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select i.phase, `+issueStepRoleColumn+` from issues i where i.key = $1 and lower(i.project) = $2`,
-			issue, project).Scan(&issuePhase, &stepRole)
+		err := tx.QueryRow(ctx, podKeepSQL, issue, project).Scan(&issuePhase, &stepRole)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -858,20 +861,9 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 	return err
 }
 
-// issueStepRoleColumn is the role of the step the task of issue i's generation stands at, "" where
-// its plan rows hold none or the task stands at no step: the subquery record.issueColumns ends
-// with, written here a second time over the alias i, since store and record import neither each
-// other. The idle view, a release's cancel and an update round's keep (PodKeepOf) read it, so each
-// names the worker of a step's open phase as the issue's own record does (record.Issue.StepRole).
-// No statement here judges a queued start by it: whether a start is the work of the step the task
-// stands at is record.Issue.HoldsQueued's one statement to say, which the workflow asks of the
-// starts PodRecords.SlotWaitingStarts reads.
-const issueStepRoleColumn = `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
-			where t.issue = i.key and t.generation = i.generation and t.running_kind = 'step'), '')`
-
 // IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
 // gives each of claims, the claims of issue's pod while issue stands at at with stepRole the role
-// of its running step (pods.IdleView.StepRole, issueStepRoleColumn), what the workflow's record
+// of its running step (pods.IdleView.StepRole, pods.StepRoleSQL), what the workflow's record
 // holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
 // MergedInMerging), in a fixed number of statements per issue and never one per claim. Its one
 // implementation is record.FillIdleClaims. The step's role names the worker a merge forward holds
@@ -904,6 +896,12 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
+// idleIssueSQL is readIdleView's read of the issue and its tree root.
+var idleIssueSQL = `select i.tree, i.phase, i.status, i.generation, i.linger_until,
+		root.phase, root.status, root.generation, root.linger_until,
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + retroHoldsPod + `, ` + pods.StepRoleSQL("i.key", "i.generation") + `
+		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
+
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, and records the record's half of the view
 // (IdleRecords), nil to read none of it.
@@ -919,18 +917,13 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // clear. The root is read through the issue's own tree and needs no check of its own: a record
 // takes its root's project when the workflow writes it, so the root of a record of this project
 // is this project's too. Whether a retro after a close holds the pod (pods.IdleView.RetroHolds) is
-// read in the same statement (retroHoldsPod).
-//
-// The view's StepRole is issueStepRoleColumn.
+// read in the same statement (retroHoldsPod, idleIssueSQL), and so is the role of the step the
+// issue's task stands at (pods.IdleView.StepRole, over the issue's own key and generation).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, stepRole string
-	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, `+retroHoldsPod+`,
-		`+issueStepRoleColumn+`
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
+	err := tx.QueryRow(ctx, idleIssueSQL, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
 		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &stepRole)

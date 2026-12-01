@@ -37,15 +37,11 @@ const PHASE_WORD: Readonly<Record<LegionPhase | "awaiting_merge", string | null>
   awaiting_merge: PHASE_WORDS.steps.merging,
 };
 
-/** The word of the phase `phase`, "In another phase" for a phase the daemon's list does not
- *  hold, and undefined for `done` and `unrecorded`, which draw no block. */
 export function phaseWord(phase: string): string | undefined {
   if (!Object.hasOwn(PHASE_WORD, phase)) return PHASE_WORDS.another;
   return PHASE_WORD[phase as keyof typeof PHASE_WORD] ?? undefined;
 }
 
-/** The ending English gives the place `place` ("st" of 1st, 21st and 101st, "th" of 11th to
- *  13th and 111th), which the block draws after the number: "3rd of 5 in line". */
 export function ordinalEnding(place: number): string {
   const endings = CONTROL_LABELS.legion.ordinal_endings;
   const lastTwo = place % 100;
@@ -78,7 +74,6 @@ export type LegionPlacePart =
     }
   | {
       readonly kind: "waits_on_person";
-      /** The link of "Waits on a person", built from ids the block checked, or null. */
       readonly href: string | null;
       /** The wait's `kind`, `ask`, `artifact_id` and `gate_version` that the read holds, in that
        *  order, as text: the daemon chose each, so each is drawn as the daemon wrote it. */
@@ -88,7 +83,6 @@ export type LegionPlacePart =
   | { readonly kind: "not_started" }
   | { readonly kind: "waits_for"; readonly keys: readonly string[] };
 
-/** One role with a claim, and the word of its claim's state. */
 export interface LegionRoleLine {
   /** The page's word for the role (`collaborator_roles`), or the role's own text where it has
    *  none: `own` says which, since the role's own text is the daemon's. */
@@ -97,15 +91,12 @@ export interface LegionRoleLine {
   readonly state: string;
 }
 
-/** What the block draws: the phase and since when, every role with a claim, the place and the
- *  wait, and the newest read of the daemon, or null where there is none. */
 export interface LegionBlock {
   readonly phase: string;
   /** When Dispatch stored the phase, and whether Dispatch did not see it start ("since before"). */
   readonly since: { readonly at: string; readonly before: boolean };
   readonly roles: readonly LegionRoleLine[];
   readonly place: readonly LegionPlacePart[];
-  /** When the newest read was made, and whether it failed. The read's error text is never here. */
   readonly read: { readonly at: string; readonly failed: boolean } | null;
 }
 
@@ -133,8 +124,6 @@ function openWait(answer: LegionIssueResponse): LegionIssueWaitingOn | null | un
   return wait?.answered_at === undefined ? wait : undefined;
 }
 
-/** The document and the version a gate wait names, where both pass their checks: an
- *  `artifact_id` that is a UUID and a `gate_version` that is a positive whole number. */
 function checkedGate(
   wait: LegionIssueWaitingOn | null | undefined
 ): { readonly id: string; readonly version: number } | undefined {
@@ -145,8 +134,6 @@ function checkedGate(
   return { id, version };
 }
 
-/** Whether the block reads the issue's documents for its wait's link: only for a gate wait not
- *  answered whose `artifact_id` and `gate_version` pass their checks (the plan's D8). */
 export function waitReadsDocuments(answer: LegionIssueResponse | undefined): boolean {
   return answer !== undefined && checkedGate(openWait(answer)) !== undefined;
 }
@@ -178,19 +165,6 @@ function waitLink(
       });
 }
 
-/**
- * What the Legion block draws of `answer`, the issue's Legion read, on the page of the issue
- * `issueKey`, with `documents` its documents where the block read them; null where the block is
- * not drawn: a project that names no daemon, an issue the daemon does not record, and the phases
- * `done` and `unrecorded`.
- *
- * The place and the wait follow the parent's "Words for the state", read as the plan's table A
- * reads them. "At work" while the issue holds a slot; its place in the daemon's line where the
- * line names it; "Past review" in `accepting`, `retro` and `merging`; "Not started" in `admitted`
- * with none of these; and "Waits for" with the keys of the issues that hold it, in every phase.
- * `held` draws no place word. In `awaiting_person` the issue is never at work: it waits on a
- * person until the wait is answered, and then draws its place in line alone (the plan's D7).
- */
 export function legionBlockOf(
   answer: LegionIssueResponse,
   issueKey: string,

@@ -21,6 +21,7 @@ import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { RIG_WORLD } from "./rig-world";
 
 /** This checkout's daemon module, the one the rig reads unless a run names another checkout's. */
 export const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
@@ -83,9 +84,15 @@ export function runDaemonPane(module: string, args: readonly string[], input?: s
  * architect of a tree's root (`root`) then with the design gate steps, and for every architect ends
  * with the production check where the module's daemon has the key `production_check`, byte for
  * byte as the daemon writes the prompt file. The claim is the rig's: its issue is the root of its
- * tree, or a child under that root. */
+ * tree, or a child under that root, in the world's repository (`RIG_WORLD`). */
 export function composeRolePrompt(module: string, role: LegionRole, root: boolean): string {
-  return runDaemonPane(module, ["prompt", role, root ? "root" : "child"]);
+  return runDaemonPane(module, [
+    "prompt",
+    role,
+    root ? "root" : "child",
+    RIG_WORLD.repository,
+    RIG_WORLD.defaultBranch,
+  ]);
 }
 
 /** The two roles of the rig's deployment (daemon-pane.go's `rigRoles`): the checker, whose steps
@@ -95,15 +102,22 @@ export type RigRole = "checker" | "critic";
 /** The prompt a launch of a step of `role` starts with, as the daemon in `module` composes it
  * (daemon-pane.go `prompt step`): the headless part every phase worker is told, the role's own
  * prompt file, `promptFile`, then the daemon's part every phase worker ends with, a blank line, then
- * the addressing of the rig's claim of that role on a child issue, byte for byte as the daemon
- * writes the prompt file. It throws where the module's daemon has no key `roles`, since no launch
- * of that daemon starts a role of a deployment. */
+ * the addressing of the rig's claim of that role on a child issue in the world's repository
+ * (`RIG_WORLD`), byte for byte as the daemon writes the prompt file. It throws where the module's
+ * daemon has no key `roles`, since no launch of that daemon starts a role of a deployment. */
 export function composeStepPrompt(
   module: string,
   promptFile: string,
   role: RigRole = "checker"
 ): string {
-  return runDaemonPane(module, ["prompt", "step", path.resolve(promptFile), role]);
+  return runDaemonPane(module, [
+    "prompt",
+    "step",
+    path.resolve(promptFile),
+    RIG_WORLD.repository,
+    RIG_WORLD.defaultBranch,
+    role,
+  ]);
 }
 
 /** The claim a pane is launched for and the rig's stand-ins for what the daemon knows at boot
@@ -127,6 +141,9 @@ interface PaneRequest {
   readonly path: string;
   readonly ghPath?: string;
   readonly systemPrompt?: boolean;
+  /** The issue's repository and its default branch: rig-world.json's (`RIG_WORLD`). */
+  readonly repository: string;
+  readonly defaultBranch: string;
 }
 
 /** What the daemon tells the pane: every variable, PATH included, and, for a request that asks for
@@ -228,6 +245,8 @@ export async function workerPane(
     path: env.PATH ?? "",
     systemPrompt: source.systemPrompt,
     ghPath: source.ghPath,
+    repository: RIG_WORLD.repository,
+    defaultBranch: RIG_WORLD.defaultBranch,
   };
   const pane = JSON.parse(
     runDaemonPane(source.daemonModule, ["pane"], JSON.stringify(request))

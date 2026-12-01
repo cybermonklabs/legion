@@ -606,6 +606,17 @@ type issueStanding struct {
 	retroAgent claim.Token
 }
 
+// resumeStandingSQL is resumeStanding's read of the issue, its tree root and its open retro, the
+// role of the step the issue's task stands at among them, over the issue's own key and generation.
+var resumeStandingSQL = `select i.generation, i.phase, ` + pods.StepRoleSQL("i.key", "i.generation") + `, i.status, i.linger_until is not null,
+		root.phase, root.status, root.linger_until is not null, ` + retroHoldsPod + `,
+		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
+		from issues i join issues root on root.key = i.tree
+		left join lateral (select generation, agent from run_retros
+			where issue = i.key and opened_at is not null and ended_at is null
+			order by generation desc limit 1) open_retro on true
+		where i.key = $1`
+
 // resumeStanding is issue's standing as a cancel reads it. An issue or a root the record no
 // longer holds is not live. A pod a retro after a close holds (retroHoldsPod) is live, as the pod
 // gate reads it. The same statement reads the issue's open retro after its close, the record the
@@ -615,14 +626,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	var generation, retroRun int64
 	var issuePhase, stepRole, status, rootPhase, rootStatus, retroAgent string
 	var lingering, rootLingering, retroHolds bool
-	err := tx.QueryRow(ctx, `select i.generation, i.phase, `+issueStepRoleColumn+`, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`,
-		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
-		from issues i join issues root on root.key = i.tree
-		left join lateral (select generation, agent from run_retros
-			where issue = i.key and opened_at is not null and ended_at is null
-			order by generation desc limit 1) open_retro on true
-		where i.key = $1`, issue).Scan(
+	err := tx.QueryRow(ctx, resumeStandingSQL, issue).Scan(
 		&generation, &issuePhase, &stepRole, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
