@@ -584,22 +584,26 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 // delivery held in its handler keeps the deliveries draining, and a handler of a subscription the
 // client does not hold, held too, keeps the connection's own drain; each is still waiting while the
 // fake stands just before its end, and Drain answers context.DeadlineExceeded once the fake reaches
-// it.
+// it. Each subtest flushes its client's connection after the subscribe, so the server holds the
+// subscription before a second connection publishes the message to it (a publish the server takes
+// first is dropped, and the row would wait to its give-up), and each has a subject of its own on
+// the server the package's tests share.
 func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const timeout = 10 * time.Second
 	for _, row := range []struct {
-		name string
+		name    string
+		subject string
 		// subscribe subscribes handler on client to subject, as the delivery or the subscription the
 		// row holds.
 		subscribe func(client *Client, subject string, handler nats.MsgHandler) error
 		end       time.Duration
 	}{
-		{name: "the deliveries' share", end: timeout - drainHookReserve, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
+		{name: "the deliveries' share", subject: "notifications.role.clock-drain-share", end: timeout - drainHookReserve, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
 			_, err := client.SubscribeCore(subject, handler)
 			return err
 		}},
-		{name: "the connection's drain", end: timeout, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
+		{name: "the connection's drain", subject: "notifications.role.clock-drain-connection", end: timeout, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
 			_, err := client.Connection().Subscribe(subject, handler)
 			return err
 		}},
@@ -612,12 +616,15 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 			held := make(chan struct{}, 1)
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
-			subject := "notifications.role.clock-drain"
+			subject := row.subject
 			if err := row.subscribe(client, subject, func(*nats.Msg) {
 				held <- struct{}{}
 				<-release
 			}); err != nil {
 				t.Fatalf("subscribe: %v", err)
+			}
+			if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the client's connection, so the server holds the subscription: %v", err)
 			}
 			sender := testnats.Connect(t, testnats.URL(t))
 			if err := sender.Publish(subject, []byte("{}")); err != nil {
