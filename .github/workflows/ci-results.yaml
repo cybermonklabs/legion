@@ -193,6 +193,7 @@ jobs:
         with:
           report: ${{ runner.temp }}/spec-report/report.jsonl
           project: ${{ steps.mask.outputs.project }}
+          job: go-checks
       # The node leaves the tailnet whatever the report did.
       - id: leave
         if: ${{ always() && steps.tailnet.outcome == 'success' }}
@@ -351,6 +352,7 @@ jobs:
         with:
           report: ${{ runner.temp }}/spec-report/report.jsonl
           project: ${{ steps.mask.outputs.project }}
+          job: formal-models
       # The node leaves the tailnet whatever the report did.
       - id: leave
         if: ${{ always() && steps.tailnet.outcome == 'success' }}

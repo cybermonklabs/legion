@@ -17,11 +17,12 @@ description: >-
   dispatch command under Bun. The calling step sets DISPATCH_URL, AGENT_SECRETS_URL and
   AGENT_SECRETS_MACHINE_AUDIENCE, and the job has `id-token: write`, for agent-secrets' exchange.
 
-  The calling step runs after the job's go test step with `if: ${{ !cancelled() }}`: under a
-  step's default `if: success()`, a go test step whose test failed skips this one, and none of
-  the job's results is written, its passes among them. A failed test is a result to write, so it
-  fails no call: the step fails when a call fails, when it cannot read its inputs, when `go build`
-  of its two commands fails, or when agent-secrets' exchange is refused.
+  The calling step runs after the job's go test step with an `if:` whose expression is
+  `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a tag:
+  under a step's default `if: success()`, a go test step whose test failed skips this one, and
+  none of the job's results is written, its passes among them. A failed test is a result to
+  write, so it fails no call: the step fails when a call fails, when it cannot read its inputs,
+  when `go build` of its two commands fails, or when agent-secrets' exchange is refused.
 
 inputs:
   report:
@@ -38,9 +39,14 @@ inputs:
     required: true
   job:
     description: >-
-      The job whose checks the step reports: the value of the job attribute of those checks.
-      Dispatch refuses a result of a check whose job is not the job of the run's check run.
-    default: ${{ github.job }}
+      The name of the job's check run, which each check that the step reports names in its job
+      attribute: the job's `name:` when it sets one, else its id, and for a run of a matrix job
+      the name of that run's own check run. Dispatch refuses a result of a check whose job is not
+      the name of the run's check run. It has no default: github.job is the job's id, which is not
+      the name of the check run of a job that sets `name:`. The runner holds no input of a
+      composite action to `required`, so a step that leaves it out gives ci-report an empty --job,
+      which it refuses with exit 2 before any call.
+    required: true
 
 runs:
   using: composite
@@ -61,10 +67,12 @@ runs:
     # AGENT_SECRETS_MACHINE_IDENTITY. Under GITHUB_ACTIONS, agent-secrets first prints
     # `::add-mask::<placeholder>` on standard output, so the runner masks the placeholder in the
     # log: tee writes every line to the log through descriptor 3, and sed keeps the mask line out
-    # of the file, which holds one line for each check. GitHub runs a `shell: bash` step with
-    # `-eo pipefail`, so the step fails when the command fails, after the lines are written:
-    # ci-report exits 1 for a failed call and 2 for a tree, a report or a commit it could not
-    # read, and agent-secrets exits non-zero, running nothing, when the exchange is refused.
+    # of the file, which holds one line for each check, with "[redacted]" in place of the
+    # placeholder in each line's why. GitHub runs a `shell: bash` step with `-eo pipefail`, so the
+    # step fails when the command fails, after the lines are written: ci-report exits 1 for a
+    # failed call or a line it could not write, and 2 for a tree, a report or a commit it could
+    # not read or a job input left empty, and agent-secrets exits non-zero, running nothing, when
+    # the exchange is refused.
     - id: report
       name: Write one result for each check whose test ran
       shell: bash
