@@ -27,7 +27,7 @@ func TestFamilyRefusals(t *testing.T) {
 		{"non-string arg", "generate[1]", "expected a string", []any{"bun", 1, "{shard}"}},
 		{"generator has no placeholder", "generate", "expected exactly one {shard}", []any{"bun", "generator.ts"}},
 		{"placeholder only in program", "generate[0]", "not allowed in the generator program", []any{"gen_{shard}.sh", "literal"}},
-		{"placeholder in program and argument", "generate", "expected exactly one {shard}", []any{"gen_{shard}.sh", "{shard}"}},
+		{"placeholder in program and argument", "generate[0]", "not allowed in the generator program", []any{"gen_{shard}.sh", "{shard}"}},
 		{"generator has two placeholders", "generate", "expected exactly one {shard}", []any{"bun", "{shard}", "{shard}"}},
 		{"missing program", "generate[0]", "expected a regular repository file or a pinned tool", []any{"not-pinned", "{shard}"}},
 		{"unmatched pin", "generate[0]", "expected a regular repository file or a pinned tool", []any{"quint", "{shard}"}},

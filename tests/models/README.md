@@ -36,7 +36,7 @@ The validator refuses unknown fields.
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
-| `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. |
+| `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
@@ -111,8 +111,11 @@ Both profiles use `ci` inputs. The `deep` profile also uses `deep` inputs.
 Use `--depth sim --seed S --samples N` to run only `simulate` on Quint models.
 With `--all --depth sim`, the runner selects only Quint models.
 Set `--steps K` to override the model's `ci` step count. Without that count, the default is 20.
-`run` enforces each model's limit separately. At the limit it stops running checkers and starts no more for that model.
-Unfinished checks report `NORESULT` with the limit and `run` exits `1`.
+The CI leg passes `--enforce-limit` to apply each model's limit separately.
+At the limit, `run` stops the current checkers and starts no more for that model.
+Unfinished checks report `NORESULT` with the limit, and `run` exits `1`.
+Without `--enforce-limit`, the model's limit does not stop any check.
+The summary reports the model's wall time against its limit and notes any overrun without changing the verdicts or exit status.
 Repeat `--stage` or `--property` to select stages or properties.
 Each name must belong to at least one selected model.
 Without `--stage`, `run` selects every stage of each selected model.
@@ -141,7 +144,7 @@ Only `axioms` can pass a theorem. Lean can build a theorem that uses `sorry`.
 If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, when unset, `MODELS_TOOLS_DIR/elan`.
 When needed, it installs elan with [the pinned installer](../../.github/actions/install-elan/install.sh).
 Use the same installation prerequisites as for `tools` below.
-Before the model's limit starts, `run` calls `lake --version` in the model's directory.
+Before timing the model's checks, `run` calls `lake --version` in the model's directory.
 Elan installs the version in the model's `lean-toolchain` file if necessary.
 The command and its time appear on standard error, not in the model's checker or wall time.
 
@@ -166,6 +169,8 @@ A witness passes if at least one trace reaches it.
 A completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
 TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same main file and module.
 TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
+When `exhaustive` follows, a `hold` simulation can report `PASS` for the sample, but only TLC can pass the property.
+If an interrupt or the model's limit stops TLC, a sample that still needs a TLC result does not produce a property `pass` event.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
 
 ### Deep input families
@@ -176,7 +181,7 @@ A `deep` run needs a run number only if it selects `exhaustive` and at least one
 A family runs its selected shard once in TLC, checking only the selected non-temporal Quint `hold` invariants that are not checked by Go.
 It uses the workers and heap from `depths.deep.exhaustive`. Without those settings, it uses one worker and `1G` of heap.
 The module has the same name as the shard file without its extension.
-A failed generator, a missing shard file, or a shard module that lacks a selected hold gives the family `NORESULT`.
+A family records `NORESULT` if the generator fails, the shard file is missing, the shard module lacks a selected hold, or the family reaches its `timeout`.
 Validation does not require the shard file.
 The result row and summary include the family name, shard and verdict.
 
@@ -253,7 +258,12 @@ Changes to the runner or shared tool pins select every model that matches the st
 Changes under `.github/actions/install-elan` select Lean models. Changes under `.github/actions/install-model-tools` select Quint models.
 Changes to `.bun-version` or under `.github/actions/setup-bun` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
-Changes under a family's shard directory select its model. Changes to its repository generator program or files named in the generator arguments also select it.
+For a family's `path` or generator argument with `{shard}`, take the text before `{shard}` and remove any trailing slash.
+If that prefix has a directory other than `.`, any change under that directory selects the model.
+Otherwise, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
+The text on either side of the shard number must match the template.
+For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
+Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
 Changes to a Go test's module pins, package, compiled same-module dependencies or embedded files also select its model.
 Changes to the PostgreSQL service settings select models with a PostgreSQL Go test.
 The runner uses `go list` only if a changed path is in the test's module.
@@ -334,7 +344,7 @@ The Job provides no credentials and does not mount a service-account token.
 
 The Job deadline is 1,800 seconds for setup plus the sum of the TLC time bounds for the exhaustive stage alone.
 It rounds the sum up to a whole second and counts each run by kind without relying on simulation.
-The runner still enforces any manifest limit for the selected depth.
+The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
 Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.

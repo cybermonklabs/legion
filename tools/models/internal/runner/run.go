@@ -32,6 +32,7 @@ type Options struct {
 	Jobs, Samples, Steps   int
 	Seed                   string
 	RunNumber              uint64
+	EnforceLimit           bool
 }
 
 type Runner struct {
