@@ -742,8 +742,9 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   directories a package's `TestMain` owns (the build directories of `internal/daemon`,
   `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
-  module; the sign-in secret directory of `internal/cipher/config` and the certificate directory
-  of `infra/seed/main_test.go` in the envoy module) bind no socket, so they need no byte budget,
+  module; the sign-in secret directory of `internal/cipher/config`, the certificate directory
+  of `infra/seed/main_test.go` and the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need no byte budget,
   and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that
   `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
@@ -1508,12 +1509,12 @@ A test that needs a live socket's writer held, so that frames queue behind it wh
 sends the socket more frames, holds the writer itself: it builds its rig on a `heldWrites`
 listener (`packages/envoy/internal/dispatch/api/live_socket_test.go`), calls `hold`, and waits
 with `waitHeld` until a write waits at the gate. Small TCP buffers and a page that reads nothing
-(`smallSendBuffers`, `smallReadDialer`) stall the writer only until the transport lets its write
-through, and the transport decides when that is. Under gVisor, the runtime of Legion's worker
-pods, a write blocked for a third of a second completed the moment the page sent its next frame.
-`TestARepeatedSubReplacesAnotherKind` then waited for a queued frame the writer had already
-written, and failed 8 of 300 runs. Those two helpers are for tests of a slow page itself, such as
-one whose queue overflows.
+stall the writer only until the transport lets its write through, and the transport decides when
+that is. Under gVisor, the runtime of Legion's worker pods, a write blocked for a third of a
+second completed the moment the page sent its next frame. `TestARepeatedSubReplacesAnotherKind`
+then waited for a queued frame the writer had already written, and failed 8 of 300 runs. Every
+slow-page row of the API package, the queue-overflow and slow-stream rows among them, holds the
+writer with `heldWrites`.
 
 A test that needs a close or a ping (gorilla/websocket's `WriteControl`) to wait for the
 connection's write lock holds the writer the same way, before the close or the ping comes. gorilla
