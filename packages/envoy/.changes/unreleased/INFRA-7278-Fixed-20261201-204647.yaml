@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+  Dispatch's CI reconcile of #6376 runs safely beside a listener of the release before #6376, so
+  Dispatch may deploy before the listener. Such a listener writes no `webhook` mark and drops it,
+  and it asks Dispatch for no read of a head it holds, so beside it no record carried its head and
+  the pass read every open head only on its wait that doubles from ten minutes to six hours, where
+  `legion-envoy-v35.68.1` read every open head at each pass. The pass now tells the two listeners
+  apart by what the listener writes, with no setting: while no record the pass read in the last
+  hour (`MarkWindow`) carried the mark, a head whose record carries nothing is read again at the
+  next pass, the unread heads the pass has not read first and then those it read longest ago. That
+  round is bound by each pass's bound and the request pace, some 200 heads a pass, about what the
+  release before spent. Once a pass reads a marked record, #6376's doubling wait and order apply.
+  A process starts beside the older listener until a pass reads a marked record, and goes back to
+  it after an hour in which no pass read one, so for an hour after a rollback of the listener below
+  #6376 the pass keeps #6376's waits.
+  A GitHub Actions suite that completed `action_required` with no pull request listed, a fork's
+  workflow run waiting for a person to approve it, is now written with the status `waiting`, its
+  conclusion and `no_pull_request` kept. A listener of the release before keeps a suite's status
+  and holds a GitHub Actions suite that has not completed, so it no longer settles such a head
+  green on the workflows that ran before the approval; with `no_pull_request` alone, which it
+  drops, it did. The write replaces the same suite written `completed` at the same `updated_at` by
+  a writer of the release before, and GitHub's approved suite replaces it. The listener's held line
+  names such a suite `status=waiting conclusion=action_required`.
+  The pass line adds `listener_marks`, whether the pass began beside a listener that marks records.
+  `cistore.Writer.CarriesHead` also answers whether the record carries the mark.
+time: 2026-12-01T20:46:47Z
+custom:
+    Issue: INFRA-7278

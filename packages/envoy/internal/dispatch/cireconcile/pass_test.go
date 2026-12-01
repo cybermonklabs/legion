@@ -129,14 +129,16 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// An open head an event moved, which no webhook reached, is read once its grace has run out and
-// settles: the pass finds no record in the CI bucket, reads GitHub's own listings of the head, and
-// records the completed run and the completed suite. No webhook writes that record, so the head is
-// left unread for a read after a wait, and the pass after it, inside the wait, holds it and reads
-// nothing. The control is a pass that forgets the wait, which reads the head again at once.
+// Beside a listener that marks records (besideAListenerThatMarksRecords), an open head an event
+// moved, which no webhook reached, is read once its grace has run out and settles: the pass finds
+// no record in the CI bucket, reads GitHub's own listings of the head, and records the completed
+// run and the completed suite. No webhook writes that record, so the head is left unread for a
+// read after a wait, and the pass after it, inside the wait, holds it and reads nothing. The
+// control is a pass that forgets the wait, which reads the head again at once.
 func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"),
@@ -445,17 +447,19 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	}
 }
 
-// A fork's head whose CI starts late -- a workflow waiting for a person to approve the run -- has
-// no record (its webhooks name no pull request) and its first read finds no check run. The pass
-// leaves it unread rather than stamping it, holds it out of the passes inside UnrecordedRetry,
-// and reads it again once the wait has passed; GitHub then holds a completed run, which that read
-// records, and the head settles. It stays unread, read again on the doubled wait, since no webhook
-// writes its record. The control is a stamp after any read that landed, under which no later pass
-// reads the head and no record appears.
+// Beside a listener that marks records (besideAListenerThatMarksRecords), a fork's head whose CI
+// starts late -- a workflow waiting for a person to approve the run -- has no record (its webhooks
+// name no pull request) and its first read finds no check run. The pass leaves it unread rather
+// than stamping it, holds it out of the passes inside UnrecordedRetry, and reads it again once the
+// wait has passed; GitHub then holds a completed run, which that read records, and the head
+// settles. It stays unread, read again on the doubled wait, since no webhook writes its record.
+// The control is a stamp after any read that landed, under which no later pass reads the head and
+// no record appears.
 func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	advance := h.clockAt(time.Now())
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
 
@@ -500,16 +504,18 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	}
 }
 
-// A head no webhook reached whose read finds a check run GitHub has not finished is recorded and
-// left unread: no webhook has marked its record (cistore's State.Webhook), so no webhook will write
-// the run's end, and the listener asks no read of it. A pass inside the wait sends GitHub nothing;
-// the pass after it reads the head again, finds the run ended, and the head settles. It is still
-// not stamped, since no webhook has marked its record yet. The control is a pass that stamps a
-// head once its record holds a check run, under which the run's end never reaches the record.
+// Beside a listener that marks records (besideAListenerThatMarksRecords), a head no webhook reached
+// whose read finds a check run GitHub has not finished is recorded and left unread: no webhook has
+// marked its record (cistore's State.Webhook), so no webhook will write the run's end, and the
+// listener asks no read of it. A pass inside the wait sends GitHub nothing; the pass after it reads
+// the head again, finds the run ended, and the head settles. It is still not stamped, since no
+// webhook has marked its record yet. The control is a pass that stamps a head once its record holds
+// a check run, under which the run's end never reaches the record.
 func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	advance := h.clockAt(time.Now())
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "ci-ok", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))

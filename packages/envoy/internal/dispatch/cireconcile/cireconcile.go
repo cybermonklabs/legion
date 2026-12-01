@@ -16,9 +16,17 @@
 //     itself, which is no GitHub call: where it does, the pass stamps the head read; where it does
 //     not, the pass reads the head from GitHub whole and records what it read. A head whose record
 //     no webhook has marked (cistore's State.Webhook) -- a fork's head, whose webhooks name no pull
-//     request, and a head whose record was written before the mark, until a webhook of the head
-//     marks it -- is read again on the pass's own doubling wait while its pull request is open at
-//     that commit (waits.go).
+//     request, and a head whose record a listener that does not mark records wrote last, until a
+//     webhook of the head marks it -- is read again while its pull request is open at that commit
+//     (waits.go), on a schedule set by the listener the pass runs beside, which it tells by the
+//     mark on the records it reads, with no setting (besideMarks). Beside a listener of #6376's
+//     release or later, which marks every record it writes and asks for reads of the heads it
+//     holds (below), such a head is read on the pass's own doubling wait. Beside a listener of the
+//     release before, which marks no record and asks for no read, every record lacks the mark, so
+//     the pass reads each such head again at its next pass, as the release before,
+//     legion-envoy-v35.68.1, read every open head at each pass: a held head whose end webhook was
+//     lost reaches its record within a round, which each pass's bound and RequestPace hold to
+//     about what the release before spent.
 //   - A head the listener holds on a run whose end may be lost (Verify, read requests): the
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
 //     run or a suite that has not finished, once it has had no event for ten minutes and again on a
@@ -95,11 +103,15 @@ const (
 	UnreadGrace = 10 * time.Minute
 
 	// UnreadPerPass is the most unread heads one pass takes up. A head whose record a webhook
-	// marked costs one read of the CI bucket and no GitHub call. The first passes of this release
-	// take up every open head once (migration 20261130021129), and each costs a read of two or
-	// three requests, RequestPace apart, since no record written before this release carries the
-	// mark: some 200 heads fill a pass's five minutes, so those passes end on their bound and the
-	// heads they did not reach stay unread for the passes after them.
+	// marked costs one read of the CI bucket and no GitHub call. Every other head costs a read of
+	// two or three requests, RequestPace apart: some 200 such heads fill a pass's five minutes, and
+	// a pass with more ends on its bound and leaves the heads it did not reach unread for the
+	// passes after it. So the first passes of this release, which take up every open head once
+	// (migration 20261130021129) while no record written before this release carries the mark,
+	// end on their bound; and so does every pass beside a listener of the release before #6376,
+	// which marks no record, where each pass reads the open heads it has not read, then those read
+	// longest ago (waits.go): some 2,700 open heads take about 70 minutes, what the release before
+	// spent reading every open head.
 	UnreadPerPass = 500
 )
 
@@ -181,10 +193,14 @@ type Reconciler struct {
 	// forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
-	// headWaits is the heads the pass left unread on purpose, to read again after a wait: a head
-	// whose read failed, and a head whose record carries nothing after its read -- no webhook has
-	// marked it, or it holds no check run (waits.go). Only Pass touches it.
+	// headWaits is the heads the pass left unread on purpose, to read again: a head whose read
+	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
+	// or it holds no check run (waits.go). markedAt is when a pass last read a record holding the
+	// webhook mark (cistore's State.Webhook), which keeps the pass beside a listener that marks
+	// records for MarkWindow (besideMarks), and zero until a pass of this process reads one. Only
+	// Pass touches them.
 	headWaits map[headKey]headWait
+	markedAt  time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). Only Pass touches
