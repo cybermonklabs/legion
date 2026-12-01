@@ -2,7 +2,7 @@ import {
   type StatusChangeUnwrittenPart,
   statusChangeHasUnwritten,
   unwrittenPartsText,
-} from "@legion/contracts/dispatch-api-constants";
+} from "@legion/contracts/dispatch-api-limits";
 import type { ISSUE_STATUS_OPTIONS } from "@legion/contracts/dispatch-tools";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";

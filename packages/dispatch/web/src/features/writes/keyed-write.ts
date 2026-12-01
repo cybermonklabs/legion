@@ -1,7 +1,5 @@
-import {
-  IDEMPOTENCY_KEY_TTL_MS,
-  pageRetriesUnderKey,
-} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { pageRetriesUnderKey } from "@legion/contracts/dispatch-api-limits";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {

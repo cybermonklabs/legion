@@ -1,4 +1,4 @@
-import { statusChangeHasUnwritten } from "@legion/contracts/dispatch-api-constants";
+import { statusChangeHasUnwritten } from "@legion/contracts/dispatch-api-limits";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";

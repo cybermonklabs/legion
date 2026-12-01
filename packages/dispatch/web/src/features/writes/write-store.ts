@@ -1,7 +1,5 @@
-import {
-  DISPATCH_LOGIN_CHANGED,
-  statusChangeHasUnwritten,
-} from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
+import { statusChangeHasUnwritten } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 

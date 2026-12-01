@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
 import {
-  DISPATCH_BODY_TOO_SLOW,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
-  pageRetriesUnderKey,
   retriesUnderKey,
+} from "./dispatch-api-constants";
+import {
+  DISPATCH_BODY_TOO_SLOW,
+  IDEMPOTENCY_KEY_REUSED,
+  pageRetriesUnderKey,
   statusChangeHasUnwritten,
   unwrittenPartsText,
-} from "./dispatch-api-constants";
-import { IDEMPOTENCY_KEY_REUSED } from "./dispatch-api-limits";
+} from "./dispatch-api-limits";
 import { mayHaveReachedServer, outage, retryAfterMs } from "./http-status";
 
 /** Every status from 100 to 599. */

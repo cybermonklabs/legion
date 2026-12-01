@@ -6,18 +6,23 @@
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads five of them:
  * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
  * `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the
- * dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
- * imports only types, the ones it derives from that module's constants. The dashboard takes a
- * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
- * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
- * modules' schemas with the value.
+ * dashboard reads are in `dispatch-api-constants.ts`. It also reads three helpers of a keyed
+ * write's answer here: `pageRetriesUnderKey`, `statusChangeHasUnwritten` and
+ * `unwrittenPartsText`. This module builds no schema either: it imports only types, the ones it
+ * derives from that module's constants and the status change's answer, but for that module's
+ * `retriesUnderKey`, which builds none. The dashboard takes a value of this module through its
+ * own subpath, `@legion/contracts/dispatch-api-limits`, never through
+ * `@legion/contracts/dispatch-api` or the package index: either would bring the area modules'
+ * schemas with the value.
  */
-import type {
-  ASK_TURNS,
-  DELIVERY_CAPABILITIES,
-  IDEMPOTENCY_ANSWER_NOT_KEPT,
-  IDEMPOTENCY_KEY_COMMITTED,
-  SEARCH_OPERATORS,
+import type { StatusChangeAnswer } from "./dispatch-api.generated";
+import {
+  type ASK_TURNS,
+  type DELIVERY_CAPABILITIES,
+  type IDEMPOTENCY_ANSWER_NOT_KEPT,
+  type IDEMPOTENCY_KEY_COMMITTED,
+  retriesUnderKey,
+  type SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
 
 export type AskTurn = (typeof ASK_TURNS)[number];
@@ -121,6 +126,59 @@ export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 export type IdempotencyLandedCode =
   | typeof IDEMPOTENCY_KEY_COMMITTED
   | typeof IDEMPOTENCY_ANSWER_NOT_KEPT;
+
+/** The code of the `503` for a write whose body was still arriving at the caller's write-request
+ *  bound, 45 s after the request arrived: Dispatch cut the read, and nothing of the request ran.
+ *  The caller sends the write again only over a faster link, or in smaller writes. */
+export const DISPATCH_BODY_TOO_SLOW = "BODY_TOO_SLOW";
+
+/**
+ * Whether the page asks again under the same key after an attempt Dispatch answered with `status`
+ * and `code`: `retriesUnderKey`, but for a `503 BODY_TOO_SLOW` (`DISPATCH_BODY_TOO_SLOW`), which
+ * ends the page's write as Dispatch's refusal. The body was still arriving at the caller's
+ * write-request bound, 45 s after the request arrived, so Dispatch cut the read and nothing of
+ * the request ran, and the page has no deadline of its own, so it would send without end a body
+ * that the same link sends no faster. The `dispatch` command retries that answer by
+ * `retriesUnderKey`, since its call's own minute ends its retries.
+ */
+export function pageRetriesUnderKey(status: number, code: string | undefined): boolean {
+  return retriesUnderKey(status, code) && !(status === 503 && code === DISPATCH_BODY_TOO_SLOW);
+}
+
+/** One part of a status change's finish that Dispatch left unwritten after a bound ended it. */
+export type StatusChangeUnwrittenPart = NonNullable<StatusChangeAnswer["unwritten"]>[number];
+
+/**
+ * Whether a `POST /api/v1/issues/{key}/status-change` 2xx answer names any unwritten finish part,
+ * so the client sends the same request once more under the same key (`repeatOnce` on the page,
+ * `changeIssueStatus` in the CLI). Accepts `unknown` so a resumed write in the page's store can
+ * pass its answer straight through without a cast.
+ */
+export function statusChangeHasUnwritten(answer: unknown): boolean {
+  if (typeof answer !== "object" || answer === null) return false;
+  const unwritten: unknown = Reflect.get(answer, "unwritten");
+  return Array.isArray(unwritten) && unwritten.length > 0;
+}
+
+/**
+ * Plain-words list of the parts of `key`'s status-change finish that Dispatch did not write,
+ * joined with `" or "` to follow `"Dispatch did not "`, or `undefined` when `parts` is empty or
+ * omitted. Both parts stay named so the person knows which part was not written.
+ */
+export function unwrittenPartsText(
+  key: string,
+  parts: readonly StatusChangeUnwrittenPart[] | undefined
+): string | undefined {
+  if (parts === undefined || parts.length === 0) return undefined;
+  const descriptions: string[] = [];
+  if (parts.includes("comment")) {
+    descriptions.push(`post its comment on ${key} that lists the issues the change moved`);
+  }
+  if (parts.includes("recovery_mark")) {
+    descriptions.push("record that the change finished");
+  }
+  return descriptions.join(" or ");
+}
 
 /** How long a key's first request holds the key: a repeat within this is
  *  `409 IDEMPOTENCY_KEY_IN_FLIGHT`. One after it, the first one's process presumed dead, is
