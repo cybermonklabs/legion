@@ -2239,7 +2239,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
 	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
+	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
+	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
+	// tellOwner), and a later version of the plan can change the text of its task's block while the
+	// row waits, so the Reason takes the text the plan in force gives now in its owners part
+	// (textInForce, workflow.WithTaskText), before the park and the publish below read it. A Reason
+	// with no owners part, and an issue with no plan at its generation, go as they are; a failed
+	// read retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2249,6 +2255,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
+		}
+		if workflow.HoldsTaskText(payload.Reason) {
+			text, found, err := textInForce(ctx, r.pool, r.records, row.Issue, nil)
+			if err != nil {
+				return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
+			}
+			if found {
+				payload.Reason = workflow.WithTaskText(payload.Reason, text)
+			}
 		}
 	}
 	notice, key := payload.Published(row.ID)

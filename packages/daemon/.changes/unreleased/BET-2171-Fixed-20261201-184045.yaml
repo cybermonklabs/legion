@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A task that the daemon sends holds the task text of the plan version in force at the send,
+    also where the workflow adds a sentence after that text. Before, the send put a later text
+    of the task's block in place only when the task ended with it, so the return of a parent
+    from `awaiting_children` (which names the children that merged during the wait) and a
+    parent's testing start (which ends with the base-merge sentence) went out with the text the
+    task was composed with. The send now reads the task's text past the reviewer's round, every
+    base-merge sentence and every merged-children sentence, each in the exact words its writer
+    writes, and keeps them after the new text. The owner-step notice of the owner's acceptance
+    takes the same text when the outbox publishes it.
+time: 2026-12-01T18:40:45Z
+custom:
+    Issue: BET-2171

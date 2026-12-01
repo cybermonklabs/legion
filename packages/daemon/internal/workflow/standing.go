@@ -273,12 +273,14 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // WithTaskText is task, a start's task as a store keeps it, with its owners part (ownersPart)
 // holding text, the text of the task's block as the plan in force gives it now, in place of the
 // text it was composed with, and today's opening sentence, and with the daemon's sentences that
-// follow the part after it as they stood. It is the one rewrite of a start's task whose task's text
-// a later version of the plan changed while the task ran (plan.RunningChange takes such a
-// version): a task a claim holds, rewritten at its send (the daemon's send-time read of a held
-// task, supervise's Deps.TaskText), which every start task sent after the version passes, the
-// stored task of an owed entry (record.PhaseRow.EntryTask) among them. A task that holds text
-// already, as a task composed after the version does, and a task that holds no owners part
+// follow the part after it as they stood. It is the one rewrite of a task whose task's text a
+// later version of the plan changed while the task ran (plan.RunningChange takes such a version),
+// made at each of the two sends of a task: a task a claim holds, rewritten at its send (the
+// daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
+// after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
+// them; and the task of the owner's acceptance an owner-step notice carries as its Reason
+// (tellOwner), rewritten at the outbox's publish of the notice. A task that holds text already,
+// as a task composed after the version does, and a task that holds no owners part
 // (HoldsTaskText), are answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
 	before, held, after, ok := ownersPart(task)
