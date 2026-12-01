@@ -346,12 +346,15 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			return 0, err
 		}
 	}
-	if err := refuseMovedRoom(room, read.movedTo); err != nil {
+	// room is the name the store's room entry point was handed (AppendRoomFlush,
+	// AppendUpdatesWithCredit), a room's.
+	id := roomID(room)
+	if err := refuseMovedRoom(id, read.movedTo); err != nil {
 		return 0, err
 	}
 	// The cursor is read here, after the opening pipeline returned, under the lock that pipeline
 	// took: neither it nor the head can move while this transaction holds it.
-	heldThrough, gated := appendingThrough(ctx, room, flush)
+	heldThrough, gated := appendingThrough(ctx, id, flush)
 	var updates []BrowserUpdate
 	var taking []*queuedClass
 	if flush != nil {
@@ -365,12 +368,12 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, conn, room, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, conn, id, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, err
 		}
 		if replaced {
-			p.markRunReplaced(room, roomCursorFrom(ctx), flush)
+			p.markRunReplaced(id, roomCursorFrom(ctx), flush)
 		}
 	}
 	// A closed issue admits only the updates the room took in time (gateAppend): the rest stay
@@ -381,7 +384,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	// No transaction: this batch commits on its own connection, not in a caller's transaction,
 	// so the helpers that queue the author statements record no ledger overlay for it
 	// (queuePendingAuthors, queueAskAuthors, queueFor).
-	plan, err := p.appendWrites(ctx, nil, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, id, head, updates, owes)
 	if err != nil {
 		return 0, err
 	}

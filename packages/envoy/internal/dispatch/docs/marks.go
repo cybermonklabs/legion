@@ -217,7 +217,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 	updates := make(chan struct{}, 1)
 	var unsubscribe func()
-	err = s.srv.Apply(ctx, target.room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err = s.srv.Apply(ctx, string(target.room), func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		unsubscribe = doc.OnUpdate(func(_ []byte, _ any) {
 			select {
 			case updates <- struct{}{}:
@@ -233,7 +233,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 	// The room can be evicted from here on: no close retires a room while an Apply is inside it.
 	if s.afterReadWarm != nil {
-		s.afterReadWarm(target.room)
+		s.afterReadWarm(string(target.room))
 	}
 
 	wait, stop := s.markTimer(s.markWait)
@@ -870,7 +870,7 @@ func (s *Service) unmarkExpired(artifactID string, expired []pmdoc.MarkRef) erro
 		return err
 	}
 	var sweepErr error
-	err = s.srv.Apply(ctx, target.room, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+	err = s.srv.Apply(ctx, string(target.room), func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		transact, release := s.serviceTransact(transact)
 		defer release()
 		fragment := doc.GetXmlFragment(target.fragment)

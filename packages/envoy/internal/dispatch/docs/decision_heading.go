@@ -46,7 +46,7 @@ func (s *Service) DecisionHeading(ctx context.Context, q graphstore.Queryer, art
 	if err != nil {
 		return HeadingDecision{}, false, err
 	}
-	tree, _, err := s.loadTree(ctx, string(room), []string{fragmentOf(string(room), artifactID)})
+	tree, _, err := s.loadTree(ctx, string(room), []string{fragmentOf(room, artifactID)})
 	if err != nil || tree == nil {
 		return HeadingDecision{}, false, err
 	}

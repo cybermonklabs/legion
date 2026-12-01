@@ -209,7 +209,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// its issue's room settles as that room, whose settlement this one arms - outside a shutdown,
 	// which has stopped every timer and arms none (Shutdown) - and its own room's rows stay as they
 	// stood (R5 of the issue-tree spec).
-	if resolved, err := roomOf(parent, s.store.Pool, room); err == nil && resolved != roomID(room) {
+	if resolved, err := roomOf(parent, s.store.Pool, room); err == nil && !resolved.isDocument(room) {
 		if !s.shuttingDown(room) {
 			s.scheduleSettle(string(resolved))
 		}
@@ -711,7 +711,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	st.credit = credit
-	snapshotCursor, err := transactionHead(ctx, tx, room)
+	snapshotCursor, err := transactionHead(ctx, tx, roomID(room))
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}

@@ -24,19 +24,22 @@ import (
 // the round trip every other writer of the document waits out. The version returned is the one it
 // stored; a run of one is stored whole or refused.
 func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, artifactID string, update []byte, contentChanged bool, kind appendKind) (persistence.Version, error) {
-	if pendingRoomOf(ctx, tx, artifactID) == nil {
-		room, err := lockArtifactRoom(ctx, tx, artifactID)
+	// The update addresses the room artifactID names, its own, since it was built on artifactID's
+	// own Yjs document. That name is a room's where the ledger holds a queued write of its history
+	// (pendingRoom), which it records of rooms alone, and otherwise where the room the document is
+	// edited in, resolved and locked here, is that one.
+	room := roomID(artifactID)
+	if pendingRoomOf(ctx, tx, room) == nil {
+		locked, err := lockArtifactRoom(ctx, tx, artifactID)
 		if err != nil {
 			return 0, err
 		}
-		moved := string(room)
-		if err := refuseMovedRoom(artifactID, &moved); err != nil {
+		if err := refuseMovedRoom(room, &locked); err != nil {
 			return 0, err
 		}
+		room = locked
 	}
-	// artifactID is its own room: the lock's answer says so, or the write of its history this
-	// transaction queued, whose gate refused a moved room.
-	version, _, err := p.appendUpdatesTx(ctx, tx, roomID(artifactID), []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil)
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil)
 	return version, err
 }
 
@@ -84,7 +87,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room roomI
 	// read, and the prune recovery is the first write's alone. The caller holds the room's lock,
 	// taken once, before the cursor the gate reads and before the gate's own read
 	// (appendUpdateTxClass, a flush's writer).
-	pending := pendingRoomOf(ctx, tx, string(room))
+	pending := pendingRoomOf(ctx, tx, room)
 	// One read answers the gate's three questions and carries the prune checkpoint with it: a
 	// crashed prune's recovery (recoverPruneTx) runs only where a checkpoint stands, and the gate
 	// is read again under the ceiling that recovery leaves, since its deletes of the rows above
@@ -110,20 +113,20 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room roomI
 		}
 		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
 	}
-	if err := refuseMovedRoom(string(room), read.movedTo); err != nil {
+	if err := refuseMovedRoom(room, read.movedTo); err != nil {
 		return 0, 0, err
 	}
 	read = read.after(pending)
-	through, gated := appendingThrough(ctx, string(room), flush)
+	through, gated := appendingThrough(ctx, room, flush)
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, tx, string(room), through, kind, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}
 		if replaced {
-			p.markRunReplaced(string(room), roomCursorFrom(ctx), flush)
+			p.markRunReplaced(room, roomCursorFrom(ctx), flush)
 		}
 	}
 	// A closed issue admits only the updates the room took in time, a prefix of the run
@@ -131,7 +134,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room roomI
 	// path leaves them (appendRoomTx). A flush left short this way is failed by its caller, which
 	// rolls this prefix back with it (Service.flushThrough).
 	updates = updates[:admitted]
-	plan, err := p.appendWrites(ctx, tx, string(room), head, updates, true)
+	plan, err := p.appendWrites(ctx, tx, room, head, updates, true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -157,7 +160,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room roomI
 // history, once for the run: its caller closes and reloads the room after the append
 // (roomCursor.takeReplaced, Service.closeRoomOnReplacedHistory). The instance is the one the
 // context carries, or the flush's when the run is a flush's.
-func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *RoomFlush) {
+func (p *PgVersioned) markRunReplaced(room roomID, cursor *roomCursor, flush *RoomFlush) {
 	if cursor == nil && flush != nil {
 		cursor = flush.cursor
 	}
@@ -165,7 +168,7 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 		cursor.markReplaced()
 	}
 	if p.storedHistoryHeld != nil {
-		p.storedHistoryHeld(room)
+		p.storedHistoryHeld(string(room))
 	}
 }
 
@@ -267,10 +270,13 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 // write, so a route that goes on to append an event (an upload, issue creation) holds it before
 // its event, as an answer marking this document a copy owed does (owedCopiesOf);
 // Ledger.Commit's later recordLatestEditSource then waits on nothing.
-func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
+func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room roomID, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
 	if len(updates) == 0 {
 		return appendPlan{}, errors.New("append document updates: no update to append")
 	}
+	// Every statement below binds the room's id as text, and the ledger keys what each leaves as
+	// its rows are keyed.
+	id := string(room)
 	versions := make([]int64, len(updates))
 	contents := make([][]byte, len(updates))
 	classes := make([]bool, len(updates))
@@ -311,7 +317,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 	folds := head > 0 || len(updates) > 1
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
-		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
+		args: []any{id, id, last, versions, contents, classes, folds, p.processID},
 		what: "append document update",
 	}
 	// Inside a transaction a caller joined (Service.Join) the insert carries no announcement: the
@@ -319,14 +325,14 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 	// statement reads the id, the rows and that one flag, and nothing else.
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
 		insert.sql = appendUpdatesJoinedStatement
-		insert.args = []any{room, versions, contents, classes, folds}
+		insert.args = []any{id, versions, contents, classes, folds}
 		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
 	if !owes {
 		return plan, nil
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
+	owedStatement, err := updateOwedStatement(id, owed)
 	if err != nil {
 		return appendPlan{}, err
 	}
@@ -336,10 +342,10 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 	// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the
 	// other. The ask blocks are recorded with the updates whether or not their credit was
 	// consumed: a version lists authors, not ask blocks.
-	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+	if err := queuePendingAuthors(ctx, tx, &plan, id, authors); err != nil {
 		return appendPlan{}, err
 	}
-	if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
+	if err := queueAskAuthors(ctx, tx, &plan, id, askAuthors); err != nil {
 		return appendPlan{}, err
 	}
 	return plan, nil

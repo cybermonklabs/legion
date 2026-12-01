@@ -164,7 +164,7 @@ func (s *Service) joinTargetWrite(ctx context.Context, artifactID string) (pgx.T
 	if err != nil {
 		return nil, liveTarget{}, nil, err
 	}
-	if !target.ownRoom() && s.shuttingDown(target.room) {
+	if !target.ownRoom() && s.shuttingDown(string(target.room)) {
 		return nil, liveTarget{}, nil, ErrServiceUnavailable
 	}
 	write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), target)
@@ -857,7 +857,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 			return "", err
 		}
 	}
-	if _, err := s.persistence.AppendUpdateTx(ctx, tx, target.room, update, true); err != nil {
+	if _, err := s.persistence.AppendUpdateTx(ctx, tx, string(target.room), update, true); err != nil {
 		return "", fmt.Errorf("seed live document: %w", err)
 	}
 	// The seeding actor is the caller's own first version author (written directly by the
@@ -1584,7 +1584,7 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 	if err != nil {
 		return "", "", err
 	}
-	if room == artifactID && stamp == nil {
+	if room.isDocument(artifactID) && stamp == nil {
 		markdown, token, served, err := s.storedText(ctx, artifactID)
 		if err != nil || served {
 			return markdown, token, err
@@ -1627,34 +1627,34 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 // checks it as it always has. A document converted into an issue room learns its room from the
 // statement, so heldTree's checks of that room come after it, and stamp is nil where that room is
 // failed or resident, whose read heldTree takes (readDocumentIn).
-func (s *Service) documentReadRoom(ctx context.Context, artifactID string) (room string, stamp *DocumentStamp, err error) {
+func (s *Service) documentReadRoom(ctx context.Context, artifactID string) (room roomID, stamp *DocumentStamp, err error) {
 	if ledgerFrom(ctx).inTransaction() || s.roomFailed(artifactID) || s.srv.GetDoc(artifactID) != nil {
 		room, err := roomOf(ctx, s.queryFrom(ctx), artifactID)
-		return string(room), nil, err
+		return room, nil, err
 	}
-	room, read, err := s.persistence.DocumentStamp(ctx, artifactID)
+	name, read, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
 		return "", nil, s.stampUnread(ctx, artifactID, err)
 	}
-	if room != artifactID && (s.roomFailed(room) || s.srv.GetDoc(room) != nil) {
-		return room, nil, nil
+	if name != artifactID && (s.roomFailed(name) || s.srv.GetDoc(name) != nil) {
+		return roomID(name), nil, nil
 	}
-	return room, &read, nil
+	return roomID(name), &read, nil
 }
 
 // readDocumentIn is readDocument of artifactID's document, which room holds. stamp is room's stamp
 // where documentReadRoom read it, having found no room of this process holding the document, so
 // the read is the cold read at that stamp; nil where heldTree is still to look.
-func (s *Service) readDocumentIn(ctx context.Context, room, artifactID string, stamp *DocumentStamp) (*documentRead, *pmdoc.Node, error) {
+func (s *Service) readDocumentIn(ctx context.Context, room roomID, artifactID string, stamp *DocumentStamp) (*documentRead, *pmdoc.Node, error) {
 	fragment := fragmentOf(room, artifactID)
 	if stamp != nil {
-		return s.coldReadAt(ctx, artifactID, room, fragment, *stamp)
+		return s.coldReadAt(ctx, artifactID, string(room), fragment, *stamp)
 	}
-	tree, _, held, err := s.heldTree(ctx, room, []string{fragment})
+	tree, _, held, err := s.heldTree(ctx, string(room), []string{fragment})
 	if err != nil || held {
 		return nil, tree, err
 	}
-	return s.coldRead(ctx, artifactID, room, fragment)
+	return s.coldRead(ctx, artifactID, string(room), fragment)
 }
 
 // heldTree is the tree of the document where this server holds it, once a failed room's recovery
@@ -1743,7 +1743,7 @@ func (s *Service) documentTree(ctx context.Context, artifactID string) (*pmdoc.N
 	if err != nil {
 		return nil, err
 	}
-	tree, _, err := s.loadTree(ctx, string(room), []string{fragmentOf(string(room), artifactID)})
+	tree, _, err := s.loadTree(ctx, string(room), []string{fragmentOf(room, artifactID)})
 	return tree, err
 }
 
@@ -2218,8 +2218,8 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(target.room); live != nil {
-		tree, _, err := s.liveFragmentsTree(target.room, live, []string{target.fragment})
+	if live := s.srv.GetDoc(string(target.room)); live != nil {
+		tree, _, err := s.liveFragmentsTree(string(target.room), live, []string{target.fragment})
 		return tree, err
 	}
 	return s.storedTree(ctx, target)
@@ -2365,7 +2365,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), target); err != nil {
 		return EditOutcome{}, err
 	}
-	if err := lockDocumentRoom(ctx, tx, roomID(target.room)); err != nil {
+	if err := lockDocumentRoom(ctx, tx, target.room); err != nil {
 		return EditOutcome{}, err
 	}
 	if len(ops) == 0 {
@@ -2885,7 +2885,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, artifactID stri
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	room := target.room
+	room := string(target.room)
 	if write := joinedLiveWrite(ctx, room); write != nil {
 		return s.captureWrite(ctx, tx, target, write, actor)
 	}
@@ -2904,7 +2904,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, artifactID stri
 	// The head under the document's advisory lock, which this transaction holds from here to its
 	// end: every append, this process's own included, waits for it, so no room's cursor moves and
 	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, roomID(room))
+	head, err := headUnderDocumentLock(ctx, tx, target.room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2955,7 +2955,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, artifactID stri
 	// update its text does: the room's, for a document of an issue room. The version takes it from
 	// here (renderedTree.head) rather than reading the head again where it is written
 	// (queueVersionInsert).
-	stored, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHead(ctx, tx, target.room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3081,7 +3081,7 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 // removed the text the write inserted, and the write must not be versioned as applied then
 // (refuseLostWrite).
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, target liveTarget, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
-	room := target.room
+	room := string(target.room)
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -3132,7 +3132,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, target liveTarget
 // the room's head, for a version whose room stands behind that head (captureLiveTextAndAuthors,
 // prevalidationTree with no room resident, a comment's anchor on a closed issue).
 func (s *Service) storedTree(ctx context.Context, target liveTarget) (*pmdoc.Node, error) {
-	tree, _, err := s.storedWithUpdates(ctx, target.room, nil, []string{target.fragment})
+	tree, _, err := s.storedWithUpdates(ctx, string(target.room), nil, []string{target.fragment})
 	return tree, err
 }
 
@@ -3221,12 +3221,12 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 	return version, nil
 }
 
-// contentChangedSinceVersion reports whether an update past cursor changed the document's content,
-// as tx sees the history: the appends tx's ledger has queued (pendingRoom), every one past cursor,
-// and the stored rows, less those a queued prune recovery deletes. A queued rebuild's seed is a
-// content change itself.
-func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID string, cursor int64) (bool, error) {
-	pending := pendingRoomOf(ctx, tx, artifactID)
+// contentChangedSinceVersion reports whether an update past cursor changed the content of room's
+// documents, as tx sees the room's history: the appends tx's ledger has queued (pendingRoom), every
+// one past cursor, and the stored rows, less those a queued prune recovery deletes. A queued
+// rebuild's seed is a content change itself.
+func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, room roomID, cursor int64) (bool, error) {
+	pending := pendingRoomOf(ctx, tx, room)
 	var ceiling *int64
 	if pending != nil {
 		if pending.changed {
@@ -3241,7 +3241,7 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 			where artifact_id = $1 and version > $2 and content_changed
 			  and ($3::bigint is null or version <= $3)
 		)
-	`, artifactID, cursor, ceiling).Scan(&changed); err != nil {
+	`, string(room), cursor, ceiling).Scan(&changed); err != nil {
 		return false, fmt.Errorf("check content updates since version: %w", err)
 	}
 	return changed, nil
@@ -3503,7 +3503,7 @@ func versionRoomHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 	`, artifactID).Scan(&room, &cursor); err != nil {
 		return 0, fmt.Errorf("read document update cursor: %w", err)
 	}
-	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
+	if pending := pendingRoomOf(ctx, tx, roomID(room)); pending != nil {
 		return pending.head, nil
 	}
 	return cursor, nil

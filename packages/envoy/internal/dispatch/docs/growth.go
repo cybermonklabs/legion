@@ -379,17 +379,17 @@ func clocksOf(vector crdt.StateVector) uint64 {
 // anything is appended, so nothing is stored. It answers the room's stored state it decoded, which
 // the seed's other checks of the room read (refuseSeedBlockIDsOfAnotherDocument), nil for a room
 // no update is stored of yet.
-func refuseUndecodableSeed(ctx context.Context, tx pgx.Tx, room string, seed []byte) (*crdt.Doc, error) {
-	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
+func refuseUndecodableSeed(ctx context.Context, tx pgx.Tx, room roomID, seed []byte) (*crdt.Doc, error) {
+	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return nil, err
 	}
-	head, err := roomHead(ctx, tx, room)
+	head, err := roomHead(ctx, tx, string(room))
 	if err != nil {
 		return nil, err
 	}
 	var stored *crdt.Doc
 	if head > 0 {
-		if stored, err = documentThrough(room, head, storedUpdates(ctx, tx, room, head), maxUpdateItems); err != nil {
+		if stored, err = documentThrough(string(room), head, storedUpdates(ctx, tx, string(room), head), maxUpdateItems); err != nil {
 			return nil, fmt.Errorf("load issue room %s before a document is seeded into it: %w", room, err)
 		}
 	}

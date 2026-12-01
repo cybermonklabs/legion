@@ -99,7 +99,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// reads as it. So a renderer change leaves no version behind it either where an edit was made
 	// and undone since, which changed the content and changed it back: the version holds the
 	// same tree in the spelling its renderer wrote.
-	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
+	contentChanged, err := contentChangedSinceVersion(ctx, tx, roomID(room), st.latest.docUpdateVersion)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
@@ -579,7 +579,7 @@ func (st *settlement) roomFragments(ctx context.Context, contentChanged bool) ([
 		if latest[index].number == 0 || !latest[index].holds(markdown) {
 			changed = contentChanged
 			if !changed && latest[index].cursor < st.latest.docUpdateVersion {
-				changed, err = contentChangedSinceVersion(ctx, st.tx, st.room, latest[index].cursor)
+				changed, err = contentChangedSinceVersion(ctx, st.tx, roomID(st.room), latest[index].cursor)
 				if err != nil {
 					return nil, err
 				}

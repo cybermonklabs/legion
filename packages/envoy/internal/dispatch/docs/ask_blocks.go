@@ -1540,7 +1540,7 @@ func loadAskBlocks(ctx context.Context, tx pgx.Tx, holder askHolder) (map[string
 			asks[blockID] = ask
 		}
 		if room, moved := ledger.roomOf(holder.id); moved && !holder.room {
-			for blockID, ask := range ledger.askBlocks[room] {
+			for blockID, ask := range ledger.askBlocks[string(room)] {
 				if _, found := asks[blockID]; found {
 					asks[blockID] = ask
 				}

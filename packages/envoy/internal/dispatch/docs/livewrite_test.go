@@ -266,7 +266,7 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 		// phase, so doc_updates holds no row of it until the commit, and what the transaction's
 		// later reads stand on is the head its queue leaves (pendingRoom).
 		tx, _ := txFromContext(ctx)
-		head, err := transactionHead(ctx, tx, artifactID)
+		head, err := transactionHead(ctx, tx, roomID(artifactID))
 		if err != nil {
 			return fmt.Errorf("read the transaction's head: %w", err)
 		}

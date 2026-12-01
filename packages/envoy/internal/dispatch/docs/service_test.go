@@ -6068,7 +6068,7 @@ func replacedTree(ctx context.Context, service *Service, artifactID string) (*pm
 		if err != nil {
 			return nil, err
 		}
-		if service.srv.GetDoc(target.room) == nil {
+		if service.srv.GetDoc(string(target.room)) == nil {
 			return service.storedTree(ctx, target)
 		}
 	}

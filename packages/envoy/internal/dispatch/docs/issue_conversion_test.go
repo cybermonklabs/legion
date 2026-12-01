@@ -125,7 +125,7 @@ func seedStoredTree(service *Service, tree *pmdoc.Node) func(ctx context.Context
 		if _, err := service.persistence.AppendUpdateTx(ctx, tx, id, update, true); err != nil {
 			return "", err
 		}
-		ledgerFrom(ctx).seeded(id, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, model.Actor{Kind: "user", ID: "alice"})
+		ledgerFrom(ctx).seeded(id, roomID(id), renderedTree{tree: tree, markdown: markdown, offsets: offsets}, model.Actor{Kind: "user", ID: "alice"})
 		return markdown, nil
 	}
 }

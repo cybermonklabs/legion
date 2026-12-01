@@ -88,7 +88,7 @@ func readCopiedAskSources(
 		return nil, nil
 	}
 	query, ownerKey := copiedAskSourcesQuery(owner)
-	found, err := tx.Query(ctx, query, unindexed, string(roomBound(ctx, artifactID)), ownerKey)
+	found, err := tx.Query(ctx, query, unindexed, roomBound(ctx, artifactID), ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
 	}
@@ -501,7 +501,7 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, nil
 	}
 	query, ownerKey := owedCopiesQuery(document.owner)
-	rows, err := tx.Query(ctx, query, blockIDs, string(roomBound(ctx, document.artifactID)), ownerKey, patterns)
+	rows, err := tx.Query(ctx, query, blockIDs, roomBound(ctx, document.artifactID), ownerKey, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}

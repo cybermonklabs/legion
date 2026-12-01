@@ -542,8 +542,8 @@ func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documen
 // whether any cursor gates the append at all: the through an append made under ctx hands its gate
 // (gateAppend). Its caller reads it once it holds the document's advisory lock, so a peer of the
 // same room whose append committed under that lock has already advanced the cursor.
-func appendingThrough(ctx context.Context, room string, flush *RoomFlush) (through int64, gated bool) {
-	cursor := appendingCursor(ctx, room, flush)
+func appendingThrough(ctx context.Context, room roomID, flush *RoomFlush) (through int64, gated bool) {
+	cursor := appendingCursor(ctx, string(room), flush)
 	if cursor == nil {
 		return 0, false
 	}

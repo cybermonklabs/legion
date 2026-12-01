@@ -98,7 +98,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		return AskedText{}, err
 	}
 	var stored *AskedText
-	if !withBlocks && room == artifactID && stamp == nil {
+	if !withBlocks && room.isDocument(artifactID) && stamp == nil {
 		markdown, token, served, err := s.storedText(ctx, artifactID)
 		if err != nil {
 			return AskedText{}, err

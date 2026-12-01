@@ -53,7 +53,7 @@ func (s *Service) DeleteBlocksText(ctx context.Context, taken map[string][]strin
 		if index > 0 && targets[index-1].room == target.room {
 			continue
 		}
-		if err := lockDocumentRoom(ctx, tx, roomID(target.room)); err != nil {
+		if err := lockDocumentRoom(ctx, tx, target.room); err != nil {
 			return nil, err
 		}
 	}
@@ -108,7 +108,7 @@ func (s *Service) PlanDeleteBlocksText(ctx context.Context, taken map[string][]s
 		if err != nil {
 			return err
 		}
-		targets = append(targets, liveTarget{document: document, room: string(room)})
+		targets = append(targets, liveTarget{document: document, room: room})
 	}
 	sortDocumentTargets(targets)
 	for _, target := range targets {

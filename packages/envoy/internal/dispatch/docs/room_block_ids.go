@@ -56,11 +56,11 @@ func (s *Service) forkBlockHolders(ctx context.Context, artifactID string, doc l
 	if err != nil {
 		return nil, err
 	}
-	layout, err := readRoomLayout(ctx, s.queryFrom(ctx), target.room)
+	layout, err := readRoomLayout(ctx, s.queryFrom(ctx), string(target.room))
 	if err != nil {
 		return nil, err
 	}
-	return otherFragmentHolders(doc.Doc, target.room, layout, target.fragment), nil
+	return otherFragmentHolders(doc.Doc, string(target.room), layout, target.fragment), nil
 }
 
 // refuseForkBlockIDsOfAnotherDocument is refuseBlockIDsOfAnotherDocument for a write of
@@ -211,11 +211,11 @@ func refuseSeedBlockIDsOfAnotherDocument(ctx context.Context, tx pgx.Tx, target 
 	if stored == nil {
 		return nil
 	}
-	layout, err := readRoomLayout(ctx, tx, target.room)
+	layout, err := readRoomLayout(ctx, tx, string(target.room))
 	if err != nil {
 		return err
 	}
-	return refuseBlockIDsOfAnotherDocument(ctx, tx, seeded, nil, otherFragmentHolders(stored, target.room, layout, target.fragment))
+	return refuseBlockIDsOfAnotherDocument(ctx, tx, seeded, nil, otherFragmentHolders(stored, string(target.room), layout, target.fragment))
 }
 
 // refuseBlockIDsOfAnotherDocument refuses written, the tree a write of one document leaves in its

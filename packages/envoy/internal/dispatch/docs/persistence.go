@@ -258,19 +258,16 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, artifactID 
 // roomID is the id of a room: the artifact whose stored history (doc_updates, doc_checkpoints,
 // doc_snapshots) a room's writes append to, prune, rebuild and delete, and whose advisory lock they
 // hold (lockDocumentRoom) - a document that is its own room, or an issue's tree artifact. A
-// document's id is one only where the document is its own room, which a resolution says (roomOf,
-// lockArtifactRoom, roomBound). The functions that lock a room (lockDocumentRoom,
-// headUnderDocumentLock), read, recover or rebuild its history (headAfterPrune, recoverPruneTx,
-// recordPendingRoom, rebuildRemoves, readAppendGate), enter an append to it (appendUpdatesTx), and
-// wait on or close its open instance (awaitRoomLoad, awaitReservedClose, closeMovedRoom) take this
-// type, so a document's id reaches none of them unresolved. The steps of an append past its entry
-// (refuseMovedRoom, appendingThrough, gateAppend, appendWrites, markRunReplaced) and the ledger's
-// record of a room's queued history (pendingRoomOf) take the name as text, which appendUpdatesTx
-// hands them from the room it was given and a room instance's own append (appendRoomTx) from the
-// instance's name. A caller handed a room's own name - ygo's persistence calls, the store's room
-// entry points (VersionedStore), a room instance - converts it where it calls in, and a statement
-// binds it as the text it is.
+// document's id is turned into one by a resolution (roomOf, lockArtifactRoom). A conversion takes
+// only a name that is a room's already - one ygo's persistence calls, the store's room entry
+// points (VersionedStore), a room instance or a statement hand in - or an id whose site names why
+// it is a room. The name goes back to text only where a statement binds it and where it is handed
+// to ygo, a room instance or the store.
 type roomID string
+
+// isDocument reports whether room is the document artifactID itself, a document that is its own
+// room, rather than the issue room one of whose fragments holds the document.
+func (room roomID) isDocument(artifactID string) bool { return string(room) == artifactID }
 
 // lockDocumentRoom serializes every durable mutation of one document, which holds because one
 // document is one room: the lock is taken on the room's name, and a socket's admission refuses
@@ -379,7 +376,7 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // that append's own read and knows the head its queue leaves, so it reads nothing here
 // (transactionHead).
 func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room roomID) (int64, error) {
-	if pending := pendingRoomOf(ctx, tx, string(room)); pending != nil {
+	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		return pending.head, nil
 	}
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
@@ -397,7 +394,7 @@ func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room roomID) (int64, 
 // reads the same head through the gate, which answers the room's verdict with it in one read
 // (appendUpdateTxClass, readAppendGate).
 func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room roomID) (int64, *pendingRoom, error) {
-	if pending := pendingRoomOf(ctx, tx, string(room)); pending != nil {
+	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		return pending.head, pending, nil
 	}
 	ceiling, recovering, err := p.recoverPruneTx(ctx, tx, room)
@@ -428,9 +425,9 @@ func recordPendingRoom(ctx context.Context, tx pgx.Tx, room roomID, head int64, 
 	}
 	pending := &pendingRoom{head: head, recovered: recovered}
 	if ledger.rooms == nil {
-		ledger.rooms = make(map[string]*pendingRoom)
+		ledger.rooms = make(map[roomID]*pendingRoom)
 	}
-	ledger.rooms[string(room)] = pending
+	ledger.rooms[room] = pending
 	return pending
 }
 

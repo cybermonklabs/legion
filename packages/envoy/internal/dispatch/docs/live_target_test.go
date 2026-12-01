@@ -10,7 +10,7 @@ import (
 // nothing (targetOf resolves a document's room): the tests read a document that is its own room's
 // stored tree through it.
 func roomTarget(artifactID string) liveTarget {
-	return liveTarget{document: artifactID, room: artifactID, fragment: fragmentName}
+	return liveTarget{document: artifactID, room: roomID(artifactID), fragment: fragmentName}
 }
 
 // liveTree is the tree of live, the document resident under room, as of one moment: its own

@@ -40,7 +40,7 @@ func (s *Service) MoveBlockText(ctx context.Context, artifactID string, move pmd
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), target); err != nil {
 		return false, err
 	}
-	if err := lockDocumentRoom(ctx, tx, roomID(target.room)); err != nil {
+	if err := lockDocumentRoom(ctx, tx, target.room); err != nil {
 		return false, err
 	}
 	changed, err := s.writeNodeText(ctx, artifactID, actor, "MoveBlockText", func(start pmdoc.ValidDocument) (*pmdoc.Node, error) {

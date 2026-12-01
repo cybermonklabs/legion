@@ -253,12 +253,12 @@ func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, target l
 	if err != nil {
 		return authorCapture{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, target.room)
+	durableLatest, err := readLastPerson(ctx, tx, string(target.room))
 	if err != nil {
 		return authorCapture{}, err
 	}
-	state := s.lockState(target.room)
-	defer s.unlockState(target.room, state)
+	state := s.lockState(string(target.room))
+	defer s.unlockState(string(target.room), state)
 	return captureDocumentAuthors(state, owed, durableLatest, write, actor, through, target.document), nil
 }
 

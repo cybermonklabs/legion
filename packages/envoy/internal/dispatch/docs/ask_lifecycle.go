@@ -526,7 +526,7 @@ func (s *Service) followLatestVersion(ctx context.Context, tx pgx.Tx, artifactID
 	if err != nil {
 		return err
 	}
-	owed, err := contentChangedSinceVersion(ctx, tx, string(room), latest.docUpdateVersion)
+	owed, err := contentChangedSinceVersion(ctx, tx, room, latest.docUpdateVersion)
 	if err != nil || owed {
 		return err
 	}

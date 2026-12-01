@@ -385,8 +385,8 @@ func rewriteFragment(doc *crdt.Doc, name string, origin any, edit func(live *pmd
 // fragmentOf is the fragment of room's Yjs document that artifactID's document is held in: the
 // room's own fragment (fragmentName) where artifactID is the room itself, and the fragment named by
 // artifactID where it is a document an issue room holds.
-func fragmentOf(room, artifactID string) string {
-	if artifactID == room {
+func fragmentOf(room roomID, artifactID string) string {
+	if room.isDocument(artifactID) {
 		return fragmentName
 	}
 	return artifactID

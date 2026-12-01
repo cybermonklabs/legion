@@ -58,6 +58,9 @@ import (
 // The write's actor, who made its content changes, is credited to the room once the transaction
 // commits (Ledger.Commit), never while it may still roll back.
 type liveWrite struct {
+	// artifactID is the id of the room the write is open on, the room its target resolved to
+	// (joinLiveWrite, targetOf), as the room's instance names it: never a document an issue room
+	// holds a fragment of.
 	artifactID string
 	state      *roomState
 	// ownerClosed is whether the read beside the document owner's lock, which this transaction
@@ -291,7 +294,8 @@ func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {
 // write is the room's (liveWrite) - its writer slot, its fork, its appends and its publish - and an
 // operation of it reads and writes the document's fragment alone (liveOperation, liveDoc).
 type liveTarget struct {
-	document, room, fragment string
+	document, fragment string
+	room               roomID
 }
 
 // targetOf resolves artifactID, a document's id, to the room it is edited in and its fragment of
@@ -307,14 +311,14 @@ func (s *Service) targetOf(ctx context.Context, artifactID string) (liveTarget, 
 	if err != nil {
 		return liveTarget{}, err
 	}
-	ledgerFrom(ctx).noteRoom(artifactID, string(room))
-	return liveTarget{document: artifactID, room: string(room), fragment: fragmentOf(string(room), artifactID)}, nil
+	ledgerFrom(ctx).noteRoom(artifactID, room)
+	return liveTarget{document: artifactID, room: room, fragment: fragmentOf(room, artifactID)}, nil
 }
 
 // ownRoom reports whether the target's document is its own room, which renders its own fragment
 // alone: every room entry point treats such a document as it treated every document before the
 // issue room.
-func (t liveTarget) ownRoom() bool { return t.document == t.room }
+func (t liveTarget) ownRoom() bool { return t.room.isDocument(t.document) }
 
 // liveDoc is the fork an operation changes (liveOperation), with the name of its fragment that
 // holds the document the operation addresses (liveTarget.fragment): the room's own fragment for a
@@ -352,7 +356,8 @@ func (d liveDoc) rewrite(edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) 
 // the transaction's first write to the room, and again for each later one, since the
 // transaction's one write to the room serves every document of it.
 func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, target liveTarget) (*liveWrite, error) {
-	room := target.room
+	// The room's instance and its artifact's row name it as text.
+	room := string(target.room)
 	if write := ledger.liveWriteFor(room); write != nil {
 		if err := refuseRetiredFragment(ctx, ledger.tx, target); err != nil {
 			return nil, err
@@ -649,6 +654,8 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err := s.allowInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}); err != nil {
 		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
+	// The write's room (liveWrite.artifactID) is a room: joinLiveWrite opened the write on the room
+	// its target resolved to.
 	head, err := headUnderDocumentLock(ctx, tx, roomID(write.artifactID))
 	if err != nil {
 		return nil, err
@@ -939,7 +946,7 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	if err != nil {
 		return nil, err
 	}
-	room := target.room
+	room := string(target.room)
 	fork, err := s.joinRead(ctx, room)
 	if err != nil {
 		return nil, err

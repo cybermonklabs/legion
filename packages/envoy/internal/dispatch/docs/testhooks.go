@@ -24,7 +24,7 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	if err != nil {
 		return err
 	}
-	return s.srv.Apply(ctx, target.room, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+	return s.srv.Apply(ctx, string(target.room), func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(target.fragment)
 		transact(func(transaction *crdt.Transaction) {
 			fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
@@ -47,7 +47,7 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 	if err != nil {
 		return err
 	}
-	return s.srv.Apply(ctx, target.room, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+	return s.srv.Apply(ctx, string(target.room), func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(target.fragment)
 		transact(func(transaction *crdt.Transaction) {
 			element := crdt.NewYXmlElement(UnknownElementForTest)
@@ -89,7 +89,7 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 		return err
 	}
 	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentOf(string(room), artifactID))
+	fragment := doc.GetXmlFragment(fragmentOf(room, artifactID))
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type: "bullet_list",
 		Children: []*pmdoc.Node{{
@@ -167,7 +167,7 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("decode document before crafted update: %w", err)
 	}
 	before := doc.StateVector()
-	fragment := doc.GetXmlFragment(fragmentOf(string(room), artifactID))
+	fragment := doc.GetXmlFragment(fragmentOf(room, artifactID))
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error { return change(transaction, fragment) }); err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID st
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
 		return nil, fmt.Errorf("decode the stored document: %w", err)
 	}
-	return pmdoc.Read(doc.GetXmlFragment(fragmentOf(string(room), artifactID)))
+	return pmdoc.Read(doc.GetXmlFragment(fragmentOf(room, artifactID)))
 }
 
 // appendTextMark persists attrs, one mark, over the whole of the document's first text, so that
@@ -235,7 +235,7 @@ func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artif
 		return err
 	}
 	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentOf(string(room), artifactID))
+	fragment := doc.GetXmlFragment(fragmentOf(room, artifactID))
 	doc.Transact(func(transaction *crdt.Transaction) {
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 	})
@@ -264,7 +264,7 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 	}
 	before := doc.StateVector()
 	var text *crdt.YXmlText
-	for _, block := range doc.GetXmlFragment(fragmentOf(string(room), artifactID)).Children() {
+	for _, block := range doc.GetXmlFragment(fragmentOf(room, artifactID)).Children() {
 		if paragraph, ok := block.(*crdt.YXmlElement); ok && paragraph.NodeName == "paragraph" {
 			for _, child := range paragraph.Children() {
 				if found, ok := child.(*crdt.YXmlText); ok {
@@ -304,7 +304,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
 		return fmt.Errorf("decode document before crafted link: %w", err)
 	}
-	update, err := crafted.NestedLinkUpdate(doc, fragmentOf(string(room), artifactID), crafted.NestedValue(100))
+	update, err := crafted.NestedLinkUpdate(doc, fragmentOf(room, artifactID), crafted.NestedValue(100))
 	if err != nil {
 		return err
 	}

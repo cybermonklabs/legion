@@ -132,7 +132,7 @@ type appendGateRead struct {
 	oldest       int64
 	closedFor    *time.Duration
 	pruneCeiling *int64
-	movedTo      *string
+	movedTo      *roomID
 }
 
 // after is the read as the writes the appending transaction has already queued to the document's
@@ -162,12 +162,17 @@ func (read appendGateRead) historyIntact(through int64) bool {
 // scan reads one appendGateStatement row into read.
 func (read *appendGateRead) scan(row pgx.Row) error {
 	var closedMicros *int64
-	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling, &read.movedTo); err != nil {
+	var movedTo *string
+	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling, &movedTo); err != nil {
 		return fmt.Errorf("read the document's head for the append gate: %w", err)
 	}
 	if closedMicros != nil {
 		closed := time.Duration(*closedMicros) * time.Microsecond
 		read.closedFor = &closed
+	}
+	if movedTo != nil {
+		room := roomID(*movedTo)
+		read.movedTo = &room
 	}
 	return nil
 }
@@ -177,7 +182,7 @@ func (read *appendGateRead) scan(row pgx.Row) error {
 // point taking a document's id resolved it to (appendUpdateTxClass), and nil where movedTo is nil
 // or room itself. Every append meets it, gated on a room's cursor or not, so no append lands in a
 // room whose document moved.
-func refuseMovedRoom(room string, movedTo *string) error {
+func refuseMovedRoom(room roomID, movedTo *roomID) error {
 	if movedTo == nil || *movedTo == room {
 		return nil
 	}
@@ -290,7 +295,7 @@ func updateAge(observed time.Time) time.Duration {
 // and reloaded at the head (Service.closeRoomOnReplacedHistory), rather than taking every later
 // update of its browsers down this path, a decode of the whole stored document under the
 // document's lock each.
-func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, q Queryer, room roomID, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -339,9 +344,9 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 // folds, so it holds what a room's update was made on; a rebuild's seed is a document of other
 // items, which a room's update parks on. A history that already parks something answers false, as
 // does a run it cannot apply: the run is admitted whole or not at all.
-func storedHistoryHolds(ctx context.Context, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
+func storedHistoryHolds(ctx context.Context, q Queryer, room roomID, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
-	doc, err := documentThrough(room, version, storedUpdates(ctx, q, room, version), maxPending)
+	doc, err := documentThrough(string(room), version, storedUpdates(ctx, q, string(room), version), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}

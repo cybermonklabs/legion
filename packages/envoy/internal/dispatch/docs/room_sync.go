@@ -619,9 +619,11 @@ func (s *Service) documentRoomsMoved(ctx context.Context, payload string) {
 		return
 	}
 	for _, document := range moved.Documents {
+		// Each moved document was its own room before the conversion; close any resident instance
+		// of that old room here, while closeStaleIssueRoom handles moved.Room below.
 		s.closeMovedRoom(ctx, roomID(document))
 	}
-	s.closeStaleIssueRoom(ctx, moved.Room)
+	s.closeStaleIssueRoom(ctx, roomID(moved.Room))
 }
 
 // closeStaleIssueRoom closes this process's room of room, the issue room a move named
@@ -632,19 +634,19 @@ func (s *Service) documentRoomsMoved(ctx context.Context, payload string) {
 // the move ended on its documents' own rooms reconnect to it (ServeHTTP) - and stays open, as the
 // recheck after a LISTEN leaves such a room (recheckMovedRooms): a close would end those sockets
 // again for nothing. A room whose layout cannot be read is closed, as a stale one is.
-func (s *Service) closeStaleIssueRoom(ctx context.Context, room string) {
-	live := s.srv.GetDoc(room)
+func (s *Service) closeStaleIssueRoom(ctx context.Context, room roomID) {
+	live := s.srv.GetDoc(string(room))
 	if live == nil {
 		return
 	}
-	layout, err := readRoomLayout(ctx, s.store.Pool, room)
+	layout, err := readRoomLayout(ctx, s.store.Pool, string(room))
 	if err == nil && slices.Equal(layout, s.layoutOf(live)) {
 		return
 	}
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("dispatch: read the documents of an issue room a move named; closing the room", "room", room, "error", err)
+		slog.Warn("dispatch: read the documents of an issue room a move named; closing the room", "room", string(room), "error", err)
 	}
-	s.closeMovedRoom(ctx, roomID(room))
+	s.closeMovedRoom(ctx, room)
 }
 
 // closeMovedRoom closes this process's room of room, if it holds one, through the eviction a

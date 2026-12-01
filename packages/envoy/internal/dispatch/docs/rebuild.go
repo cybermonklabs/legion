@@ -76,7 +76,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	room := target.room
+	room := string(target.room)
 	if _, loaded := s.rebuilding.LoadOrStore(room, struct{}{}); loaded {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
@@ -217,7 +217,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// rebuild from the latest version puts back the ids that version held, which no fragment
 		// shares with another.
 		if markdown != nil {
-			own := slices.Index(layout.fragments(), fragmentOf(room, artifactID))
+			own := slices.Index(layout.fragments(), fragmentOf(target.room, artifactID))
 			if err := refuseBlockIDsOfAnotherDocument(ctx, tx, tree, nil, treeBlockHolders(seeds, room, layout, own)); err != nil {
 				return RebuildReport{}, VersionResult{}, err
 			}

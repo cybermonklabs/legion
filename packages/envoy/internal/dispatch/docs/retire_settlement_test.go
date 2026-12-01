@@ -255,7 +255,7 @@ func TestAMarginRecordOnARetiredDocumentOfAnIssueRoomIsSkippedInsideTheRoomsWrit
 	}
 	fragment := func(document string) string {
 		t.Helper()
-		tree, _, err := treeOfFragments(loaded.Doc, []string{fragmentOf(room.tree, document)})
+		tree, _, err := treeOfFragments(loaded.Doc, []string{fragmentOf(roomID(room.tree), document)})
 		if err != nil {
 			t.Fatalf("read the stored fragment of %s: %v", document, err)
 		}

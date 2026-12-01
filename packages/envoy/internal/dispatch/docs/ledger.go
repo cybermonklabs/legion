@@ -111,7 +111,7 @@ type Ledger struct {
 	// issueRooms holds, per document this transaction resolved into an issue room it is not
 	// (Service.targetOf), that room: the transaction's write to the document is the room's
 	// (liveWriteFor).
-	issueRooms map[string]string
+	issueRooms map[string]roomID
 	// removals holds, per document, each answered ask a person's own write of this transaction
 	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
 	// version the write leaves states on the ask's node (removalsOf).
@@ -140,9 +140,9 @@ type Ledger struct {
 	artifacts map[string]refs.DocumentAddress
 	queries   map[string]string
 	issues    map[string]struct{}
-	// rooms holds, per document whose stored history this transaction has queued a write to, the
+	// rooms holds, per room whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
-	rooms map[string]*pendingRoom
+	rooms map[roomID]*pendingRoom
 	// numbers is, per document this transaction has numbered a version of, the number it gave the
 	// last one (NextVersion), and latest that version as it will stand once written, which
 	// latestVersion answers for it, with the place of its insert in the queue, which QueueFirst
@@ -701,7 +701,7 @@ type pendingRoom struct {
 
 // pendingRoomOf is room's pendingRoom in the ledger ctx queues tx's writes on, nil when there is
 // no such ledger or it has queued no write to room's history.
-func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
+func pendingRoomOf(ctx context.Context, tx pgx.Tx, room roomID) *pendingRoom {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		return ledger.rooms[room]
 	}
@@ -852,7 +852,8 @@ func (l *Ledger) PendingRoom(refKey string) (string, bool) {
 	if !pending {
 		return "", false
 	}
-	return l.roomOf(id)
+	room, joins := l.roomOf(id)
+	return string(room), joins
 }
 
 // PendingMarkdown is the markdown of the version of artifactID this transaction has queued and
@@ -1121,22 +1122,22 @@ func (l *Ledger) WrittenApproval(artifactID string) (model.Ask, bool) {
 	return *ask, true
 }
 
-// ledgerAnnouncement is one document a transaction appended to and the last version it appended.
+// ledgerAnnouncement is one room a transaction appended to and the last version it appended.
 type ledgerAnnouncement struct {
-	artifactID string
-	head       persistence.Version
+	room roomID
+	head persistence.Version
 }
 
-// deferAnnouncement records that the transaction appended version to artifactID, for its commit
-// to announce (announceAppends). A later append of the same document replaces the version.
-func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Version) {
+// deferAnnouncement records that the transaction appended version to room, for its commit to
+// announce (announceAppends). A later append of the same room replaces the version.
+func (l *Ledger) deferAnnouncement(room roomID, version persistence.Version) {
 	for index := range l.announced {
-		if l.announced[index].artifactID == artifactID {
+		if l.announced[index].room == room {
 			l.announced[index].head = version
 			return
 		}
 	}
-	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
+	l.announced = append(l.announced, ledgerAnnouncement{room: room, head: version})
 }
 
 // announceAppends announces, in the transaction about to commit, each document it appended to
@@ -1153,7 +1154,7 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	rooms := make([]string, 0, len(l.announced))
 	heads := make([]int64, 0, len(l.announced))
 	for _, announced := range l.announced {
-		rooms = append(rooms, announced.artifactID)
+		rooms = append(rooms, string(announced.room))
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
@@ -1187,7 +1188,7 @@ type ledgerVersionText struct {
 // from the rendering.
 type ledgerSeed struct {
 	actor    model.Actor
-	room     string
+	room     roomID
 	rendered renderedTree
 }
 
@@ -1362,15 +1363,15 @@ func (l *Ledger) takeFills() []string {
 func (l *Ledger) closeJoinedRooms(ctx context.Context) {
 	ctx = context.WithoutCancel(ctx)
 	for document, seed := range l.seeds {
-		if seed.room == document {
+		if seed.room.isDocument(document) {
 			continue
 		}
 		l.service.noteLayoutMoved()
-		l.service.awaitRoomLoad(ctx, roomID(seed.room))
-		if live := l.service.srv.GetDoc(seed.room); live != nil && !slices.Contains(l.service.layoutOf(live), document) {
-			l.service.closeMovedRoom(ctx, roomID(seed.room))
+		l.service.awaitRoomLoad(ctx, seed.room)
+		if live := l.service.srv.GetDoc(string(seed.room)); live != nil && !slices.Contains(l.service.layoutOf(live), document) {
+			l.service.closeMovedRoom(ctx, seed.room)
 		}
-		l.service.awaitReservedClose(ctx, roomID(seed.room))
+		l.service.awaitReservedClose(ctx, seed.room)
 	}
 }
 
@@ -1776,14 +1777,14 @@ func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {
 // resolved the document into (roomOf), else the document itself.
 func (l *Ledger) roomFor(document string) string {
 	if room, moved := l.roomOf(document); moved {
-		return room
+		return string(room)
 	}
 	return document
 }
 
 // roomOf is the issue room the transaction resolved document into (Service.targetOf), and whether
 // it did.
-func (l *Ledger) roomOf(document string) (string, bool) {
+func (l *Ledger) roomOf(document string) (roomID, bool) {
 	if l == nil {
 		return "", false
 	}
@@ -1794,12 +1795,12 @@ func (l *Ledger) roomOf(document string) (string, bool) {
 // noteRoom records that document is edited in room (Service.targetOf), where room is another
 // room than the document itself: a document that is its own room is resolved again by each
 // operation, since a transaction may yet write its document_rooms row.
-func (l *Ledger) noteRoom(document, room string) {
-	if l == nil || document == room {
+func (l *Ledger) noteRoom(document string, room roomID) {
+	if l == nil || room.isDocument(document) {
 		return
 	}
 	if l.issueRooms == nil {
-		l.issueRooms = make(map[string]string)
+		l.issueRooms = make(map[string]roomID)
 	}
 	l.issueRooms[document] = room
 }
@@ -1809,9 +1810,10 @@ func (l *Ledger) noteRoom(document, room string) {
 // the transaction can see that row before then, so the operations that resolve the document's
 // room through the ledger (Service.targetOf, queueVersionInsert) take it from here, as noteRoom
 // records a room the transaction resolved. A read that resolves a room in its own SQL
-// (refs.DocumentRoomSQL) does not see it.
+// (refs.DocumentRoomSQL) does not see it. room is a room by what its caller writes: the issue's
+// tree artifact, which the document_rooms row names.
 func (l *Ledger) RegisterPendingRoom(document, room string) {
-	l.noteRoom(document, room)
+	l.noteRoom(document, roomID(room))
 }
 
 // pendingJoins is every document this transaction creates (RegisterPendingArtifact) whose
@@ -1824,7 +1826,7 @@ func (l *Ledger) pendingJoins(room string) (documents, bands []string) {
 		return nil, nil
 	}
 	for document, joined := range l.issueRooms {
-		if _, created := l.artifacts[document]; created && joined == room {
+		if _, created := l.artifacts[document]; created && string(joined) == room {
 			documents = append(documents, document)
 		}
 	}
@@ -1892,13 +1894,13 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	}
 	released := l.releasedAuthors()
 	for artifactID, seed := range l.seeds {
-		if err := recordAskAuthors(ctx, l.tx, seed.room, seededAskAuthors(seed)); err != nil {
+		if err := recordAskAuthors(ctx, l.tx, string(seed.room), seededAskAuthors(seed)); err != nil {
 			return err
 		}
 		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
 			continue
 		}
-		if err := recordLatestEditSource(ctx, l.tx, seed.room, &seed.actor); err != nil {
+		if err := recordLatestEditSource(ctx, l.tx, string(seed.room), &seed.actor); err != nil {
 			return err
 		}
 	}
@@ -1992,12 +1994,12 @@ func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 // block its room did not register, the ask block's author (askBlockSources.author).
 func (l *Ledger) creditRooms() {
 	for _, seed := range l.seeds {
-		state := l.service.lockState(seed.room)
+		state := l.service.lockState(string(seed.room))
 		state.creditSeq.Add(1)
 		state.lastActor = new(seed.actor)
 		state.unsettled = true
 		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
-		l.service.unlockState(seed.room, state)
+		l.service.unlockState(string(seed.room), state)
 	}
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
@@ -2023,7 +2025,7 @@ func (l *Ledger) creditRooms() {
 // seeded records that this transaction seeded artifactID's first text, in room, as actor
 // (SeedText), with the rendering of the tree it wrote, whose ask blocks credit registers to actor
 // once the transaction commits.
-func (l *Ledger) seeded(artifactID, room string, rendered renderedTree, actor model.Actor) {
+func (l *Ledger) seeded(artifactID string, room roomID, rendered renderedTree, actor model.Actor) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}

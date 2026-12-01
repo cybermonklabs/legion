@@ -189,7 +189,7 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	if room != roomID(artifactID) {
+	if !room.isDocument(artifactID) {
 		if err := AnnounceDocumentRooms(ctx, tx, string(room), artifactID); err != nil {
 			return Retirement{}, err
 		}
