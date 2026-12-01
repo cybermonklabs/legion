@@ -200,7 +200,8 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	cmd.ExtraFiles = []*os.File{write}
 	killed := procgroup.Configure(cmd)
 	// Configure's attributes are the process group its stop signals; the namespaces' clone keeps
-	// them, so the group is the init's, which git inherits, and the stop reaches both.
+	// them, so the group is the init's, and the init passes the stop on to git, which runs in a
+	// group of its own inside the namespace so that it gets it once (PackRefs).
 	attr.Setpgid, attr.Pgid = cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Pgid
 	cmd.SysProcAttr = attr
 	err = procgroup.Run(cmd, s.start)
