@@ -55,6 +55,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -989,7 +990,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		ProbeInterval:         liveProbeInterval,
 		SlowCommandTimeout:    liveAdoptTimeout,
 		Tokens:                r.tokens,
-		GitHubCredential:      r.tokens.Credential,
+		GitHubBundles:         appauth.BundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
 		GitHubDirs:            r.tokens.ProjectDirs,
 		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor},
