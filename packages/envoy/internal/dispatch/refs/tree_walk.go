@@ -366,7 +366,7 @@ type TreeChild struct {
 
 // DocumentPlace is where an ask stands among the documents of its issue and in the document that
 // holds its block, as the conversation read answers it beside the ask (ConversationNodes), at the
-// read's time. Document is the ref_key of the document node the block's text_parent chain reaches
+// read's cut. Document is the ref_key of the document node the block's text_parent chain reaches
 // (TupleTextParent) - a fragment's, for a block of an issue's room. Band is that document's band
 // (DocumentBandSQL: RankBandSpec, RankBandTree, RankBandVerification, RankBandPlan or
 // RankBandOther), and Created is when its artifacts row was created. Path is the block's path in
