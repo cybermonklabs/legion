@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -445,7 +446,7 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 	}
 	for i, item := range tests {
 		field := fmt.Sprintf("go_tests[%d]", i)
-		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres")
+		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres parallel")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -472,6 +473,12 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 		}
 		if test.has("postgres") && test.get("postgres") != true {
 			return nil, 0, v.error(field+".postgres", "expected true")
+		}
+		if test.has("parallel") {
+			value, err := strconv.Atoi(number(test, "parallel").String())
+			if !positive(test.get("parallel")) || err != nil || value <= 0 {
+				return nil, 0, v.error(field+".parallel", "expected a positive integer")
+			}
 		}
 		if test.has("fuzz") {
 			if kind != "lean" {

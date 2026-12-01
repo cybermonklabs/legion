@@ -225,7 +225,7 @@ func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ".github/ci-tools.yaml\n" + dir + "/outside.ts\n" + dir + "/routes/**\ntools/go.mod\n"
+	want := ".github/ci-tools.yaml\ngo.work\ngo.work.sum\n" + dir + "/outside.ts\n" + dir + "/routes/**\ntools/go.mod\n"
 	if got != want {
 		t.Fatalf("reads:\n%s\nwant:\n%s", got, want)
 	}

@@ -121,7 +121,7 @@ func read(root string) (Manifest, error) {
 	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", ToolRows}
+var rootMarkers = [...]string{"tools/go.mod", ToolRows, "go.work", "go.work.sum"}
 
 // Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {

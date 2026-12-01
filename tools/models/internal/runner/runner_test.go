@@ -408,7 +408,7 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 	packages := &selection.Packages{Root: s.Root, Run: s.Capture}
 	s.Packages = packages.List
 	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
-	if got := selection.Changed(t.Context(), []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
+	if got := selection.Changed(t.Context(), s.Root, []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
 		t.Fatal(got)
 	}
 	s.model(t.Context(), model, nil)

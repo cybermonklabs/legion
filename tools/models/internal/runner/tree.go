@@ -58,8 +58,25 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	if opts.axioms {
 		paths = append(paths, model.Lean.AxiomsScript)
 	}
+	var workspace manifest.GoWorkspace
 	if opts.test != nil {
 		test := *opts.test
+		modules := []string{test.Module}
+		if manifest.RegularFile(filepath.Join(s.Root, "tools/go.mod")) {
+			modules = append(modules, "tools")
+			paths = append(paths, "tools/go.mod", "tools/go.sum", "tools/models")
+		}
+		var err error
+		workspace, err = manifest.Workspace(ctx, s.Root, modules...)
+		if err != nil {
+			return "", err
+		}
+		for _, directory := range workspace.Directories[1:] {
+			if directory != "tools" || test.Module == "tools" {
+				paths = append(paths, directory)
+			}
+		}
+		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "go.work.sum")
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
@@ -87,9 +104,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 				paths = append(paths, filepath.Join(dir, file))
 			}
 		}
-		if model.Kind == "quint" {
-			paths = append(paths, manifest.ToolRows)
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -101,6 +115,12 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	if err := s.populateTree(ctx, model, opts, tree, paths); err != nil {
 		os.RemoveAll(tree)
 		return "", err
+	}
+	if opts.test != nil {
+		if err := workspace.Write(tree, tree); err != nil {
+			os.RemoveAll(tree)
+			return "", err
+		}
 	}
 	return tree, nil
 }

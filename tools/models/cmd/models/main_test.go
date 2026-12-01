@@ -435,7 +435,7 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 		{"shards/elsewhere.qnt", 0},
 		{"unrelated.txt", 0},
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}

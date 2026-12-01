@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -25,20 +28,72 @@ var (
 )
 
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
-	for _, test := range m.GoTests {
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
+	type result struct {
+		row    report.Row
+		events []string
+		output string
+		err    error
+	}
+	groups := make([][]int, 0)
+	byPackage := map[string]int{}
+	for i, test := range m.GoTests {
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
-		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
-		if err := interruptErr(ctx); err != nil {
-			return err
+		key := filepath.Clean(test.Module) + "\x00" + filepath.Clean(test.Package)
+		group, ok := byPackage[key]
+		if !ok {
+			group = len(groups)
+			byPackage[key] = group
+			groups = append(groups, nil)
 		}
-		if err != nil {
-			return err
+		groups[group] = append(groups[group], i)
+	}
+	results := make([]result, len(m.GoTests))
+	queue := make(chan []int, len(groups))
+	for _, group := range groups {
+		queue <- group
+	}
+	close(queue)
+	var workers sync.WaitGroup
+	for range min(len(groups), max(1, s.options.Jobs)) {
+		workers.Go(func() {
+			for group := range queue {
+				for _, i := range group {
+					// An interrupt starts no later check, and the check it cut
+					// short records no row; a limit still runs each check, which
+					// records NORESULT.
+					if err := interruptErr(ctx); err != nil {
+						results[i].err = err
+						continue
+					}
+					// Workers own their event buffers; the ordered emitter alone
+					// mutates the run's report, fault tasks and console.
+					local := *s
+					local.results = report.Run{}
+					var output bytes.Buffer
+					local.Stdout = &output
+					row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz)
+					if interrupted := interruptErr(ctx); interrupted != nil {
+						err = interrupted
+					}
+					results[i] = result{row, local.results.GoEvents, output.String(), err}
+				}
+			}
+		})
+	}
+	workers.Wait()
+	for i, test := range m.GoTests {
+		result := results[i]
+		if result.err != nil {
+			return result.err
 		}
+		if result.row.Model == "" {
+			continue
+		}
+		row := result.row
+		fmt.Fprint(s.Stdout, result.output)
+		s.results.GoEvents = append(s.results.GoEvents, result.events...)
 		s.results.Time(row.Model, row.Stage, row.Bounds, row.Elapsed)
 		for _, prop := range m.Properties {
 			if prop.GoTest == test.Name {
@@ -118,6 +173,11 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	pkg, tags := selection.GoPackage(test.Package), selection.GoTags(test.Tags)
 	env := maps.Clone(s.env)
 	env["GOWORK"] = "off"
+	if manifest.RegularFile(filepath.Join(tree, "go.work")) {
+		env["GOWORK"] = filepath.Join(tree, "go.work")
+	}
+	env["MODELS_DEPTH"] = s.options.Depth
+	env["LEGION_TEST_MODEL_TRACE_CACHE"] = filepath.Join(s.work, "traces")
 	inputs := s.inputs(m, "go-test-data")
 	for i, p := range inputs {
 		inputs[i] = filepath.Join(tree, p)
@@ -150,7 +210,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	goArgs := func(subcommand string, args ...string) []string {
 		return append(append([]string{"go", subcommand}, tags...), args...)
 	}
-	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, false)
+	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
 		return noresult(imported, "go list did not report the package import path", false)
@@ -170,6 +230,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goArgs("test", "-json", "-count=1", "-run", pattern)
+	if test.Parallel > 0 {
+		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
+	}
 	timeout := checker.Timeout
 	var corpus string
 	var before []string

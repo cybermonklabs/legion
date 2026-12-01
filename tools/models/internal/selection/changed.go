@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -15,7 +17,7 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
+	"go.work", "go.work.sum", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {
@@ -46,7 +48,7 @@ func ChangedPaths(ctx context.Context, root, rev string) ([]string, error) {
 
 type ListPackages func(context.Context, manifest.GoTest) (map[string][]string, error)
 
-func Changed(ctx context.Context, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
+func Changed(ctx context.Context, root string, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -103,7 +105,16 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 		if !matched {
 			matched = slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
 				if !slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(test.Module, p) }) {
-					return false
+					workspace, err := manifest.Workspace(ctx, root, test.Module)
+					if err != nil {
+						noteUnknown(stderr, model.ID, err)
+						return true
+					}
+					if !slices.ContainsFunc(workspace.Directories[1:], func(directory string) bool {
+						return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
+					}) {
+						return false
+					}
 				}
 				packages, err := list(ctx, test)
 				if ctx.Err() != nil {
@@ -178,6 +189,7 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 
 type Packages struct {
 	Root   string
+	mu     sync.Mutex
 	Run    checker.Run
 	listed map[string]map[string][]string
 }
@@ -197,8 +209,10 @@ func GoTags(tags []string) []string {
 	return []string{"-tags", strings.Join(tags, ",")}
 }
 
-// List returns same-module directories and their source, test, and external test embeds.
+// List returns repository-local dependencies and their source, test, and external test embeds.
 func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	pkg := GoPackage(test.Package)
 	key := filepath.Clean(test.Module) + "\x00" + pkg + "\x00" + strings.Join(test.Tags, ",")
 	if packages, ok := p.listed[key]; ok {
@@ -216,11 +230,30 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	if err != nil {
 		return nil, err
 	}
+	workspace, err := manifest.Workspace(ctx, root, test.Module)
+	if err != nil {
+		return nil, err
+	}
+	work, err := os.MkdirTemp("", "model-go-work-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(work)
+	if err := workspace.Write(work, root); err != nil {
+		return nil, err
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "go.work.sum")); err == nil {
+		if err := os.WriteFile(filepath.Join(work, "go.work.sum"), data, 0o600); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	const template = `{{if not .Standard}}{{.Dir}}{{range .EmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .TestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{end}}`
 	args := append([]string{"go", "list"}, GoTags(test.Tags)...)
 	args = append(args, "-deps", "-test", "-f", template, pkg)
 	env := checker.Environment()
-	env["GOWORK"] = "off"
+	env["GOWORK"] = filepath.Join(work, "go.work")
 	out := p.Run(ctx, checker.Command{Args: args, Dir: module, Env: env, Timeout: 5 * time.Minute, SplitStderr: true})
 	if out.Incomplete() {
 		return nil, fmt.Errorf("go list: %s", out.Problem)
@@ -238,7 +271,7 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 		}
 		parts := strings.Split(line, "\t")
 		directory := parts[0]
-		if !filepath.IsAbs(directory) || !manifest.Within(module, directory) {
+		if !filepath.IsAbs(directory) || !slices.ContainsFunc(workspace.Directories, func(local string) bool { return manifest.Within(filepath.Join(root, local), directory) }) {
 			continue
 		}
 		local, err := filepath.Rel(root, directory)
@@ -249,6 +282,11 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	}
 	if len(packages) == 0 {
 		return nil, fmt.Errorf("go list named no package of %s for %s", test.Module, test.Package)
+	}
+	for _, local := range workspace.Directories[1:] {
+		if _, ok := packages[local]; !ok {
+			packages[local] = nil // Replacement module pins are inputs even without a root package.
+		}
 	}
 	for dir, embeds := range packages {
 		slices.Sort(embeds)

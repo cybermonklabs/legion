@@ -80,10 +80,18 @@ type Run struct {
 	Interrupted bool
 }
 
+func (r Row) consoleTrace() string {
+	if (r.Stage == "go-tests" || r.Stage == "fuzz") && r.Verdict.Status == verdict.Pass {
+		return ""
+	}
+	return r.Verdict.Trace
+}
+
 func (r *Run) Record(stdout io.Writer, row Row) {
 	fmt.Fprintln(stdout, row.Line())
-	if row.Verdict.Trace != "" && (len(r.Rows) == 0 || r.Rows[len(r.Rows)-1].Model != row.Model || r.Rows[len(r.Rows)-1].Verdict.Trace != row.Verdict.Trace) {
-		fmt.Fprintln(stdout, strings.TrimRightFunc(row.Verdict.Trace, unicode.IsSpace))
+	trace := row.consoleTrace()
+	if trace != "" && (len(r.Rows) == 0 || r.Rows[len(r.Rows)-1].Model != row.Model || r.Rows[len(r.Rows)-1].consoleTrace() != trace) {
+		fmt.Fprintln(stdout, strings.TrimRightFunc(trace, unicode.IsSpace))
 	}
 	r.Rows = append(r.Rows, row)
 }

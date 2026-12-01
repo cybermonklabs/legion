@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -173,6 +174,15 @@ func validationPaths(m object, root string) ([]readPath, error) {
 		paths = append(paths, readPath{module, goModuleDirectory},
 			readPath{filepath.Join(module, "go.mod"), "Go module file"},
 			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+		if RegularFile(filepath.Join(root, module, "go.mod")) {
+			workspace, err := Workspace(context.Background(), root, module)
+			if err != nil {
+				return nil, err
+			}
+			for _, local := range workspace.Directories[1:] {
+				paths = append(paths, readPath{local, "Go replacement module"})
+			}
+		}
 	}
 	return paths, nil
 }
