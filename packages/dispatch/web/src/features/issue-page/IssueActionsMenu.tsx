@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   pageHairBorder,
   pageHeaderControl,
@@ -62,8 +63,12 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
     };
     // The press is the open group's alone, as a menu's is: the page's own Escape - which closes
     // a document opened in place of the outline (`OpenedDocument.tsx`) - waits for the next one.
+    // An input method's Escape (`inputMethodKey`) is the input method's, and the group stays
+    // open. The focus can be in a field while the group is open: Safari focuses no button a press
+    // lands on, so a press on the control leaves the focus on no control, and `e` then opens the
+    // title's editor with the group still open.
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || inputMethodKey(event)) return;
       event.preventDefault();
       setOpen(false);
       control.current?.focus();

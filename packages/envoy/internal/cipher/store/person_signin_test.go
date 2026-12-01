@@ -801,12 +801,12 @@ func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	applyThrough(53)
+	applyThrough(54)
 	if _, err := conn.Exec(ctx, `insert into person_signins (person, thumbprint, machine_account)
 		values ($1, $2, $3)`, signInPerson, signInBoxOne, signInMachine); err != nil {
 		t.Fatalf("insert using the old schema: %v", err)
 	}
-	applyThrough(54)
+	applyThrough(55)
 	var approve bool
 	if err := conn.QueryRow(ctx, `select approve from person_signins where person = $1`, signInPerson).Scan(&approve); err != nil || approve {
 		t.Fatalf("existing sign-in approve = %t, err = %v; want false after migration", approve, err)
