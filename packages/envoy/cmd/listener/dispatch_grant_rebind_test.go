@@ -35,7 +35,11 @@ import (
 // that connection: the subscription it reports live (durableSubOK, the bind loop's and /healthz's
 // read) is that connection's, /healthz answers 200 with the durable bound to it, the self-health
 // monitor rebuilds nothing and never terminates, and every message published before, during and
-// after the drop is delivered and acknowledged, none lost.
+// after the drop is delivered and acknowledged, none lost. A message the server sent into the
+// dropped socket before it saw the drop is delivered again only once the durable's AckWait
+// (consumerAckWait, 60 s) passes: in 3 of 10 runs (2026-12-01) the first message published during
+// the drop was handled 60 s into the wait after it, and every message was then acknowledged.
+// So the wait after the drop covers one AckWait, and the one before it does not need to.
 //
 // Control, an -overlay of durable.go that makes the row fail: durableSubOK reading the listener's
 // own client in the fresh mode too (`return client.SubOK()`), which the code did before the fix. The
@@ -161,9 +165,9 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 			sent = append(sent, ack.Sequence)
 		}
 	}
-	awaitHandled := func(when string) {
+	awaitHandled := func(when string, within time.Duration) {
 		t.Helper()
-		deadline := time.Now().Add(30 * time.Second)
+		deadline := time.Now().Add(within)
 		for {
 			mu.Lock()
 			var missing []uint64
@@ -185,7 +189,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 
 	awaitFollows("before the drop")
 	publish(5)
-	awaitHandled("before the drop")
+	awaitHandled("before the drop", 30*time.Second)
 
 	record, _, err := hub.records.Read(ctx, consumernames.DurableKey(durable))
 	if err != nil {
@@ -206,7 +210,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 	}
 	awaitFollows("after the drop")
 	publish(5)
-	awaitHandled("after the drop")
+	awaitHandled("after the drop", consumerAckWait+30*time.Second)
 
 	// None lost: the durable's ack floor reaches the last message, so every one was acknowledged.
 	deadline = time.Now().Add(30 * time.Second)
