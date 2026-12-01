@@ -4444,7 +4444,7 @@ test("a link pressed in phone Details is followed in the page @phone", async ({ 
 // an agents' comment (no anchor, no person in its thread: `agents-only.ts`) whose words link to a
 // document of the issue, the link a Legion architect's comment draws, and the row presses that
 // link in the open sheet as the device's reader does. Written by the tester of round 5, who saw
-// such a link in INFRA-1196's history load the whole page again (one main-frame navigation and
+// such a link in the root issue's history load the whole page again (one main-frame navigation and
 // 208 reads under `/api/` on the preview of the tested tree).
 // SLOW(>=2s): the whole issue seeded, a load with Details opened, and the move the press makes.
 test("a link in the words of a history's turn in phone Details is followed in the page @phone", async ({
