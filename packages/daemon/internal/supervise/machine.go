@@ -1563,8 +1563,8 @@ type Deps struct {
 	// them), the turn's start (LastTurnStart), the pending delivery (another delivery, or its
 	// confirmation), the end of a send in flight (ClaimView.SendInFlight), the end of a suspension
 	// that holds (RuleHolds), and a caller that waits for no decision refused the machine's lock
-	// while the decision held it (PublishUpdateAsk's ErrMachineBusy). A decision that changed none of
-	// them, a turn's tool step among them, tells nothing.
+	// while the decision held it (PublishUpdateAsk's and ReviewHeadHolds' ErrMachineBusy). A
+	// decision that changed none of them, a turn's tool step among them, tells nothing.
 	//
 	// It is told at the end of the decision that made the change, once the machine's lock is
 	// released (unlock), never inside the decision: a reader woken inside it would read the claim as
@@ -2905,10 +2905,10 @@ const (
 //     row owed (rereadWait), the window after a read that landed (writesWait), and a repair the
 //     store refuses at the head of this section, before anything is read. A publish then would be
 //     marked by no write the store takes. A refusal of the lock is marked (busyRefused), and the
-//     end of the section that holds it tells the daemon of it (Deps.ClaimChanged), so the row
-//     runs again once that section is over rather than at its backoff
-//     (dispatch://INFRA-4131/spec#b-r-wait-event); a wait of held writes names its end (askHeld),
-//     and the row runs again then at the latest.
+//     next section of this machine to end in unlock tells the daemon of it (tellChanged,
+//     Deps.ClaimChanged), which the row waits for on its backoff (internal/daemon's
+//     machineBusyWait, dispatch://INFRA-4131/spec#b-r-wait-event); a wait of held writes names
+//     its end (askHeld), and the row runs again then at the latest.
 //  2. The claim is read under the lock: a claim no longer in round is published nothing, and so
 //     is one an earlier ask of round already reached. Two rows of one round — a row left by an
 //     older daemon beside the sweep's own — therefore deliver one ask between them, whichever
@@ -3616,9 +3616,9 @@ func (m *Machine) stoppingProcess() func() {
 // ReleaseUncertainLaunch, markRound (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven,
 // RetireStoppedTask, RetireLookTask, ReleaseNames, ReadProcess, Retree and the refresh gate's
 // reclaimCredit; the sections that take mu without it are Claim, OnDurableState, Wait,
-// ReadyFailedAtRoute, which changes only the ready chain, compaction and the two goroutine tails
-// in delivery.go and secrets.go. It is that rule a section added later has to keep, rather than
-// this list of the sections there are now.
+// ReadyFailedAtRoute, which changes only the ready chain, compaction and the three goroutine tails
+// in delivery.go, secrets.go and reviewhead.go (raiseReviewRelaunch's). It is that rule a section
+// added later has to keep, rather than this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())

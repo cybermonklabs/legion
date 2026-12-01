@@ -91,9 +91,13 @@ func (p *reviewerPods) behind(c supervise.Claim) bool {
 // handed nothing there, whichever backend runs it and whatever contract its plugin records. What
 // waits stays pending, the pod is recorded as the one the issue's reviewer waits for (note), so
 // the sweep opens its round at once, and the reviewer is handed it once it runs in the pod that
-// replaces this one. The wait is routine (routineWaiting): the daemon opens the round itself and
-// the round's bound ends it, so an outbox row that retries it stays at debug however long the
-// round runs. A reviewer the rule lets through drops what was recorded for its issue.
+// replaces this one. A task's send reads only that it waits (supervise's sendPending). A held
+// message's row waits for any change of the reviewer's claim (deliverHeld's launchWait): the round
+// ends with the reviewer relaunched in the pod that replaces this one, registered and ready there,
+// each such a change, and the row is logged by its wait, as every row of its kind is (logWait),
+// its 30-minute line at WARN among its lines. The wait is marked routine (routineWaiting), which
+// settle reads only for a row it logs by its attempts (routineWait). A reviewer the rule lets
+// through drops what was recorded for its issue.
 func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil

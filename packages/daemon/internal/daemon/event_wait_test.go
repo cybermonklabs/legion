@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -312,12 +314,12 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 	return token, machine
 }
 
-// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20), and the wait
-// main's reviewer hold added after the plan (E21, reviewerAtRecordedHead), makes its row wait
-// for that event's key on the capped backoff, and the event makes the row due at once, at its
-// first outbox run after it; each wait whose end the daemon does not record (O1 to O5) keeps the
-// outbox's backoff (record.RetryBackoff) or the moment it names
-// (dispatch://INFRA-4131/spec#b-r-wait-event).
+// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20), and the waits
+// main's reviewer rules added after the plan (E21 and E22, reviewerAtRecordedHead; E23,
+// deliverHeld's hold of a reviewer in a pod below the contract floor), makes its row wait for that
+// event's key on the capped backoff, and the event makes the row due at once, at its first outbox
+// run after it; each wait whose end the daemon does not record (O1 to O5) keeps the outbox's
+// backoff (record.RetryBackoff) or the moment it names (dispatch://INFRA-4131/spec#b-r-wait-event).
 func TestEventWaitListed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -345,6 +347,8 @@ func TestEventWaitListed(t *testing.T) {
 		{"E19c a notice behind an earlier notice the listener refuses for itself runs at that end", eventWaitEarlierNoticeRefused},
 		{"E20 a suspend waits for the turn its suspension is held for", eventWaitSuspendHeld},
 		{"E21 a held message to a reviewer waits for its relaunch at the record's head", eventWaitReviewerAtAnotherHead},
+		{"E22 a held message to a reviewer waits for its machine's lock", eventWaitReviewerMachineBusy},
+		{"E23 a held message to a reviewer in a pod below the floor waits for its relaunch in the pod that replaces it", eventWaitReviewerBelowTheFloor},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
 		{"O2 a claim release waits for Dispatch to apply it", eventWaitClaimRelease},
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
@@ -751,61 +755,93 @@ func eventWaitRuleHoldAtTheStart(t *testing.T) {
 	})
 }
 
+// heldDecision is a decision of a claim's machine that holds the machine's lock while rows run: a
+// turn's tool step whose write the store holds (heldStepStore), which changes nothing of the
+// claim's view. A caller refused the lock meanwhile is marked (supervise's busyRefused), and the
+// decision's end, the next section to end in unlock, tells the claim-change hook of that refusal
+// alone, so the two views it hands match. told is every change the hook was told, each forwarded
+// to the workflow runtime's hook (workflowRuntime.claimChanged), and since is how many it had been
+// told when the decision took the lock.
+type heldDecision struct {
+	t       *testing.T
+	store   *heldStepStore
+	stepped chan error
+	mu      sync.Mutex
+	told    [][2]supervise.ClaimView
+	since   int
+}
+
+// holdsDecisions gives h a claim store whose writes of a claim's step are held (heldStepStore) and
+// a claim-change hook that records each change it is told (heldDecision). It runs before the
+// claim's machine is made, since a machine takes its deps then.
+func (h *eventWaitHarness) holdsDecisions() *heldDecision {
+	d := &heldDecision{t: h.t, store: newHeldStepStore(h.sup.deps.Store), stepped: make(chan error, 1)}
+	h.sup.deps.Store = d.store
+	h.t.Cleanup(d.store.open)
+	h.sup.deps.ClaimChanged = func(before, after supervise.ClaimView) {
+		d.mu.Lock()
+		d.told = append(d.told, [2]supervise.ClaimView{before, after})
+		d.mu.Unlock()
+		h.w.claimChanged(before, after)
+	}
+	return d
+}
+
+// hold starts a tool step of token's claim on machine, on a goroutine of its own, and returns once
+// its write reached the store: the step's decision holds the machine's lock.
+func (d *heldDecision) hold(ctx context.Context, machine *supervise.Machine, token claim.Token) {
+	d.t.Helper()
+	go func() {
+		d.stepped <- machine.Handle(ctx, supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_1"})
+	}()
+	testwait.Receive(d.t, "the tool step's write to reach the store", d.store.entered)
+	d.mu.Lock()
+	d.since = len(d.told)
+	d.mu.Unlock()
+}
+
+// end lets the held write go on and fails the test unless the decision's end told the hook of one
+// change whose two views match in state, launch, readies and turn start: the refused lock alone.
+// The decision's Handle returns only once its end told the hook (unlock, tellChanged), so the
+// change is read as soon as the step's decision has ended.
+func (d *heldDecision) end() {
+	d.t.Helper()
+	d.store.open()
+	if err := testwait.Receive(d.t, "the tool step's decision to end", d.stepped); err != nil {
+		d.t.Fatalf("the tool step: %v", err)
+	}
+	d.mu.Lock()
+	told := d.told[d.since:]
+	d.mu.Unlock()
+	if len(told) != 1 {
+		d.t.Fatalf("the end of the tool step told the hook %d changes (%+v), want one: the refused lock", len(told), told)
+	}
+	if before, after := told[0][0], told[0][1]; before.State != after.State || before.Generation != after.Generation ||
+		before.Readies != after.Readies || !before.LastTurnStart.Equal(after.LastTurnStart) {
+		d.t.Fatalf("the end of the tool step told the hook of %s at launch %d (readies %d) becoming %s at launch %d (readies %d), want views that match: the refusal alone told",
+			before.State, before.Generation, before.Readies, after.State, after.Generation, after.Readies)
+	}
+}
+
 // E18: an update ask that finds its claim's machine lock held by a decision waits for that
-// claim's change (supervise.ErrMachineBusy): the end of the decision tells the hook of the refusal
-// (supervise.Deps.ClaimChanged) even where the decision changed nothing of the claim. The decision
-// here is a turn's tool step whose write the store holds (heldStepStore), which changes nothing of
-// the view, so what its end tells the hook is the refusal alone: the two views it hands match.
+// claim's change (supervise.ErrMachineBusy, machineBusyWait): the end of the decision tells the
+// hook of the refusal (supervise.Deps.ClaimChanged) even where the decision changed nothing of the
+// claim (heldDecision).
 func eventWaitMachineBusy(t *testing.T) {
 	h := newEventWaitHarness(t, "LEGION-208")
 	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
-	held := newHeldStepStore(h.sup.deps.Store)
-	h.sup.deps.Store = held
-	t.Cleanup(held.open)
-	var mu sync.Mutex
-	var told [][2]supervise.ClaimView
-	h.sup.deps.ClaimChanged = func(before, after supervise.ClaimView) {
-		mu.Lock()
-		told = append(told, [2]supervise.ClaimView{before, after})
-		mu.Unlock()
-		h.w.claimChanged(before, after)
-	}
+	decision := h.holdsDecisions()
 	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	ready := h.clock.Now().Add(-time.Minute)
 	machine := roleWaitClaim(t, h.sup, supervise.Claim{Token: implementer, Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateWorking, Session: "ses-implementer",
 		SessionFile: t.TempDir() + "/session.jsonl", LastReady: ready, LastTurnStart: ready.Add(30 * time.Second), UpdateRound: "pod:uid-1"})
-	stepped := make(chan error, 1)
-	go func() {
-		stepped <- machine.Handle(h.ctx, supervise.StreamToolStep{Claim: implementer, Tool: "bash", CallID: "toolu_1"})
-	}()
-	testwait.Receive(t, "the tool step's write to reach the store", held.entered)
-	mu.Lock()
-	since := len(told)
-	mu.Unlock()
+	decision.hold(h.ctx, machine, implementer)
 	ask := h.queue("LEGION-208", record.UpdateAsk{Role: claim.RoleImplementer, Round: "pod:uid-1", Pod: "pod-1", Text: "Finish your turn for the pod update."},
 		h.clock.Now())
 
 	ask.waitsOnToTheCap(record.WaitForClaim(implementer))
-	ask.dueAtItsEvent(func() {
-		held.open()
-		if err := testwait.Receive(t, "the tool step's decision to end", stepped); err != nil {
-			t.Fatalf("the tool step of %s: %v", implementer, err)
-		}
-		change := testwait.Until(t, "the end of the tool step to tell the hook of the refused lock", func() ([2]supervise.ClaimView, bool) {
-			mu.Lock()
-			defer mu.Unlock()
-			if len(told) == since {
-				return [2]supervise.ClaimView{}, false
-			}
-			return told[since], true
-		})
-		if before, after := change[0], change[1]; before.State != after.State || before.Generation != after.Generation ||
-			before.Readies != after.Readies || !before.LastTurnStart.Equal(after.LastTurnStart) {
-			t.Fatalf("the end of the tool step told the hook of %s at launch %d (readies %d) becoming %s at launch %d (readies %d), want views that match: the refusal alone told",
-				before.State, before.Generation, before.Readies, after.State, after.Generation, after.Readies)
-		}
-	})
+	ask.dueAtItsEvent(decision.end)
 }
 
 // heldEarlierNotice is a ready architect of LEGION-208 and a notice to it that another lane holds,
@@ -938,6 +974,38 @@ func eventWaitSuspendHeld(t *testing.T) {
 	}
 }
 
+// landedForTheReviewer records LEGION-208's pull request #86, whose merge forward of sha-1 onto
+// main landed at sha-2 while the issue is in reviewing, and queues the landed message of that
+// merge forward to the issue's reviewer: the message and its row's driver.
+func (h *eventWaitHarness) landedForTheReviewer() (record.MergeForwardMessage, *eventWaitRow) {
+	h.t.Helper()
+	if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return h.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
+			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-2", HeadUpdatedAt: h.clock.Now(), Failing: []string{},
+			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: "sha-1", Base: "main",
+				Phase: phase.Reviewing, Why: record.ConflictCheckNotGreen, AskedAt: h.clock.Now(), Landed: "sha-2"}})
+	}); err != nil {
+		h.t.Fatalf("record the pull request: %v", err)
+	}
+	landed := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
+	return landed, h.queue("LEGION-208", landed, h.clock.Now())
+}
+
+// toldTheReviewer fails the test unless told, the row of landed (landedForTheReviewer), has left
+// the outbox, and the listener was handed landed once, to reviewer's topic under the row's key.
+func (h *eventWaitHarness) toldTheReviewer(reviewer claim.Token, landed record.MergeForwardMessage, told *eventWaitRow) {
+	h.t.Helper()
+	if got := told.state(); got.queued {
+		h.t.Fatalf("the row still waits for %q at step %d once its reviewer can take it, want it published and ended", got.key, got.step)
+	}
+	published := h.runner.notices.(*outboxPublisher).publishes()
+	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(reviewer) ||
+		published[0].message != landed.Message("LEGION-208", "acme/widgets") || published[0].key != record.OutboxKey(told.id) {
+		h.t.Fatalf("the row published %+v, want the landed once to the reviewer's topic under its row's key", published)
+	}
+}
+
 // E21: a merge forward's message held for a reviewer whose process was launched at another head
 // than the one its record holds now waits while the reviewer is started again at the record's
 // head (reviewerAtRecordedHead, supervise's ReviewHeadHolds), for the reviewer's claim's change.
@@ -953,17 +1021,7 @@ func eventWaitReviewerAtAnotherHead(t *testing.T) {
 	reviewer, machine := h.working("LEGION-208", "LEGION-208", claim.RoleReviewer)
 	// The merge forward of sha-1 lands at sha-2 while the reviewer's clone stands at sha-1.
 	recorded.set("sha-2")
-	if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return h.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-2", HeadUpdatedAt: h.clock.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: "sha-1", Base: "main",
-				Phase: phase.Reviewing, Why: record.ConflictCheckNotGreen, AskedAt: h.clock.Now(), Landed: "sha-2"}})
-	}); err != nil {
-		t.Fatalf("record the pull request: %v", err)
-	}
-	landed := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
-	told := h.queue("LEGION-208", landed, h.clock.Now())
+	landed, told := h.landedForTheReviewer()
 	publisher := h.runner.notices.(*outboxPublisher)
 
 	told.waitsOnToTheCap(record.WaitForClaim(reviewer))
@@ -979,14 +1037,93 @@ func eventWaitReviewerAtAnotherHead(t *testing.T) {
 		t.Fatalf("the row published %+v before the relaunched reviewer came up, want nothing", published)
 	}
 	told.dueAtItsEvent(func() { comesUp(t, machine, true) })
-	if got := told.state(); got.queued {
-		t.Fatalf("the row still waits for %q at step %d once the reviewer is ready at sha-2, want it published and ended", got.key, got.step)
+	h.toldTheReviewer(reviewer, landed, told)
+}
+
+// E22: a merge forward's message held for a reviewer whose machine's lock a decision holds waits
+// for the reviewer's claim's change (reviewerAtRecordedHead, machineBusyWait): the read of the
+// head the reviewer works at (supervise's ReviewHeadHolds) does not wait for the lock, answers
+// supervise.ErrMachineBusy and marks the refusal, and the decision's end tells the hook of it even
+// where the decision changed nothing of the claim (heldDecision). The daemon reads no head
+// (supervise.Deps.ReviewHead unset), so the head holds once the lock is free, and the row's run at
+// the decision's end publishes the message.
+func eventWaitReviewerMachineBusy(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Reviewing, "in_progress", nil)
+	decision := h.holdsDecisions()
+	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	ready := h.clock.Now().Add(-time.Minute)
+	machine := roleWaitClaim(t, h.sup, supervise.Claim{Token: reviewer, Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleReviewer, Generation: 1, ServingGeneration: 1, State: supervise.StateWorking, Session: "ses-reviewer",
+		SessionFile: t.TempDir() + "/session.jsonl", LastReady: ready, LastTurnStart: ready.Add(30 * time.Second)})
+	decision.hold(h.ctx, machine, reviewer)
+	landed, told := h.landedForTheReviewer()
+	publisher := h.runner.notices.(*outboxPublisher)
+
+	told.waitsOnToTheCap(record.WaitForClaim(reviewer))
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("while a decision held the reviewer's machine the row published %+v, want nothing", published)
 	}
-	published := publisher.publishes()
-	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(reviewer) ||
-		published[0].message != landed.Message("LEGION-208", "acme/widgets") || published[0].key != record.OutboxKey(told.id) {
-		t.Fatalf("the row published %+v, want the landed once to the reviewer's topic under its row's key", published)
+	told.dueAtItsEvent(decision.end)
+	h.toldTheReviewer(reviewer, landed, told)
+}
+
+// E23: a merge forward's message held for a reviewer whose process runs in an issue pod below the
+// contract floor waits while that pod's update round replaces it (deliverHeld,
+// supervise.Deps.DeliveryWaits, reviewerPods.waits), for the reviewer's claim's change
+// (launchWait), and the pod is recorded as the one the issue's reviewer waits on, so the sweep
+// opens its round at once (waitsFor). The round ends with the reviewer's process ending with its
+// pod and the reviewer relaunched in the pod that replaced it (supervise's displaced), then
+// registered and ready there, each a change of the claim: the relaunch makes the row due, and its
+// run waits for the launch to register its session (roleWaitGate); the ready in the new pod makes
+// the row due again, and that run publishes the message.
+func eventWaitReviewerBelowTheFloor(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Reviewing, "in_progress", nil)
+	// The issue's live pod is pod-a, made at contract 295 below the floor 296, until the round
+	// replaces it with pod-b, made at this daemon's contract.
+	var replaced atomic.Bool
+	pods := newReviewerPods(nil, sandbox.Contracts{Daemon: 300, Floor: 296, FirstFloor: 293}, quietLogger())
+	pods.pods = func(string) (sandbox.PodContract, bool) {
+		if replaced.Load() {
+			return sandbox.PodContract{Pod: "pod-b", Recorded: "300", Present: true}, true
+		}
+		return sandbox.PodContract{Pod: "pod-a", Recorded: "295", Present: true}, true
 	}
+	h.sup.deps.DeliveryWaits = pods.waits
+	reviewer := launchedClaim(t, h.sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
+	machine := h.machine(reviewer)
+	landed, told := h.landedForTheReviewer()
+	publisher := h.runner.notices.(*outboxPublisher)
+
+	told.waitsOnToTheCap(record.WaitForClaim(reviewer))
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("while the reviewer ran in the pod below the floor the row published %+v, want nothing", published)
+	}
+	if !pods.waitsFor("LEGION-208", "pod-a") {
+		t.Fatal("the reviewer's pod below the floor is not recorded as the one its reviewer waits on, want the sweep to open its round")
+	}
+	told.dueAtItsEvent(func() {
+		replaced.Store(true)
+		ended := machine.Claim().Locator
+		if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true,
+		}}); err != nil {
+			t.Fatalf("the reviewer's process ending with its replaced pod: %v", err)
+		}
+		machine.Wait()
+	})
+	if got := machine.Claim(); got.Generation != 2 || !supervise.Unregistered(got.State) {
+		t.Fatalf("after its pod was replaced the reviewer is %s at launch %d, want its relaunch at launch 2 coming up", got.State, got.Generation)
+	}
+	if got := told.state(); !got.queued || got.key != record.WaitForClaim(reviewer) {
+		t.Fatalf("after its run at the relaunch the row waits for %q (queued %t), want it waiting for %q", got.key, got.queued, record.WaitForClaim(reviewer))
+	}
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("the row published %+v before the relaunched reviewer came up, want nothing", published)
+	}
+	told.dueAtItsEvent(func() { comesUp(t, machine, true) })
+	h.toldTheReviewer(reviewer, landed, told)
 }
 
 // eventWaitBackoffRuns is how many runs an out-of-scope row is held to the outbox's backoff for:

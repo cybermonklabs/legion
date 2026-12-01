@@ -129,9 +129,10 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 // a process still launching is waited for, and the launch reads the record's head itself. It takes
 // the lock only when the lock is free, and answers ErrMachineBusy otherwise, as PublishUpdateAsk
 // does, so the outbox never waits on a launch in flight. It marks that refusal (busyRefused), as
-// PublishUpdateAsk marks its own, and the end of the section that held the lock tells the daemon
-// of it (Deps.ClaimChanged), so the message the refusal held runs again once that section is over
-// rather than at its backoff (dispatch://INFRA-4131/spec#b-r-wait-event).
+// PublishUpdateAsk marks its own, and the next section of this machine to end in unlock tells the
+// daemon of it (tellChanged, Deps.ClaimChanged): the message the refusal held waits for that change
+// of the claim, on its backoff until then (internal/daemon's machineBusyWait,
+// dispatch://INFRA-4131/spec#b-r-wait-event).
 func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 	if !m.mu.TryLock() {
 		m.busyRefused.Store(true)

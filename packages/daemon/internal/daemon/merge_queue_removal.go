@@ -201,9 +201,11 @@ type heldMessage struct {
 // It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
 // m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
 // role again. A reviewer whose issue pod is below the contract floor is told nothing in that pod
-// (supervise's Deps.DeliveryWaits, reviewerPods.waits): the row waits, routinely, for the pod's
-// update round, which the sweep opens at once, and the reviewer is told in the pod that replaces
-// it. A released merger is held by the rule that holds its start
+// (supervise's Deps.DeliveryWaits, reviewerPods.waits): the row waits for the pod's update round,
+// which the sweep opens at once and which ends with the reviewer relaunched in the pod that
+// replaces it, registered and ready there, each a change of the reviewer's claim, so the row waits
+// for any change of that claim (launchWait, record.WaitForClaim) and the reviewer is told in that
+// pod. A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits for the gate's opening, or the news
@@ -215,9 +217,10 @@ type heldMessage struct {
 // launch made it, so the row waits while its machine starts it again, on its session, at the
 // record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds), for a change of the
 // reviewer's claim (record.WaitForClaim): that relaunch, its registration and its ready are each
-// one, and so is the end of a decision that held the machine's lock. Every other failed publish
-// (publishFailed) keeps the row waiting for its role (roleWait) on the capped backoff of a role
-// wait (dispatch://INFRA-4131/spec#b-r-capped), as it does for a hook prompt: no session holds the
+// one, and a read of the head that finds the machine's lock held waits for the machine to tell
+// that refusal (machineBusyWait). Every other failed publish (publishFailed) keeps the row waiting
+// for its role (roleWait) on the capped backoff of a role wait
+// (dispatch://INFRA-4131/spec#b-r-capped), as it does for a hook prompt: no session holds the
 // role (notify.ErrNoHolder), its holder is unresponsive (notify.ErrHolderUnresponsive), a holder
 // did not confirm in time (notify.ErrNotDelivered), one does not advertise the delivery mode
 // (notify.ErrRefusedByHolder), a forward the listener's own NATS grant denies
@@ -272,7 +275,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
 		if err := r.supervisor.deps.DeliveryWaits(held.Claim); err != nil {
-			return err
+			return launchWait(m.token, err)
 		}
 	}
 	if held.Released() {
@@ -364,13 +367,13 @@ func (e storedForAnotherSession) Is(target error) bool { return target == notify
 // answer. A reviewer with no machine here holds nothing back: the publish that follows waits for
 // its holder.
 //
-// Each of its two waits is one for any change of the reviewer's claim (launchWait,
-// record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event). The relaunch at the record's
-// head is a launch of the claim, and its registration and its ready change the claim again, each
-// told to the daemon's claim-change hook (supervise.Deps.ClaimChanged) at the end of its decision;
-// and the machine marks a lock it refused (ReviewHeadHolds), which the end of the section that
-// held the lock tells the same hook. So the row runs at each of them, and between them on the
-// capped backoff of a wait.
+// Each of its two waits is one for any change of the reviewer's claim (record.WaitForClaim,
+// dispatch://INFRA-4131/spec#b-r-wait-event). The relaunch at the record's head is a launch of the
+// claim, and its registration and its ready change the claim again, each told to the daemon's
+// claim-change hook (supervise.Deps.ClaimChanged) at the end of its decision (launchWait). A lock
+// the machine refused is told to the same hook by the next section of the machine to end in unlock
+// (machineBusyWait). So the row runs at each of them, and between them on the capped backoff of a
+// wait.
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
 	if r.supervisor == nil {
 		return nil
@@ -382,7 +385,7 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	holds, err := machine.ReviewHeadHolds(ctx)
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
-		return launchWait(m.token, wait.Errorf("%s waits for its reviewer's machine, which is deciding something else", m.what))
+		return machineBusyWait(m.token, wait.Errorf("%s waits for its reviewer's machine, which is deciding something else", m.what))
 	case err != nil:
 		return fmt.Errorf("read which head %s's reviewer works at: %w", m.what, err)
 	case !holds:

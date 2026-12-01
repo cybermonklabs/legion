@@ -1191,11 +1191,15 @@ func routineWait(err error) bool {
 	return errors.As(err, &routine) && routine.Routine()
 }
 
-// routineWaiting is a wait that is routine (routineWait), so every attempt of its row stays at
+// routineWaiting is a wait that is routine (routineWait). settle reads that mark only for a row it
+// logs by its attempts (its plain wait's line, waitsLine), every attempt of which then stays at
 // debug after the first rather than turning into a warning from the seventh (waitWarnAttempts),
-// however long the wait lasts. err is the wait itself (wait.Errorf, or wait.Until for a wait that
-// names its moment), which it unwraps to, so settle still reads the row as waiting
-// (wait.ErrWaiting) and retries it on its backoff, or at that moment (wait.UntilAt).
+// however long the wait lasts. A row it logs by its wait instead, one of a kind that waits for its
+// role or whose run returned an event wait (roleWaitRun), reads no such mark: its wait's lines are
+// those of every such wait (logWait), its 30-minute line at WARN among them. err is the wait itself
+// (wait.Errorf, or wait.Until for a wait that names its moment), which it unwraps to, so settle
+// still reads the row as waiting (wait.ErrWaiting) and retries it on its backoff, or at that moment
+// (wait.UntilAt).
 type routineWaiting struct{ err error }
 
 func (w routineWaiting) Error() string { return w.err.Error() }
@@ -2968,13 +2972,11 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		// the row on where the listener refused the ask itself (messageRefused).
 		return err
 	case errors.Is(err, supervise.ErrMachineBusy):
-		// The lock's holder tells the claim's change hook of this refusal when it lets the lock go
-		// (supervise.Deps.ClaimChanged), so the row waits for any change of its claim
-		// (record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event). A busy answer while
+		// The row waits for the machine to tell this refusal (machineBusyWait). A busy answer while
 		// the claim's writes are held after a claim write the store refused (supervise's askHeld)
 		// carries a wait that names when they reach the store again (wait.Until), and the row runs
 		// then at the latest (retry).
-		return eventWait(record.WaitForClaim(token), wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
+		return machineBusyWait(token, wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
 			payload.Round, row.Issue, payload.Role, err))
 	case err != nil && (outcome == supervise.UpdateAskDelivered || outcome == supervise.UpdateAskAlreadyDelivered):
 		return fmt.Errorf("the ask of round %s for %s reached its %s, and the claim write that marks it asked is not made yet: %w",

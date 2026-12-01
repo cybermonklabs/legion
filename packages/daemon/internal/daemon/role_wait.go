@@ -372,14 +372,29 @@ func claimWait(token claim.Token, tree string, err error) error {
 // (record.OutboxKind.WaitsForRole) for a launch of token's claim still to come, as the row's event
 // wait for any change of that claim (record.WaitForClaim): the launch its own run's wake asked of
 // the released role (wakeForDelivery), the start queued that brings the role back, the launch the
-// wake pacing holds over no process (parkedWait), or a reviewer's relaunch at the head its record
-// holds (reviewerAtRecordedHead). That launch, its registration and its ready are each a change of
-// the claim the machine tells (supervise.Deps.ClaimChanged), so each makes the row due at once, and
-// its ready finds the row however far its backoff has climbed
-// (dispatch://INFRA-4131/spec#b-r-wait-ready); so does the end of a decision that held the machine
-// a held message for a reviewer found locked (supervise.ErrMachineBusy), which the machine tells
-// too. Such a wait that names its moment (wait.Until) keeps it, so the row runs then at the latest.
+// wake pacing holds over no process (parkedWait), a reviewer's relaunch at the head its record
+// holds (reviewerAtRecordedHead), or a reviewer's relaunch in the pod that replaces its issue pod
+// below the contract floor (deliverHeld, reviewerPods.waits). That launch, its registration and its
+// ready are each a change of the claim the machine tells (supervise.Deps.ClaimChanged), so each
+// makes the row due at once, and its ready finds the row however far its backoff has climbed
+// (dispatch://INFRA-4131/spec#b-r-wait-ready). Such a wait that names its moment (wait.Until) keeps
+// it, so the row runs then at the latest.
 func launchWait(token claim.Token, waiting error) error {
+	return eventWait(record.WaitForClaim(token), waiting)
+}
+
+// machineBusyWait is waiting, the wait of a row whose run found the lock of token's claim's machine
+// held by another section of that machine (supervise.ErrMachineBusy): an update ask's publish
+// (updateAsk, supervise.Machine.PublishUpdateAsk) and a held message's read of the head its
+// reviewer works at (reviewerAtRecordedHead, supervise.Machine.ReviewHeadHolds), neither of which
+// waits for the lock, so the outbox never waits on a decision in flight. It is the row's event wait
+// for any change of that claim (record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event).
+// The machine marks the lock it refused (supervise's busyRefused), and the next section of the
+// machine to end in unlock tells the daemon of that refusal (supervise's tellChanged,
+// supervise.Deps.ClaimChanged), even where that section changed nothing of the claim, which makes
+// the row due at once; the row waits its backoff until then. Such a wait that names its moment
+// (wait.Until) keeps it, so the row runs then at the latest.
+func machineBusyWait(token claim.Token, waiting error) error {
 	return eventWait(record.WaitForClaim(token), waiting)
 }
 
