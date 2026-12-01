@@ -376,8 +376,8 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "ANSWER_RUNNER_EVIDENCE_DIR",
-      "timeout_minutes": 40,
-      "why_hosted": "Run on amd64 Ubuntu 24.04 with Docker and kubectl. The script creates a throwaway kind cluster and uses the worker image published for its checkout's own commit. Only workflow_dispatch at a branch's head has that image. The GitHub and model fixtures need no credentials.",
+      "timeout_minutes": 75,
+      "why_hosted": "Run on amd64 Ubuntu 24.04 with Docker and kubectl. The script creates two throwaway kind clusters in sequence, one per arm, and uses the worker image published for its checkout's own commit. The timeout keeps the isolation arm's 40-minute budget, adds up to 27 minutes for the control's startup and proof waits, and leaves 8 minutes for cached builds and teardown. Only workflow_dispatch at a branch's head has that image. The GitHub and model fixtures need no credentials.",
       "jj": false,
       "dispatch_only": true
     },

@@ -9,8 +9,10 @@
 #   bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
 #
-# The control omits runner_socket and the sidecar, gives the daemon 4Gi, and puts the same
-# memory load in the daemon. It must fail the daemon readiness or restart check.
+# A default run proves isolation first, then runs the control in a fresh cluster with the same
+# worker image. ANSWER_RUNNER_KIND_CONTROL=1 runs the control alone. It starts Oh My Pi in the
+# daemon with a 4Gi limit, without runner_socket or the sidecar. The same memory load must fail
+# the daemon readiness or restart check. The control alone exits non-zero for that failure.
 # Requires amd64 Linux, Docker, kubectl, Go, git, curl and jq. Uses the checkout's worker image
 # (worker-image.yaml publishes sha-<12 hex of HEAD>) and keeps ANSWER_RUNNER_EVIDENCE_DIR, or a
 # fresh directory under TMPDIR. No service credential or external model endpoint is used.
@@ -30,6 +32,8 @@ transcript_to "$evidence/transcript.log"
 
 started=$SECONDS
 check=setup
+failure=
+resources_released=0
 cluster=legion-answer-${work##*.}
 cluster=${cluster,,}
 pg=$cluster-pg
@@ -45,12 +49,14 @@ hog_pid=
 begin() { check=$1; check_started=$SECONDS; printf '== %s\n' "$check"; }
 note() { printf '   %s\n' "$*"; }
 pass() { printf 'ok %s (%ss)\n' "$check" "$((SECONDS - check_started))"; }
-fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
+fail() { failure=$*; printf 'FAIL %s: %s\n' "$check" "$failure" >&2; exit 1; }
 k() { kind_k -n legion "$@"; }
 exec_in() { local container=$1; shift; k exec "$pod" -c "$container" -- "$@"; }
 legion() { local cmd=$1; shift; exec_in daemon legion "$cmd" --config "$config" "$@"; }
-cleanup() {
-  local rc=$? name
+release_resources() (
+  local status=$1 name
+  # Missing containers and previous logs are routine, particularly in the control.
+  trap - ERR
   set +e
   [ -z "$hog_pid" ] || kill "$hog_pid" 2>/dev/null
   if [ -n "$kind_kubeconfig" ]; then
@@ -63,11 +69,16 @@ cleanup() {
   for name in nats issuer listener dispatch model; do
     [ ! -f "$work/$name.log" ] || cp "$work/$name.log" "$evidence/$name.log"
   done
-  kind_sandbox_teardown "$(run_status "$rc")" "$evidence"
+  kind_sandbox_teardown "$status" "$evidence"
   docker rm -fv "$rig" "$pg" >/dev/null 2>&1
   rm -rf -- "$work"
+)
+cleanup() {
+  local rc=$?
+  if [ "$resources_released" = 0 ]; then release_resources "$(run_status "$rc")"; fi
   note "evidence: $evidence"
-  run_verdict "$rc" "answer runner kind e2e: PASS in $((SECONDS - started))s" "answer runner kind e2e: FAIL at $check"
+  run_verdict "$rc" "answer runner kind e2e: PASS in $((SECONDS - started))s" \
+    "answer runner kind e2e: FAIL at $check${failure:+: $failure}"
 }
 trap cleanup EXIT
 trap 'fail "line $LINENO exited with status $?"' ERR
@@ -91,6 +102,9 @@ docker info --format 'Docker cgroup v{{.CgroupVersion}}, {{.MemTotal}} bytes hos
 if [ -z "${LEGION_E2E_KIND:-}" ]; then kind_sandbox_install_kind "$work"; fi
 revision=$(git -C "$root" rev-parse HEAD)
 image=$(kind_sandbox_worker_image "$revision") || fail "worker-image.yaml has not published sha-${revision:0:12}"
+if [ -n "${ANSWER_RUNNER_KIND_EXPECT_IMAGE:-}" ] && [ "$image" != "$ANSWER_RUNNER_KIND_EXPECT_IMAGE" ]; then
+  fail "worker image $image differs from the isolation arm's $ANSWER_RUNNER_KIND_EXPECT_IMAGE"
+fi
 note "worker image $image for $revision; negative control=$control"
 pass
 
@@ -175,7 +189,15 @@ begin daemon-pod
 limit=8Gi
 target=runner
 socket_config="  runner_socket: $socket"
-if [ "$control" = 1 ]; then limit=4Gi; target=daemon; socket_config=; fi
+daemon_entry=/proof/answer-kind.test
+if [ "$control" = 1 ]; then
+  limit=4Gi
+  target=daemon
+  socket_config=
+  # Simulate the host launch path only in the control. Production refuses to answer inside a
+  # pod with no runner socket when it sees KUBERNETES_SERVICE_HOST.
+  daemon_entry="env -u KUBERNETES_SERVICE_HOST $daemon_entry"
+fi
 cat >"$evidence/legion.yaml" <<EOF
 project: A27
 bind: 0.0.0.0
@@ -268,7 +290,7 @@ cat <<EOF
       cp /etc/answer-kind/models.yml /etc/answer-kind/config.yml "\$agent/"
       omp plugin install /opt/legion/pi-envoy
       omp plugin install /opt/legion/pi-legion
-      exec /proof/answer-kind.test proof-daemon
+      exec $daemon_entry proof-daemon
     env:
     - {name: ANSWER_KIND_CONFIG, value: $config}
     - {name: LEGION_GH_PATH, value: /usr/local/bin/gh}
@@ -441,7 +463,7 @@ if [ "$control" = 0 ]; then
 fi
 pass
 
-begin daemon-readiness-through-oom
+begin oom-preconditions
 pod_status() { k --request-timeout=2s get pod "$pod" -o json; }
 restart_count() {
   jq -er --arg container "$1" '[.status.containerStatuses[]?, .status.initContainerStatuses[]?] | .[] | select(.name == $container) | .restartCount'
@@ -467,6 +489,9 @@ sample_daemon() {
   [ "$ready" = true ] || fail 'daemon readiness became false during the overrun'
 }
 sample_daemon "$snapshot"
+pass
+
+begin daemon-readiness-through-oom
 note "triggering cgroup OOM in $target: Python touches each page of anonymous mappings up to 5Gi"
 # Keep the pressure bounded. Use the same command in both arms and start it only in this pod.
 exec_in "$target" python3 -u -c '
@@ -475,6 +500,7 @@ import os
 page = os.sysconf("SC_PAGESIZE")
 chunk = 32 * 1024 * 1024
 maps = []
+print("allocating anonymous pages")
 for _ in range(160):
     block = mmap.mmap(-1, chunk, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
     for offset in range(0, chunk, page):
@@ -536,4 +562,30 @@ for n in {1..4}; do
 done
 note 'four killed answers each made one model request and had one reply after recovery'
 pass
+
+if [ "$control" = 0 ]; then
+  begin negative-control
+  # Delete the isolation cluster first. The control creates fresh databases, sessions and
+  # containers, so previous answers or cgroup charges cannot affect its verdict.
+  release_resources 0
+  resources_released=1
+  control_evidence="$evidence/negative-control"
+  mkdir -p "$control_evidence"
+  control_status=(0 0)
+  ANSWER_RUNNER_KIND_CONTROL=1 ANSWER_RUNNER_KIND_EXPECT_IMAGE="$image" \
+    ANSWER_RUNNER_EVIDENCE_DIR="$control_evidence" bash "$root/scripts/e2e/answer-runner-kind.sh" 2>&1 |
+    tee "$control_evidence/arm-output.log" || control_status=("${PIPESTATUS[@]}")
+  [ "${control_status[1]}" = 0 ] || fail 'could not record the control output'
+  control_verdict=$(tail -n 1 "$control_evidence/arm-output.log")
+  note "control verdict (exit ${control_status[0]}): ${control_verdict:-no verdict}"
+  expected='answer runner kind e2e: FAIL at daemon-readiness-through-oom: daemon'
+  if [[ ${control_status[0]} != 1 ]] ||
+    ! [[ $control_verdict == "$expected readiness became false during the overrun" ||
+         $control_verdict =~ ^"$expected restartCount changed from 0 to "[1-9][0-9]*$ ]]; then
+    fail "expected a daemon readiness or restart failure; observed ${control_verdict:-no verdict}"
+  fi
+  grep -Fxq 'allocating anonymous pages' "$control_evidence/memory-pressure.log" ||
+    fail 'the daemon failed before the control memory load started'
+  pass
+fi
 run_end
