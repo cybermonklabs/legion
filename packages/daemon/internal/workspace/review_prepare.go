@@ -17,7 +17,7 @@ const ReviewGitExecEnv = "LEGION_REVIEW_GIT"
 // PrepareReviewObjects fills missing launch commits in the existing object store.
 // The fetch owns all of its other Git metadata and never updates a shared ref.
 func PrepareReviewObjects(ctx context.Context, run Runner, git, dir, base, head string, origin ReviewOrigin) error {
-	store, err := openReviewObjectStore(ctx, git, dir)
+	store, err := openReviewObjectStore(ctx, git, dir, "")
 	if err != nil {
 		return err
 	}
@@ -27,8 +27,8 @@ func PrepareReviewObjects(ctx context.Context, run Runner, git, dir, base, head 
 
 // PreparePodReviewObjects uses the pod's existing GitHub helper for the
 // repository in the workspace layout, never a URL from the workspace config.
-func PreparePodReviewObjects(ctx context.Context, run Runner, git, dir, base, head string) error {
-	store, err := openReviewObjectStore(ctx, git, dir)
+func PreparePodReviewObjects(ctx context.Context, run Runner, git, dir, base, head, tempDir string) error {
+	store, err := openReviewObjectStore(ctx, git, dir, tempDir)
 	if err != nil {
 		return err
 	}

@@ -240,6 +240,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 			reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
 			roleEnv = append(roleEnv, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+base)
+			// A cold issue pod has not run the shim that creates $TMPDIR.
+			roleEnv = append(roleEnv, "TMPDIR="+filepath.Join(state, "scratch", "tmp"))
 		}
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: cover, Role: role, Generation: 1,
@@ -317,6 +319,9 @@ func TestReviewAgentHelper(t *testing.T) {
 		fmt.Printf("%s pwd-error=%v\n", label, err)
 	}
 	if head := os.Getenv(workspace.ReviewHeadEnv); head != "" {
+		// This stand-in runs after role-init but does not run the real shim's
+		// directory setup. Use the role's temporary directory for this read.
+		t.Setenv("TMPDIR", "/tmp")
 		data, err := workspace.ReadReviewFile(t.Context(), os.Getenv(workspace.ReviewGitExecEnv), cwd, head, "notes.txt")
 		if err != nil {
 			t.Fatal(err)

@@ -19,7 +19,7 @@ import (
 // ReadReviewPullDiff compares the recorded head with its verified merge base.
 // Use an incremental diff only when the previous head is a verified ancestor.
 func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous string) ([]byte, error) {
-	store, err := openReviewObjectStore(ctx, git, dir)
+	store, err := openReviewObjectStore(ctx, git, dir, "")
 	if err != nil {
 		return nil, err
 	}

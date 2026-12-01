@@ -23,7 +23,7 @@ func ReadReviewFile(ctx context.Context, git, dir, head, name string) ([]byte, e
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 		return nil, fmt.Errorf("invalid review file path %q", name)
 	}
-	store, err := openReviewObjectStore(ctx, git, dir)
+	store, err := openReviewObjectStore(ctx, git, dir, "")
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ type reviewObjectStore struct {
 	repo                   ghrepo.Repository
 }
 
-func openReviewObjectStore(ctx context.Context, git, dir string) (reviewObjectStore, error) {
+func openReviewObjectStore(ctx context.Context, git, dir, tempDir string) (reviewObjectStore, error) {
 	if !filepath.IsAbs(git) {
 		return reviewObjectStore{}, fmt.Errorf("review needs an absolute Git executable")
 	}
@@ -85,7 +85,7 @@ func openReviewObjectStore(ctx context.Context, git, dir string) (reviewObjectSt
 			return reviewObjectStore{}, fmt.Errorf("review object store path %q is not a directory", path)
 		}
 	}
-	metadata, err := os.MkdirTemp("", "legion-review-read-")
+	metadata, err := os.MkdirTemp(tempDir, "legion-review-read-")
 	if err != nil {
 		return reviewObjectStore{}, err
 	}
