@@ -111,15 +111,13 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		})
 		sessions = sessions[first:]
 	}
-	total := len(sessions)
-	start := min(query.Offset, total)
-	end := start + min(query.Limit, total-start)
-	rows, err := s.agentRowsOf(r.Context(), sessions[start:end])
+	window := pageOf(sessions, query.pageQuery)
+	rows, err := s.agentRowsOf(r.Context(), window.Items)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(rows, total, query.pageQuery))
+	WriteJSON(w, http.StatusOK, mapPage(window, rows))
 }
 
 // sessionAnswersV2Query is GET /api/v2/agents/{session_id}/answers's query: the window on at, the

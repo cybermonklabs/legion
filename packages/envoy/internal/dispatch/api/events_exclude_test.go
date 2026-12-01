@@ -318,21 +318,14 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	}
 }
 
-// pagedEventListV2 is the /api/v2 event page envelope read by the tests below.
-type pagedEventListV2 struct {
-	Items  []pagedEvent `json:"items"`
-	Total  int          `json:"total"`
-	Limit  int          `json:"limit"`
-	Offset int          `json:"offset"`
-}
-
-func readFeedV2(t *testing.T, handler http.Handler, target string) pagedEventListV2 {
+// readFeedV2 is the /api/v2 event page GET target answers alice, which must be a 200.
+func readFeedV2(t *testing.T, handler http.Handler, target string) page[pagedEvent] {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 	}
-	return decodeBody[pagedEventListV2](t, response)
+	return decodeBody[page[pagedEvent]](t, response)
 }
 
 // On both an issue and a project document, GET /api/v2/.../events with exclude_types answers the
@@ -400,7 +393,7 @@ func TestTheV2EventFeedsLeaveOutTheExcludedTypesAsV1Does(t *testing.T) {
 				t.Errorf("GET %s: %s = %q, want %s", v2Target, contracts.DispatchAsOfHeader, got, cut)
 			}
 			v1 := decodeBody[[]pagedEvent](t, v1Resp)
-			v2 := decodeBody[pagedEventListV2](t, v2Resp)
+			v2 := decodeBody[page[pagedEvent]](t, v2Resp)
 			if !slices.Equal(v2.Items, v1) {
 				t.Errorf("GET %s items =\n\t%+v\nwant /api/v1's:\n\t%+v", v2Target, v2.Items, v1)
 			}
@@ -470,7 +463,7 @@ func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	if crossed.Code != http.StatusOK {
 		t.Fatalf("GET %s holding the whole feed's ETag: status=%d, want 200", target, crossed.Code)
 	}
-	for _, event := range decodeBody[pagedEventListV2](t, crossed).Items {
+	for _, event := range decodeBody[page[pagedEvent]](t, crossed).Items {
 		if event.Type == "comment.created" {
 			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
 		}

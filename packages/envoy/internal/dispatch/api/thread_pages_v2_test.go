@@ -1110,7 +1110,6 @@ func TestTheV2ThreadRoutesAnswer304OnTheirETag(t *testing.T) {
 					t.Fatal("the delivery claim appended an event")
 				}
 				requireMovedValidator(t, f.handler, target, etag, "a comment delivery claim")
-				return
 			case "messages":
 				seedPageMessage(t, f.database, f.key, model.Actor{Kind: "session", ID: authorSession()}, nil, nil, 50)
 				etag = requireMovedValidator(t, f.handler, target, etag, "a new message")

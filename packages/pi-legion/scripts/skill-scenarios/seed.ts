@@ -92,12 +92,10 @@
 //                                          captureScored)
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { ArtifactBlock } from "@legion/contracts";
 import type { Actor, AskOption } from "@legion/contracts/dispatch-api-v2";
 import { z } from "zod";
 import {
   answerAsk,
-  baseUrl,
   type CreatedAsk,
   createAsk,
   createComment,
@@ -106,7 +104,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
-  e2eAgentToken,
+  getArtifactBlocks,
   getArtifactText,
   getArtifactVersion,
   getIssue,
@@ -118,6 +116,7 @@ import {
   listIssueAsks,
   listIssueMessages,
   putIssueRoleHolders,
+  recordCheckResult,
 } from "../../../dispatch/e2e/api";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
@@ -217,20 +216,10 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 }
 
 /** The asks Dispatch opened for the ask blocks of the spec `spec` of `issue`, once its settlement
- * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
- * then the issue's asks, read again until each such block has its ask. */
+ * opened one for every block: the spec's blocks of type `ask` (`getArtifactBlocks`, as the agent
+ * bearer), then the issue's asks, read again until each such block has its ask. */
 async function specBlockAsks(issue: string, spec: string): Promise<ListedAsk[]> {
-  const response = await fetch(
-    new URL(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`, baseUrl),
-    {
-      headers: { Authorization: `Bearer ${e2eAgentToken}` },
-    }
-  );
-  if (!response.ok)
-    throw new Error(
-      `GET the blocks of ${spec} failed: ${response.status} ${await response.text()}`
-    );
-  const blocks = ((await response.json()) as ArtifactBlock[]).filter(
+  const blocks = (await getArtifactBlocks(spec, { as: "agent" })).filter(
     (block) => block.type === "ask"
   );
   if (blocks.length === 0) return [];
@@ -677,17 +666,20 @@ export async function implementHandoff(
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
   const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
-  await agentPost(`/api/v1/issues/${encodeURIComponent(issue)}/results`, {
-    check: "k1",
-    role: "implementer",
-    verdict: "pass",
-    commit,
-    surface: "cli",
-    run: "bun greet.ts Ada",
-    observed: "prints Hello, Ada! and exits 0",
-    negative_control: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-    actor: IMPLEMENTER,
-  });
+  await recordCheckResult(
+    issue,
+    {
+      check: "k1",
+      role: "implementer",
+      verdict: "pass",
+      commit,
+      surface: "cli",
+      run: "bun greet.ts Ada",
+      observed: "prints Hello, Ada! and exits 0",
+      negative_control: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
+    },
+    { as: "agent", actor: IMPLEMENTER }
+  );
   const fixture: z.infer<typeof TesterFixture> = {
     issue,
     implement: { id: recorded.id, version: recorded.version },
@@ -706,21 +698,6 @@ export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
   console.log(`seeded ${issue}'s tester, session ${tester}`);
-}
-
-/** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
- * Dispatch's answer. */
-async function agentPost(route: string, input: unknown): Promise<void> {
-  const response = await fetch(new URL(route, baseUrl), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${e2eAgentToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok)
-    throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
 }
 
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded

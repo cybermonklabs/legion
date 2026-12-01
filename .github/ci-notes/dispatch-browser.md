@@ -1166,9 +1166,10 @@ passed (e2e/run-outcome.ts), and a green leg's servers' output is in the browser
 own log all the same, since a run of one stack copies it to stderr (e2e/harness-pool.ts).
 No file store runs on this machine, so there is no store log to collect.
 
-Always, not `if: failure()`: a green leg's logs are worth as much as a red one's here,
-since they say what the stack's servers did while the clock was read, and the memory and
-CPU readings are also what says the machine was quiet while it measured. These three
+Always, not `if: failure()`: the sampler's two files, the memory and CPU readings, are what says
+the machine was quiet while it measured, and a green leg's readings are worth as much as a red
+one's. The servers' logs go in only from a leg that did not pass, since the teardown removes a
+passing leg's: a green leg's artifact holds the readings and no server log. These three
 projects and `chromium-bus` set `retries: 0` of their own (e2e/playwright.config.ts), so no row
 of this job is retried and none is reported flaky.
 

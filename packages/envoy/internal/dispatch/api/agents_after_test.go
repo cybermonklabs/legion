@@ -10,6 +10,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,11 +30,11 @@ import (
 type agentsListener struct {
 	mu       sync.Mutex
 	sessions map[string]int
-	url      string
 }
 
 // newAgentsListener starts a listener that holds each session of heartbeats, by id, the larger
-// heartbeat the later, and the server that reads it.
+// heartbeat the later, and the server that reads it. The listener keeps the map and join and leave
+// change it, so a test that reads a table another test reads passes a maps.Clone of it.
 func newAgentsListener(t *testing.T, heartbeats map[string]int) (*agentsListener, http.Handler) {
 	t.Helper()
 	listener := &agentsListener{sessions: heartbeats}
@@ -51,7 +52,6 @@ func newAgentsListener(t *testing.T, heartbeats map[string]int) (*agentsListener
 		_, _ = w.Write([]byte("[" + strings.Join(entries, ",") + "]"))
 	}))
 	t.Cleanup(stand.Close)
-	listener.url = stand.URL
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), Deps{
@@ -139,7 +139,7 @@ var agentsHeartbeats = map[string]int{"s-a": 300, "s-b": 500, "s-c": 100, "s-d":
 // session id, on the same listener's list.
 func TestAgentsV2AnswersTheSessionsInTheOrderOfTheirSessionID(t *testing.T) {
 	t.Parallel()
-	_, handler := newAgentsListener(t, copiedHeartbeats(agentsHeartbeats))
+	_, handler := newAgentsListener(t, maps.Clone(agentsHeartbeats))
 	requireAgents(t, "GET /api/v2/agents", readAgentsV2(t, handler, ""), 6, "s-a", "s-b", "s-c", "s-d", "s-e", "s-f")
 	if v1 := agentIDs(t, handler); !slices.Equal(v1, []string{"s-e", "s-b", "s-f", "s-a", "s-d", "s-c"}) {
 		t.Errorf("GET /api/v1/agents answers %v, want the newest heartbeat first, as before: [s-e s-b s-f s-a s-d s-c]", v1)
@@ -157,7 +157,7 @@ func TestAgentsV2AnswersTheSessionsInTheOrderOfTheirSessionID(t *testing.T) {
 // same, and an empty after is the position before every id.
 func TestAgentsV2AfterKeepsTheSessionsWhoseIDSortsAfterIt(t *testing.T) {
 	t.Parallel()
-	_, handler := newAgentsListener(t, copiedHeartbeats(agentsHeartbeats))
+	_, handler := newAgentsListener(t, maps.Clone(agentsHeartbeats))
 	for _, row := range []struct {
 		name, query string
 		total       int
@@ -194,7 +194,7 @@ func TestAReadOfTheAgentsByAfterReadsEachSessionThatStoodThroughItOnce(t *testin
 	for index := 1; index <= 9; index++ {
 		heartbeats[fmt.Sprintf("s-%02d", index)] = 1000 - index*7%11
 	}
-	listener, handler := newAgentsListener(t, copiedHeartbeats(heartbeats))
+	listener, handler := newAgentsListener(t, maps.Clone(heartbeats))
 	standing := []string{"s-03", "s-04", "s-05", "s-06", "s-07", "s-08", "s-09"}
 
 	var read []string
@@ -236,7 +236,7 @@ func TestAReadOfTheAgentsByAfterReadsEachSessionThatStoodThroughItOnce(t *testin
 	}
 
 	// The same churn under a read by offset: s-01 leaves before the position of the first page.
-	offsetListener, offsetHandler := newAgentsListener(t, copiedHeartbeats(heartbeats))
+	offsetListener, offsetHandler := newAgentsListener(t, maps.Clone(heartbeats))
 	first := readAgentsV2(t, offsetHandler, "limit=2&offset=0")
 	requireAgents(t, "the first page by offset", first, 9, "s-01", "s-02")
 	offsetListener.leave("s-01")
@@ -278,14 +278,4 @@ func TestAgentsV2PageBounds(t *testing.T) {
 	if read := readAgentsV2(t, handler, "limit=200&after=s-009"); read.status != http.StatusOK || len(read.ids) != 195 || read.total != 195 || read.ids[0] != "s-010" {
 		t.Errorf("GET /api/v2/agents?limit=200&after=s-009 answers %d items from %v, total %d (status %d), want 195 from s-010 of 195", len(read.ids), read.ids[:min(1, len(read.ids))], read.total, read.status)
 	}
-}
-
-// copiedHeartbeats is a copy of heartbeats, so a listener a test mutates does not change the table another
-// test reads.
-func copiedHeartbeats(heartbeats map[string]int) map[string]int {
-	copied := make(map[string]int, len(heartbeats))
-	for id, heartbeat := range heartbeats {
-		copied[id] = heartbeat
-	}
-	return copied
 }

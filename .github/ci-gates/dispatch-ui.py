@@ -39,7 +39,12 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{ENVOY}/scripts/fixtures/shell-quote.json", "`packages/dispatch/e2e/__tests__/local-instance-support.test.ts#quoteCases` reads it at a new URL"),
     ("packages/contracts/schemas/dispatch-openapi-v2.json",
      "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#documentPath` reads it at a new URL: the generated /api/v2 "
-     f"document every committed recording's body is held to, which {DISPATCH_UI_HARNESS} runs"),
+     f"document every committed recording's body is held to, which {DISPATCH_UI_HARNESS} runs; "
+     "`packages/dispatch/web/src/__tests__/whole-list-census-support.ts#readRoutes` reads it at a new URL too: the GET "
+     "routes of the document that `packages/dispatch/web/src/__tests__/client.test.ts#WHOLE_LIST_CENSUS` "
+     f"({at('dispatch-ui', 'Test dispatch dashboard')}) and "
+     "`packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts#DRIVER_WHOLE_LIST_CENSUS` "
+     f"({DISPATCH_UI_HARNESS}) hold every whole-list read to"),
     (f"{ENVOY}/internal/dispatch/api/testdata/status-change/*.json", "`packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#recorded` reads each of them under `packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#FIXTURES`: the answers of POST /api/v1/issues/{key}/status-change that packages/envoy/internal/dispatch/api's TestStatusChangeAnswersMatchTheirFixtures writes, which the parent-status question's unit tests and the board's answer with"),
     (f"{ENVOY}/going/testdata/**", "`packages/proof-editor/tests/going-answer-no-link.test.ts#fixturePath`"),
     ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),

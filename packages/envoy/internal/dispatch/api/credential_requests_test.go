@@ -626,7 +626,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 	}
 	type decisionCase struct {
 		name         string
-		version      string
 		method       string
 		path         string
 		body         map[string]any
@@ -642,7 +641,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 	cases := []decisionCase{
 		{
 			name:        "approval with scopes /api/v1",
-			version:     "v1",
 			method:      http.MethodPost,
 			path:        "/api/v1/credential-requests/" + recordID + "/approve",
 			body:        map[string]any{"code": code, "scopes": []string{"person"}},
@@ -654,7 +652,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:        "approval with scopes /api/v2",
-			version:     "v2",
 			method:      http.MethodPut,
 			path:        "/api/v2/credential-requests/" + recordID + "/state",
 			body:        map[string]any{"state": "approved", "code": code, "scopes": []string{"person"}},
@@ -666,7 +663,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:        "denial with scopes /api/v1",
-			version:     "v1",
 			method:      http.MethodPost,
 			path:        "/api/v1/credential-requests/" + recordID + "/deny",
 			body:        map[string]any{"code": code, "scopes": []string{"person"}},
@@ -678,7 +674,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:        "denial with scopes /api/v2",
-			version:     "v2",
 			method:      http.MethodPut,
 			path:        "/api/v2/credential-requests/" + recordID + "/state",
 			body:        map[string]any{"state": "denied", "code": code, "scopes": []string{"person"}},
@@ -690,7 +685,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "sign-in approval without scopes /api/v1",
-			version:      "v1",
 			method:       http.MethodPost,
 			path:         "/api/v1/credential-requests/" + recordID + "/approve",
 			body:         map[string]any{"code": code},
@@ -705,7 +699,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "sign-in approval without scopes /api/v2",
-			version:      "v2",
 			method:       http.MethodPut,
 			path:         "/api/v2/credential-requests/" + recordID + "/state",
 			body:         map[string]any{"state": "approved", "code": code},
@@ -720,7 +713,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "repeat of decided approval with scopes /api/v1",
-			version:      "v1",
 			method:       http.MethodPost,
 			path:         "/api/v1/credential-requests/" + recordID + "/approve",
 			body:         map[string]any{"code": code, "scopes": []string{"person"}},
@@ -735,7 +727,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "repeat of decided approval with scopes /api/v2",
-			version:      "v2",
 			method:       http.MethodPut,
 			path:         "/api/v2/credential-requests/" + recordID + "/state",
 			body:         map[string]any{"state": "approved", "code": code, "scopes": []string{"person"}},
@@ -750,7 +741,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "repeat of decided denial with scopes /api/v1",
-			version:      "v1",
 			method:       http.MethodPost,
 			path:         "/api/v1/credential-requests/" + recordID + "/deny",
 			body:         map[string]any{"code": code, "scopes": []string{"person"}},
@@ -765,7 +755,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "repeat of decided denial with scopes /api/v2",
-			version:      "v2",
 			method:       http.MethodPut,
 			path:         "/api/v2/credential-requests/" + recordID + "/state",
 			body:         map[string]any{"state": "denied", "code": code, "scopes": []string{"person"}},
@@ -778,7 +767,6 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 		},
 		{
 			name:         "repeat of decided denial without scopes /api/v2",
-			version:      "v2",
 			method:       http.MethodPut,
 			path:         "/api/v2/credential-requests/" + recordID + "/state",
 			body:         map[string]any{"state": "denied", "code": code},

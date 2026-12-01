@@ -90,7 +90,7 @@ interface FakeArtifact {
   primary: boolean;
   markdown: string;
   versions: { number: number; created_at: string; authors: Actor[]; markdown: string }[];
-  /** The ids of the document's ask blocks, which `GET …/blocks` lists. */
+  /** The ids of the document's ask blocks, which `include=blocks` lists. */
   askBlocks?: string[];
 }
 interface Call {
@@ -103,8 +103,8 @@ interface Call {
 
 /** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. What it
  * calls through e2e/api.ts is that driver's /api/v2 routes, answered in their shapes: a list is one
- * page, `{items, total, limit, offset}`, an object is flat. What it calls with its own fetch (an
- * artifact's blocks, a result, the handoffs) is /api/v1. */
+ * page, `{items, total, limit, offset}`, an object is flat. What seed-dispatch.ts calls with its
+ * own fetch (the handoffs) is /api/v1. */
 class FakeDispatch {
   calls: Call[] = [];
   issues = new Map<
@@ -185,12 +185,22 @@ class FakeDispatch {
       who === "agent" ? (body?.actor as Actor) : { kind: "user", id: `${who}@example.invalid` };
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     /** An artifact as /api/v2 answers one: its latest version's number and its count of versions,
-     * never the versions themselves, and its text only where `include=text` asks for it. */
-    const artifactOf = ({ markdown, versions, askBlocks: _askBlocks, ...rest }: FakeArtifact) => ({
+     * never the versions themselves, its text only where `include=text` asks for it, and its blocks
+     * (a paragraph, then each ask block) only where `include=blocks` does. */
+    const included = url.searchParams.getAll("include");
+    const artifactOf = ({ markdown, versions, askBlocks, ...rest }: FakeArtifact) => ({
       ...rest,
       latest_version: versions.at(-1)?.number ?? null,
       version_count: versions.length,
-      ...(url.searchParams.getAll("include").includes("text") ? { markdown } : {}),
+      ...(included.includes("text") ? { markdown } : {}),
+      ...(included.includes("blocks")
+        ? {
+            blocks: [
+              { id: "p-1", type: "paragraph" },
+              ...(askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
+            ],
+          }
+        : {}),
     });
     // Each route: its method and path pattern, and what it answers for the path's captures.
     const routes: [RegExp, (id: string, second: string) => Response][] = [
@@ -336,16 +346,6 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/blocks$/,
-        (id) => {
-          const artifact = this.artifacts.find((a) => a.id === id);
-          return json([
-            { id: "p-1", type: "paragraph" },
-            ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
-          ]);
-        },
-      ],
-      [
         /^GET \/api\/v2\/issues\/([^/]+)\/messages$/,
         (issue) => page(this.messages.filter((m) => m.issue_key === issue)),
       ],
@@ -456,7 +456,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/results$/,
         (issue) => {
           // The role Dispatch stores: the one the recording session holds on the issue, as its
           // role holders were last published, and "" for a session that holds none and for a
@@ -635,26 +635,26 @@ describe("spec-writing", () => {
       "alice POST /api/v2/issues/<id>/messages",
       "alice POST /api/v2/issues/<id>/messages",
     ]);
-    const posts = written();
-    expect(posts[0]?.body).toEqual({
+    const sent = written();
+    expect(sent[0]?.body).toEqual({
       project: "LWEVAL",
       force: true,
       title: "Make the widget faster",
     });
-    expect(posts.map((call) => call.body?.body).filter((body) => body !== undefined)).toEqual([
+    expect(sent.map((call) => call.body?.body).filter((body) => body !== undefined)).toEqual([
       "Please make the widget faster.",
       "> The widget waits 5 s.\n\nWhy 5 s?",
       "One second is enough.",
       "> The ticket says 5 s.\n\nIt is wrong.",
     ]);
-    expect(posts[2]?.body).toEqual({
+    expect(sent[2]?.body).toEqual({
       question: "Cache the widget or shorten its wait?",
       options: [{ label: "Cache", description: "Keep the last result." }, { label: "Shorten" }],
       multiple: false,
       actor: { kind: "session", id: seed.SEED_ASKER.id },
     });
     expect(seed.SEED_ASKER.id).not.toBe(runSession.id);
-    expect(posts[4]?.body).toEqual({
+    expect(sent[4]?.body).toEqual({
       selected: ["Shorten"],
       text: "The wait is the cost.",
       expected_edited_at: null,
@@ -1186,17 +1186,15 @@ describe("tester-proof", () => {
   test("files the run's own greet() issue, forced past the duplicate check", async () => {
     const file = path.join(freshDir("seed"), "fixture.json");
     await seed.testerProofIssue(file);
-    const posts = written();
-    expect(`${posts[0]?.who} ${posts[0]?.method} ${posts[0]?.path}`).toBe(
-      "agent POST /api/v2/issues"
-    );
-    expect(posts[0]?.body).toMatchObject({ project: "LWEVAL", force: true });
-    expect(String(posts[0]?.body?.spec)).toContain(":::requirement{#r1}");
-    expect(String(posts[0]?.body?.spec)).not.toContain("## Acceptance");
-    expect(`${posts[1]?.who} ${posts[1]?.method} ${posts[1]?.path}`).toBe(
+    const sent = written();
+    expect(`${sent[0]?.who} ${sent[0]?.method} ${sent[0]?.path}`).toBe("agent POST /api/v2/issues");
+    expect(sent[0]?.body).toMatchObject({ project: "LWEVAL", force: true });
+    expect(String(sent[0]?.body?.spec)).toContain(":::requirement{#r1}");
+    expect(String(sent[0]?.body?.spec)).not.toContain("## Acceptance");
+    expect(`${sent[1]?.who} ${sent[1]?.method} ${sent[1]?.path}`).toBe(
       "agent POST /api/v2/issues/LWEVAL-2/artifacts"
     );
-    expect(String(posts[1]?.body?.content)).toContain(':::check{#k1 surface="cli"');
+    expect(String(sent[1]?.body?.content)).toContain(':::check{#k1 surface="cli"');
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ issue: "LWEVAL-2" });
   });
 

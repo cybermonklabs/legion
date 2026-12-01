@@ -27,11 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// readInstantStatement is the one statement that takes the instant of a read at the present. It
-// is a statement of its own, sent just before the handler's first one, so that every row the
-// handler reads is one the database held at or after the instant. A handler that reads in one
-// repeatable-read transaction takes its own instant as that transaction's first statement
-// (readStoodAt), which is then the instant of the snapshot its rows are read at.
+// readInstantStatement is the one statement that takes the instant of a read at the present. The
+// layer sends it as a statement of its own, just before the handler's first one, so that every row
+// the handler reads is one the database held at or after the instant. A handler that reads in one
+// repeatable-read transaction sends it as that transaction's first statement and names the result
+// (readStoodAt), which is then the instant of the snapshot its rows are read at; the layer sends
+// none for it (takesOwnReadInstant).
 const readInstantStatement = `select statement_timestamp()`
 
 // namesReadInstant reports whether the answer of route at the present names the instant of its
@@ -50,6 +51,13 @@ func (route apiRoute) namesReadInstant() bool {
 	}
 	_, pages := schema.field("offset")
 	return pages
+}
+
+// takesOwnReadInstant reports whether the handler of route takes the instant of its read itself:
+// GET /api/v2/asks reads in one repeatable-read transaction and names the first statement of it
+// (readStoodAt), so the layer's statement would only be replaced by that one.
+func (route apiRoute) takesOwnReadInstant() bool {
+	return route.Method == http.MethodGet && route.Pattern == "/api/v2/asks"
 }
 
 // readInstantHeaderDescription is what the document says of Dispatch-As-Of on the answer of a list
@@ -74,33 +82,40 @@ type presentAnswerKey struct{}
 
 // nameReadInstant is the layer of a route that names the instant of its read (namesReadInstant),
 // just outside the route's handler. A request at a cut runs next as it is, and its answer names
-// the cut (serveAtCut). A request at the present takes the instant (readInstantStatement) and runs
-// next behind the writer that names it on an answer (presentAnswer), a 2xx or a 304, and on no
-// refusal. Every other route returns next, so no other route's request pays the statement.
+// the cut (serveAtCut). A request at the present takes the instant (readInstantStatement), unless
+// the handler takes its own (takesOwnReadInstant), and runs next behind the writer that names it
+// on an answer (presentAnswer), a 2xx or a 304, and on no refusal. Every other route returns next,
+// so no other route's request pays the statement.
 func (s *server) nameReadInstant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.namesReadInstant() {
 		return next
 	}
+	ownInstant := route.takesOwnReadInstant()
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, atCut := asof.CutFrom(r.Context()); atCut {
 			next(w, r)
 			return
 		}
-		var instant time.Time
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), readInstantStatement).Scan(&instant); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read the database's statement time for the instant of the read: %w", err))
-			return
+		answer := &presentAnswer{ResponseWriter: w}
+		if !ownInstant {
+			var instant time.Time
+			if err := s.deps.Store.Pool.QueryRow(r.Context(), readInstantStatement).Scan(&instant); err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("read the database's statement time for the instant of the read: %w", err))
+				return
+			}
+			answer.instant = asof.CutAt(instant)
 		}
-		answer := &presentAnswer{ResponseWriter: w, instant: asof.CutAt(instant)}
 		answer.serve(r.WithContext(context.WithValue(r.Context(), presentAnswerKey{}, answer)), next)
 	}
 }
 
 // readStoodAt says that the read of the request ctx belongs to stood at instant, the
 // statement_timestamp() of the first statement of the one repeatable-read transaction it reads
-// in, in place of the instant taken before the handler ran: the rows of that read are those the
-// database held at that statement, so that is the instant a read at the cut answers. It does
-// nothing for a request at a cut, whose answer names its cut, or for a route that names none.
+// in: the rows of that read are those the database held at that statement, so that is the instant
+// a read at the cut answers. It is the answer's instant for a route that takes its own
+// (takesOwnReadInstant), and replaces the one the layer took before the handler ran for any other.
+// It does nothing for a request at a cut, whose answer names its cut, or for a route that names
+// none.
 func readStoodAt(ctx context.Context, instant time.Time) {
 	if answer, ok := ctx.Value(presentAnswerKey{}).(*presentAnswer); ok {
 		answer.instant = asof.CutAt(instant)
@@ -120,6 +135,11 @@ type presentAnswer struct {
 // nothing is answered 200, as net/http answers it, naming the instant.
 func (a *presentAnswer) serve(r *http.Request, next http.HandlerFunc) {
 	next(a, r)
+	a.start()
+}
+
+// start decides a body written with no status of its own as a 200, as net/http answers it.
+func (a *presentAnswer) start() {
 	if !a.decided {
 		a.WriteHeader(http.StatusOK)
 	}
@@ -140,28 +160,24 @@ func (a *presentAnswer) WriteHeader(status int) {
 // Write sends the body, deciding a body written with no status of its own as a 200, as net/http
 // answers it.
 func (a *presentAnswer) Write(body []byte) (int, error) {
-	if !a.decided {
-		a.WriteHeader(http.StatusOK)
-	}
+	a.start()
 	return a.ResponseWriter.Write(body)
 }
 
-// ReadFrom keeps the server's own copy of a body written as it is read.
+// ReadFrom decides the answer as Write does, then reads the body through the writer's own
+// ReadFrom where it has one, so a body written as it is read still reaches the writer below as it
+// did before this layer.
 func (a *presentAnswer) ReadFrom(body io.Reader) (int64, error) {
-	if !a.decided {
-		a.WriteHeader(http.StatusOK)
-	}
+	a.start()
 	if reader, ok := a.ResponseWriter.(io.ReaderFrom); ok {
 		return reader.ReadFrom(body)
 	}
-	return io.Copy(struct{ io.Writer }{a.ResponseWriter}, body)
+	return io.Copy(writeOnly{a.ResponseWriter}, body)
 }
 
 // Flush sends what the answer has so far, naming the instant first where nothing has gone out.
 func (a *presentAnswer) Flush() {
-	if !a.decided {
-		a.WriteHeader(http.StatusOK)
-	}
+	a.start()
 	_ = http.NewResponseController(a.ResponseWriter).Flush()
 }
 

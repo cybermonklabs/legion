@@ -130,10 +130,6 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !ok {
 		return nil, false
 	}
-	if len(roster) == 0 {
-		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
-		return []agentResponse{}, true
-	}
 	// The roster's list is every read's, so the sort orders a copy of it.
 	sessions := slices.Clone(roster)
 	sort.SliceStable(sessions, func(left, right int) bool {

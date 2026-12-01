@@ -165,18 +165,20 @@ func (p threadPage) canonical() string {
 // filters keep: a thread's last activity only grows and a thread never leaves the route's threads
 // (a deleted entry still counts), so no position the route wrote is above it, where a filter can
 // drop a thread the route wrote a position for (an ask answered under state=open, a reply of a
-// person's under with_person=false).
-func requireAfterWritten(raw *string, after *threadPosition, newest func() (selectedThreads, error)) error {
-	if after == nil {
+// person's under with_person=false). selected is the page the request read: a thread it keeps
+// stands above after, so the route's newest thread does too, and newest is read only where the
+// page kept none.
+func requireAfterWritten(after *threadPosition, selected selectedThreads, newest func() (selectedThreads, error)) error {
+	if after == nil || selected.total > 0 {
 		return nil
 	}
-	selected, err := newest()
+	route, err := newest()
 	if err != nil {
 		return fmt.Errorf("read the newest thread of the issue: %w", err)
 	}
-	if len(selected.positions) == 0 || after.newerThan(selected.positions[0]) {
+	if len(route.positions) == 0 || after.newerThan(route.positions[0]) {
 		return errorf(apicode.PositionInvalid,
-			"after is %q, above this log's last %s: no thread of the issue stands at or above it", *raw, threadActivityPosition.Field)
+			"after is %q, above this log's last %s: no thread of the issue stands at or above it", after.cursor(), threadActivityPosition.Field)
 	}
 	return nil
 }
@@ -206,8 +208,7 @@ func withPersonMember(person string) *bool {
 	if person == queryNone {
 		return nil
 	}
-	member := person == "true"
-	return &member
+	return new(person == "true")
 }
 
 // commentThreadsV2ETag is the validator of one page of an issue's comment threads: the issue, its
@@ -217,8 +218,8 @@ func withPersonMember(person string) *bool {
 // naming the version and the route, so no validator of another route or version matches this one.
 func (s *server) commentThreadsV2ETag(key, artifact string, basis commentListBasis, page threadPage, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nroute=comment-threads\nissue=%s\ncreated=%d\nwatermark=%d\nlast_seq=%d\nartifact=%q\n%s",
-		key, basis.createdAt.UnixMicro(), basis.watermark, basis.lastSeq, artifact, page.canonical())
+	_, _ = fmt.Fprintf(hash, "version=v2\nroute=%s\nissue=%s\ncreated=%d\nwatermark=%d\nlast_seq=%d\nartifact=%q\n%s",
+		commentThreadsV2Name, key, basis.createdAt.UnixMicro(), basis.watermark, basis.lastSeq, artifact, page.canonical())
 	return s.listETag(hash, trees)
 }
 
@@ -262,15 +263,15 @@ func (s *server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	if err := requireAfterWritten(query.After, page.after, func() (selectedThreads, error) {
-		return s.selectCommentThreads(r.Context(), key, "", threadPage{limit: 1})
-	}); err != nil {
-		s.refuseThreadPage(w, r, err)
-		return
-	}
 	selected, err := s.selectCommentThreads(r.Context(), key, artifact, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
+		return s.selectCommentThreads(r.Context(), key, "", threadPage{limit: 1})
+	}); err != nil {
+		s.refuseThreadPage(w, r, err)
 		return
 	}
 	rows, err := s.commentThreadRows(r.Context(), key, selected, trees)
@@ -314,9 +315,11 @@ func (s *server) writeThreadAnswerV2(w http.ResponseWriter, r *http.Request, rou
 	writeListAnswerBytes(w, false, encoded)
 }
 
-// messageThreadsV2Route and askThreadsV2Route name the routes whose validators writeThreadAnswerV2
-// hashes, so no validator of one route is the other's.
+// commentThreadsV2Name, messageThreadsV2Route and askThreadsV2Route name the routes whose
+// validators commentThreadsV2ETag and writeThreadAnswerV2 hash, so no validator of one route is
+// another's.
 const (
+	commentThreadsV2Name  = "comment-threads"
 	messageThreadsV2Route = "message-threads"
 	askThreadsV2Route     = "ask-threads"
 )
@@ -339,14 +342,14 @@ func (s *server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	if err := requireAfterWritten(query.After, page.after, func() (selectedThreads, error) {
-		return s.selectMessageThreads(r.Context(), key, threadPage{limit: 1})
-	}); err != nil {
+	selected, err := s.selectMessageThreads(r.Context(), key, page)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	selected, err := s.selectMessageThreads(r.Context(), key, page)
-	if err != nil {
+	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
+		return s.selectMessageThreads(r.Context(), key, threadPage{limit: 1})
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -412,14 +415,14 @@ func (s *server) listIssueAskThreadsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	if err := requireAfterWritten(query.After, page.after, func() (selectedThreads, error) {
-		return s.selectAskThreads(r.Context(), key, "all", threadPage{limit: 1})
-	}); err != nil {
+	selected, err := s.selectAskThreads(r.Context(), key, query.State, page)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	selected, err := s.selectAskThreads(r.Context(), key, query.State, page)
-	if err != nil {
+	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
+		return s.selectAskThreads(r.Context(), key, "all", threadPage{limit: 1})
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

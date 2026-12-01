@@ -337,21 +337,13 @@ func TestAV2RouteThatAnswersNoCutNamesNoInstant(t *testing.T) {
 			continue
 		}
 		for attempt := range 2 {
-			target := route.Pattern
-			for {
-				open := strings.IndexByte(target, '{')
-				if open < 0 {
-					break
+			target := pathParameter.ReplaceAllStringFunc(route.Pattern, func(match string) string {
+				values := candidates[match[1:len(match)-1]]
+				if len(values) == 0 {
+					return "x"
 				}
-				closing := strings.IndexByte(target[open:], '}') + open
-				wildcard := target[open+1 : closing]
-				values := candidates[wildcard]
-				value := "x"
-				if len(values) > 0 {
-					value = values[min(attempt, len(values)-1)]
-				}
-				target = target[:open] + value + target[closing+1:]
-			}
+				return values[min(attempt, len(values)-1)]
+			})
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, newDispatchRequest(t, http.MethodGet, target, nil, "alice"))
 			walked++
