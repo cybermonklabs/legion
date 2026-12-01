@@ -3454,6 +3454,29 @@ Each other later version of the plan and each `stop_task` on the issue is answer
 That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.
 
+#### Rolling back the release that ends a branch row GitHub refuses for good
+
+This release's migration `20261130081103_branch_refusals.up.sql` adds the table `branch_refusals`.
+The table records the first branch row of each issue and generation refused for good, and no later one.
+An earlier release names the table in no statement.
+
+Run the way back below at the rollback, with every project's daemon on that database stopped.
+Run it before the way back of [the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column).
+Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+It is one transaction, and each of its statements runs again with no error.
+
+```sql
+begin;
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'branch-refused';
+drop table if exists branch_refusals;
+delete from schema_version where version = 20261130081103;
+commit;
+```
+
+The header of `20261130081103_branch_refusals.up.sql` carries this same block.
+
+The way back deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals`, so the state names no `branchRefused`, and deletes the migration's version row.
+
 #### Rolling back the release that adds the request kind, the merge read kind and the never-merged column
 
 This release's migration `20261130081102_merged_new_work.up.sql` adds the kind `request` to the table `defects`, the outbox kind `merge_read`, and the column `issues.never_merged_confirmed`.
@@ -4909,6 +4932,8 @@ To return to a release before the notice, run this migration's way back first wi
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
 20261130081101_done_by_checks adds the phase `verifying`, the merge snapshot, the close wait's columns and the branch start's mark of `issues`, two columns of `production_checks`, one of `pending_task_deliveries`, the tables `defects` and `close_reads` and two outbox kinds, and it writes none of the six, so the block holds over it; a rollback past it runs the two blocks of its own section first, [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which drop what the migration adds and delete its version row, while `phases.entry` stands.
 20261130081102_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
+20261130081103_branch_refusals adds the table `branch_refusals`, and it writes none of the six, so the block holds over it.
+A rollback past it first runs the block of [its own section](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

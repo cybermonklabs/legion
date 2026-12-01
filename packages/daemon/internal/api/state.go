@@ -1062,6 +1062,12 @@ type Issue struct {
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).
 	PodHold *PodHoldView `json:"podHold,omitempty"`
+	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
+	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
+	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
+	// from every issue of the body served a caller below the branch-refused entry
+	// (withoutBranchRefused).
+	BranchRefused *BranchRefusedView `json:"branchRefused,omitempty"`
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (record.Issue.ClaimLeft): absent where the record holds none, since a release
 	// that takes the claim, or that finds none, clears it, and absent on an issue the workflow does
@@ -1069,6 +1075,17 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+}
+
+// BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
+// the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error as the
+// row kept it, and when it was refused.
+type BranchRefusedView struct {
+	Row    int64     `json:"row"`
+	Write  string    `json:"write"`
+	Kind   string    `json:"kind"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle

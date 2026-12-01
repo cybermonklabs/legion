@@ -216,12 +216,12 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
 // of the merge holds (20261129041016) and the done-by-checks and merged-new-work migrations, whose
-// list is the last word of the check. Main has recorded none of the
-// eight, and the upgrade applies all of them whatever main's newest version is: Store.apply asks
-// each migration whether its own version is recorded.
+// list is the last word of the check. The branch-refusals migration (20261130081103) writes no
+// kind list. Main has recorded none of the nine, and the upgrade applies all of them whatever
+// main's newest version is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion: true, doneByChecksVersion: true, mergedNewWorkVersion: true,
+	dropMergeHoldsVersion: true, doneByChecksVersion: true, mergedNewWorkVersion: true, branchRefusalsVersion: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each

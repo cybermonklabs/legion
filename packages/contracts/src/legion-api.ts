@@ -850,6 +850,19 @@ const legionPodHold = z.object({
   detail: nonEmptyString.optional(),
 });
 
+/** `api.BranchRefusedView` — the refusal for good of an issue's branch row (the branch-refused
+ * entry): the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error
+ * and when it was refused. Each word is a string and not an enum, so a kind a later daemon adds is
+ * read rather than refused, and the reader takes every member as optional, since no plugin code
+ * reads them (LEGION_ANSWER_READS). */
+const legionBranchRefused = z.object({
+  row: z.number().int().nonnegative().optional(),
+  write: z.string().optional(),
+  kind: z.string().optional(),
+  reason: z.string().optional(),
+  at: timestamp.optional(),
+});
+
 /** `api.ClaimLeftView` — why the newest claim release that judged the issue's Dispatch holder left
  * that holder's claim (daemon API entry 20261127202231 (claim-left), dispatch://INFRA-3144). A
  * move of the issue out of the workflow, and each session the daemon leaves behind, queue the
@@ -1118,6 +1131,10 @@ const legionIssue = z.object({
    * and a caller whose plugin declares a contract below 246 is served every issue without it
    * (the daemon's `withoutPodHold`), which is why a reader takes it as optional. */
   podHold: legionPodHold.optional(),
+  /** The refusal for good of the issue's branch row at its generation (the branch-refused entry,
+   * `legionBranchRefused`): present only while one stands, and absent from every issue of the body
+   * the route serves a caller below the entry, which is why a reader takes it as optional. */
+  branchRefused: legionBranchRefused.optional(),
   /** Why the newest claim release that judged the issue's Dispatch holder left that holder's claim
    * (`legionClaimLeft`): absent where no release left one, or where the newest that judged the
    * holder took the claim or found none. A daemon before entry 20261127202231 (claim-left) writes

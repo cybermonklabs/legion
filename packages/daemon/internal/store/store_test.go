@@ -1158,7 +1158,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261128211638: true, 20261129041016: true, 20261130081101: true, 20261130081102: true,
+	20261128211638: true, 20261129041016: true, 20261130081101: true, 20261130081102: true, 20261130081103: true,
 }
 
 const idleRelease = 20261101222956
@@ -1236,13 +1236,14 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		}},
 		// A database main migrated once it took the removal of the merge holds (20261129041016)
 		// and the pull request conflict notice (20261129140936), which is every deployment running
-		// main now. It lacks this release's done-by-checks and merged-new-work migrations — 20261130081101_done_by_checks
-		// and 20261130081102_merged_new_work — which stand above both, so the upgrade applies both
-		// after main's lists, as a fresh database does. The last list (20261130081102) is the last
-		// word: it must name every kind main's 20261129041016 keeps plus close_read,
-		// close_wait_publish and merge_read, and it must not name merge_holds_changed.
+		// main now. It lacks this release's three migrations — 20261130081101_done_by_checks,
+		// 20261130081102_merged_new_work and 20261130081103_branch_refusals — which stand above
+		// both, so the upgrade applies all three after main's lists, as a fresh database does. The
+		// last list (20261130081102) is the last word: it must name every kind main's
+		// 20261129041016 keeps plus close_read, close_wait_publish and merge_read, and it must not
+		// name merge_holds_changed.
 		{"a database main migrated through 20261129140936", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion
+			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != branchRefusalsVersion
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -470,8 +470,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database main migrated, upgraded with this release, ends at the schema a fresh database of
 // this release holds: each column, constraint, function, index and version recorded. This
-// migration and the merged-new-work one above it are the versions main lacks, both stand above
-// every migration main carries, so the upgrade applies them last, in version order, as a fresh
+// migration and the two above it (merged_new_work and branch_refusals) are the versions main
+// lacks, and all three stand above every migration main carries, so the upgrade applies them last,
+// in version order, as a fresh
 // database does. Were it below a migration of main that writes one of the same objects, the fresh
 // database would end at main's text and the upgraded one at this migration's, and the two lines are
 // what this test prints.
@@ -479,7 +480,7 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion)
+	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}
@@ -524,7 +525,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateAllBut(t, store, doneByChecksVersion, mergedNewWorkVersion)
+			migrateAllBut(t, store, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
 			if tc.waiting {
 				if err := queueRowOfKind(store, "retro_bound"); err != nil {
 					t.Fatalf("queue the waiting retro_bound row: %v", err)
