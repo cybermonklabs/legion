@@ -1321,7 +1321,9 @@ const legionP0Bound = z.object({
  * The delivery-rank entry (20261201171637) adds `rank`, the last decision from Dispatch.
  * `order` is an array even before the first read, when `setting` is absent and `readAt` is
  * null. `unread` says why the daemon cannot use a decision and since when, or is null.
- * Older daemons and bodies served below the entry omit `rank` (`withoutDeliveryRank`). */
+ * Older daemons and bodies served below the entry omit `rank` (`withoutDeliveryRank`), and every
+ * field of it is optional here because no plugin reads it, so a daemon that stops serving one is
+ * still read. */
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
@@ -1334,9 +1336,12 @@ const legionAdmission = z.object({
   rank: z
     .object({
       setting: z.enum(["priority_first", "board_rank_alone"]).optional(),
-      order: z.array(issueKey),
-      readAt: timestamp.nullable(),
-      unread: z.object({ reason: nonEmptyString, since: timestamp }).nullable(),
+      order: z.array(issueKey).optional(),
+      readAt: timestamp.nullable().optional(),
+      unread: z
+        .object({ reason: nonEmptyString.optional(), since: timestamp.optional() })
+        .nullable()
+        .optional(),
     })
     .optional(),
 });
