@@ -8,7 +8,7 @@
 # Times: throwaway runs 46045787549 (main 45c293ad, ubuntu-24.04-arm, job 140664593832: `go test -json -race` of the package beside delivery, 630 s) and 46045787166 (the package in two groups, each a leg of its own, jobs 140664592757 and 140664592533).
 # A time marked (pod) is a test changed or added after those runs, timed in a pod (`go test -race -p=1`, GOMAXPROCS=2, by name, the greatest Elapsed of the test and its subtests); TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead's is run 46194541002's (0f4c2f94, envoy-go-race leg 6, job 141134193998, 0.61 s, where it failed), whose log prints no other test's time.
 # A time marked (87671021) is a test added after those runs, timed by CI's runner in run 46247661664 of CI's own job files at 87671021's tree (envoy-go-race legs 5 and 6, jobs 141298380305 and 141298380124), the greatest Elapsed of the test and its subtests.
-# A test with no time is one main added after 87671021, named in the group go_legs.py's rule (`placed`) already ran it in, so no test moves; the next run of go_legs_groups.py times it.
+# A test with no time is one added after 87671021, named in the group go_legs.py's rule (`placed`) gives it, which is the group that already ran each one main added, so no test moves; the next run of go_legs_groups.py times it.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8, from the times below and the tests that call t.Parallel() first at 87671021: group 1 191 s, group 2 231 s.
 1:
   - TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool  # 0.1 s
@@ -27,6 +27,7 @@
   - TestAStoreOpenReturnsKeepsTheRealClock  # 0.2 s (87671021)
   - TestAStoreOpenReturnsRunsProductionsLockDiscipline  # 0.3 s (87671021)
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
+  - TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
   - TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce  # 9.3 s
@@ -59,6 +60,7 @@
   - TestEmbeddingsMigrationsLockOneTableAtATime  # 30.7 s (pod)
   - TestEveryMigrationFromTheCensusRuleOnDeclaresACensus  # 0.5 s
   - TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin  # 0.4 s
+  - TestEveryTestCallsParallelOrSaysWhyNot
   - TestGraphEdgesCarryBlockMentionsAndPartOf  # 0.3 s
   - TestGraphEdgesUnionsMentionsWithEveryStructuralRelation  # 0.5 s
   - TestHealthyAnswersWhileCloseWaitsForAConnectionInUse  # 1.6 s
@@ -95,6 +97,7 @@
   - TestMigrationDropsTheDefaultBranchCommits  # 5.6 s
   - TestMigrationGivesStoredIssueDocumentsTheirRole  # 3.5 s
   - TestMigrationKeepsAProjectsOneSourceAndItsComponents  # 2.3 s
+  - TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway
   - TestMigrationSetRefusesANewMigrationNumberedAfterTheShippedSet  # 0.5 s
   - TestMigrationStampsThePullRequestsAlreadyShipped  # 2.4 s
   - TestNoMigrationWritesAKeywordVersion  # 4.7 s
@@ -167,6 +170,7 @@
   - TestTheSearchTermQueueTriggersLockTheirTablesInOneOrder  # 0.0 s
   - TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated  # 25.6 s
   - TestTheStorePrintsNoPartOfTheDatabasePassword  # 8.7 s
+  - TestTheTextsGoWithTheirResultsRow
   - TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle  # 12.9 s
   - TestTouchedTablesOfEveryMigrationAreTheTablesItLocks  # 6.2 s
   - TestTwoOpenTestStoresAreTwoDatabases  # 0.5 s (87671021)
@@ -185,8 +189,10 @@
   - TestAClaimTooSoonAfterItsRemovalIsNotSettled  # 4.5 s
   - TestADPoPProofIsUsedOncePerTargetURI  # 10.8 s
   - TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock  # 4.6 s
+  - TestARefusalStampLogsNoDeliveryChange
   - TestAReleasedConnectionKeepsNoLargeArguments  # 0.4 s
   - TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim  # 4.6 s
+  - TestARenameMovesTheTexts
   - TestARenamePassLineThatFailsLeavesTheOthersWritten  # 4.4 s
   - TestARenamePassOutOfTimeStillCountsWhatItLeft  # 11.6 s
   - TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown  # 11.6 s
@@ -269,7 +275,10 @@
   - TestMigrationDropsTheProductionJobName  # 1.8 s
   - TestMigrationGivesApprovalAsksTheirDocumentList  # 3.7 s
   - TestMigrationIndexesAProjectsUnlinkedDocuments  # 1.8 s
+  - TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater
   - TestMigrationLetsAnIssueNameAnyRepository  # 4.2 s
+  - TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads
+  - TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow
   - TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot  # 3.5 s
   - TestMigrationSetTakesNumbersThenTimestamps  # 0.5 s
   - TestMigrationTurnsTheProductionJobIntoAList  # 2.5 s
@@ -306,9 +315,11 @@
   - TestTheLeasePoolKeepsOneRegistryPerPool  # 0.0 s
   - TestTheMarkExpiresWhileWritersOfBothModesAreInFlight  # 8.5 s
   - TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt  # 23.3 s
+  - TestTheMigrationRefusesADatabaseItCannotRead
   - TestTheNewestEventFillNeverWaitsOnAHeldIssueRow  # 0.9 s
   - TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread
   - TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet  # 4.7 s
+  - TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem
   - TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild  # 23.4 s
   - TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed  # 5.4 s
   - TestTheRefsFormsTriggersOweWhatAnyBuildWrites  # 4.5 s
@@ -317,6 +328,7 @@
   - TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped  # 10.9 s
   - TestTheReviewedTriggersAreTheOnesTheStoreHolds  # 4.5 s
   - TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder  # 5.5 s
+  - TestTheTextsTriggerReadsTheKeysFromTheTexts
   - TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheTriggerStoresTheTitleTheEventsReadAnswered  # 0.5 s
   - TestTheWrittenVersionBackfillFillsOlderRows  # 12.5 s
