@@ -194,7 +194,9 @@ func TestSummaryWithoutFileFollowsResults(t *testing.T) {
 	r, m, stdout := leanFixture(t)
 	m.Stages = []string{"build"}
 	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+0\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+0\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
+	// The shape, not the numbers: a loaded runner can start the stage a second or more in, and
+	// the controlled-clock tests check the offsets themselves.
+	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
 	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !summary.MatchString(stdout.String()) {
 		t.Fatal(stdout)
 	}
