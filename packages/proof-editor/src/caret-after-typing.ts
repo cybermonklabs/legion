@@ -41,15 +41,15 @@ interface TypedText {
  * is left alone, because a caret that did not end up in either of those two places was put
  * somewhere by a plugin that meant it (an input rule rewriting what was typed, say).
  *
- * This plugin is a workaround and is to be deleted once ProseMirror reads that keystroke back
- * correctly, or once Chromium stops leaving the caret there. Upstream has not fixed it yet: the
- * repository pins prosemirror-view 1.42.3, and the row "a word typed into a block the reader
- * has just made is stored as typed" of `packages/dispatch/e2e/build-typing.e2e.ts` is red three
- * times of three with this plugin unregistered on **1.42.9**, the newest release at the time of
- * writing, which the run installed through a `prosemirror-view` override in the root manifest.
- * Nothing between 1.42.4 and 1.42.9 claims this fix either; the nearest entries are 1.42.9's two
- * about the selection around focus, which is why that version was the one tried. So when the pin
- * moves, unregister this plugin, run that row, and delete the plugin if the row stays green.
+ * This plugin is a workaround, to be deleted once a `prosemirror-view` release names the fix, or
+ * once Chromium stops leaving the caret there. No release from 1.42.4 to 1.42.9 names it; the
+ * nearest entries are 1.42.9's two about the selection around focus. With this plugin
+ * unregistered on 1.42.9, the row "a word typed into a block the reader has just made is stored
+ * as typed" of `packages/dispatch/e2e/build-typing.e2e.ts` was red three times of three in one
+ * run, which installed 1.42.9 through a `prosemirror-view` override in the root manifest, and
+ * green thirteen times of thirteen in a later run on the repository's own pin. Chromium leaves
+ * the caret in front of the character only when no frame falls between the Enter and the
+ * character, so that row is no control for this fault: `tests/caret-after-typing.test.ts` is.
  */
 export const caretAfterTypingPlugin = $prose(() => {
   let typed: TypedText | undefined;
