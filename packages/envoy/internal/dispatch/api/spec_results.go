@@ -125,13 +125,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if files.Problems > 0 {
-		problems := "1 problem"
-		if files.Problems != 1 {
-			problems = fmt.Sprintf("%d problems", files.Problems)
-		}
-		writeError(w, r, apicode.SpecFilesRefused, fmt.Sprintf(
-			"the spec files of %s at %s have %s, so they hold no check to write a result for. The first: %s",
-			run.Repository, run.SHA, problems, files.First))
+		writeError(w, r, apicode.SpecFilesRefused, files.Refusal(run.Repository, run.SHA))
 		return
 	}
 	check, held := files.Checks[input.Check]

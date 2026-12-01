@@ -87,6 +87,18 @@ func (files Files) Tree() specgraph.Tree {
 	return tree
 }
 
+// Refusal is why files, the spec files of repository at commit, hold no check to write a result
+// for, where the graph logic finds problems in them: how many it finds, and the first. The
+// results route and the reader of a CI-results run refuse with these words (SPEC_FILES_REFUSED).
+func (files Files) Refusal(repository, commit string) string {
+	problems := "1 problem"
+	if files.Problems != 1 {
+		problems = fmt.Sprintf("%d problems", files.Problems)
+	}
+	return fmt.Sprintf("the spec files of %s at %s have %s, so they hold no check to write a result for. The first: %s",
+		repository, commit, problems, files.First)
+}
+
 // workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
 // check runs of each of its jobs, the job's `name:` where it sets one and else its id, among the
 // names of the jobs with a matrix or among those of the jobs with none. A job whose name holds an
@@ -362,9 +374,9 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	return "", "", refusal
 }
 
-// calledJobSeparator is what GitHub writes between the calling job's name and the called job's in
+// CalledJobSeparator is what GitHub writes between the calling job's name and the called job's in
 // the name of the check run of a job of a called (reusable) workflow.
-const calledJobSeparator = " / "
+const CalledJobSeparator = " / "
 
 // checkRunReading is one way to read a check run's name: part is the name GitHub gives the check
 // run of a job of the workflow file the job ran, and caller the name of the job that called that
@@ -387,9 +399,9 @@ func (r checkRunReading) of(name string) string {
 // values, so either can hold " / ", and no one " / " is where the calling job's name ends.
 func readingsOf(name string) []checkRunReading {
 	readings := []checkRunReading{{part: name}}
-	for at := 1; at+len(calledJobSeparator) < len(name); at++ {
-		if strings.HasPrefix(name[at:], calledJobSeparator) {
-			readings = append(readings, checkRunReading{caller: name[:at], part: name[at+len(calledJobSeparator):]})
+	for at := 1; at+len(CalledJobSeparator) < len(name); at++ {
+		if strings.HasPrefix(name[at:], CalledJobSeparator) {
+			readings = append(readings, checkRunReading{caller: name[:at], part: name[at+len(CalledJobSeparator):]})
 		}
 	}
 	return readings
@@ -559,7 +571,7 @@ func readWorkflowJobs(content []byte) workflowJobs {
 	var jobs workflowJobs
 	for id, job := range workflow.Jobs {
 		name := id
-		if node := yamlValue(&job.Name); node.Kind != 0 && node.Tag != "!!null" {
+		if node := YAMLValue(&job.Name); node.Kind != 0 && node.Tag != "!!null" {
 			if node.Kind != yaml.ScalarNode {
 				jobs.Expressions = true
 				continue
@@ -570,7 +582,7 @@ func readWorkflowJobs(content []byte) workflowJobs {
 			jobs.Expressions = true
 			continue
 		}
-		matrix := yamlValue(&job.Strategy.Matrix)
+		matrix := YAMLValue(&job.Strategy.Matrix)
 		if matrix.Kind == yaml.MappingNode && len(matrix.Content) > 0 ||
 			matrix.Kind == yaml.ScalarNode && matrix.Tag != "!!null" && matrix.Value != "" {
 			jobs.Matrix = append(jobs.Matrix, name)
@@ -584,8 +596,8 @@ func readWorkflowJobs(content []byte) workflowJobs {
 	return jobs
 }
 
-// yamlValue is the node an alias names, followed to the end, or node itself where it is no alias.
-func yamlValue(node *yaml.Node) *yaml.Node {
+// YAMLValue is the node an alias names, followed to the end, or node itself where it is no alias.
+func YAMLValue(node *yaml.Node) *yaml.Node {
 	for node.Kind == yaml.AliasNode && node.Alias != nil {
 		node = node.Alias
 	}
