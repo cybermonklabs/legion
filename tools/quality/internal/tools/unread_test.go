@@ -161,6 +161,46 @@ func TestGolangciSkipsAPackageTheDefaultTagsLeaveOut(t *testing.T) {
 	}
 }
 
+// TestGolangciNamesATagOnlyPackagesFileUnreadInAWholeModuleCall: a change to a module's go.mod
+// makes its call the whole module, ./..., and go's ./... leaves out a package whose Go files the
+// default build tags all leave out, so golangci-lint never reads a changed file there. The side
+// names that file unread, for a PARTIAL row, as it does when the call names the package.
+func TestGolangciNamesATagOnlyPackagesFileUnreadInAWholeModuleCall(t *testing.T) {
+	const tagged = "app/smoke/smoke.go"
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": golangciAttributes,
+		"app/go.mod":     golangciGoMod("example.com/app"),
+		tagged:           "//go:build smoke\n\npackage smoke\n",
+		"app/p/p.go":     "package p\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{
+		"app/go.mod": golangciGoMod("example.com/app") + "\n// The module's one comment.\n",
+		tagged:       "//go:build smoke\n\npackage smoke\n\nconst smoke = true\n",
+	}, nil, "edit the go.mod and the smoke package")
+	env := golangciTestEnv(t, repo, base, head)
+	side := run.Side{Name: "head", Root: repo, Files: []string{"app/go.mod", tagged}}
+	ctx := context.Background()
+	plan, err := NewGolangci().Plan(ctx, env, nil, side.Files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := golangciCalls(ctx, env, side, plan.Units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []golangciCall{{Module: "app", Patterns: []string{"./..."}, GoWork: "off"}}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("golangci-lint calls = %+v, want %+v", calls, want)
+	}
+	_, unread, err := golangciFilterCalls(ctx, repo, side.Files, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unread, []string{tagged}) {
+		t.Fatalf("unread = %v, want [%s]: golangci-lint's ./... never reads it", unread, tagged)
+	}
+}
+
 // TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt: the package still lints under the
 // default tags, and the side names the file it left out, for a PARTIAL row.
 func TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt(t *testing.T) {
