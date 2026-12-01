@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
-import { ApiError, api, issuePatchRequest, type WriteBounds } from "../../api/client";
+import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import { useMountedRef } from "../../hooks/useMountedRef";
@@ -12,111 +12,46 @@ import {
   type StatusMoveEnd,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
-import { SendStoppedError, stoppedWriteNote, WriteRefusedHere } from "../writes/keyed-write";
-import { type Shape, shape } from "../writes/tab-storage";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind } from "../writes/write-store";
+import { isLive, type Write, writesOf } from "../writes/write-store";
 import { boardMovesOf, type MovePlan } from "./board-drop";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
+import {
+  type BoardPlace,
+  boardPlaceWrite,
+  PlaceNotKept,
+  type PressedCard,
+  placeAttempt,
+} from "./board-place";
 import { projectIssuesQueryKey } from "./issue-filters";
+
+// The place of a card a move makes is a write kind of its own, loaded with the app's shell
+// (`board-place.ts`): the board says what it says of a place it did not write, and so does the
+// shell's Pending changes once the board has gone, which the browser rows read from here.
+export { type PlaceNotKeptWhy, placeNotKeptMessage } from "./board-place";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
 
-/** Why a place a move made wrote nothing: the card stands otherwise than the press of that move
- *  read it, or Dispatch did not answer the read of it. */
-export type PlaceNotKeptWhy = "changed" | "unread";
-
-/** What the board says of the place of `key` a move made and did not write. A place is written
- *  whole or not at all, so nothing of it went out and the card keeps the place Dispatch holds
- *  it at. */
-export function placeNotKeptMessage(key: string, why: PlaceNotKeptWhy): string {
-  return why === "unread"
-    ? `${key} could not be read, so the place you moved it to was not kept.`
-    : `${key} changed since you moved it, so the place you moved it to was not kept.`;
+/** What the shell's Pending changes names a move of the card `key`, and the place that move
+ *  makes: both halves of one move of the reader's, which the line names once. */
+function movedOnTheBoard(key: string): string {
+  return `${key} moved on the board`;
 }
 
-/** A place the page refused itself, before any PATCH of it went out. Its message is what the
- *  board says of it, and what the shell's Pending changes says once the board has gone. */
-class PlaceNotKept extends WriteRefusedHere {
-  constructor(key: string, why: PlaceNotKeptWhy) {
-    super(placeNotKeptMessage(key, why));
-    this.name = "PlaceNotKept";
-  }
+/** The line every write of the issue `key` takes its turn on, in press order: the header's
+ *  status, its fields, a components save, and both halves of a board move. */
+function issuesLine(key: string): string {
+  return `issue:${key}`;
 }
 
-/** The card as the press of a move read it in the board's list: the standing every place of that
- *  move holds the card to before it writes (`stillStands`). */
-interface PressedCard {
-  readonly priority: number | null;
-  readonly rank: string;
-  readonly status: string;
+/** Whether a write the page holds is the issue `key`'s and may still reach Dispatch: one out,
+ *  or waiting its turn on that line. */
+function liveOnTheLine(key: string): (write: Write) => boolean {
+  const line = issuesLine(key);
+  return (write) => write.target === line && isLive(write);
 }
-
-/** Whether the card `now` - as the board's list reads it, or as Dispatch answers a read of it -
- *  still stands as `at`. A place writes its priority and its rank whole only then: both were
- *  chosen for the cell the card was moved to, and a card at another status, priority or rank has
- *  been written since the press, by this page or by anyone else. */
-function stillStands(now: PressedCard, at: PressedCard): boolean {
-  return now.priority === at.priority && now.rank === at.rank && now.status === at.status;
-}
-
-/** One place of the board as the write store keeps it: the card, the standing it must still be
- *  at, and what the PATCH writes - the card's rank, its priority for a move into another lane,
- *  and its status where the move's own PATCH carries it. */
-interface BoardPlace {
-  readonly at: PressedCard;
-  readonly input: Pick<UpdateIssueInput, "priority" | "rank" | "status">;
-  readonly key: string;
-}
-
-const keptPlace = shape.record({
-  at: shape.record({
-    priority: shape.nullable(shape.number),
-    rank: shape.string,
-    status: shape.string,
-  }),
-  input: shape.record({
-    priority: shape.optional(shape.nullable(shape.number)),
-    rank: shape.optional(
-      shape.nullable(
-        shape.record({
-          after: shape.optional(shape.nullable(shape.string)),
-          before: shape.optional(shape.nullable(shape.string)),
-        })
-      )
-    ),
-    status: shape.optional(shape.nullable(shape.string)),
-  }),
-  key: shape.string,
-}) satisfies Shape<BoardPlace>;
-
-/** One attempt of a place: Dispatch's answer to a read of the card, which must still stand as
- *  the press read it, and then the PATCH of the place. Nothing goes out where the card stands
- *  otherwise, nor where that read failed or was refused - the card could not be read, so the
- *  place is not kept - and the write is refused in the page's own words (`PlaceNotKept`). */
-async function placeAttempt({ at, input, key }: BoardPlace, bounds: WriteBounds): Promise<Issue> {
-  const card = await api.getIssue(key).catch(() => undefined);
-  if (card === undefined) {
-    throw new PlaceNotKept(key, "unread");
-  }
-  if (!stillStands(card, at)) {
-    throw new PlaceNotKept(key, "changed");
-  }
-  return api.send(issuePatchRequest(key, input), bounds);
-}
-
-/** Every place a move of a card's status makes once it has waited - on its dry run, on its
- *  question, or on a chosen change that lands after that question closed: one write on the
- *  issue's line (`issue:<KEY>`), whose attempt reads the card at its turn there, so what it
- *  reads holds every write of that issue pressed before it. A reload, and the Retry the shell's
- *  Pending changes offers, make that same attempt again, which reads and compares afresh and so
- *  writes only a place the card still allows (`resume`). */
-const boardPlaceWrite = defineWriteKind<BoardPlace>({
-  kept: keptPlace,
-  name: "board-place",
-  resume: (place) => (bounds) => placeAttempt(place, bounds),
-});
 
 const everyIssue = () => true;
 
@@ -176,6 +111,14 @@ function withStatusChange(
     const entry = moved.get(issue.key);
     return entry === undefined ? issue : { ...issue, parent: entry.parent, status: entry.status };
   });
+}
+
+/** `issues` with the card `key` at `rank`, the rank Dispatch answered a place of it with. The
+ *  list is left as it is where it holds no such card or holds it at that rank already. */
+function withAnsweredRank(issues: IssueSummary[], key: string, rank: string): IssueSummary[] {
+  const card = issues.find((issue) => issue.key === key);
+  if (card === undefined || card.rank === rank) return issues;
+  return issues.map((issue) => (issue === card ? { ...issue, rank } : issue));
 }
 
 /**
@@ -263,8 +206,8 @@ export function useBoardMoves(
   // components save.
   const write = {
     inline: () => mounted.current,
-    label: ({ key }: BoardMoveVariables) => `${key} moved on the board`,
-    target: ({ key }: BoardMoveVariables) => `issue:${key}`,
+    label: ({ key }: BoardMoveVariables) => movedOnTheBoard(key),
+    target: ({ key }: BoardMoveVariables) => issuesLine(key),
     request: ({ input, key }: BoardMoveVariables) => issuePatchRequest(key, input),
     mutationKey: boardMoveMutationKey(project),
   };
@@ -280,10 +223,10 @@ export function useBoardMoves(
     detail: (place: BoardPlace) => place,
     inline: () => mounted.current,
     kind: boardPlaceWrite,
-    label: ({ key }: BoardPlace) => `${key} moved on the board`,
+    label: ({ key }: BoardPlace) => movedOnTheBoard(key),
     method: "PATCH" as const,
     mutationKey: boardMoveMutationKey(project),
-    target: ({ key }: BoardPlace) => `issue:${key}`,
+    target: ({ key }: BoardPlace) => issuesLine(key),
     write: placeAttempt,
   };
   const late = useKeyedWrite<Issue, BoardPlace, unknown, BoardPlace>({
@@ -321,21 +264,15 @@ export function useBoardMoves(
     },
     [labels, project, queryClient, queryKey]
   );
-  /** The place of a card as `place` sends it: one keyed write carrying the standing the card
-   *  must still be at, which its attempt reads the card against before any PATCH goes. The one
-   *  made once a question has closed takes the board's scope (`late`); the one made inside the
-   *  check takes none (`placing`). */
-  const sendLatePlace = useCallback(
-    (at: PressedCard): MoveWrite =>
+  /** The place of a card as `place` sends it: one keyed write, made through `send` - the one
+   *  made once a question has closed takes the board's scope (`latePlace`), the one made inside
+   *  the check takes none (`placeInCheck`) - carrying the standing `at` the card must still be
+   *  at, which its attempt reads the card against before any PATCH of it goes. */
+  const sendPlace = useCallback(
+    (send: (place: BoardPlace) => Promise<Issue | null>, at: PressedCard): MoveWrite =>
       ({ input, key }) =>
-        latePlace({ at, input, key }),
-    [latePlace]
-  );
-  const sendPlaceInCheck = useCallback(
-    (at: PressedCard): MoveWrite =>
-      ({ input, key }) =>
-        placeInCheck({ at, input, key }),
-    [placeInCheck]
+        send({ at, input, key }),
+    []
   );
   /** Places the move `plan` makes of the list as it reads now, tells `onPlaced`, and sends its
    *  change through `send`; on a refusal puts the list back and says why - but for the rule's
@@ -360,7 +297,16 @@ export function useBoardMoves(
       queryClient.setQueryData(queryKey, moved.issues);
       onPlaced?.();
       try {
-        await send({ input: moved.input, key });
+        const answer = await send({ input: moved.input, key });
+        // The rank Dispatch answered with, into the list's entry for the card: the list holds
+        // the rank the card stood at before the move until it is read again, and that read is
+        // not awaited, so a press of the card made meanwhile would hold its own place to a rank
+        // Dispatch no longer holds, and that place would not be kept (`PressedCard`).
+        if (answer !== null) {
+          queryClient.setQueryData<IssueSummary[]>(queryKey, (issues) =>
+            issues === undefined ? issues : withAnsweredRank(issues, key, answer.rank)
+          );
+        }
         return { landed: true };
       } catch (cause) {
         queryClient.setQueryData(queryKey, previous);
@@ -415,14 +361,14 @@ export function useBoardMoves(
    *
    *  Where the change landed with the question open (`changed`), the place goes inside the
    *  check, which holds the board's scope already, so its write takes none of its own
-   *  (`placing`); its attempt reads the card at its turn on the issue's line, and the status
+   *  (`placeInCheck`); its attempt reads the card at its turn on the issue's line, and the status
    *  that read must hold is the one the chosen change set.
    *
    *  Where the question closed while the change was out (`writing`), the check ended without it,
    *  so later drops and list reads do not wait on a write the reader left: the place goes once the
    *  change lands, and none where it was refused or stopped - the end's `landing` says why, which
    *  `error` shows (or Pending changes once the board has gone, `inline`). Made outside the check,
-   *  that place is one write of the board's on the issue's line (`sendLatePlace`), in turn with
+   *  that place is one write of the board's on the issue's line (`latePlace`), in turn with
    *  the board's other moves and with every other write of that issue, from the list as it reads
    *  at the landing, so a drop made meanwhile is kept. A later move of the same card waits on that
    *  line behind the change and goes before this place, which would overwrite it, so where the
@@ -448,7 +394,7 @@ export function useBoardMoves(
       onPlaced?: OnPlaced
     ) => {
       if (end.kind === "changed") {
-        const send = at === undefined ? placedMove : sendPlaceInCheck({ ...at, status });
+        const send = at === undefined ? placedMove : sendPlace(placeInCheck, { ...at, status });
         await placeAfterChange(key, plan, end.answer, send, onPlaced);
       } else if (end.kind === "writing") {
         void end.landing.then(async (landing) => {
@@ -466,21 +412,22 @@ export function useBoardMoves(
           }
           if (!boardMovesOf(queryClient).isNewest(key, plan)) return;
           // The card stands at the status the chosen change set once it has landed.
-          const send = at === undefined ? patchMove : sendLatePlace({ ...at, status });
+          const send = at === undefined ? patchMove : sendPlace(latePlace, { ...at, status });
           await placeAfterChange(key, plan, landing.answer, send);
         });
       }
     },
     [
       labels,
+      latePlace,
       patchMove,
       placeAfterChange,
+      placeInCheck,
       placedMove,
       project,
       queryClient,
       queryKey,
-      sendLatePlace,
-      sendPlaceInCheck,
+      sendPlace,
     ]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
@@ -515,7 +462,7 @@ export function useBoardMoves(
       const end = await move({
         key,
         patch: async () => {
-          const send = at === undefined ? placedMove : sendPlaceInCheck(at);
+          const send = at === undefined ? placedMove : sendPlace(placeInCheck, at);
           const { landed, refusal } = await place(key, plan, send, onPlaced);
           void refetch(landed);
           if (isParentStatusConflict(refusal)) {
@@ -528,7 +475,7 @@ export function useBoardMoves(
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
       await placeOnceChanged(end, key, status, plan, at, onPlaced);
     },
-    [asked, move, place, placeOnceChanged, placedMove, refetch, sendPlaceInCheck]
+    [asked, move, place, placeInCheck, placeOnceChanged, placedMove, refetch, sendPlace]
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
@@ -540,9 +487,13 @@ export function useBoardMoves(
    *  `plan` is its newest from then on, and the move is not done until the call ends. A move of
    *  the card's status, the one kind that waits on a dry run or a question, records the card as
    *  the list reads it at the press (`PressedCard`): each place it makes after waiting goes whole
-   *  while the card still stands so, and not at all where it stands otherwise. While an earlier
-   *  move of the card is not done, the list holds neither what that move writes nor what Dispatch
-   *  will hold once it lands, so the press records no standing and its places go whole. */
+   *  while the card still stands so, and not at all where it stands otherwise. The press records
+   *  no standing, and its places then go whole as a move with no question goes, while the list
+   *  may hold neither what a write still out will write nor what Dispatch will hold once it
+   *  lands: while an earlier move of the card is not done (`earlier`), and while a write of this
+   *  page is live on the issue's line - a status written on the issue page, which writes no
+   *  project list - since that write goes before this move's places on the line, and they read
+   *  the card behind it. */
   const commit = useCallback(
     async (key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
@@ -563,9 +514,10 @@ export function useBoardMoves(
           await refetch(landed);
           return;
         }
-        const at: PressedCard | undefined = earlier
-          ? undefined
-          : { priority: card.priority, rank: card.rank, status: card.status };
+        const at: PressedCard | undefined =
+          earlier || writesOf(queryClient).rows().some(liveOnTheLine(key))
+            ? undefined
+            : { priority: card.priority, rank: card.rank, status: card.status };
         if (cardHasParentOrOpenChild(card)) {
           await inScope(() => checked(key, status, plan, at, onPlaced));
           return;

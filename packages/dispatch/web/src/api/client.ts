@@ -1382,8 +1382,11 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string) {
-    return this.read("/api/v1/issues/{key}", { key });
+  /** One read of the issue `key`. `bounds` holds it to a deadline of the caller's: the place a
+   *  board move makes reads the card within its attempt's (`board-place.ts`), since that read
+   *  holds the issue's line while it is out. Left out, a GET's own (`REQUEST_DEADLINE_MS`). */
+  getIssue(key: string, bounds: RequestBounds = {}) {
+    return this.read("/api/v1/issues/{key}", { key }, undefined, {}, bounds.deadlineMs);
   }
 
   /** What a reference to the issue or one of its documents shows: title, status and each

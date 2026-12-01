@@ -5,7 +5,13 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { keySpent, SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  keySpent,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+  WriteRefusedHere,
+} from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 
 /**
@@ -49,7 +55,15 @@ export const PRESENTATIONS = ["composer", "indicator", "quiet"] as const;
 export type Presentation = (typeof PRESENTATIONS)[number];
 
 /** A refusal as it is kept: the reader stopped the write, a reload interrupted it too long ago to
- *  be made again on its own, Dispatch refused it, or another error. */
+ *  be made again on its own, Dispatch refused it, the page refused it itself in its own words
+ *  (`here`, `WriteRefusedHere`: a board place the card no longer allows), or another error.
+ *
+ *  The page's own is the one member a release older than this one cannot read, and the format's
+ *  version stands still for it all the same (`FORMAT_VERSION`): a version of its own would have
+ *  this release drop every entry an older one wrote, losing each write a reader has out at the
+ *  reload that brings this release in, while an older release reading an entry of this one
+ *  drops only a write the page refused itself - never sent, so nothing of it is lost but the
+ *  words - as it already drops a write whose kind that release does not know (`Writes.resume`). */
 export type KeptRefusal =
   | { readonly kind: "interrupted" }
   | { readonly kind: "stopped" }
@@ -59,6 +73,7 @@ export type KeptRefusal =
       readonly code: string | null;
       readonly message: string;
     }
+  | { readonly kind: "here"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
 /** Where a kept write stood when it was last written: waiting its turn behind an earlier write to
@@ -109,9 +124,6 @@ export interface KeptWrite {
    *  such field, and `load` is the one place that converts a missing one (`KeptEntry`), so
    *  nowhere else is absence a case. */
   readonly carried: WriteMethod | null;
-  /** The issue the write changes (`WriteBase.issue`), or `null` for none. An entry written before
-   *  the field existed holds none, and a reload names the issue of its request's path instead. */
-  readonly issue?: string | null;
   /** Whether the write goes under its key (`Write.keyed`), as its press registered it, which
    *  the indicator reads for what its Retry does. Every write kept here holds the field, which
    *  this release is the first to write; `load` is the one place that reads an entry an older
@@ -128,7 +140,7 @@ const keptRefusalShape = shape.either(
     message: shape.string,
     status: shape.number,
   }),
-  shape.record({ kind: shape.oneOf("error"), message: shape.string })
+  shape.record({ kind: shape.oneOf("error", "here"), message: shape.string })
 ) satisfies Shape<KeptRefusal>;
 
 const keptStateShape = shape.either(
@@ -168,7 +180,6 @@ type KeptEntry = Omit<KeptWrite, "carried" | "keyed"> & {
 const keptEntryShape = shape.record({
   carried: shape.optional(shape.nullable(shape.oneOf(...WRITE_METHODS))),
   detail: shape.unknown,
-  issue: shape.optional(shape.nullable(shape.string)),
   key: shape.string,
   keyed: shape.optional(shape.boolean),
   kind: shape.string,
@@ -183,13 +194,16 @@ const keptEntryShape = shape.record({
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
 
-/** How `error`, a write's refusal, is kept. */
+/** How `error`, a write's refusal, is kept. One the page refused itself carries the page's own
+ *  words for why, which the shell's line says again once a reload has taken it up
+ *  (`refusalReason`), so it is kept as that rather than as a plain error. */
 export function keptRefusal(error: Error): KeptRefusal {
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
     return { code: error.code ?? null, kind: "api", message: error.message, status: error.status };
   }
+  if (error instanceof WriteRefusedHere) return { kind: "here", message: error.message };
   return { kind: "error", message: error.message };
 }
 
@@ -216,6 +230,8 @@ export function refusalFrom(
       return spent ? new SendExpiredError() : new SendStoppedError();
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
+    case "here":
+      return new WriteRefusedHere(kept.message);
     case "error":
       return new Error(kept.message);
   }

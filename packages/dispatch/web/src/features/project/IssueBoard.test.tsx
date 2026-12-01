@@ -63,10 +63,11 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { issueStatuses } from "./board-model";
 import { placeNotKeptMessage, staleBoardMessage, useBoardMoves } from "./board-moves";
+import { boardPlaceWrite, PlaceNotKept } from "./board-place";
 import { IssueBoard } from "./IssueBoard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -77,16 +78,33 @@ beforeAll(async () => {
 
 // Every place a move of a card's status makes once it has waited - on its dry run, on its
 // question, or on a chosen change that lands after that question closed - reads the card before
-// it writes (`board-moves.ts`), so each such row needs Dispatch's answer for it. This is the
-// card as the lists below hold it, in Todo: a row whose change moves it, or that reads another
-// standing, answers that read itself.
+// it writes (`board-place.ts`), so each such row needs Dispatch's answer for it. One spy answers
+// every such read, by the key it reads: CORE-1, the card the rows move, as the lists below hold
+// it, in Todo, and a read of any other key fails, so a place that reads the wrong card fails
+// with it. A row whose change moves CORE-1, or that reads another standing, answers that read
+// itself (`cardStandsAt`), as does one that places another card.
 let cardRead: Mock<typeof api.getIssue> | undefined;
 beforeEach(() => {
-  cardRead = spyOn(api, "getIssue").mockImplementation(async () => core1Read({ status: "todo" }));
+  cardRead = spyOn(api, "getIssue");
+  cardStandsAt({ status: "todo" });
 });
 afterEach(() => {
   cardRead?.mockRestore();
   cardRead = undefined;
+});
+
+/** The one spy on `api.getIssue` this file's `beforeEach` made, for a row that reads its calls
+ *  or answers a read of its own. */
+function cardReads(): Mock<typeof api.getIssue> {
+  if (cardRead === undefined) throw new Error("no read of the card is armed");
+  return cardRead;
+}
+
+/** The bounds the read a place makes carries: the attempt's own, so the read is held to the
+ *  attempt's deadline rather than a read's longer one (`board-place.ts`). */
+const placeReadBounds = expect.objectContaining({
+  deadlineMs: KEYED_SEND_ATTEMPT_MS,
+  key: expect.any(String),
 });
 
 function CurrentRoute(): ReactNode {
@@ -2504,6 +2522,46 @@ test("board: checking - the dry run answers 200, and the move goes as today", as
   }
 });
 
+// The board's list keeps the rank a card stood at before a move of it until the list is read
+// again, and that read is not awaited, so a second drag of the card in that window would hold
+// its own place to a rank Dispatch no longer holds and that place would not be kept. The place
+// of the first move puts the rank Dispatch answered it with into the list, so the second press
+// records what Dispatch holds.
+test("board: checking - a second drag of a card pressed after the first move's PATCH answered, before the list is read again, writes its place", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const statusChanges = answerStatusChanges().mockResolvedValue(fixtureAnswer("dry-run"));
+  // Dispatch ranks the card anew at each move, as it does for a move into a cell of its own.
+  const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
+    ...patched,
+    rank: "m",
+    status: typeof input.status === "string" ? input.status : patched.status,
+  }));
+  const hook = renderMoves(queryClient);
+  try {
+    await act(() => hook.result.current.moveCard("CORE-1", "in_progress", 1));
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    // The list is not read again before the second press, and Dispatch answers the read of the
+    // card with the rank its first move gave it.
+    cardStandsAt({ rank: "m", status: "in_progress" });
+
+    await act(() => hook.result.current.moveCard("CORE-1", "testing", 0));
+    expect(
+      bodies(patchIssue),
+      "the second drag held its place to the rank the card stood at before the first move"
+    ).toEqual([
+      { rank: { after: "CORE-3" }, status: "in_progress" },
+      { rank: {}, status: "testing" },
+    ]);
+    expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 test("board: writing - a choice that lands sends the status change, then the card's rank PATCH, and the card moves", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -3027,7 +3085,7 @@ test("board: writing - a lane drop whose chosen write lands after the question c
   const write = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerTheQuestion(() => write.promise);
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
-  const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
+  cardStandsAt();
   const hook = renderMoves(queryClient);
   try {
     await chooseAndClose(
@@ -3061,7 +3119,6 @@ test("board: writing - a lane drop whose chosen write lands after the question c
     expect(hook.result.current.error).toBeUndefined();
   } finally {
     hook.unmount();
-    reads.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }
@@ -3083,10 +3140,15 @@ function core1Read(fields: Partial<IssueDetails> = {}): IssueDetails {
   };
 }
 
-/** Has Dispatch answer a read of CORE-1 with the card at `fields`, for a row whose chosen change
- *  moves it before the place of its move reads it. */
-function cardStandsAt(fields: Partial<IssueDetails>): void {
-  spyOn(api, "getIssue").mockImplementation(async () => core1Read(fields));
+/** Has Dispatch answer a read of `key` with CORE-1's card at `fields` - what a row whose change
+ *  moves the card, or that reads another standing, seeds - and a read of any other key with a
+ *  failure. It re-arms the one spy the file's `beforeEach` made, so no row leaves a second spy
+ *  on `api.getIssue` behind. */
+function cardStandsAt(fields: Partial<IssueDetails> = {}, key = "CORE-1"): void {
+  cardRead?.mockImplementation(async (read) => {
+    if (read !== key) throw new Error(`this row seeded no read of ${read}`);
+    return core1Read(fields);
+  });
 }
 
 /** A lane drop whose question closed with its chosen change out (`laneDropLeftOut`), as a row
@@ -3118,7 +3180,8 @@ async function laneDropLeftOut(
   queryClient.setQueryData(queryKey, laneDropIssues);
   const write = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerTheQuestion(() => write.promise);
-  const reads = spyOn(api, "getIssue").mockImplementation(async () => core1Read());
+  const reads = cardReads();
+  cardStandsAt();
   const hook = renderMoves(queryClient);
   await chooseAndClose(
     hook,
@@ -3133,7 +3196,6 @@ async function laneDropLeftOut(
   };
   const leave = () => {
     hook.unmount();
-    reads.mockRestore();
     statusChanges.mockRestore();
   };
   return { land, leave, queryKey, reads, said: () => hook.result.current.error };
@@ -3172,7 +3234,7 @@ test("board: writing - a priority picked on the card after a lane drop whose que
     // and Dispatch holds P2 by the time the late place reads the card.
     act(() => picker.result.current.submit(2));
     expect(patchIssue).not.toHaveBeenCalled();
-    drop.reads.mockResolvedValue(core1Read({ priority: 2, resolved_priority: 2 }));
+    cardStandsAt({ priority: 2, resolved_priority: 2 });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3198,7 +3260,7 @@ test("board: writing - a priority another surface writes to the issue's line aft
   try {
     writeOnTheIssueLine(queryClient, "CORE-1", { priority: 2 });
     expect(patchIssue).not.toHaveBeenCalled();
-    drop.reads.mockResolvedValue(core1Read({ priority: 2, resolved_priority: 2 }));
+    cardStandsAt({ priority: 2, resolved_priority: 2 });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3252,7 +3314,7 @@ test("board: writing - a priority set elsewhere that the late place's read of th
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const drop = await laneDropLeftOut(queryClient);
   try {
-    drop.reads.mockResolvedValue(core1Read({ priority: 2, resolved_priority: 2 }));
+    cardStandsAt({ priority: 2, resolved_priority: 2 });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3260,7 +3322,7 @@ test("board: writing - a priority set elsewhere that the late place's read of th
       patchIssue,
       "the drop's late place wrote its lane over a priority the page had not read"
     ).not.toHaveBeenCalled();
-    expect(drop.reads).toHaveBeenCalledWith("CORE-1");
+    expect(drop.reads).toHaveBeenCalledWith("CORE-1", placeReadBounds);
     expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
   } finally {
     drop.leave();
@@ -3277,7 +3339,7 @@ test("board: writing - a rank written since the drop leaves the late place nothi
   const drop = await laneDropLeftOut(queryClient);
   try {
     // Another tab ranked CORE-1 anew, and Dispatch answers the late place's read with it.
-    drop.reads.mockResolvedValue(core1Read({ rank: "z" }));
+    cardStandsAt({ rank: "z" });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3304,9 +3366,8 @@ test("board: writing - a late place refused once the board has gone keeps its re
   const statusChanges = answerTheQuestion(() => write.promise);
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   // Dispatch holds CORE-1 at another priority by the time the late place reads it.
-  const reads = spyOn(api, "getIssue").mockResolvedValue(
-    core1Read({ priority: 2, resolved_priority: 2 })
-  );
+  const reads = cardReads();
+  cardStandsAt({ priority: 2, resolved_priority: 2 });
   let question: ParentStatusQuestion | undefined;
   let dropInLane = (): Promise<void> => Promise.reject(new Error("the board has not rendered"));
   function Board(): ReactNode {
@@ -3336,7 +3397,7 @@ test("board: writing - a late place refused once the board has gone keeps its re
       write.resolve(fixtureAnswer("changed"));
       await settle();
     });
-    await waitFor(() => expect(reads).toHaveBeenCalledWith("CORE-1"));
+    await waitFor(() => expect(reads).toHaveBeenCalledWith("CORE-1", placeReadBounds));
     await act(() => settle());
 
     expect(
@@ -3348,9 +3409,49 @@ test("board: writing - a late place refused once the board has gone keeps its re
     );
   } finally {
     view.unmount();
-    reads.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
+  }
+});
+
+// A place the page refused itself is kept as that (`keptRefusal`), so the page a reload brings
+// up says the board's own words for it in Pending changes, with Retry and Discard - not the
+// words of a write that could not reach Dispatch, which nothing of this one tried to.
+test("board: writing - a place the page refused, taken up after a reload, still says the board's words in Pending changes", async () => {
+  const before = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const refused = new PlaceNotKept("CORE-1", "changed");
+  act(() => {
+    void writesOf(before)
+      .run({
+        detail: {
+          at: { priority: null, rank: "a", status: "todo" },
+          input: { rank: { after: "CORE-3" } },
+          key: "CORE-1",
+        },
+        kind: boardPlaceWrite,
+        label: "CORE-1 moved on the board",
+        method: "PATCH",
+        presentation: "indicator",
+        target: "issue:CORE-1",
+        write: () => Promise.reject(refused),
+      })
+      .catch(() => undefined);
+  });
+  await waitFor(() => expect(writesOf(before).rows()[0]?.status).toBe("refused"));
+  // The reader reloads: the page's own store takes up what the tab kept.
+  const after = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  after.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const { view } = renderBesideShell(null, after, { shell: true });
+  try {
+    act(() => writesOf(after).resume("alice"));
+    expectKeptInPendingChanges(
+      `Not saved: CORE-1 moved on the board — ${placeNotKeptMessage("CORE-1", "changed")}`
+    );
+  } finally {
+    view.unmount();
+    before.clear();
+    after.clear();
   }
 });
 
@@ -3369,9 +3470,8 @@ test("board: checking - a priority picked on the card while a lane drop's dry ru
   const patchIssue = answerIssuePatches()
     .mockResolvedValueOnce({ ...patched, priority: 2, resolved_priority: 2 })
     .mockResolvedValue(patched);
-  const reads = spyOn(api, "getIssue").mockResolvedValue(
-    core1Read({ priority: 2, resolved_priority: 2, status: "todo" })
-  );
+  const reads = cardReads();
+  cardStandsAt({ priority: 2, resolved_priority: 2, status: "todo" });
   const hook = renderMoves(queryClient);
   const picker = renderPriorityPicker(queryClient);
   try {
@@ -3393,11 +3493,56 @@ test("board: checking - a priority picked on the card while a lane drop's dry ru
       "the move's PATCH wrote its lane over the priority the reader picked during its dry run"
     ).toEqual([{ priority: 2 }]);
     expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1", "changed"));
-    expect(reads).toHaveBeenCalledWith("CORE-1");
+    expect(reads).toHaveBeenCalledWith("CORE-1", placeReadBounds);
   } finally {
     picker.unmount();
     hook.unmount();
-    reads.mockRestore();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// A write of the issue page's own - the header's status - writes no project list, so a drag
+// pressed while it is out would hold its place to what the list still draws, which Dispatch is
+// about to change. The press records no standing while a write of this page is live on the
+// issue's line, as it records none while an earlier move of the card is not done, and the
+// move's PATCH goes whole once that write lands: the drop's status, its rank and its lane's
+// priority.
+test("board: checking - a lane drop pressed while a write of this page is still out on the issue's line writes its place once that write lands", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
+  const statusChanges = answerStatusChanges().mockResolvedValue(fixtureAnswer("dry-run"));
+  const written = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => written.promise)
+    .mockResolvedValue(patched);
+  // Dispatch holds the status that write sets by the time anything reads the card.
+  cardStandsAt({ status: "backlog" });
+  const hook = renderMoves(queryClient);
+  try {
+    writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    // The reader drags the card into the P0 lane's In progress while that write is still out.
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
+      await settle();
+    });
+
+    await act(async () => {
+      written.resolve({ ...patched, status: "backlog" });
+      await moved;
+    });
+    expect(
+      bodies(patchIssue),
+      "the drop held its place to what the list drew while a write of the page was out"
+    ).toEqual([
+      { status: "backlog" },
+      { priority: 0, rank: { after: "CORE-3" }, status: "in_progress" },
+    ]);
+    expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }
@@ -3644,7 +3789,7 @@ test("board: writing - a place that lands once its question closed leaves the re
   const patchIssue = answerIssuePatches()
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }))
     .mockResolvedValue(patched);
-  const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
+  cardStandsAt();
   const hook = renderMoves(queryClient);
   try {
     await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
@@ -3669,7 +3814,6 @@ test("board: writing - a place that lands once its question closed leaves the re
     );
   } finally {
     hook.unmount();
-    reads.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }
@@ -3724,7 +3868,7 @@ test("board: writing - a chosen change refused after its question closed stays o
 /** Waits until the late place of `drop` (`laneDropLeftOut`) has read CORE-1 at the landing
  *  (`reads`) and every board move it sent has landed: a row then reads what that place wrote. */
 async function latePlaceDone(drop: LaneDrop, queryClient: QueryClient) {
-  await waitFor(() => expect(drop.reads.mock.calls).toContainEqual(["CORE-1"]));
+  await waitFor(() => expect(drop.reads.mock.calls.map(([key]) => key)).toContain("CORE-1"));
   await act(() => settle());
   await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
   await act(() => settle());
@@ -3743,7 +3887,7 @@ test("board: writing - a status written to the issue's line after a lane drop wh
   try {
     writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
     expect(patchIssue).not.toHaveBeenCalled();
-    drop.reads.mockResolvedValue(core1Read({ status: "backlog" }));
+    cardStandsAt({ status: "backlog" });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3786,7 +3930,7 @@ test("board: writing - a status write stopped before a lane drop's chosen change
     // The reader retries it after the chosen change: it joins the line behind that change, and
     // Dispatch holds the status it wrote by the time the late place reads the card.
     act(() => writesOf(queryClient).retry(stopped?.id ?? 0));
-    drop.reads.mockResolvedValue(core1Read({ status: "backlog" }));
+    cardStandsAt({ status: "backlog" });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3808,7 +3952,7 @@ test("board: writing - a status set elsewhere that the late place's read of the 
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const drop = await laneDropLeftOut(queryClient);
   try {
-    drop.reads.mockResolvedValue(core1Read({ status: "backlog" }));
+    cardStandsAt({ status: "backlog" });
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
@@ -3947,7 +4091,7 @@ test("board: writing - a chosen write that lands once the board has gone and its
   const statusChanges = answerTheQuestion(() => write.promise);
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(parentIssues);
-  const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
+  cardStandsAt();
   const hook = renderMoves(queryClient);
   try {
     await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
@@ -3968,7 +4112,6 @@ test("board: writing - a chosen write that lands once the board has gone and its
     expect(listIssues).toHaveBeenCalledWith({ project: "CORE" });
   } finally {
     hook.unmount();
-    reads.mockRestore();
     listIssues.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
