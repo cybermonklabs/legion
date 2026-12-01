@@ -28,6 +28,7 @@ import (
 // bucket (missing here, since the user may not create it), and the tick reads it again and names
 // it.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
+	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -115,6 +116,7 @@ func refusedKnownReads(grant *testnats.NkeyGrant, cid uint64) int {
 // out its whole ten-second bound, so such a listener opened /v1 about 12 s after it began
 // listening (TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet: 12090 ms, want within 5000).
 func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
+	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	t.Setenv("NATS_NKEY_SEED", seed)

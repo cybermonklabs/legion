@@ -1100,6 +1100,8 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 // principal nobody can confirm (session.ErrPrincipalUnrecorded, errHandoverUnjudged) - or the claim
 // writes a handover record; the role cases fail where two sessions hold the role at once.
 func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver(t *testing.T) {
+	// Not parallel: warnKnownBucketNotOpen updates the package's knownBucketNotOpenWarnings,
+	// which another test resets and checks.
 	rig := newGateRig(t)
 	replacedToken := rig.personToken(gateReplaced, gatePerson)
 	token := rig.personToken(gateClaimant, gatePerson)

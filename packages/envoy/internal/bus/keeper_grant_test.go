@@ -77,6 +77,7 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 // (readAgain), so the count is read as its growth: none over several passes inside one backoff,
 // some once the backoff has passed, none again after that.
 func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEachPass(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 	const granted, refused = "envoy_keeper_granted", "envoy_keeper_refused"
 	refusedRead := openSubject(refused)
 	k := startDeniedKeeper(t, refusedRead, refusedRead, granted, refused)
@@ -129,6 +130,7 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 // refused. The relay counts the keeper's reads of the bucket, which the server answers, so the row
 // knows the keeper asked again before it reads the log.
 func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 	const refused = "envoy_keeper_update_refused"
 	stream := "KV_" + refused
 	k := startDeniedKeeper(t, updateSubject(refused), openSubject(refused), refused)
@@ -304,6 +306,7 @@ func (r *keeperPassRow) want(when string, want keeperState) {
 // to the nanosecond, and its refusal logged once with the time to the next ask; the bucket beside
 // it is asked every pass.
 func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
+	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
 	r := newKeeperPassRow(t, refused, granted, refused)
 	r.js.set(r.stream, 0, readRefusal(refused), nil)
@@ -335,6 +338,7 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 // want of a grant; an answer one line that the grant now covers the bucket, once; and a refusal
 // after that answer starts a new episode, with its line again.
 func TestTheKeeperLogsTheAskThatEndsABucketsBackoff(t *testing.T) {
+	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
 	r := newKeeperPassRow(t, refused, granted, refused)
 
@@ -376,6 +380,7 @@ func TestTheKeeperLogsTheAskThatEndsABucketsBackoff(t *testing.T) {
 // failure too; the update's refusal at an API error to the update, which logs its failure too. A
 // refusal of another request than the episode's is logged again, naming it.
 func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
+	t.Parallel()
 	const refused = "envoy_refused"
 	r := newKeeperPassRow(t, refused, refused)
 
@@ -425,6 +430,7 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 // the update is refused again without a line; and the update the server answers once the grant
 // carries it logs the grant line and the raise.
 func TestAnUpdateRefusalEndsOnlyAtAnAnsweredUpdate(t *testing.T) {
+	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
 	r := newKeeperPassRow(t, refused, granted, refused)
 

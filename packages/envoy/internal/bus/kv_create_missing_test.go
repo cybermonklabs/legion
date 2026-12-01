@@ -31,6 +31,7 @@ func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContex
 // creates it with, and answers with a handle that reads and writes its keys. Each runs on a server
 // of its own, so the two streams are compared whole.
 func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testing.T) {
+	t.Parallel()
 	stream := "KV_" + SessionBucket
 	streamOf := func(create func(context.Context, *nats.Conn, nats.JetStreamContext, string, int) (KeyValue, error)) (nats.StreamConfig, KeyValue) {
 		_, uri := testnats.Start(t)
@@ -64,6 +65,7 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 // raises it to three with a stream update, so the reading and the watch both see a change when there
 // is one.
 func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
+	t.Parallel()
 	stream := "KV_" + SessionBucket
 	cluster := testnats.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
@@ -111,6 +113,7 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 // out and opens the bucket. A member whose misses were not all taken would hold nothing: the open
 // never met the member behind.
 func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T) {
+	t.Parallel()
 	stream := "KV_" + SessionBucket
 	_, uri := testnats.Start(t)
 	conn, js := serverJetStream(t, uri)
@@ -158,6 +161,7 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 // create never reaches the server, so the bucket is the second create's, and the handle on it reads
 // the bucket's stream.
 func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := startUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
@@ -191,6 +195,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // answer. A real cluster cannot stand in here: its member catches up before the lookup asks, run
 // after run.
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
+	t.Parallel()
 	fake := clocktest.New(time.Now())
 	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
