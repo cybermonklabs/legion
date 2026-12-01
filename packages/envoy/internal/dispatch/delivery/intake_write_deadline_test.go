@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +46,8 @@ const (
 // nats.go reported for that disconnect, read from the holder's own connection (its
 // DisconnectedErrCB, which the row wraps), is the deadline's (os.ErrDeadlineExceeded); a link that
 // closed rather than stalled ends the write with another error. Then it thaws the link, requires the
-// same connection to reconnect (its reconnect count grown by one), and publishes a fourth message.
+// same connection to reconnect, by the reconnects nats.go reported done (its ReconnectedCB, which the
+// row wraps too), and publishes a fourth message.
 // It requires that each of the four messages is handled once and acknowledged: the third comes back
 // to the reconnected holder after the durable's ack wait (frozenWriteMessageTimeout and
 // frozenWriteAckLanding), since the server counted it delivered to the socket that went. No message
@@ -83,7 +85,21 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 		t.Fatalf("the holder's NATS connection writes with a deadline of %s (Opts.FlusherTimeout), want production's IntakeWriteDeadline (%s): the holder was not connected with bus.WithWriteDeadline(IntakeWriteDeadline)", got, IntakeWriteDeadline)
 	}
 	awaitBoundDurable(t, publisher)
-	before := conn.Stats().Reconnects
+	// nats.go calls the connection's ReconnectedCB, the bus's, only once a reconnect has succeeded,
+	// its handshake and the restore of its subscriptions included (nats.go v1.55.0 doReconnect,
+	// nats.go:3621). Its Stats().Reconnects counts each redial whose TCP connect succeeds, before the
+	// handshake (:3578), and a redial whose handshake then fails, on a link still stalled or a server
+	// slow to answer, counts there and dials again: so that count can pass one for a single
+	// reconnect, and this one cannot. The row's wrap counts each reconnect nats.go reports done from
+	// here on, which is where the row's count begins, and then calls the bus's as before.
+	var reconnected atomic.Int64
+	onReconnect := conn.ReconnectHandler()
+	conn.SetReconnectHandler(func(nc *natsgo.Conn) {
+		reconnected.Add(1)
+		if onReconnect != nil {
+			onReconnect(nc)
+		}
+	})
 
 	numbers := []int{1, 2, 3, 4}
 	for _, number := range numbers[:2] {
@@ -119,9 +135,9 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 		t.Fatalf("the holder's connection disconnected with %v, want the write deadline's error (os.ErrDeadlineExceeded): its frozen write ended by another cause than the deadline", err)
 	}
 	thaw()
-	waitFor(t, func() bool { return conn.Stats().Reconnects == before+1 && conn.IsConnected() }, func() string {
-		return fmt.Sprintf("the holder's connection did not reconnect once the link thawed: reconnects %d, from %d before the freeze",
-			conn.Stats().Reconnects, before)
+	waitFor(t, func() bool { return reconnected.Load() >= 1 && conn.IsConnected() }, func() string {
+		return fmt.Sprintf("the holder's connection did not reconnect once the link thawed: nats.go reported %d reconnect(s) done (ReconnectedCB), and the connection reads %s",
+			reconnected.Load(), conn.Status())
 	})
 	publishMergedPullRequest(t, publisher, numbers[3])
 
@@ -141,8 +157,8 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 			t.Errorf("the holder handled pull request %d %d times, want once: fetches %v", number, got, fetchesOf(holder, numbers))
 		}
 	}
-	if got := conn.Stats().Reconnects; got != before+1 {
-		t.Errorf("the holder's connection reconnected %d times, want once", got-before)
+	if got := reconnected.Load(); got != 1 {
+		t.Errorf("nats.go reported the holder's connection reconnected %d times (ReconnectedCB), want once", got)
 	}
 }
 

@@ -215,14 +215,23 @@ func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverS
 // fake past it rather than waiting it out.
 const intakeStopBudget = 15 * time.Second
 
-// stopContext returns the stop deadline of an intake whose Run runs until ctx ends: a context that
-// ends budget (the intake's stopBudget) after ctx does on c, the intake's clock, armed by ctx's end,
-// so everything of the stop -- a take-over under way at that moment, the handler wait, the drain's
-// wait -- runs under one deadline counted from it. release frees it, for run to defer.
-func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stopping context.Context, release func()) {
+// stopContext returns the stop deadline of an intake whose Run runs until ctx ends: a context,
+// stopping, that ends budget (the intake's stopBudget) on c, the intake's clock, after arm is first
+// called, so everything of the stop -- a take-over under way at that moment, the handler wait, the
+// drain's wait -- runs under one deadline counted from it. arm arms that deadline once (a
+// sync.OnceFunc): ctx's end calls it (context.AfterFunc), and so does run as its stop begins, so the
+// deadline is armed before the stop, whichever comes first, and never twice. The context package
+// closes ctx's Done before it starts that callback, so a Run that sees Done and stops at once would
+// otherwise stop under no deadline. Run's ctx ending and run's read of it lie a moment apart, so the
+// deadline is the budget from ctx's end, give or take that moment. release frees what is left, for
+// run to defer: it stops the callback when it has not started, and ends stopping. It leaves a
+// deadline already armed to fire: a Run whose stop ends before its deadline leaves that timer, which
+// then calls a cancel that has already run.
+func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stopping context.Context, arm, release func()) {
 	stopping, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	disarm := context.AfterFunc(ctx, func() { c.AfterFunc(budget, cancel) })
-	return stopping, func() {
+	arm = sync.OnceFunc(func() { c.AfterFunc(budget, cancel) })
+	disarm := context.AfterFunc(ctx, arm)
+	return stopping, arm, func() {
 		disarm()
 		cancel()
 	}

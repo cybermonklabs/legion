@@ -29,7 +29,8 @@ import (
 // watch's own barrier messages (barrier), which say that every earlier event has been recorded.
 // The watch's connection never reconnects (testnats.Connect): once nats.go or the server gives it
 // up, as stale or otherwise, it is closed and the watch records nothing more, so each wait on an
-// event the watch records then fails at once, naming the lost connection (waitFor).
+// event the watch records then fails at once, naming the lost connection (waitFor), and so does each
+// read that asserts the watch has not recorded an event (sinceLive).
 type durableEvents struct {
 	conn     *natsgo.Conn
 	mu       sync.Mutex
@@ -111,6 +112,23 @@ func (r *durableEvents) since(from int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.events[from:]...)
+}
+
+// sinceLive is since for a read that asserts what the watch has not recorded, asked on the
+// goroutine of t, the test that reads. A watch whose connection is lost records nothing after the
+// loss, so its record can lack an event the server sent, and a read of that lack would pass on the
+// short record: the read fails t at once instead, naming the watch's lost connection. lost is read
+// with the events, under one hold of the lock, so the events a live reading returns are a live
+// watch's.
+func (r *durableEvents) sinceLive(t *testing.T, from int) []string {
+	t.Helper()
+	r.mu.Lock()
+	lost, events := r.lost, append([]string(nil), r.events[from:]...)
+	r.mu.Unlock()
+	if lost {
+		t.Fatalf("the durable's watch lost its connection to NATS (last error: %v), so its record ends at the loss and cannot show that an event did not happen: %q", r.conn.LastError(), events)
+	}
+	return events
 }
 
 func (r *durableEvents) count() int {
@@ -474,7 +492,9 @@ func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
 
 // requireHandBackBeforeCreation waits until the server has had both the holder's hand-back and the
 // standby's creation of the durable, and fails the test when the hand-back came after, or when the
-// standby's consumer delivered one of the row's messages (sequences) more than once.
+// standby's consumer delivered one of the row's messages (sequences) more than once. Its read of no
+// hand-back after the creation fails too, naming the watch's lost connection, on a watch that lost
+// it (sinceLive).
 func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
 	t.Helper()
 	recorded.waitFor(t, func() bool {
@@ -483,7 +503,7 @@ func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from i
 	}, func() string {
 		return fmt.Sprintf("the hand-back and the standby's creation of the durable did not both reach the server: %q; %s", recorded.since(from), consumerState(publisher))
 	})
-	events := recorded.since(from)
+	events := recorded.sinceLive(t, from)
 	if !slices.Contains(events[:slices.Index(events, durableCreated)], "-NAK") {
 		t.Fatalf("the hand-back landed after the standby created the durable, so it reached the standby's consumer: %q", events)
 	}
@@ -544,13 +564,15 @@ func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequ
 // requireNoHandBackAfterCreation waits for the standby's creation of the durable and fails the test
 // when a hand-back reached the server after it, or when the standby's consumer delivered one of the
 // row's messages (sequences) more than once. A hand-back the holder's client dropped with its
-// connection never reaches the server, which is allowed: the message stays with the durable.
+// connection never reaches the server, which is allowed: the message stays with the durable. Its
+// read of no hand-back after the creation fails too, naming the watch's lost connection, on a watch
+// that lost it (sinceLive).
 func requireNoHandBackAfterCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
 	t.Helper()
 	recorded.waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not create the durable: %q; %s", recorded.since(from), consumerState(publisher))
 	})
-	if events := recorded.since(from); handBackAfterCreation(events) {
+	if events := recorded.sinceLive(t, from); handBackAfterCreation(events) {
 		t.Fatalf("a hand-back landed after the standby created the durable, so it reached the standby's consumer: %q", events)
 	}
 	requireDeliveredOnceAfterTakeOver(t, publisher, sequences)
@@ -656,8 +678,8 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 		if row.standby.next(t, "the standby's try while the holder's hand-back is pending") {
 			t.Fatalf("the standby took the durable over while the holder's hand-back was pending: %q", row.recorded.since(row.from))
 		}
-		if slices.Contains(row.recorded.since(row.from), durableCreated) {
-			t.Fatalf("the standby created the durable while the holder's hand-back was pending: %q", row.recorded.since(row.from))
+		if events := row.recorded.sinceLive(t, row.from); slices.Contains(events, durableCreated) {
+			t.Fatalf("the standby created the durable while the holder's hand-back was pending: %q", events)
 		}
 		row.renewHoldOnItsClock(t)
 		testnats.RequireLockHeld(t, row.conn)
@@ -667,8 +689,8 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 		if row.standby.next(t, "the standby's try while the holder's hand-back is pending and its hold renewing") {
 			t.Fatalf("the standby took the durable over while the holder's hand-back was pending and its hold renewing: %q", row.recorded.since(row.from))
 		}
-		if slices.Contains(row.recorded.since(row.from), durableCreated) {
-			t.Fatalf("the standby created the durable while the holder's hand-back was pending and its hold renewing: %q", row.recorded.since(row.from))
+		if events := row.recorded.sinceLive(t, row.from); slices.Contains(events, durableCreated) {
+			t.Fatalf("the standby created the durable while the holder's hand-back was pending and its hold renewing: %q", events)
 		}
 		row.thaw()
 		row.standbyTakesOverOnceReleased(t)

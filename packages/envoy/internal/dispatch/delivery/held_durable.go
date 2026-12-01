@@ -328,13 +328,18 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 
 // run delivers from the durable while this intake holds its hold, and stands by for it otherwise,
 // until ctx ends; then it stops delivering and releases the hold (stop), under the one stop
-// deadline armed at ctx's end on the intake's clock (stopContext), so a take-over under way at that
-// moment spends that budget rather than starting one of its own. At once and each
-// durableBindInterval while it delivers nothing, it tries for the hold and the durable (attempt);
-// each intakeHoldRenew while it delivers, it checks the durable still delivers to it (check); and
-// the moment its hold is lost it stops delivering. The tries and the checks tick on the hold's clock
-// (holdClock), each on a clock.Ticker whose next tick is armed once the work for the one before is
-// done.
+// deadline armed on the intake's clock (stopContext), so a take-over under way at that moment spends
+// that budget rather than starting one of its own. The deadline is armed once, by whichever comes
+// first, ctx's end or run's own call of arm as its stop begins, so the stop never begins unarmed:
+// production's budget is intakeStopBudget from ctx's end, give or take the moment between that end
+// and run's read of it. A stop that ends before its deadline leaves the armed timer behind, which
+// later calls a cancel that release has already run.
+//
+// At once and each durableBindInterval while it delivers nothing, it tries for the hold and the
+// durable (attempt); each intakeHoldRenew while it delivers, it checks the durable still delivers to
+// it (check); and the moment its hold is lost it stops delivering. The tries and the checks tick on
+// the hold's clock (holdClock), each on a clock.Ticker whose next tick is armed once the work for
+// the one before is done.
 //
 // A test's hook on the tuning, when one is set, runs once a try (attempted) or a check (checked) has
 // ended and the tick after it is armed; the try as the loop starts runs it as it ends, since the tick
@@ -343,12 +348,15 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 // clock.Ticker.Next's read of the clock and its arm, which arms the tick one interval past the
 // moment the row moved to, and the row would wait for a try or a check that never comes.
 func (d *heldDurable) run(ctx context.Context) {
-	// Armed before the first attempt, so a take-over under way as ctx ends -- a standby's poll,
-	// whose JetStream calls take their own time -- spends the stop's budget rather than starting
-	// it late.
-	stopping, release := stopContext(ctx, d.clock, d.tuning.stopBudget)
+	// Made before the first attempt, so ctx's end arms the stop's deadline while a take-over is
+	// still under way -- a standby's poll, whose JetStream calls take their own time -- and that
+	// take-over spends the stop's budget rather than starting it late.
+	stopping, arm, release := stopContext(ctx, d.clock, d.tuning.stopBudget)
 	defer release()
-	defer d.stop(stopping)
+	defer func() {
+		arm()
+		d.stop(stopping)
+	}()
 	binds := clock.NewTicker(d.holdClock, durableBindInterval, false)
 	defer binds.Stop()
 	checks := clock.NewTicker(d.holdClock, intakeHoldRenew, false)

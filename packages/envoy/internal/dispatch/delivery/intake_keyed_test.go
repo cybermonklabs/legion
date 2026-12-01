@@ -805,7 +805,9 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 // bound to it, and interest on the durable's deliver subject makes the server push that message to
 // the subscription and count the delivery (nats-server's consumer.updateDeliveryInterest), so the
 // durable must still read it pending and delivered to nobody once the list reads none. A rebind
-// that went before that push handed nothing, and no read of the row sees it.
+// that went before that push handed nothing, and no read of the row sees it. The row reads the
+// durable bound before it stops the intake, so the read of no subscriber after the stop, and the
+// publish behind it, follow the consumer's applied subscribe and unsubscribe both.
 func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -836,6 +838,16 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { stopDeliveringJoined(t, context.Background(), intake) })
+	// The consumer applies each change of interest on its deliver subject later, on its own loop,
+	// from one queue, in the order the server's subscription list made them (nats-server v2.15.1
+	// sendNotification, sublist.go:270-275, and the consumer's loop, consumer.go:5630-5633, into
+	// updateDeliveryInterest, :2182-2199), and PushBound reports the change it applied last
+	// (consumer.go:3603). The durable was created with no subscriber, so a read of none made before
+	// the consumer applied the subscribe above reads the state before the bind, and once it applies
+	// that subscribe it pushes the message published below to an inbox nobody subscribes to any
+	// more, counted delivered. Read bound first, the read of none below follows the consumer's
+	// subscribe, so it is the unsubscribe the stop made, queued behind it.
+	awaitBoundDurable(t, natsClient)
 	stopDeliveringJoined(t, t.Context(), intake)
 	waitFor(t, func() bool { return !deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
 		return "the durable kept its subscriber after StopDelivering returned"
