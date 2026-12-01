@@ -1,6 +1,7 @@
 package prepush
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -120,5 +121,40 @@ func TestRefusedSecretIsIncompleteNotFailed(t *testing.T) {
 	})
 	if r := result(t, res, "Private names"); r.Status != run.StepIncomplete || !strings.Contains(r.Reason, "UNKNOWN_SECRET") {
 		t.Fatalf("with a refusing broker the step is %+v, want incomplete with the broker's refusal", r)
+	}
+}
+
+// A broker client on PATH that is a mise shim resolves through mise, which reads the person's
+// HOME; a step runs under the run's own HOME, where the shim names no tool. The command hands the
+// steps the real client mise names instead.
+func TestBrokerClientResolvesAMiseShim(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "installs", "agent-secrets")
+	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mise := filepath.Join(dir, "bin", "mise")
+	if err := os.MkdirAll(filepath.Dir(mise), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mise, []byte("#!/bin/sh\n[ \"$1 $2\" = \"which agent-secrets\" ] && { echo "+real+"; exit 0; }\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "shims", "agent-secrets")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mise, shim); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := brokerClient(context.Background(), shim); err != nil || got != real {
+		t.Fatalf("brokerClient(the shim) = %q, %v; want %q", got, err, real)
+	}
+	// A client that is no shim is itself.
+	if got, err := brokerClient(context.Background(), real); err != nil || got != real {
+		t.Fatalf("brokerClient(the binary) = %q, %v", got, err)
 	}
 }

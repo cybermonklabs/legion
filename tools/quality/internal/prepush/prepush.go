@@ -290,7 +290,12 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	var secret func([]string) ([]string, []string, error)
-	if client, err := exec.LookPath("agent-secrets"); err == nil {
+	client, err := exec.LookPath("agent-secrets")
+	if err == nil {
+		// A mise shim resolves through mise and the person's HOME, which a step's own HOME is not.
+		client, err = brokerClient(ctx, client)
+	}
+	if err == nil {
 		var brokerEnv []string
 		for _, kv := range os.Environ() {
 			if strings.HasPrefix(kv, "AGENT_SECRETS_") || strings.HasPrefix(kv, "OMP_SESSION_ID=") {
@@ -300,7 +305,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		secret = BrokerSecrets(client, brokerEnv)
 		sel.Contexts.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
 	} else {
-		notes = append(notes, "no agent-secrets is on PATH, so a step that reads a secret is incomplete")
+		notes = append(notes, "no broker client a step can run is on PATH, so a step that reads a secret is incomplete: "+err.Error())
 	}
 	jobs := o.Jobs
 	if jobs <= 0 {

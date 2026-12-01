@@ -3,6 +3,7 @@ package prepush
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -60,4 +61,25 @@ func BrokerSecrets(bin string, brokerEnv []string) func(names []string) ([]strin
 		}
 		return append(wrap, "--"), brokerEnv, nil
 	}
+}
+
+// brokerClient is the broker client a step runs: path, or, when path is a mise shim (a link to
+// the mise program), the executable mise names for it.
+func brokerClient(ctx context.Context, path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Base(target) != "mise" || target == path {
+		return path, nil
+	}
+	out, err := proc.Output(ctx, proc.Command{ID: "mise which " + filepath.Base(path), Args: []string{target, "which", filepath.Base(path)}, Timeout: time.Minute})
+	if err != nil {
+		return "", fmt.Errorf("%s is a mise shim, and mise names no executable for it: %w", path, err)
+	}
+	real := strings.TrimSpace(out)
+	if !filepath.IsAbs(real) {
+		return "", fmt.Errorf("%s is a mise shim, and mise names %q for it, no absolute path", path, real)
+	}
+	return real, nil
 }
