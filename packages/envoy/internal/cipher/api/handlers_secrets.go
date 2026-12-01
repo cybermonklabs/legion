@@ -55,7 +55,8 @@ type settingsResponse struct {
 	// APPROVER_REPLACED). It is for a Dispatch that records accounts, which would send them only
 	// to a broker that says this, since a broker from before them refuses a decision body carrying
 	// any of them 400 INVALID_DECISION. Dispatch in this tree sends none of them.
-	ApproverFields bool `json:"approver_fields"`
+	ApproverFields bool           `json:"approver_fields"`
+	Kinds          []settingsKind `json:"kinds"`
 	// Fields are the store's own fields (Deps.SettingsFields), written after the ones above by
 	// MarshalJSON. Each store documents its fields in its SettingsFields struct.
 	Fields map[string]string `json:"-" refgen:"store-settings"`
@@ -98,6 +99,12 @@ type judgeKey struct {
 	// are, and absent for a name served as itself. A source that profiles of other names use is
 	// served only through them, so `secret show` of it finds its judged profiles by this field.
 	Source string `json:"source,omitempty"`
+}
+
+// settingsKind is one kind in settingsResponse.Kinds.
+type settingsKind struct {
+	Name      string   `json:"name"`
+	Variables []string `json:"variables"`
 }
 
 // readSettings is GET /v1/settings: public, since it answers only the broker's own configuration —

@@ -58,50 +58,63 @@ func requireKeys(t *testing.T, raw json.RawMessage, where string, keys ...string
 // value, slots and hosts, now the hosts of its kind. Every field that client reads is in the
 // answer under the key it reads, and no part of the answer holds the secret's value. The client
 // of this change is that client: cmd/cipher's decoder is unchanged from the commit this change is
-// built on, so a broker of R1, whose answer has the same shape, decodes with it too.
+// built on, so a broker of R1, whose answer has the same shape, decodes with it too. It holds for
+// a kind that declares no variables and for one that declares two (github), whose names' entries
+// carry what the R1 client does not read.
 func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
-	stored := append(slices.Clone(e2eSecrets), policytest.Proxied(policytest.Secret("PROXIED_TOKEN", testApprover, policy.TierAgent, "proxied-v1"), "example"))
-	ts := newE2EServerWith(t, e2eOptions{secrets: stored, profiles: policytest.KindsFile()})
-	enrollmentID, key := ts.loginAndEnroll(t, testApprover, "e2e-r1-client")
+	for _, row := range []struct {
+		// kind is the kind of policytest.Kinds the name is behind, and hosts that kind's hosts.
+		kind  string
+		hosts []string
+	}{
+		{"example", []string{"api.example.com"}},
+		{"github", []string{"api.github.com", "github.com", "uploads.github.com"}},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			stored := append(slices.Clone(e2eSecrets), policytest.Proxied(policytest.Secret("PROXIED_TOKEN", testApprover, policy.TierAgent, "proxied-v1"), row.kind))
+			ts := newE2EServerWith(t, e2eOptions{secrets: stored, profiles: policytest.KindsFile()})
+			enrollmentID, key := ts.loginAndEnroll(t, testApprover, "e2e-r1-client")
 
-	status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "read it through the proxy", "PROXIED_TOKEN", "AUTO_READ_TOKEN"), "session_id": nil})
-	created := decode[wireCreateRequestResponse](t, body)
-	if status != http.StatusOK || created.State != "granted" || created.GrantID == nil {
-		t.Fatalf("POST /v1/requests = %d %s; want granted at once", status, body)
-	}
-	status, body = ts.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
-	if status != http.StatusOK {
-		t.Fatalf("POST /v1/grants/{id}/values = %d: %s", status, body)
-	}
+			status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
+				map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "read it through the proxy", "PROXIED_TOKEN", "AUTO_READ_TOKEN"), "session_id": nil})
+			created := decode[wireCreateRequestResponse](t, body)
+			if status != http.StatusOK || created.State != "granted" || created.GrantID == nil {
+				t.Fatalf("POST /v1/requests = %d %s; want granted at once", status, body)
+			}
+			status, body = ts.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
+			if status != http.StatusOK {
+				t.Fatalf("POST /v1/grants/{id}/values = %d: %s", status, body)
+			}
 
-	answer := requireKeys(t, body, "the answer", "expires_at", "values", "airlock")
-	airlock := requireKeys(t, answer["airlock"], "the answer's airlock", "proxy_url", "ca_certificate", "proxy_password", "names")
-	names := requireKeys(t, airlock["names"], "the airlock's names", "PROXIED_TOKEN")
-	requireKeys(t, names["PROXIED_TOKEN"], "PROXIED_TOKEN's entry", "value", "slots", "hosts")
+			answer := requireKeys(t, body, "the answer", "expires_at", "values", "airlock")
+			airlock := requireKeys(t, answer["airlock"], "the answer's airlock", "proxy_url", "ca_certificate", "proxy_password", "names")
+			names := requireKeys(t, airlock["names"], "the airlock's names", "PROXIED_TOKEN")
+			requireKeys(t, names["PROXIED_TOKEN"], "PROXIED_TOKEN's entry", "value", "slots", "hosts")
 
-	var r1 r1GrantValues
-	if err := json.Unmarshal(body, &r1); err != nil {
-		t.Fatalf("the client of release R1 cannot decode the answer: %v (%s)", err, body)
-	}
-	if r1.Values["AUTO_READ_TOKEN"] != "read-v1" || len(r1.Values) != 1 {
-		t.Errorf("values = %v; want AUTO_READ_TOKEN's alone, PROXIED_TOKEN held back", r1.Values)
-	}
-	if r1.Airlock == nil || r1.Airlock.ProxyURL != e2eProxyURL || r1.Airlock.CACertificate != e2eCACertificate {
-		t.Fatalf("airlock = %+v; want the proxy %s and its certificate", r1.Airlock, e2eProxyURL)
-	}
-	held, named := r1.Airlock.Names["PROXIED_TOKEN"]
-	if !named || len(r1.Airlock.Names) != 1 {
-		t.Fatalf("airlock names = %+v; want PROXIED_TOKEN alone", r1.Airlock.Names)
-	}
-	if held.Value == "" || held.Slots["value"] != held.Value || len(held.Slots) != 1 || r1.Airlock.ProxyPassword != held.Value {
-		t.Errorf("PROXIED_TOKEN = %+v with password %q; want one value slot holding its placeholder, which is the password", held, r1.Airlock.ProxyPassword)
-	}
-	if !slices.Equal(held.Hosts, []string{"api.example.com"}) {
-		t.Errorf("PROXIED_TOKEN's hosts = %v; want the example kind's, which the client keeps off NO_PROXY", held.Hosts)
-	}
-	if strings.Contains(string(body), "proxied-v1") {
-		t.Errorf("the answer holds PROXIED_TOKEN's value: %s", body)
+			var r1 r1GrantValues
+			if err := json.Unmarshal(body, &r1); err != nil {
+				t.Fatalf("the client of release R1 cannot decode the answer: %v (%s)", err, body)
+			}
+			if r1.Values["AUTO_READ_TOKEN"] != "read-v1" || len(r1.Values) != 1 {
+				t.Errorf("values = %v; want AUTO_READ_TOKEN's alone, PROXIED_TOKEN held back", r1.Values)
+			}
+			if r1.Airlock == nil || r1.Airlock.ProxyURL != e2eProxyURL || r1.Airlock.CACertificate != e2eCACertificate {
+				t.Fatalf("airlock = %+v; want the proxy %s and its certificate", r1.Airlock, e2eProxyURL)
+			}
+			held, named := r1.Airlock.Names["PROXIED_TOKEN"]
+			if !named || len(r1.Airlock.Names) != 1 {
+				t.Fatalf("airlock names = %+v; want PROXIED_TOKEN alone", r1.Airlock.Names)
+			}
+			if held.Value == "" || held.Slots["value"] != held.Value || len(held.Slots) != 1 || r1.Airlock.ProxyPassword != held.Value {
+				t.Errorf("PROXIED_TOKEN = %+v with password %q; want one value slot holding its placeholder, which is the password", held, r1.Airlock.ProxyPassword)
+			}
+			if !slices.Equal(held.Hosts, row.hosts) {
+				t.Errorf("PROXIED_TOKEN's hosts = %v; want the %s kind's %v, which the client keeps off NO_PROXY", held.Hosts, row.kind, row.hosts)
+			}
+			if strings.Contains(string(body), "proxied-v1") {
+				t.Errorf("the answer holds PROXIED_TOKEN's value: %s", body)
+			}
+		})
 	}
 }
 

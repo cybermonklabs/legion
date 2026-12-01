@@ -257,7 +257,8 @@ type AirlockName struct {
 	Slots map[string]string `json:"slots"`
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
-	Hosts []string `json:"hosts"`
+	Hosts     []string `json:"hosts"`
+	Variables []string `json:"variables,omitzero"`
 }
 
 // The wire names of a token's project scope, which an introspection answer's ProjectScope carries

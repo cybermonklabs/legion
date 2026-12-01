@@ -106,8 +106,9 @@ func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGr
 // TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken: a run of the result entry's workflow that
 // asks for the proxy placeholder is answered 200, no-store, with the placeholder as its
 // access_token and as the airlock's proxy password and the value of DISPATCH_RESULTS_TOKEN, bound
-// to the entry's one host. The placeholder is no token the broker's introspection knows. The
-// broker keeps a grant row holding the run and the workflow's session, and stores no access token.
+// to the entry's one host, whose entry names no variables, since a capability's name keeps its own
+// variable alone. The placeholder is no token the broker's introspection knows. The broker keeps a
+// grant row holding the run and the workflow's session, and stores no access token.
 func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	f := newResultsFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -140,6 +141,9 @@ func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	if airlock["proxy_url"] != airlockProxyURL || airlock["ca_certificate"] != airlockRoots || airlock["proxy_password"] != held ||
 		entry["value"] != held || slots["value"] != held || !reflect.DeepEqual(entry["hosts"], []any{resultsHost}) || len(names) != 1 {
 		t.Errorf("airlock = %v, want the proxy, its CA, the placeholder as the password and as %s's value and slot, bound to [%s]", airlock, oauthwire.AirlockResultsName, resultsHost)
+	}
+	if _, named := entry["variables"]; named {
+		t.Errorf("%s's entry = %v; want no variables member, since a capability's name keeps its own variable alone", oauthwire.AirlockResultsName, entry)
 	}
 	if answer := f.introspected(t, held); answer.Active {
 		t.Errorf("Introspect(the placeholder) = %+v, want not live", answer)

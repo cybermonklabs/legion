@@ -1,6 +1,6 @@
 package main
 
-//ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit readAPI(repo root) and apiPage of what it read parse it
+//ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit and TestTheReleaseDocumentsEachNamesVariables readAPI(repo root) and apiPage of what it read parse it
 
 import (
 	"net/http"
@@ -256,5 +256,62 @@ func TestTheCarriedRouteNamesItsBodyAndItsRefusals(t *testing.T) {
 	}
 	for code := range want {
 		t.Errorf("the route answers no %s refusal", code)
+	}
+}
+
+// TestTheReleaseDocumentsEachNamesVariables reads the broker's own source, as the docs build
+// does. POST /v1/grants/{id}/values answers each name the airlock holds back with the variables
+// its kind declares, where a client puts the name's placeholder, so the page lists variables among
+// the fields of each name, which writeFields reaches from the route's answer through its airlock
+// and that airlock's names, with documentation saying what the list is.
+func TestTheReleaseDocumentsEachNamesVariables(t *testing.T) {
+	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(a.routes, func(r route) bool { return r.Method == http.MethodPost && r.Pattern == "/v1/grants/{id}/values" })
+	if i < 0 {
+		t.Fatal("no route POST /v1/grants/{id}/values")
+	}
+	var answers []string
+	for _, o := range a.outcomes[i] {
+		if o.Code == "" && o.RespType != "" && !slices.Contains(answers, o.RespType) {
+			answers = append(answers, o.RespType)
+		}
+	}
+	if len(answers) != 1 {
+		t.Fatalf("POST /v1/grants/{id}/values answers the bodies %v; want the one body the page lists the release's fields of", answers)
+	}
+	answer, err := a.g.localStruct(answers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fieldsOf is ref's fields as the page lists them, and holding is the object ref's field name
+	// holds, which the page lists under that field's path.
+	fieldsOf := func(ref structRef) []jsonField {
+		t.Helper()
+		fields, err := a.g.fields(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fields
+	}
+	holding := func(ref structRef, name string) structRef {
+		t.Helper()
+		fields := fieldsOf(ref)
+		at := slices.IndexFunc(fields, func(f jsonField) bool { return f.Name == name })
+		if at < 0 || fields[at].Object == nil {
+			t.Fatalf("the fields of %s = %+v, want a %s field holding an object", ref.spec.Name.Name, fields, name)
+		}
+		return *fields[at].Object
+	}
+	name := holding(holding(answer, "airlock"), "names")
+	fields := fieldsOf(name)
+	at := slices.IndexFunc(fields, func(f jsonField) bool { return f.Name == "variables" })
+	if at < 0 {
+		t.Fatalf("the page lists the fields %+v of each name the airlock holds back, with no variables", fields)
+	}
+	if strings.TrimSpace(fields[at].Doc) == "" {
+		t.Errorf("the variables field of %s has no documentation", name.spec.Name.Name)
 	}
 }

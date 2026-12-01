@@ -220,9 +220,10 @@ type AirlockRelease struct {
 // name holds, the placeholder of each slot that value is built from, and the hosts its kind binds,
 // which the command keeps off its NO_PROXY so they reach the proxy.
 type AirlockName struct {
-	Value string            // what the command's NAME holds
-	Slots map[string]string // slot -> placeholder
-	Hosts []string          // the hosts of the name's kind, which the command keeps off its NO_PROXY
+	Value     string            // what the command's NAME holds
+	Slots     map[string]string // slot -> placeholder
+	Hosts     []string          // the hosts of the name's kind, which the command keeps off its NO_PROXY
+	Variables []string
 }
 
 // airlockSplit is one airlock name's value taken apart, which one walk of that value answers
