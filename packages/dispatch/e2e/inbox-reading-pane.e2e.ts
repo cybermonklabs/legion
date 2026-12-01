@@ -815,6 +815,78 @@ test("on a phone the reading view answers a decision block, steps and approves a
   }
 });
 
+/** Reads the room for visible text after every clipping ancestor up to the phone strip. */
+function readStripText(element: Element): {
+  cutText: string | null;
+  firstLetterAndEllipsisFits: boolean;
+} {
+  const strip = element.closest("[data-inbox-reading-bar]");
+  if (strip === null) throw new Error("the text does not belong to the phone strip");
+  const canvas = document.createElement("canvas").getContext("2d");
+  if (canvas === null) throw new Error("could not measure the strip's text");
+  const range = document.createRange();
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let firstLetterAndEllipsisFits: boolean | undefined;
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = node.textContent?.trim() ?? "";
+    const holder = node.parentElement;
+    if (text === "" || holder === null || holder.closest(".sr-only") !== null) continue;
+    const holderStyle = getComputedStyle(holder);
+    if (holderStyle.visibility !== "visible") continue;
+    const holderBounds = holder.getBoundingClientRect();
+
+    let left = Number.NEGATIVE_INFINITY;
+    let right = Number.POSITIVE_INFINITY;
+    let top = Number.NEGATIVE_INFINITY;
+    let bottom = Number.POSITIVE_INFINITY;
+    for (let box: Element | null = holder; box !== null; box = box.parentElement) {
+      const { overflowX, overflowY } = box === holder ? holderStyle : getComputedStyle(box);
+      if (overflowX !== "visible" || overflowY !== "visible") {
+        const bounds = box === holder ? holderBounds : box.getBoundingClientRect();
+        if (overflowX !== "visible") {
+          left = Math.max(left, bounds.left);
+          right = Math.min(right, bounds.right);
+        }
+        if (overflowY !== "visible") {
+          top = Math.max(top, bounds.top);
+          bottom = Math.min(bottom, bounds.bottom);
+        }
+      }
+      if (box === strip) break;
+    }
+
+    // A line outside the clipping box draws nothing even if its holder has room horizontally.
+    range.selectNodeContents(node);
+    const rects = [...range.getClientRects()];
+    const drawsText = rects.some(
+      (rect) =>
+        Math.min(rect.right, right) - Math.max(rect.left, left) > 0.5 &&
+        Math.min(rect.bottom, bottom) - Math.max(rect.top, top) > 0.5
+    );
+    const visibleWidth = Math.min(right, holderBounds.right) - Math.max(left, holderBounds.left);
+    if (!drawsText || visibleWidth <= 0.5) continue;
+
+    canvas.font = holderStyle.font;
+    const [firstLetter] = text;
+    const fits = visibleWidth >= canvas.measureText(`${firstLetter}…`).width;
+    firstLetterAndEllipsisFits ??= fits;
+    const clips =
+      holder.scrollWidth > holder.clientWidth + 0.5 ||
+      rects.some(
+        (rect) =>
+          rect.left < left - 0.5 ||
+          rect.right > right + 0.5 ||
+          rect.top < top - 0.5 ||
+          rect.bottom > bottom + 0.5
+      );
+    if (clips && !fits) return { cutText: text, firstLetterAndEllipsisFits };
+  }
+  return { cutText: null, firstLetterAndEllipsisFits: firstLetterAndEllipsisFits ?? false };
+}
+
+// At 390 px the chip does not cover the key. At 320 px More fits, and the chip keeps at least
+// "A…" without a cut letter (dispatch://INFRA-6757/comment/7d911913-bd83-41c8-8f4c-3eaf995e053e).
+// The chip opens the document's reviews.
 // SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
 test("on a phone the strip of an approval of one document keeps its chip, which opens the document's reviews @phone @phone-only", async ({
   browser,
@@ -874,6 +946,15 @@ test("on a phone the strip of an approval of one document keeps its chip, which 
     expect
       .soft(moreRight, "at 320 px the strip's More ends past the screen")
       .toBeLessThanOrEqual(320 + 0.5);
+    // The chip text is settled above, and the More measurement flushes the resized layout.
+    const label = await chip.evaluate(readStripText);
+    expect.soft(label.cutText, "at 320 px the strip's chip draws a cut letter").toBeNull();
+    expect
+      .soft(
+        label.firstLetterAndEllipsisFits,
+        "at 320 px the strip's chip shows less than its first letter and an ellipsis"
+      )
+      .toBe(true);
     await chip.click();
     await expect(page.getByRole("dialog", { name: "Reviews" })).toBeVisible();
   } finally {
@@ -1078,26 +1159,23 @@ test("an approval whose Verification changed since its request is approved from 
   }
 });
 
-// c-approve's strip (dispatch://INFRA-6757/artifact/verification-md#b-c-approve): it names the
-// waiting document and its version, on one line beside the item's key. Row 802 reads it with the
-// key PAIR-1 and a Verification document at version 2; this row reads it with a key of ten
-// characters, as long as INFRA-6757 or LEGION-123, and a Verification document at version 12, as
-// a long review reaches, at 390, 360 and 320 px. At every width the key keeps at least its first
-// three characters and an ellipsis ("INF…"), the owner link keeps its whole text as its title and
-// accessible name, the version "v12" stays whole and all four controls fit inside the screen; at
-// 390 px "Verification v12" stays whole, and at 360 and 320 px "Verification" may end in an
-// ellipsis (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83).
+// At 390, 360 and 320 px beside v12, the key keeps at least "INF…", its link keeps its full
+// title and accessible name, the version stays whole, and all four controls fit. At 390 px
+// "Verification v12" stays whole. At 360 px the name may end in an ellipsis. At 320 px beside
+// either v12 or v2, the mark may hide the name whole if its first letter and ellipsis do not fit,
+// and neither the mark nor the key draws a cut letter. The v2 mark keeps its full text and title,
+// draws the version whole, and leaves all four controls inside the screen
+// (dispatch://INFRA-6757/comment/7d911913-bd83-41c8-8f4c-3eaf995e053e).
 const LONG_KEY_PROJECT = "INFRAXYZ";
 
-// SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at three widths.
-test("on a phone the strip's mark covers no part of a ten-character key and names a two-digit version whole @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: LONG_KEY_PROJECT, name: "Long keys" });
+const LONG_KEY_TITLE = "A key as long as the owner's";
+
+/** Seeds a request whose spec is approved and whose Verification advances to the given version. */
+async function seedLongKeyRequest(finalVersion: number): Promise<string> {
   const issue = await createIssue({
     project: LONG_KEY_PROJECT,
     spec: PAIR_SPEC,
-    title: "A key as long as the owner's",
+    title: LONG_KEY_TITLE,
   });
   expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
   const spec = issue.primary_artifact_id;
@@ -1108,7 +1186,7 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
   const askId = withOpenedAsk(await requestApproval(spec, { include_verification: true }, session))
     .ask.id;
   let check = "One check.";
-  for (let version = 2; version <= 12; version += 1) {
+  for (let version = 2; version <= finalVersion; version += 1) {
     const next = `One check, round ${version}.`;
     await newVersion(verification, check, next);
     check = next;
@@ -1119,107 +1197,149 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
         (document) => document.version
       )
     )
-    .toEqual([1, 12]);
+    .toEqual([1, finalVersion]);
+  return askId;
+}
+
+// SLOW(>=2s): two requests are seeded, then read at three widths for v12 and at 320 px for v2.
+test("on a phone the strip's mark covers no part of a ten-character key and names a two-digit version whole @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: LONG_KEY_PROJECT, name: "Long keys" });
+  const v12 = await seedLongKeyRequest(12);
+  const v2 = await seedLongKeyRequest(2);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const width of [390, 360, 320]) {
-      await test.step(`${width} px`, async () => {
+    for (const [version, width, askId, key] of [
+      [12, 390, v12, "INFRAXYZ-1"],
+      [12, 360, v12, "INFRAXYZ-1"],
+      [12, 320, v12, "INFRAXYZ-1"],
+      [2, 320, v2, "INFRAXYZ-2"],
+    ] as const) {
+      await test.step(`${width} px beside v${version}`, async () => {
         await page.setViewportSize({ height: 664, width });
         await page.goto(INBOX);
         await selectRow(page, askId);
         const strip = readingView(page).locator("[data-inbox-reading-bar]");
         const awaits = strip.locator("[data-request-awaits]");
-        const awaitsText = "Verification v12 awaits you";
+        const awaitsText = `Verification v${version} awaits you`;
         await expect(awaits).toHaveText(awaitsText);
         await expect(awaits).toHaveAttribute("title", awaitsText);
         const owner = strip.locator("[data-inbox-reading-title] a");
-        await expect(owner).toHaveAttribute("title", "INFRAXYZ-1 A key as long as the owner's");
-        await expect(owner).toHaveAccessibleName(/^INFRAXYZ-1\s?A key as long as the owner's$/);
+        await expect(owner).toHaveAttribute("title", `${key} ${LONG_KEY_TITLE}`);
+        await expect(owner).toHaveAccessibleName(new RegExp(`^${key}\\s?${LONG_KEY_TITLE}$`));
+        if (width === 320) {
+          // The mark and owner have both reached their expected text before measuring the glyphs.
+          const markText = await awaits.evaluate(readStripText);
+          expect
+            .soft(
+              markText.cutText,
+              `at 320 px beside v${version} the strip's mark draws a cut letter: ${markText.cutText}`
+            )
+            .toBeNull();
+          // The owner link names this key before its visible text is measured.
+          const keyText = await owner.getByText(key, { exact: true }).evaluate(readStripText);
+          expect
+            .soft(
+              keyText.cutText,
+              `at 320 px beside v${version} the strip's key draws a cut letter: ${keyText.cutText}`
+            )
+            .toBeNull();
+        }
+        if (version === 2) {
+          const versionText = awaits.getByText("v2", { exact: true });
+          await expect.soft(versionText, "at 320 px v2 is not drawn").toBeVisible();
+          await expect.soft(versionText, "at 320 px v2 is clipped").toBeInViewport({ ratio: 1 });
+        }
         // The mark is drawn, waited for above, and the strip draws nothing more after it.
-        const fit = await strip.evaluate((bar, screen) => {
-          const title = bar.querySelector("[data-inbox-reading-title]");
-          const mark = bar.querySelector("[data-request-awaits]");
-          if (title === null || mark === null) throw new Error("the strip lost its title or mark");
-          // The right edge of every box between `node` and the strip that clips what it holds.
-          const clipOf = (node: Node): number => {
-            let right = Number.POSITIVE_INFINITY;
-            for (
-              let box = node.parentElement;
-              box !== null && box !== bar;
-              box = box.parentElement
-            ) {
-              if (getComputedStyle(box).overflowX !== "visible") {
-                right = Math.min(right, box.getBoundingClientRect().right);
+        const fit = await strip.evaluate(
+          (bar, { screen, version }) => {
+            const title = bar.querySelector("[data-inbox-reading-title]");
+            const mark = bar.querySelector("[data-request-awaits]");
+            if (title === null || mark === null)
+              throw new Error("the strip lost its title or mark");
+            // The right edge of every box between `node` and the strip that clips what it holds.
+            const clipOf = (node: Node): number => {
+              let right = Number.POSITIVE_INFINITY;
+              for (
+                let box = node.parentElement;
+                box !== null && box !== bar;
+                box = box.parentElement
+              ) {
+                if (getComputedStyle(box).overflowX !== "visible") {
+                  right = Math.min(right, box.getBoundingClientRect().right);
+                }
               }
+              return right;
+            };
+            // The key, the title's first text (as row 802 reads it): none of its characters that
+            // is painted stands under the mark.
+            const markLeft = mark.getBoundingClientRect().left;
+            const range = document.createRange();
+            const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+            if (key === null || key.parentElement === null) {
+              throw new Error("the strip's title draws no key");
             }
-            return right;
-          };
-          // The key, the title's first text (as row 802 reads it): none of its characters that
-          // is painted stands under the mark.
-          const markLeft = mark.getBoundingClientRect().left;
-          const range = document.createRange();
-          const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
-          if (key === null || key.parentElement === null) {
-            throw new Error("the strip's title draws no key");
-          }
-          range.selectNodeContents(key);
-          const keyClip = clipOf(key);
-          const keyUnderMark = [...range.getClientRects()].some(
-            (rect) => rect.width > 0 && Math.min(rect.right, keyClip) > markLeft + 0.5
-          );
-          range.setStart(key, 0);
-          range.setEnd(key, 3);
-          const keyHead = range.getBoundingClientRect();
-          const keyHolder = key.parentElement;
-          const keyStyle = getComputedStyle(keyHolder);
-          const keyHeadCut =
-            keyHead.width === 0 ||
-            keyHead.right > keyClip + 0.5 ||
-            keyStyle.visibility !== "visible";
-          // keyEllipsis passes if the whole key fits or the cut key has room for "…" after "INF".
-          let keyEllipsis = true;
-          // The owner link and mark checks above wait for the strip content before this measurement.
-          if (keyHolder.scrollWidth > keyHolder.clientWidth + 0.5) {
-            const canvas = document.createElement("canvas").getContext("2d");
-            if (canvas === null) throw new Error("could not measure the key's ellipsis");
-            canvas.font = keyStyle.font;
-            keyEllipsis = keyHolder.clientWidth - keyHead.width >= canvas.measureText("…").width;
-          }
-          // Whether `text` in the mark is drawn cut: a character past a box that clips it, or an
-          // ellipsis in the element that holds it.
-          const cut = (text: string): boolean => {
-            let isCut = true;
-            const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
-            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-              const at = node.textContent?.indexOf(text) ?? -1;
-              const holder = node.parentElement;
-              if (at < 0 || holder === null || holder.closest(".sr-only") !== null) continue;
-              range.setStart(node, at);
-              range.setEnd(node, at + text.length);
-              isCut =
-                range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
-                holder.scrollWidth > holder.clientWidth + 0.5;
+            range.selectNodeContents(key);
+            const keyClip = clipOf(key);
+            const keyUnderMark = [...range.getClientRects()].some(
+              (rect) => rect.width > 0 && Math.min(rect.right, keyClip) > markLeft + 0.5
+            );
+            range.setStart(key, 0);
+            range.setEnd(key, 3);
+            const keyHead = range.getBoundingClientRect();
+            const keyHolder = key.parentElement;
+            const keyStyle = getComputedStyle(keyHolder);
+            const keyHeadCut =
+              keyHead.width === 0 ||
+              keyHead.right > keyClip + 0.5 ||
+              keyStyle.visibility !== "visible";
+            // keyEllipsis passes if the whole key fits or the cut key has room for "…" after "INF".
+            let keyEllipsis = true;
+            // The owner link and mark checks above wait for the strip content before this measurement.
+            if (keyHolder.scrollWidth > keyHolder.clientWidth + 0.5) {
+              const canvas = document.createElement("canvas").getContext("2d");
+              if (canvas === null) throw new Error("could not measure the key's ellipsis");
+              canvas.font = keyStyle.font;
+              keyEllipsis = keyHolder.clientWidth - keyHead.width >= canvas.measureText("…").width;
             }
-            return isCut;
-          };
-          // Each control against the viewport the row set: on a phone `innerWidth` widens with a
-          // page wider than the window (`unclipped.ts`), which would hide a control past the edge.
-          const controls = ["Back", "Previous", "Next", "More"].map((name) => {
-            const control = bar.querySelector(`[data-inbox-${name.toLowerCase()}]`);
-            if (control === null) throw new Error(`the strip lost its ${name} control`);
-            const { left, right } = control.getBoundingClientRect();
-            return { name, onScreen: left >= 0 && right <= screen + 0.5 };
-          });
-          return {
-            controls,
-            keyEllipsis,
-            keyHeadCut,
-            keyUnderMark,
-            nameCut: cut("Verification"),
-            versionCut: cut("v12"),
-          };
-        }, width);
+            // Whether `text` in the mark is drawn cut: a character past a box that clips it, or an
+            // ellipsis in the element that holds it.
+            const cut = (text: string): boolean => {
+              let isCut = true;
+              const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                const at = node.textContent?.indexOf(text) ?? -1;
+                const holder = node.parentElement;
+                if (at < 0 || holder === null || holder.closest(".sr-only") !== null) continue;
+                range.setStart(node, at);
+                range.setEnd(node, at + text.length);
+                isCut =
+                  range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
+                  holder.scrollWidth > holder.clientWidth + 0.5;
+              }
+              return isCut;
+            };
+            // Each control against the viewport the row set: on a phone `innerWidth` widens with a
+            // page wider than the window (`unclipped.ts`), which would hide a control past the edge.
+            const controls = ["Back", "Previous", "Next", "More"].map((name) => {
+              const control = bar.querySelector(`[data-inbox-${name.toLowerCase()}]`);
+              if (control === null) throw new Error(`the strip lost its ${name} control`);
+              const { left, right } = control.getBoundingClientRect();
+              return { name, onScreen: left >= 0 && right <= screen + 0.5 };
+            });
+            return {
+              controls,
+              keyEllipsis,
+              keyHeadCut,
+              keyUnderMark,
+              nameCut: cut("Verification"),
+              versionCut: cut(`v${version}`),
+            };
+          },
+          { screen: width, version }
+        );
         // Soft assertions report each fault without skipping the narrower widths.
         expect
           .soft(fit.keyUnderMark, `at ${width} px the strip's mark covers the item's key`)
