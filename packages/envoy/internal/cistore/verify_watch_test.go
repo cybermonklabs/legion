@@ -226,11 +226,12 @@ func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 	url := testnats.URL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	st := writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), strings.Repeat("b", 40))
+	s := openVerifyingStore(t, conn, verifyFake())
+	st := writeVerifyRequest(t, s, strings.Repeat("b", 40))
 	requests := newVerifyWatch(t)
-	// The listing's clock starts now, so the request the bucket stored is younger than its MaxAge
-	// throughout, and no listing forgets it.
-	start := time.Now()
+	// The listing's clock starts at the moment the bucket stored the request, so the request is
+	// younger than its MaxAge throughout, and no listing forgets it.
+	start := verifyRequestStored(t, s.kv(), st)
 	now := start
 	requests.now = func() time.Time { return now }
 	// on is a writer's handle on a connection of its own, which the test closes to end the watcher

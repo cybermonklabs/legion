@@ -261,11 +261,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, true},
 		{"a check run in a record written without the webhook mark", "50", func(sha string) error {
-			kv, err := client.JS().KeyValue(bus.CIStateBucket)
-			if err != nil {
-				return err
-			}
-			_, err = kv.Put(cistore.Key(owner, repo, "50", sha), []byte(`{"owner":"`+owner+`","repo":"`+repo+`","number":"50","sha":"`+sha+`",`+
+			_, err := ciBucket(t, client.Conn).Put(testnats.Context(t), cistore.Key(owner, repo, "50", sha), []byte(`{"owner":"`+owner+`","repo":"`+repo+`","number":"50","sha":"`+sha+`",`+
 				`"checks":{"build":{"name":"build","check_run_id":10,"url":"","status":"completed","conclusion":"success","observed_at":"2026-11-29T05:32:00Z"}},`+
 				`"suites":{},"last_event_at":1764394320000,"generation":1,"emitted_count":1,"settled_emitted":true,"schema":1}`))
 			return err

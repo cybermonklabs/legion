@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -190,7 +190,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	if _, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err == nil {
 		t.Fatal("the store took a pending status of a head it holds no record of")
 	}
-	if _, err := s.kv().Get(other.key()); !errors.Is(err, natsgo.ErrKeyNotFound) {
+	if _, err := s.kv().WatchHandle().Get(testnats.Context(t), other.key()); !errors.Is(err, jetstream.ErrKeyNotFound) {
 		t.Fatalf("a refused status of a head with no record left a record (%v), want none", err)
 	}
 }
