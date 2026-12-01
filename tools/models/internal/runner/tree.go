@@ -145,6 +145,24 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
+	if opts.workspace != nil {
+		// Copy what the kernel reads. The copy goes through os.Root, which
+		// follows at most eight links and refuses an absolute target inside
+		// the repository; the walk follows the kernel's 40 and takes such a
+		// target, so the copy takes its resolved paths and CopyLinks makes the
+		// links over them.
+		paths = slices.Clone(paths)
+		for i, p := range paths {
+			read, err := opts.workspace.Resolve(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // copyPaths leaves out a path the checkout does not hold.
+			}
+			if err != nil {
+				return err
+			}
+			paths[i] = read
+		}
+	}
 	if err := copyPaths(ctx, s.Root, tree, paths); err != nil {
 		return err
 	}
