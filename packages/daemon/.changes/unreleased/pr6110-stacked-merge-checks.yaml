@@ -16,4 +16,4 @@ body: |-
   accepted ancestor back.
 time: 2026-11-28T20:15:41Z
 custom:
-    Issue: forward-only
+    Issue: pr6110

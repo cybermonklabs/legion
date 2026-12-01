@@ -695,9 +695,11 @@ architect which base it waits on, and waits until that base's change is on the d
 the pull request targets it. On a repository that deletes a merged branch, GitHub points the
 pull request at the default branch by itself when the base merges. A merge into such a base made
 all the same, by a person or by a merger of an older release, closes nothing and moves no phase:
-the daemon records the merge and tells the issue's architect once, in a `pr-merged` notice that
-names the pull request and the base. The issue then ends by its owning architect's `done` on a
-child, or by a person's close on a root, once the base's change is on the default branch.
+the daemon records the merge and tells the architect that owns the issue (the architect above a
+child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
+and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
+a root, without waiting for the base to merge; the production check, where the project runs one,
+waits for the merge that carries the change to the default branch.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its

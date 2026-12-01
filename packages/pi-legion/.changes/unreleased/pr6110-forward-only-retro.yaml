@@ -14,4 +14,4 @@ body: |-
   R23, with control labels that take a pull request's text commits out by their subjects.
 time: 2026-11-28T20:15:41Z
 custom:
-    Issue: forward-only
+    Issue: pr6110

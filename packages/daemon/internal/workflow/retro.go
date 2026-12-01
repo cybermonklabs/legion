@@ -270,9 +270,8 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 	return notify.RoleTopicPrefix + string(token), nil
 }
 
-// pendingSiblingClause states the rule shared by R2 of dispatch://INFRA-5602 and R11 of
-// dispatch://INFRA-5581: a requirement another open child of the same parent carries stays pending
-// and goes to no one.
+// pendingSiblingClause states the rule for both retro tasks: a requirement another open child of
+// the same parent carries stays pending and goes to no one.
 const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
 
 // findingsClause is what the task of a retro after the close says of its findings (R2): an unmet
@@ -284,7 +283,7 @@ func findingsClause(topic string) string {
 }
 
 // openMergedFindingsClause tells the retro of an open issue whose pull request merged how to
-// report an unmet requirement and what is pending (R11 of dispatch://INFRA-5581).
+// report an unmet requirement and what is pending.
 const openMergedFindingsClause = " Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change." +
 	pendingSiblingClause
 

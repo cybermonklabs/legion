@@ -543,7 +543,7 @@ describe("the source of an answer: made payloads", () => {
   }
 });
 
-describe("the source of an answer: real daemon asks, word for word", () => {
+describe("the source of an answer: real daemon asks with neutral keys", () => {
   // The daemon's ask to merge the base forward is prose that names the head, with no JSON. Each
   // fixture is one entry copied from a real session the store holds, with its provenance in the
   // file's own header line. With no other answer, each gives `undetermined`, and a `pending`

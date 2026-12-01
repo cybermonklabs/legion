@@ -475,7 +475,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 // check of its own merge. A merged root whose children still run opens its check at the read its
 // last child's leave queues, so its bound counts from that open. A project that runs no
 // production check opens nothing, and neither does a recorded merge into a known non-default
-// base (R10 of dispatch://INFRA-5581/spec).
+// base.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if e.checkRole() == "" || mergedIntoNonDefaultBase(issue, issue.Merge.Base) {
 		return nil
@@ -1123,7 +1123,7 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
 // request merged before it reached merging. It is the one statement of the rule for a child's
 // architect's done (closesByChecks) and a root's close_root (closeRoot). A merge into a known
-// non-default base does not close by checks (R10 of dispatch://INFRA-5581/spec).
+// non-default base does not close by checks.
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return !mergedIntoNonDefaultBase(issue, issue.Merge.Base), nil

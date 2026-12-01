@@ -103,10 +103,10 @@ const (
 	retroLinger = 72 * time.Hour
 )
 
-// The retro task clauses as the daemon writes them. R2 sends unmet requirements to the tree's
-// root architect after the close. R11 of dispatch://INFRA-5581 sends them to report_defect while
-// the issue is open and its pull request has merged. Both leave requirements another open child
-// carries pending.
+// The retro task clauses as the daemon writes them. After the close, the retro sends unmet
+// requirements to the tree's root architect. If the issue is open and its pull request has merged,
+// the retro reports them with report_defect. Both leave requirements another open child carries
+// pending.
 const (
 	retroClosedClause  = "This issue is closed"
 	retroNowhereClause = "the retro moves it nowhere"

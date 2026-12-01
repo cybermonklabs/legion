@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
-# runs that retro after the close, in the way it runs a production check after a merge
-# (INFRA-5602, A1 and A2). The task of an open issue's retro whose pull request merged tells it
-# to report an unmet requirement with report_defect.
+# runs that retro after the close, as it runs a production check after a merge.
+# The task of an open issue's retro whose pull request merged tells it to report an unmet
+# requirement with report_defect.
 #
 # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
