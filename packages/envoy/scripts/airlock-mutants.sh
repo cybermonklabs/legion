@@ -373,9 +373,9 @@ run_named_test() {
 
 # check_named_tests runs each of <tests> in each run of RUNS (a protocol, or "" for a package
 # with one run) with run_named_test, and answers 0 when every run gave <expected>, 1 when one
-# gave the other verdict, and 2 when one did not run or gave no verdict. MISSED is set to each run
-# that did not give <expected>, and MISSED_LOG to the log that says why: the first run that did
-# not run or gave no verdict, else the first that missed.
+# gave another verdict (passed, failed or skipped), and 2 when one did not run or gave no verdict.
+# MISSED is set to each run that did not give <expected>, and MISSED_LOG to the log that says why:
+# the first run that did not run or gave no verdict, else the first that missed.
 check_named_tests() {
 	local copy="$1" package="$2" tests="$3" bin="$4" logs="$5" expected="$6"
 	local test protocol log run verdict=0

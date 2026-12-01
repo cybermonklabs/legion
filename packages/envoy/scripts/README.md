@@ -1003,11 +1003,12 @@ value, more than one `# fails in:` line, or a `# fails in:` line in a policy or 
 The `PASS:` line names the runs that caught the mutant.
 
 Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test binary run of its
-own (`go test -c` once per copy, then the binary with `-test.run '^<Test>$'`), in each run it is
-held to, under a deadline of its own: `-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole
-seconds or minutes above `30s` (`90s` by default; a wait of `internal/testwait` gives up 30 s
-before the deadline, so a row caught by a give-up fails 60 s into its run), with a kill a minute
-past it. For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
+own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
+binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
+`-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
+default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
+give-up fails 60 s into its run), with a kill a minute past it.
+For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
 makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
 `go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that

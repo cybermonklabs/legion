@@ -285,12 +285,7 @@ want_runs=$'http/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s\nhttp/1.1
 check_runs "each proxy test and protocol has a process with its own 90s deadline" "$want_runs"
 
 out="$(run "" proxy-fixture-caught proxy-fixture-caught)"
-status=$?
-if [[ "$status" == 0 ]] &&
-	[[ "$(grep -c '^PASS: proxy-fixture-caught ' <<<"$out")" != 2 || "$out" == *"did not build"* ]]; then
-	status=1
-fi
-check "a proxy mutant named twice is caught twice" 0 "" "$out" "$status"
+check "a proxy mutant named twice is caught twice" 0 "2 mutants, each caught" "$out" $?
 
 out="$(run "" proxy-fixture-missed)"
 check "a proxy mutant missed in h2 fails the run" 1 \
