@@ -32,16 +32,18 @@
 // prints a record's label, a path, a repository slug or an option on one line and bounded
 // (shownText): as it was written, where that is printable text of at most 200 bytes.
 //
-// The rule pass of a push reads git's output as git writes it, the added paths and the diff, and
-// scans each record as it arrives (pass), and a refusal shows at most maxLinesShown lines,
-// counting the rest (shownReport). So the pass holds one line of git's output, the record in hand,
-// the detector's cost of scanning it, and one commit's author, committer and message, whatever the
-// number and size of the push's files; what grows with the push is the list of its commits, about
-// one line of a commit's id each. One line is held whole, a few times over (the reader's buffer,
-// the record's text, the detector's lower-cased copy), however long it is: a line is neither
-// split, since a match could cross the split and pass unread, nor refused for its length, which
-// would refuse pushes the rules pass. A push of a 73 MB line took 416 MiB; a hook the kernel
-// stops for its memory refuses the push.
+// The rule pass of a push scans each record as it arrives (pass), and a refusal shows at most
+// maxLinesShown lines, counting the rest (shownReport). A commit of at most one parent is read
+// from its blobs, one changed file at a time (Guard.fileLines), so the pass holds the record in
+// hand, the detector's cost of scanning it, one commit's author, committer and message, and of one
+// file the commit's file whole and the set of its distinct lines, at most blobBound bytes of file:
+// a text file above that refuses the push. A merge is read from its combined diff as git writes it
+// (Guard.addedLines), one line held whole, a few times over (the reader's buffer, the record's
+// text, the detector's lower-cased copy), however long it is: a line is neither split, since a
+// match could cross the split and pass unread, nor refused for its length, which would refuse
+// pushes the rules pass. A push of a 73 MB line took 416 MiB; a hook the kernel stops for its
+// memory refuses the push. What grows with the push is the list of its commits, about one line of
+// a commit's id each.
 //
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two

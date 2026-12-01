@@ -131,8 +131,8 @@ func PushName(remote string) string {
 // refs/remotes/<remote>/* for a push to whatever URL the remote pushes to at the time, a
 // rehearsal's pushurl included, and a ref can be written by hand.
 //
-// The records are scanned one at a time as git writes them (pass), so the rule pass never holds
-// the push's whole diff.
+// The records are scanned one at a time as they are read (pass), so the rule pass never holds the
+// push's whole content: a commit's files are read one at a time (Guard.fileLines).
 func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
 	check, err := g.sharedCheck(what)
@@ -318,12 +318,14 @@ func zeroSHA(sha string) bool {
 }
 
 // commitRecords hands emit one commit as records. The identities and the message come from the
-// commit itself; the added and renamed paths and the added lines come from its diff, read in the
-// shape its number of parents calls for (diffTree).
+// commit itself, and the added and renamed paths from diff-tree's listing of its files, in the
+// shape its number of parents calls for (diffTree). The added lines of a commit of at most one
+// parent come from its blobs (Guard.fileLines), and a merge's from its combined diff
+// (Guard.addedLines).
 //
 // A record about a file carries that file's path as its label and as its Path, which is what the
 // engine's path rules and a rule file's path-scoped allowlist read, and the path or the line as its
-// text; an added line carries the line of the file it is added at as its FirstLine (addedLines).
+// text; an added line carries the line of the file it is added at as its FirstLine.
 func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func(Record) error) error {
 	// git writes the separator for itself, as %x00 in the format: an argument of this process's
 	// own holding a zero byte is a child that cannot be started at all. %P comes before the
@@ -352,7 +354,10 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 	if err := g.addedPaths(ctx, dir, commit, parents, emit); err != nil {
 		return err
 	}
-	return g.addedLines(ctx, dir, commit, parents, emit)
+	if parents > 1 {
+		return g.addedLines(ctx, dir, commit, parents, emit)
+	}
+	return g.fileLines(ctx, dir, commit, parents, emit)
 }
 
 // diffTree is a diff-tree of one commit, in the shape its parents call for: --root for a root
@@ -421,10 +426,10 @@ func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int,
 	return err
 }
 
-// addedLines hands emit the lines one commit adds, each as a record of the file it is added to and
-// of the line of that file it stands at. The diff is read with no context lines, so every line of
-// it that a patch marks as added is one, and it is read as git writes it, one line held at a time
-// (eachField).
+// addedLines hands emit the lines a merge adds, each as a record of the file it is added to and of
+// the line of that file it stands at (a commit of at most one parent's are read from its blobs,
+// Guard.fileLines). The diff is read with no context lines, so every line of it that a patch marks
+// as added is one, and it is read as git writes it, one line held at a time (eachField).
 //
 // A merge's combined diff marks each line with one column per parent, so a line added against
 // any of them begins with that many characters, one of which is a "+" ("++text" for a line of
@@ -560,15 +565,16 @@ func short(commit string) string {
 // git runs one git command in dir and answers its standard output, failing where git itself does:
 // a record this package could not read is a setup failure, never a push read as clean. A failure
 // quotes only what git wrote on its standard error (gitSaid), never its standard output, which is
-// the push's own content (a diff, a commit's message) and can be large, while git says why it
-// failed on its standard error. Reading the two apart also keeps a warning git writes on its
+// the push's own content (a merge's diff, a commit's message) and can be large, while git says why
+// it failed on its standard error. Reading the two apart also keeps a warning git writes on its
 // standard error out of the records parsed from its output.
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.gitWith(ctx, dir, nil, args...)
 }
 
 // gitWith is git with its standard output read by stdout as git writes it (Guard.readOutput),
-// where stdout is not nil, rather than answered whole: a push's added paths and diff are read so.
+// where stdout is not nil, rather than answered whole: a push's added paths, the listing of a
+// commit's files and a merge's diff are read so.
 func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
 	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
 }

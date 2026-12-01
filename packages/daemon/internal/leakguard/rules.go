@@ -244,11 +244,12 @@ func (r *RuleSet) Check(ctx context.Context, what string, records ...Record) err
 	return pass.end(what)
 }
 
-// pass is one rule pass of a set over records that arrive one at a time, as a push's diff is read:
-// it scans each record as it arrives and keeps nothing of it but its report, so its memory is the
-// record in hand, the detector's own cost of scanning it, and the report (shownReport): at most
-// maxLinesShown lines and a count of the rest. Whatever reads the records holds one line of its
-// own beside that. None of it grows with the size of the push's files.
+// pass is one rule pass of a set over records that arrive one at a time, as a push's records are
+// read: it scans each record as it arrives and keeps nothing of it but its report, so its memory is
+// the record in hand, the detector's own cost of scanning it, and the report (shownReport): at most
+// maxLinesShown lines and a count of the rest. Whatever reads the records holds its own share
+// beside that, a line of a merge's diff or one file of a commit's (Guard.fileLines). None of the
+// pass's own memory grows with the size of the push's files.
 type pass struct {
 	ctx    context.Context
 	rules  *RuleSet

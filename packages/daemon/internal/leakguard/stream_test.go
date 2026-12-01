@@ -93,17 +93,34 @@ func TestTheRulePassScansARecordAsItArrives(t *testing.T) {
 	}
 }
 
-// The rule pass reads a push's diff as git writes it and scans each line as it arrives. The
-// stand-in git writes the diff's first added line, which names a host, and then waits for a file
-// that the test makes once the pass's report holds that line; only then does it write the second
-// line and exit. A read that waited for the whole diff, or a pass that scanned at its end, would
-// leave the file unmade, and the stand-in gives up after 10 s and exits 7.
-func TestTheRulePassReadsTheDiffAsGitWritesIt(t *testing.T) {
+// The rule pass reads a commit's files as git lists them and scans each line as it arrives. The
+// stand-in git writes the listing's first entry, a file whose one line names a host, and then
+// waits for a file that the test makes once the pass's report holds that line; only then does it
+// write the second entry and exit. Every other git, the cat-file the files' blobs are read
+// through, is the real git, over a repository that holds both blobs. A read that waited for the
+// whole listing, or a pass that scanned at its end, would leave the file unmade, and the stand-in
+// gives up after 10 s and exits 7.
+func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
+	repo, files := t.TempDir(), t.TempDir()
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	fixture.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	// entry is the stand-in's printf of the listing's entry of a file added at path, content its
+	// blob's, which the repository holds.
+	entry := func(path, content string) string {
+		t.Helper()
+		file := filepath.Join(files, path)
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		blob := fixture.Run(repo, "git", "hash-object", "-w", file)
+		return "printf ':000000 100644 " + strings.Repeat("0", len(blob)) + " " + blob + " A\\000" + path + "\\000'\n"
+	}
 	seen := filepath.Join(t.TempDir(), "the first line was scanned")
-	guard := gitFirst(t, "printf 'diff --git a/f.md b/f.md\\n--- /dev/null\\n+++ b/f.md\\n@@ -0,0 +1,2 @@\\n"+
-		"+the runner answers at "+leakguardtest.RulesHost+"\\n'\n"+
-		"i=0\nwhile [ ! -e '"+seen+"' ]; do\n  i=$((i+1))\n  [ \"$i\" -gt 100 ] && exit 7\n  sleep 0.1\ndone\n"+
-		"printf '+a second line of nothing\\n'\n")
+	guard := gitFirst(t, "case \" $* \" in\n*\" --raw \"*)\n  "+
+		entry("f.md", "the runner answers at "+leakguardtest.RulesHost+"\n")+
+		"  i=0\n  while [ ! -e '"+seen+"' ]; do\n    i=$((i+1))\n    [ \"$i\" -gt 100 ] && exit 7\n    sleep 0.1\n  done\n  "+
+		entry("g.md", "a second line of nothing\n")+
+		"  exit ;;\nesac\nexec '"+fixturegit.CompiledGit(t)+"' \"$@\"\n")
 	pass := fixtureRules(t).newPass(bound(t))
 	made := false
 	emit := func(record Record) error {
@@ -116,8 +133,8 @@ func TestTheRulePassReadsTheDiffAsGitWritesIt(t *testing.T) {
 		}
 		return nil
 	}
-	if err := guard.addedLines(bound(t), t.TempDir(), "HEAD", 1, emit); err != nil {
-		t.Fatalf("the read of the diff: %v", err)
+	if err := guard.fileLines(bound(t), repo, "HEAD", 1, emit); err != nil {
+		t.Fatalf("the read of the commit's files: %v", err)
 	}
 	want := []string{leakguardtest.ReportLine("f.md", leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, "the runner answers at "+leakguardtest.RulesHost)}
 	if got := refusal(t, pass.end("the push")).Lines; !slices.Equal(got, want) {
@@ -191,16 +208,16 @@ func TestNoHolderOutlivesItsTest(t *testing.T) {
 	testwait.Receive(t, "the holders to end with their subtests", ended)
 }
 
-// waits records, through a guard's onWait seam (record), what Wait answered for the diff's git
-// (`--unified=0`): diff is that answer, and saw is whether the diff's git ran.
+// waits records, through a guard's onWait seam (record), what Wait answered for the git of the
+// listing of a commit's files (`--raw`): listing is that answer, and saw is whether that git ran.
 type waits struct {
-	diff error
-	saw  bool
+	listing error
+	saw     bool
 }
 
 func (w *waits) record(argv []string, err error) {
-	if slices.Contains(argv, "--unified=0") {
-		w.diff, w.saw = err, true
+	if slices.Contains(argv, "--raw") {
+		w.listing, w.saw = err, true
 	}
 }
 
@@ -233,8 +250,8 @@ func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
 }
 
 // A push with no deadline at all, as git's pre-push hook runs one, is answered though a process
-// git started holds git's standard output, the diff's pipe, until the test ends: Wait answers nil,
-// as git exited 0 and exec copies nothing the process holds, and the read ends one WaitDelay
+// git started holds git's standard output, the listing's pipe, until the test ends: Wait answers
+// nil, as git exited 0 and exec copies nothing the process holds, and the read ends one WaitDelay
 // after it, the wait exec gives such a process when it copies a child's output itself. With no
 // deadline nothing stops git's process group, so the process need not leave it, and the test
 // needs nothing a system may lack. The answer is the one a push with no such process gets.
@@ -243,17 +260,17 @@ func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
 	want := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
 	git := fixturegit.CompiledGit(t)
 	guard := gitFirst(t, "case \" $* \" in\n"+
-		"*\" --unified=0 \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec '"+git+"' \"$@\" ;;\n"+
+		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec '"+git+"' \"$@\" ;;\n"+
 		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	var err error
-	answered(t, "the push whose diff a process that outlived git holds", func() { err = guard.Push(context.Background(), push.req) })
+	answered(t, "the push whose listing a process that outlived git holds", func() { err = guard.Push(context.Background(), push.req) })
 	if got := refusal(t, err).Lines; !slices.Equal(got, want) {
 		t.Fatalf("the report is %q, want the one with no holding process, %q", got, want)
 	}
-	if !seen.saw || seen.diff != nil {
-		t.Errorf("the diff's Wait answered %v (ran: %t), want nil", seen.diff, seen.saw)
+	if !seen.saw || seen.listing != nil {
+		t.Errorf("the listing's Wait answered %v (ran: %t), want nil", seen.listing, seen.saw)
 	}
 }
 
@@ -266,7 +283,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 	git := fixturegit.CompiledGit(t)
 	for _, tc := range []struct {
 		name string
-		// then is what the diff's stand-in does once the real diff ran.
+		// then is what the listing's stand-in does once the real listing ran.
 		then  string
 		check func(t *testing.T, push aPush, err error, waitErr error)
 	}{
@@ -279,7 +296,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 					t.Errorf("the report is %q, want the one with no holding process, %q", got, want)
 				}
 				if !errors.Is(waitErr, exec.ErrWaitDelay) {
-					t.Errorf("the diff's Wait answered %v, want exec.ErrWaitDelay", waitErr)
+					t.Errorf("the listing's Wait answered %v, want exec.ErrWaitDelay", waitErr)
 				}
 			},
 		},
@@ -290,7 +307,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 				says(t, setupFailure(t, err), "the push's commits could not be read: git diff-tree exited 3")
 				var exitErr *exec.ExitError
 				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 3 {
-					t.Errorf("the diff's Wait answered %v, want git's *exec.ExitError of status 3", waitErr)
+					t.Errorf("the listing's Wait answered %v, want git's *exec.ExitError of status 3", waitErr)
 				}
 			},
 		},
@@ -298,16 +315,16 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
 			guard := gitFirst(t, "case \" $* \" in\n"+
-				"*\" --unified=0 \"*) ("+holdUntilEnd(t)+") &\n  '"+git+"' \"$@\" || exit\n  "+tc.then+" ;;\n"+
+				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  '"+git+"' \"$@\" || exit\n  "+tc.then+" ;;\n"+
 				"*) exec '"+git+"' \"$@\" ;;\nesac\n")
 			var seen waits
 			guard.onWait = seen.record
 			var err error
-			answered(t, "the push whose diff a process that outlived git holds", func() { err = guard.Push(context.Background(), push.req) })
+			answered(t, "the push whose listing a process that outlived git holds", func() { err = guard.Push(context.Background(), push.req) })
 			if !seen.saw {
-				t.Fatal("the diff's git was not run")
+				t.Fatal("the listing's git was not run")
 			}
-			tc.check(t, push, err, seen.diff)
+			tc.check(t, push, err, seen.listing)
 		})
 	}
 }
@@ -494,12 +511,12 @@ func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
 	}
 }
 
-// A read of a push's diff ends with the push's bound while git's diff has not exited, and a
-// process git started has left git's process group (setsid) and holds the diff's pipe until the
-// test ends: the read is refused as a setup failure naming the bound. The stand-in runs every
-// other git at once and, for the diff, runs the real git and then stays in its foreground until
-// the bound stops it. The escaped process holds standard output alone: one that held standard
-// error too would keep exec's copy of it running.
+// A read of the listing of a push's commit's files ends with the push's bound while git has not
+// exited, and a process git started has left git's process group (setsid) and holds the
+// listing's pipe until the test ends: the read is refused as a setup failure naming the bound.
+// The stand-in runs every other git at once and, for the listing, runs the real git and then
+// stays in its foreground until the bound stops it. The escaped process holds standard output
+// alone: one that held standard error too would keep exec's copy of it running.
 func TestADiffReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("no setsid on this machine")
@@ -508,12 +525,12 @@ func TestADiffReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testing.
 	git := fixturegit.CompiledGit(t)
 	hold := holdUntilEnd(t)
 	guard := gitFirst(t, "case \" $* \" in\n"+
-		"*\" --unified=0 \"*) setsid sh -c \""+strings.ReplaceAll(hold, "\"", "\\\"")+"\" 2>/dev/null &\n  '"+git+"' \"$@\"\n  "+hold+" ;;\n"+
+		"*\" --raw \"*) setsid sh -c \""+strings.ReplaceAll(hold, "\"", "\\\"")+"\" 2>/dev/null &\n  '"+git+"' \"$@\"\n  "+hold+" ;;\n"+
 		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	var err error
-	answered(t, "the push whose diff an escaped process holds", func() { err = guard.Push(ctx, push.req) })
+	answered(t, "the push whose listing an escaped process holds", func() { err = guard.Push(ctx, push.req) })
 	says(t, setupFailure(t, err), "was stopped by its bound")
 }
 
