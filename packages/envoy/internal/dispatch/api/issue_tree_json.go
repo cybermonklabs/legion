@@ -75,8 +75,8 @@ func writeIssueTreePage(w http.ResponseWriter, read *model.IssueTreeRead, plan *
 // tuple names it (issueTreeBuilder.window), walk for one the read places on its last page; tuples
 // is, for each node, the end of its tuples in the answer's Tuples, which holds them in the page's
 // order; after is how many nodes the read holds after the page; and named is what its cursor names
-// beside the node it starts at: the cut of the store the read reads and the digest of its
-// documents (treePosition).
+// beside the node it starts at: the cut of the store the read reads, the digest of its documents
+// and its comments_before (treePosition).
 type treePagePlan struct {
 	walk   int
 	placed []int

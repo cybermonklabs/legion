@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An older comment page of the tree read (`GET /api/v1/issues/{key}/tree?comments_before=...`) that
+  ends at the page size or at 2,000,000 bytes, as two comments near a comment write's 1 MiB bound
+  make it, now reads on through the `cursor` it answers: the reader sends that cursor back beside
+  the same `comments_before`, and each page reads the comment page the first one read, from the
+  node the cursor names, until `cursor` is null. Before, that cursor was refused beside
+  `comments_before` (`400 INVALID_QUERY`) and read alone named no node of the newest comment page,
+  so no request read the rest of the page. The cursor names its `comments_before`: beside another
+  `comments_before` or none it answers `400 INVALID_QUERY` naming the mismatch, and so does a cursor
+  of a page read with no `comments_before` beside one.
+time: 2026-12-01T03:13:13Z
+custom:
+    Issue: INFRA-1253

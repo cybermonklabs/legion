@@ -22,7 +22,7 @@ import (
 )
 
 // commentPageRead is what the comment page test reads of a tree read with no view: its nodes and
-// their parents, and its comments_before, absent, null or a position.
+// their parents, its cursor, and its comments_before, absent, null or a position.
 type commentPageRead struct {
 	Nodes []struct {
 		Kind     string     `json:"kind"`
@@ -34,6 +34,7 @@ type commentPageRead struct {
 			ID   string `json:"id"`
 		} `json:"parent"`
 	} `json:"nodes"`
+	Cursor         *string         `json:"cursor"`
 	CommentsBefore json.RawMessage `json:"comments_before"`
 }
 
@@ -119,8 +120,17 @@ func seedTupleWithHead(t *testing.T, database *store.Store, tuple graphstore.Tup
 // block of one, and read with display trees each with its text and its text_tree. The three pages
 // hold each comment the comment list reads once, and the reply on the first page names the first
 // comment, on the third, as its parent. A position past the end, a position of another shape and
-// a position the first page answered beside a cursor that read alone answers 200 are each 400
-// INVALID_QUERY, naming comments_before and its field, and the route's description names both.
+// a position the first page answered beside the cursor of a page read with no comments_before,
+// which read alone answers 200, are each 400 INVALID_QUERY, naming comments_before and its field,
+// and the route's description names both. A comments_before page that passes 2,000,000 bytes is
+// cut and read on through its cursor: a second issue of 205 comments, whose 3rd and 4th oldest
+// each hold a body near 1,048,576 bytes, the bound of a comment write, reads its 200 newest first,
+// and the page of the comments_before that read answers holds its 5 older comments, more than
+// 2,000,000 bytes with the two large ones, so it answers a cursor. That cursor, sent back beside
+// the same comments_before until it is null, reads the rest: each page holds at most 2,000,000
+// bytes and answers the first page's comments_before, and the pages together hold those 5 comments
+// once each, by made_at and then by id. The cursor of that page beside another comments_before of
+// the issue, and with none, is 400 INVALID_QUERY naming comments_before and its field.
 // Beside the spec view comments_before pages the comments that view carries: alice writes two
 // comments on r1's text, the first page of the spec view answers both, and the spec view read from
 // the position of the newer answers the older alone, under r1, and comments_before null.
@@ -309,15 +319,135 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 
 	requireCommentsBeforeRefused(t, handler, key, "comments_before="+url.QueryEscape(positionOf(listed[len(listed)-1].ID)), "past the end")
 	requireCommentsBeforeRefused(t, handler, key, "comments_before=abc", "of another shape")
-	// R8: "A `comments_before` beside `cursor` is refused the same way." The cursor names the ask,
-	// a node of the walk, which read alone answers 200, so the 400 beside a position the first page
-	// answered is the pair's refusal and no refusal of either half.
+	// R8: "A `comments_before` page that ends at the page size or at 2,000,000 bytes answers a
+	// `cursor`, and the reader sends it back beside the same `comments_before`." A cursor of a page
+	// read with no comments_before is no such cursor, and is refused beside one: the cursor names the
+	// ask, a node of the walk, which read alone answers 200, so the 400 beside a position the first
+	// page answered is the pair's refusal and no refusal of either half.
 	cursor := treeCursor(graphstore.KindAsk, ask)
 	if alone := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/tree?cursor="+url.QueryEscape(cursor), nil, "alice"); alone.Code != http.StatusOK {
 		t.Errorf("the cursor %s of the ask %s alone on %s answered status=%d body=%.600s, want 200: the read beside comments_before refuses the pair, not the cursor",
 			cursor, ask, key, alone.Code, alone.Body.String())
 	}
 	requireCommentsBeforeRefused(t, handler, key, "comments_before="+url.QueryEscape(positionOf(listed[199].ID))+"&cursor="+url.QueryEscape(cursor), "beside cursor")
+	// A comment write takes at most maxJSONRequestBytes of JSON, so two comments near that bound
+	// pass issueTreePageBytes together on one comments_before page, which is then cut at the bound
+	// of bytes and answers a cursor. A second issue holds 205 comments, the 3rd and the 4th oldest of
+	// 43 paragraphs each, every paragraph within contracts.DispatchBlockUnits, near
+	// maxJSONRequestBytes in all; its first read answers the 200 newest and a comments_before, whose
+	// page holds the 5 older comments.
+	cutKey := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created(t, "the issue of two large comments", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "An issue of two comments near the bound of a comment write",
+		"spec": ":::requirement{#r1}\nThe tree read pages a comment page cut at its bound of bytes.\n:::\n",
+	}, "alice"))).Key
+	const largeParagraphs = 43
+	large := paragraphBody(largeParagraphs, int(maxJSONRequestBytes)/largeParagraphs-8)
+	if request, err := json.Marshal(map[string]any{"body": large}); err != nil || len(request) > int(maxJSONRequestBytes) || 2*len(large) <= issueTreePageBytes {
+		t.Fatalf("the large comment body of %d bytes is a request of %d bytes (%v), want at most %d, and two such bodies more than %d bytes: this case proves nothing",
+			len(large), len(request), err, maxJSONRequestBytes, issueTreePageBytes)
+	}
+	for index := range 205 {
+		body := fmt.Sprintf("Comment %d of the issue of two large comments.", index+1)
+		if index == 2 || index == 3 {
+			body = large
+		}
+		created(t, fmt.Sprintf("comment %d of %s, of %d bytes", index+1, cutKey, len(body)),
+			dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+cutKey+"/comments", map[string]any{"body": body}, "alice"))
+	}
+	indexOwedDocuments(t, database, deps)
+	cutList := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+cutKey+"/comments", nil, "alice")
+	succeeded(t, "list the comments of "+cutKey, cutList)
+	cutListed := decodeBody[[]listedComment](t, cutList)
+	if len(cutListed) != 205 {
+		t.Fatalf("the comment list of %s holds %d comments, want 205", cutKey, len(cutListed))
+	}
+	slices.SortFunc(cutListed, func(left, right listedComment) int {
+		return cmp.Or(right.CreatedAt.Compare(left.CreatedAt), strings.Compare(right.ID, left.ID))
+	})
+	positionAt := func(comment listedComment) string {
+		return refs.CommentPosition{MadeAt: comment.CreatedAt, ID: comment.ID}.String()
+	}
+	cutBefore := readCommentPage(t, handler, cutKey, "").position(t, "the first read of "+cutKey)
+	if cutBefore != positionAt(cutListed[199]) {
+		t.Fatalf("the first read of %s answers comments_before %q, want %q, the position of the oldest of its 200 newest comments: this case proves nothing",
+			cutKey, cutBefore, positionAt(cutListed[199]))
+	}
+	// The comments older than that position, in the order its page stands them under the issue, by
+	// made_at and then by id: the oldest first.
+	var cutOlder []string
+	for _, comment := range slices.Backward(cutListed[200:]) {
+		cutOlder = append(cutOlder, comment.ID)
+	}
+	// R8: "A `comments_before` page that ends at the page size or at 2,000,000 bytes answers a
+	// `cursor`, and the reader sends it back beside the same `comments_before`." The page of that
+	// position answers a cursor, and each page read through the cursor of the page before, beside
+	// the same comments_before, holds at most issueTreePageBytes of JSON and answers the
+	// comments_before the first page answered, until a page answers cursor null; the pages together
+	// hold the older comments once each, in their order. A refusal naming comments_before is the
+	// refusal of the pair, and any other answer but 200 a read that lost the comment page.
+	beside := "?comments_before=" + url.QueryEscape(cutBefore)
+	query, firstCursor, firstNext := beside, "", ""
+	var held []string
+	onPage := map[string]int{}
+	for page := 1; ; page++ {
+		name := fmt.Sprintf("page %d of comments_before %s of %s", page, cutBefore, cutKey)
+		if page > len(cutOlder)+1 {
+			t.Fatalf("%s: the cursors beside comments_before %s answered %d pages and no cursor null, want at most %d, one comment each at least", name, cutBefore, page-1, len(cutOlder))
+		}
+		response := treeResponse(t, handler, cutKey, query, "alice", false)
+		if response.Code != http.StatusOK {
+			var refusal refusalAnswer
+			_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+			if response.Code == http.StatusBadRequest && strings.Contains(refusal.Error, "comments_before") {
+				t.Fatalf("%s, %s, is refused: status=%d body=%.600s, want 200: a cut comments_before page reads on through its cursor beside the same comments_before",
+					name, query, response.Code, response.Body.String())
+			}
+			t.Fatalf("%s, %s, answered status=%d body=%.600s, want 200 and the comments of that comment page from the node its cursor names",
+				name, query, response.Code, response.Body.String())
+		}
+		size := len(strings.TrimSuffix(response.Body.String(), "\n"))
+		read := decodeBody[commentPageRead](t, response)
+		if size > issueTreePageBytes {
+			t.Errorf("%s answers %d bytes of JSON, want at most %d", name, size, issueTreePageBytes)
+		}
+		next := read.position(t, name)
+		if page == 1 {
+			firstNext = next
+		} else if next != firstNext {
+			t.Errorf("%s answers comments_before %q, want %q, the comments_before page 1 of that comment page answers", name, next, firstNext)
+		}
+		for _, id := range read.comments() {
+			if earlier, twice := onPage[id]; twice {
+				t.Errorf("%s answers comment %s, which page %d answered too", name, id, earlier)
+			}
+			onPage[id] = page
+			held = append(held, id)
+		}
+		if read.Cursor == nil {
+			if page == 1 {
+				t.Errorf("%s answers %d comments in %d bytes and cursor null, want a cursor: the %d comments older than %s, two of them of %d bytes, pass %d bytes, so the page is cut",
+					name, len(read.comments()), size, len(cutOlder), cutBefore, len(large), issueTreePageBytes)
+			}
+			break
+		}
+		if page == 1 {
+			firstCursor = *read.Cursor
+		}
+		query = beside + "&cursor=" + url.QueryEscape(*read.Cursor)
+	}
+	if !slices.Equal(held, cutOlder) {
+		t.Errorf("the pages of comments_before %s of %s answer the comments %v, want %v, the %d comments of %s older than that position, by made_at and then by id, each once",
+			cutBefore, cutKey, held, cutOlder, len(cutOlder), cutKey)
+	}
+	// The cursor names the comments_before its page was read with: beside another comments_before
+	// of the issue, one older comments follow, and with none, it is refused.
+	if firstCursor != "" {
+		requireCommentsBeforeRefused(t, handler, cutKey, "comments_before="+url.QueryEscape(positionAt(cutListed[198]))+"&cursor="+url.QueryEscape(firstCursor),
+			"of another page than its cursor's")
+		requireCommentsBeforeRefused(t, handler, cutKey, "cursor="+url.QueryEscape(firstCursor), "absent beside the cursor of a comments_before page")
+	}
 	// R8: "Beside `view` or `kind`, it answers the next 200 older comments that answer carries, with
 	// the nodes under them, and no other node." No comment so far is on the text of a node the spec
 	// view returns. alice writes two comments on r1's text, comments that view carries: its first

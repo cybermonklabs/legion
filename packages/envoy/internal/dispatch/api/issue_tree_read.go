@@ -78,12 +78,16 @@ type issueTreeQuery struct {
 	V int `query:"v"`
 	// Cursor is where a page past the first starts: the cursor the page before it answered, which
 	// names the next node of the walk and the cut of the store the read's first page read, its seq
-	// and its time, at which the page reads the store again (issueTreeReadCut).
+	// and its time, at which the page reads the store again (issueTreeReadCut), and of a
+	// comments_before read that comments_before, which it is sent back beside.
 	Cursor string `query:"cursor"`
 	// CommentsBefore is `<made_at>,<id>`, the comments_before a read answered: the read with the
 	// same view or kinds answers the 200 comments it carries older than that position, with the
-	// nodes under them, and no other node. It is refused beside cursor, and where no older comment
-	// of the issue follows it.
+	// nodes under them, and no other node. It is refused where no older comment of the issue
+	// follows it. A page of it that ends at the page size or at issueTreePageBytes answers a
+	// cursor, which the reader sends back beside the same comments_before; that cursor beside
+	// another comments_before or none, and a cursor of a page read with none beside one, are
+	// refused (cursorBesideCommentsBefore).
 	CommentsBefore string `query:"comments_before"`
 }
 
@@ -112,7 +116,8 @@ type treeReadQuery struct {
 }
 
 // serveIssueTree reads GET /api/v1/issues/{key}/tree's query, refusing one it does not take - a
-// cursor that does not parse among them, before the read opens its transaction - and answers the
+// cursor that does not parse and a cursor beside a comments_before its page was not read with
+// (cursorBesideCommentsBefore) among them, before the read opens its transaction - and answers the
 // tree read through read.
 func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read issueTreeReader) {
 	who, ok := s.actingReader(w, r)
@@ -143,11 +148,6 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 		asked.version = number
 	}
 	if query.Has("comments_before") {
-		if query.Has("cursor") {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, fmt.Sprintf("comments_before, %s, pages the comments of the answer that named it, beside its view or its kinds: give it with no cursor",
-				refs.CommentPositionShape))
-			return
-		}
 		position, ok := refs.ParseCommentPosition(query.Get("comments_before"))
 		if !ok {
 			writeError(w, "INVALID_QUERY", http.StatusBadRequest, commentsBeforeRefusal(asked.key))
@@ -159,6 +159,10 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 		position, parsed := parseTreeCursor(cursor)
 		if !parsed {
 			s.writeHandlerError(w, malformedTreeCursor(asked.key))
+			return
+		}
+		if err := cursorBesideCommentsBefore(asked.key, position.before, asked.before); err != nil {
+			s.writeHandlerError(w, err)
 			return
 		}
 		asked.cursor = &position
@@ -776,14 +780,15 @@ func issueTreeCut(ctx context.Context, q pgx.Tx, key, view string, version int) 
 // cut the first page read, which the cursor of each page names (treePosition): its seq and its
 // time. So every page of one read cuts one walk, a node a write moves between two pages stands on
 // one of them at its place in that walk, a comment, an ask or a message written after the first
-// page stands on none, and remaining counts the nodes after a page in it (R8). A page whose
-// cursor's seq the head has moved past reads the tuples at that seq through refs.TreeCut's
-// ReadSeq, as a read at a version does, the head projection holding the head alone; a page whose
-// cursor's seq the head still stands at reads the head's rows; and either takes the conversation's
-// rows, which a cut takes by their times, as of the cursor's time. A cursor whose seq is past the
-// head's names a cut no page read, and is refused 400 INVALID_QUERY before the walk
-// (cursorPastHead). A cursor that names no cut, as one a server of the release before wrote, reads
-// the head's cut.
+// page stands on none, and remaining counts the nodes after a page in it (R8); a later page of a
+// comments_before read, which its cursor is sent back beside, so reads the comment page its first
+// page read (refs.ReadCommentPage). A page whose cursor's seq the head has moved past reads the
+// tuples at that seq through refs.TreeCut's ReadSeq, as a read at a version does, the head
+// projection holding the head alone; a page whose cursor's seq the head still stands at reads the
+// head's rows; and either takes the conversation's rows, which a cut takes by their times, as of
+// the cursor's time. A cursor whose seq is past the head's names a cut no page read, and is
+// refused 400 INVALID_QUERY before the walk (cursorPastHead). A cursor that names no cut, as one a
+// server of the release before wrote, reads the head's cut.
 func issueTreeReadCut(ctx context.Context, q pgx.Tx, query treeReadQuery) (refs.TreeCut, bool, error) {
 	cut, err := issueTreeCut(ctx, q, query.key, query.view, query.version)
 	if err != nil || query.version != 0 {
@@ -2399,9 +2404,9 @@ func (b *issueTreeBuilder) contextPlacement(walk, context []refs.Target) []int {
 // answer is the read's answer: the page window cut, and the tuples whose near end the page holds
 // and whose far end the whole answer does, each node's beside it; and the plan the page is cut by
 // where its JSON holds more than issueTreePageBytes (treePagePlan). A page that answers a cursor
-// answers remaining, the nodes after it, and its cursor names the cut of the store the read reads
-// and the digest of its documents (treePosition); the read with no view, the read with kind and a
-// view answer comments_before.
+// answers remaining, the nodes after it, and its cursor names the cut of the store the read reads,
+// the digest of its documents and its comments_before (treePosition); the read with no view, the
+// read with kind and a view answer comments_before.
 func (b *issueTreeBuilder) answer(trees *displayTreeReader) (model.IssueTreeRead, treePagePlan) {
 	issue := b.issues[b.key]
 	read := model.IssueTreeRead{
@@ -2412,7 +2417,7 @@ func (b *issueTreeBuilder) answer(trees *displayTreeReader) (model.IssueTreeRead
 		version := b.version
 		read.Version = &version
 	}
-	named := treePosition{cut: b.cut, documents: b.documents}
+	named := treePosition{cut: b.cut, documents: b.documents, before: b.before}
 	if b.next != nil {
 		next, remaining := named.startingAt(b.next.Kind, b.next.ID).cursor(), b.after
 		read.Cursor, read.Remaining = &next, &remaining
