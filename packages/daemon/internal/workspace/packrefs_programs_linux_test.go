@@ -61,14 +61,15 @@ const remoteHelperName = "v/helper"
 // that git runs. It was read from git 2.47.3's Documentation at the tag v2.47.3: every file of
 // Documentation/config/*.txt, each key kept where its text says git runs its value as a program, a
 // command, a shell command or a hook, or, where the text sends the reader to another page for what
-// the value is, where that page at the tag says so: submodule.<name>.update to git-submodule.txt,
 // the sendemail.* keys to git-send-email.txt, and a remote's URL, pushurl and a submodule's URL,
-// whose ext:: form git-remote-ext.txt says is a command. The last three keys are documented on
-// such pages alone. The hooks are gitHooks (isolation_test.go), every hook
-// Documentation/githooks.txt names at the tag, in its order. Each placeholder of a key is filled
-// with a name of the test's own; credential.<url>.helper stands for the copies credential.<url>.*
-// makes of the credential keys, and sendemail.<identity>.* makes copies of the sendemail keys the
-// same way, of which only the plain ones are written.
+// whose ext:: form git-remote-ext.txt says is a command. The last five keys are documented on
+// such pages alone: filter.<driver>.process in gitattributes.txt, sendemail.sendmailCmd in
+// git-send-email.txt, tar.<format>.command in git-archive.txt, and trailer.<keyAlias>.cmd and
+// trailer.<keyAlias>.command in git-interpret-trailers.txt. The hooks are gitHooks
+// (isolation_test.go), every hook Documentation/githooks.txt names at the tag, in its order. Each
+// placeholder of a key is filled with a name of the test's own; credential.<url>.helper stands for
+// the copies credential.<url>.* makes of the credential keys, and sendemail.<identity>.* makes
+// copies of the sendemail keys the same way, of which only the plain ones are written.
 //
 // The keys read and left out, since their value names no program git starts:
 //
@@ -164,6 +165,8 @@ var gitProgramKeys = []gitProgramKey{
 	{"filter.f.process", "gitattributes.txt", programPath},
 	{"sendemail.sendmailCmd", "git-send-email.txt", programPath},
 	{"tar.t.command", "git-archive.txt", programPath},
+	{"trailer.t.cmd", "git-interpret-trailers.txt", programPath},
+	{"trailer.t.command", "git-interpret-trailers.txt", programPath},
 }
 
 // The launcher packs as PID 1 of the roles container, while the clone's own .git/config is on the
