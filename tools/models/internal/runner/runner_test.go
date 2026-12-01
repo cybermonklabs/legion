@@ -520,7 +520,9 @@ func TestInterruptDuringSimulateStopsEveryStageAndStartsNothingAfterIt(t *testin
 	}
 	path := filepath.Join(s.work, "report.jsonl")
 	model := selected(*m, "simulate", "exhaustive", "go-tests")
-	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path})
+	// The simulation holds a slot while it waits for TLC and go test, so the pool is the test's own,
+	// not one slot per CPU of the machine running it.
+	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path, Jobs: 4})
 	// The simulations, the transpile, TLC's combined hold run, and go list, go test -list and go test.
 	if status != 1 || err != nil || calls.Load() != 7 {
 		t.Fatalf("status=%d, calls=%d, err=%v", status, calls.Load(), err)
