@@ -13,10 +13,10 @@ import (
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
-// in every stored repository field of Dispatch. The boot runs it once before it serves
-// (cmd/dispatch/main.go). Writers that use refs.Renames store the new name from then on.
-// Delivery intake and reconcile can still use the old name until the pass rewrites their
-// settings. A previous release can also write an old name during a roll.
+// in every stored repository field of Dispatch but those it never writes (below). The boot runs
+// it once before it serves (cmd/dispatch/main.go). Writers that use refs.Renames store the new
+// name from then on. Delivery intake and reconcile can still use the old name until the pass
+// rewrites their settings. A previous release can also write an old name during a roll.
 //
 // The fields are the lines of repoRenameLines, read from the schema, and the pass writes them in
 // that order. Each line is one transaction, so a line that fails leaves the lines before it
@@ -34,10 +34,15 @@ import (
 // repo_projects, the event log, the text of documents, comments, asks and messages, the reference
 // tables read from that text (refs, block_refs, graph_edges), architecture_snapshots.files, a
 // daemon's own readings (legion_current, legion_observations), the results of spec checks
-// (spec_check_results) or github_rate_limits, whose scope names no repository. A row of
-// spec_check_results is the record of one CI run, with its repository as the run's results token
-// named it, which the row's in-toto statement holds too: nothing updates or deletes such a row,
-// and no read selects or compares by its repository column.
+// (spec_check_results), github_rate_limits, whose scope names no repository, or the head
+// repository and the cited issues of a pull request's texts (pull_request_texts.head_repo and
+// .cited_issues). A row of spec_check_results is the record of one CI run, with its repository
+// as the run's results token named it, which the row's in-toto statement holds too: nothing
+// updates or deletes such a row, and no read selects or compares by its repository column. No
+// statement of the server writes a pull_request_texts row, and the table's trigger
+// (pull_request_texts_keys) sets cited_issues from the row's body again at each insert and
+// update, so a write of that column would not hold. A texts row's repo follows its head row's new
+// name through its foreign key (on update cascade).
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.
@@ -659,12 +664,44 @@ var repoRenameLines = []repoRenameLine{
 		},
 	},
 	{
+		// pull_request_texts names its pull request by a foreign key on (repo, number) with
+		// on update cascade and on delete cascade (20261130131125_pull_request_texts), so each
+		// texts row follows its head row's new name, and goes with a head row this line deletes.
 		fields: "pull_request_heads.repo, .url",
 		steps: func(r repoRename) []repoRenameStep {
 			return []repoRenameStep{
 				collisions(r, "pull_request_heads", "number"),
 				nameWrite(r, "pull_request_heads", "repo"),
 				urlWrite(r, "pull_request_heads", "url"),
+			}
+		},
+	},
+	{
+		// A read owed under an old name is owed under the new one, as the head row it reads for
+		// is stored under the new one.
+		fields: "pull_request_reads_owed.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "pull_request_reads_owed", "number"),
+				nameWrite(r, "pull_request_reads_owed", "repo"),
+			}
+		},
+	},
+	{
+		fields: "pull_request_attribution_moves.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "pull_request_attribution_moves", "number"),
+				nameWrite(r, "pull_request_attribution_moves", "repo"),
+			}
+		},
+	},
+	{
+		fields: "commit_pull_reads.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "commit_pull_reads", "sha"),
+				nameWrite(r, "commit_pull_reads", "repo"),
 			}
 		},
 	},

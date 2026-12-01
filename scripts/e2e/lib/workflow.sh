@@ -685,18 +685,21 @@ smoke_main_leftovers() {
 # the merge call itself is the wrong place to discover. Bounded at MERGE_WHEN_CLEAN_BOUND seconds
 # (300), polled every MERGE_WHEN_CLEAN_POLL seconds (0.5), both from the environment so a test can
 # shorten them: the project's own required checks ordinarily settle within seconds of the pull
-# request's head existing, and a timeout names the actual state, mergeStateStatus, what is armed
-# and every check that is not a completed success, not only that time ran out. --match-head-commit
-# holds the hand merge to the head this call last read, so a push between the poll and the merge
-# is refused by its own sha instead of silently merging a later one. The merger's own merge can
-# land on the same CLEAN the hand merge acts on, and then refuses it ("Pull request #n is
-# already merged"), so a refused hand merge is followed by one re-read: MERGED with a merge commit
-# is the merger's outcome, not a failure; a hand merge that succeeds is re-read too, so the record
-# is GitHub's state, not gh's exit status; the hand merge runs as an `if` test, where neither
-# `set -e` nor the ERR trap acts on its failure, so the re-read judges it. When --delete-branch is
-# among the flags and the merge was not the proof human's, the head branch is deleted here, as the
-# hand merge's flag would have deleted it, so the callers find the same repository either way
-# (merge_when_clean_record).
+# request's head existing. Each poll reads the pull request before it compares the time spent with
+# the bound, so a bound that has run out before the first poll still reads it once, and what follows
+# the loop judges this call's own read: the pull_request_* fields are globals, unset before any read
+# and holding an earlier call's pull request after one. A timeout names the actual state,
+# mergeStateStatus, what is armed and every check that is not a completed success, not only that
+# time ran out. --match-head-commit holds the hand merge to the head this call last read, so a push
+# between the poll and the merge is refused by its own sha instead of silently merging a later one.
+# The merger's own merge can land on the same CLEAN the hand merge acts on, and then refuses it
+# ("Pull request #n is already merged"), so a refused hand merge is followed by one re-read: MERGED
+# with a merge commit is the merger's outcome, not a failure; a hand merge that succeeds is re-read
+# too, so the record is GitHub's state, not gh's exit status; the hand merge runs as an `if` test,
+# where neither `set -e` nor the ERR trap acts on its failure, so the re-read judges it. When
+# --delete-branch is among the flags and the merge was not the proof human's, the head branch is
+# deleted here, as the hand merge's flag would have deleted it, so the callers find the same
+# repository either way (merge_when_clean_record).
 merge_when_clean_by=
 merge_when_clean_commit=
 # merge_when_clean_read REPO PR reads the pull request's merge record in one GraphQL query into
@@ -779,12 +782,10 @@ merge_when_clean() {
 # by hand: the merge is the merger agent's step — `gh pr merge --squash --match-head-commit` at the
 # head it read, with the subject and the empty body it passes itself, or an enqueue on a
 # merge-queue base — so a hand merge here would perform the product's own step and hide its
-# failure. It polls merge_when_clean_read at merge_when_clean's poll until merge_when_clean's
-# bound is spent, checking the bound after each read as merge_when_clean does, so it always reads
-# the pull request at least once; it fails at once on a pull request closed without a merge, and on
-# a timeout names the state, what is armed and every unsettled check. merge_when_clean_by is "the
-# merger's own merge", and --delete-branch deletes the head branch once it has merged
-# (merge_when_clean_record).
+# failure. It polls merge_when_clean_read as merge_when_clean does, within its bound and poll and
+# at least once, fails at once on a pull request closed without a merge, and on a timeout names the
+# state, what is armed and every unsettled check. merge_when_clean_by is "the merger's own merge",
+# and --delete-branch deletes the head branch once it has merged (merge_when_clean_record).
 await_merger_merge() {
   local repo_name=$1 pr=$2 delete_branch=
   [ "${3:-}" != --delete-branch ] || delete_branch=1

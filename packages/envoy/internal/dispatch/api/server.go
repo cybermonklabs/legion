@@ -647,6 +647,13 @@ type server struct {
 	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
 	mentionLookupBound func(target string) time.Duration
+	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
+	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
+	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
+	// case that reads a pass as running gives it a window past any run, and a case that reads a
+	// killed process's pass a window shorter than that process's heartbeat's age. A test that
+	// wrote processes.LiveWindow instead would change the window under every test beside it.
+	processLiveWindow time.Duration
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
@@ -1470,12 +1477,14 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. The two routes that read such a parameter read it differently, and
-// both readings are carried here rather than either being changed: trim cuts the value's
-// surrounding whitespace before it is read, which search's ?keywords_only= does and GET
-// /api/v1/projects/{key}/related does not, and readFirst reads the parameter as url.Values.Get
-// does - the first value, however many were sent, and a blank one as no value at all - which
-// that related route does where search refuses a repeated or a blank one.
+// and message around it. Three handlers read such a parameter, in two ways: search's
+// ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
+// /api/v1/projects/{key}/related, and the ?planned_or_rated= of GET /api/v1/projects/{key}/plans.
+// Both readings are carried here rather than either being changed: trim cuts the value's
+// surrounding whitespace before it is read, which search does and the related and plans routes do
+// not, and readFirst reads the parameter as url.Values.Get does - the first value, however many
+// were sent, and a blank one as no value at all - which the related and plans routes do where
+// search refuses a repeated or a blank one.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
