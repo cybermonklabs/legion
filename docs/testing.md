@@ -755,7 +755,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `cmd/listener`, the
   broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, and the 20 smaller
   packages of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  `internal/dispatch/refs` and `internal/dispatch/store`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -1248,14 +1248,18 @@ waits only for the build of the template it answers (`templateLadder`); the pack
 drops them all when the run ends. A test that moves its copy further forward applies only the
 migrations past its version (`migrateAbove`), not the whole history again, and a test that only
 needs a schema takes a copy rather than running `Migrate` on an empty database, which only the
-tests of the runner itself do.
+tests of the runner itself do, and two tests that need an empty database. Each case of
+`TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only
+template0 makes: a copy keeps its template's locale. The fresh store of
+`TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated
+from empty, which the test compares the upgraded store with.
 
 Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on
 its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a
 package variable it writes, a value of the process that every owner lock writes and it reads (the
 mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
-Nothing checks the marker: a new test with neither the call nor the comment runs alone for no
-reason. Eight run at once (`storeTestParallelism`).
+`TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`) fails naming each test with
+neither the call nor the comment. Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a
 `clocktest.Fake` and moves: the store's clock (the Clock of `Store.locking`, read through
