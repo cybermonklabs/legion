@@ -295,6 +295,9 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 		files map[string]string
 		want  string
 		dirs  []string // the modules the walk reaches, in its order
+		// the declared paths the walk read, and what it found missing: none
+		// of a non-member's replacement
+		inputs, missing []string
 	}{
 		{"two versions of one module", map[string]string{
 			"go.work":    "go 1.23\n\nuse ./app\n\nreplace example.com/lib v1.2.3 => ./a\n",
@@ -303,7 +306,7 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			"a/lib.go":   libSource("a"),
 			"b/go.mod":   "module example.com/lib\ngo 1.23\n",
 			"b/lib.go":   libSource("b"),
-		}, "b", []string{"app", "b", "a"}},
+		}, "b", []string{"app", "b", "a"}, []string{"a", "b"}, nil},
 		{"a target's own replacement", map[string]string{
 			"go.work":      "go 1.23\n\nuse ./app\n",
 			"app/go.mod":   "module example.com/app\ngo 1.23\nrequire (\n\texample.com/lib v0.0.0\n\texample.com/dep v0.0.0\n)\nreplace example.com/lib => ../lib\nreplace example.com/dep => ../dep\n",
@@ -313,13 +316,13 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			"dep/dep.go":   "package dep\nconst Value = \"dep\"\n",
 			"other/go.mod": "module example.com/dep\ngo 1.23\n",
 			"other/dep.go": "package dep\nconst Value = \"other\"\n",
-		}, "dep", []string{"app", "lib", "dep"}},
+		}, "dep", []string{"app", "lib", "dep"}, []string{"dep", "lib"}, nil},
 		{"a target's replacement to a missing directory", map[string]string{
 			"go.work":    "go 1.23\n\nuse ./app\n",
 			"app/go.mod": "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n",
 			"lib/go.mod": "module example.com/lib\ngo 1.23\nreplace example.com/unrelated => ../missing\n",
 			"lib/lib.go": libSource("lib"),
-		}, "lib", []string{"app", "lib"}},
+		}, "lib", []string{"app", "lib"}, []string{"lib"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -331,8 +334,8 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the walk of a workspace Go builds: %v", err)
 			}
-			if !slices.Equal(w.Directories, tc.dirs) {
-				t.Errorf("the walk reaches %v, want %v, the modules Go reads", w.Directories, tc.dirs)
+			if !slices.Equal(w.Directories, tc.dirs) || !slices.Equal(w.Inputs, tc.inputs) || !slices.Equal(w.Missing, tc.missing) {
+				t.Errorf("the walk reaches %v, reads %v and finds %v missing; want %v, %v and %v, the modules and paths Go reads", w.Directories, w.Inputs, w.Missing, tc.dirs, tc.inputs, tc.missing)
 			}
 			resolvesAsCheckout(t, root, "value "+tc.want)
 		})

@@ -30,8 +30,11 @@ type GoWorkspace struct {
 	Inputs      []string
 	// Missing holds, for each local replacement target that is not a module
 	// here, the first path the walk found missing on the way to it or its
-	// go.mod. The target is neither read nor copied, so a tree lacks it as
-	// the checkout does, and Go reports it in both exactly when it reads it.
+	// go.mod. No module is read there, so Directories leaves the target out.
+	// Its declared path is still in Inputs, which a Go tree carries as a
+	// manifest-validation input, so a directory there that holds no go.mod
+	// is copied. Either way the tree holds what the checkout holds, and Go
+	// reports the target in both exactly when it reads it.
 	Missing      []string
 	Go           string
 	members      []string            // the use lines, in the order Go looks replacements up in
@@ -463,8 +466,8 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 	// target reads the module a local replacement names, from the directory
 	// of the file that declares it, and returns the declared path, which is
 	// an input. Go reads a target only when a build needs it, so one that is
-	// not a module here is left out: Go reports it in a tree, which lacks it
-	// too, exactly when it would in the checkout.
+	// not a module here is left out of Directories (see Missing), and Go
+	// reports it in a tree exactly when it would in the checkout.
 	target := func(from, path string) (string, error) {
 		full := path
 		if !filepath.IsAbs(full) {
