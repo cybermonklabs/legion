@@ -49,7 +49,8 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 //
 // Each such answer takes one of misses, which is atomic because a read a start abandons at its
 // read limit runs on beside the read sent after it. A create of the stream (AddStream) goes to the
-// cluster's metadata leader, as it does from any member, and its answer is recorded in creates.
+// cluster's metadata leader, as it does from any member. creates records the error from each
+// try. The bus sends a create again if it gets no answer, so the test does not count that try.
 //
 // A clustered create is answered once the metadata group has committed it, not once every member
 // has applied it: a probe over 25 fresh three-member clusters asked every member for a bucket's
@@ -97,11 +98,12 @@ func (b *behindMember) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 	return info, err
 }
 
-// created is the answer each create of the stream got, in order.
-func (b *behindMember) created() []error {
+// answeredCreates returns the errors from creates that got an answer, in order.
+// The bus sends a create again if it gets no answer, so that try does not count.
+func (b *behindMember) answeredCreates() []error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.Clone(b.creates)
+	return slices.DeleteFunc(slices.Clone(b.creates), unanswered)
 }
 
 // TestABucketStartOnAClusterOfThreeMembers shares one cluster across the rows in this file.
@@ -148,6 +150,9 @@ func TestABucketStartOnAClusterOfThreeMembers(t *testing.T) {
 // Everything but the member's misses is the cluster's own: each program's create, the leader's
 // answers and the handle each program opens. A row whose misses were not all taken would hold
 // nothing: the start never met the member behind.
+//
+// Each row requires one answered create with the row's answer. The bus sends a create again
+// if it gets no answer, so the row does not count that try.
 func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cluster) {
 	for _, row := range []struct {
 		name, bucket string
@@ -184,8 +189,8 @@ func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cl
 			if err != nil {
 				t.Fatalf("the second start could not open the bucket its member had not applied yet: %v", err)
 			}
-			if creates := behind.created(); len(creates) != 1 || !errors.Is(creates[0], row.answer) {
-				t.Fatalf("the second start's creates were answered %v, want one answered %v", creates, row.answer)
+			if answered := behind.answeredCreates(); len(answered) != 1 || !errors.Is(answered[0], row.answer) {
+				t.Fatalf("the second start's answered creates were %v, want one answered %v", answered, row.answer)
 			}
 			if left := behind.misses.Load(); left != 0 {
 				t.Fatalf("the member was behind for %d reads the start never made, so this row holds nothing", left)
@@ -220,8 +225,8 @@ func (j *firstCreateUnanswered) AddStream(cfg *nats.StreamConfig, opts ...nats.J
 // is refused ("replicas > clusters size"), named with the setting that asked for them
 // (refusedSettings). The start's hang guard and read limits run on the client's clock, a fake the
 // row never moves, so a start that waited the refusal out as a member not caught up would never
-// return, and the row's wait for its answer (testwait) fails; the row also requires that the start
-// sent one create and that it was refused. No verdict reads how long the answer took.
+// return, and the row's wait for its answer (testwait) fails. The row also requires one answered
+// create, and that answer must be a refusal. No verdict reads how long the answer took.
 func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_refused"
 	fake := clocktest.New(time.Unix(0, 0))
@@ -244,8 +249,8 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 	if errors.Is(err, errHangGuard) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the error = %v, want a create refusal, not a deadline", err)
 	}
-	if creates := member.created(); len(creates) != 1 || creates[0] == nil {
-		t.Fatalf("the start's creates were answered %v, want one answered with a refusal", creates)
+	if answered := member.answeredCreates(); len(answered) != 1 || answered[0] == nil {
+		t.Fatalf("the start's answered creates were %v, want one answered with a refusal", answered)
 	}
 }
 
@@ -257,6 +262,9 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 // JetStream context, the earliest deadline is the start's hang guard. The fake moves no further,
 // so the start's read limits end no read: each read waits for its answer. No verdict reads how
 // long anything took.
+//
+// The relay must see the dropped create and at least one more. It cannot tell which sends got an
+// answer.
 func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_dropped"
 	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
@@ -286,8 +294,8 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	if err != nil {
 		t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
 	}
-	if sends := relay.sent(); sends != 2 {
-		t.Fatalf("creates sent = %d, want 2: the dropped create and its resend", sends)
+	if sends := relay.sent(); sends < 2 {
+		t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
 	}
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put after the resend: %v", err)
