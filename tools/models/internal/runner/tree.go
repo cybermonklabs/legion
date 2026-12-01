@@ -47,6 +47,17 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if model.Kind == "quint" {
+		// Each Quint file the model imports from outside its directory, which validation requires
+		// an inputs entry to name, goes into every stage's tree.
+		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
+		if err != nil {
+			return "", err
+		}
+		for _, imp := range imports {
+			paths = append(paths, imp.Path)
+		}
+	}
 	copyCode := opts.lean || opts.test != nil
 	for path := range opts.patched {
 		paths = append(paths, path)
