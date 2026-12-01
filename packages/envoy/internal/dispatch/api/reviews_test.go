@@ -972,3 +972,109 @@ func writeReviewInTx(
 	}
 	return review, event, nil
 }
+
+// All three review routes carry the body session on the person's act, as an answer does.
+// The review, its event and the approval answer must agree; a direct person's review has no act.
+func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	personal := mintPersonalToken(t, rig.handler, "alice", actingTokenName, nil)
+	for _, route := range []struct {
+		name, project, prefix string
+		versioned             bool
+	}{
+		{"unversioned", "RAA", "/api/v1", false},
+		{"versioned", "RAB", "/api/v1", true},
+		{"v2", "RAC", "/api/v2", false},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			issue := createInteractionIssue(t, rig.handler, route.project, "The review names its agent", "A spec")
+			path := route.prefix + "/artifacts/" + issue.PrimaryArtifactID + "/reviews"
+			if route.versioned {
+				path = versionReviewPath(issue.PrimaryArtifactID, "1")
+			}
+			body := func(session string) map[string]any {
+				input := map[string]any{
+					"state": "approved",
+					"actor": map[string]any{"kind": "session", "id": session, "owner": "mallory", "proven": true},
+				}
+				if route.prefix == "/api/v2" {
+					input["version"] = 1
+				}
+				return input
+			}
+			before := len(issueEvents(t, rig.handler, issue.Key))
+			refused := rig.send(t, rig.approveOnly, http.MethodPost, path, body("another-session"))
+			if refused.Code != http.StatusForbidden || responseCode(t, refused) != "ACTOR_SESSION_MISMATCH" {
+				t.Fatalf("review naming another session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
+			}
+			if reviews := listReviews(t, rig.handler, issue.PrimaryArtifactID); len(reviews) != 0 {
+				t.Fatalf("the refused review wrote reviews: %+v", reviews)
+			}
+			if after := len(issueEvents(t, rig.handler, issue.Key)); after != before {
+				t.Fatalf("the refused review appended %d events", after-before)
+			}
+			// A supplied session grants no approve scope to the box's person-scoped token.
+			refused = rig.send(t, rig.person, http.MethodPost, path, body(brokerTestSession))
+			assertScopeRefused(t, "a body session without approve", refused, model.ScopeApprove)
+
+			requested := sessionRequest(t, rig.handler, http.MethodPost,
+				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+				map[string]any{"actor": sessionActor()})
+			if requested.Code != http.StatusCreated {
+				t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
+			}
+			request := decodeBody[struct {
+				Ask model.Ask `json:"ask"`
+			}](t, requested)
+			reviewed := agentRequest(t, rig.handler, http.MethodPost, path, body(actingSession), personal.Token)
+			if reviewed.Code != http.StatusCreated {
+				t.Fatalf("review with the session in the body: status=%d body=%s", reviewed.Code, reviewed.Body.String())
+			}
+			review := decodeBody[model.ArtifactReview](t, reviewed)
+			if review.AskID == nil || *review.AskID != request.Ask.ID {
+				t.Fatalf("review = %+v, want it to answer approval ask %s", review, request.Ask.ID)
+			}
+			for what, actor := range map[string]model.Actor{
+				"the review":          review.Actor,
+				"the stored review":   listReviews(t, rig.handler, issue.PrimaryArtifactID)[0].Actor,
+				"the review event":    newestEventActor(t, rig.handler, issue.Key, "artifact.approved"),
+				"the approval answer": latestAskEventActor(t, rig.database, request.Ask.ID, "ask.answered"),
+			} {
+				requirePersonActor(t, what, actor, "alice")
+				requireActingToken(t, what, actor.Act, actingSession, personal, model.ScopePerson, model.ScopeApprove)
+				if actor.Act.SessionProven {
+					t.Fatalf("%s proved a session the body alone named", what)
+				}
+			}
+			requireActingToken(t, "the stored approval answer", storedAskAnswer(t, rig.database, request.Ask.ID).Act,
+				actingSession, personal, model.ScopePerson, model.ScopeApprove)
+
+			agreed := rig.send(t, rig.approveOnly, http.MethodPost, path, body(brokerTestSession))
+			if agreed.Code != http.StatusCreated {
+				t.Fatalf("review naming the credential's own session: status=%d body=%s", agreed.Code, agreed.Body.String())
+			}
+			brokerReview := decodeBody[model.ArtifactReview](t, agreed)
+			requirePersonActor(t, "the broker review", brokerReview.Actor, brokerTestPerson)
+			if act := brokerReview.Actor.Act; act == nil || act.Session != brokerTestSession || !act.SessionProven {
+				t.Fatalf("broker review's act = %+v, want its proven session %s", act, brokerTestSession)
+			}
+
+			for _, supplied := range []bool{false, true} {
+				direct := body(actingSession)
+				if !supplied {
+					delete(direct, "actor")
+				}
+				reviewed = dispatchRequest(t, rig.handler, http.MethodPost, path, direct, "alice")
+				if reviewed.Code != http.StatusCreated {
+					t.Fatalf("direct review (body actor %t): status=%d body=%s", supplied, reviewed.Code, reviewed.Body.String())
+				}
+				directReview := decodeBody[model.ArtifactReview](t, reviewed)
+				requirePersonActor(t, "the direct review", directReview.Actor, "alice")
+				if directReview.Actor.Act != nil {
+					t.Fatalf("the direct review carries an act: %+v", directReview.Actor.Act)
+				}
+			}
+		})
+	}
+}
