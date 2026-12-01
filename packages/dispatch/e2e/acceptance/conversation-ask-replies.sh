@@ -30,13 +30,13 @@
 #   read     with no new write on the issue, reads GET /api/v1/issues/{key}/tree across every cursor
 #            page and every comments_before page until both cursors are null: the first read and
 #            each comments_before page are each followed through their own cursor, with the same
-#            comments_before beside it, until that cursor is null. It asserts that all
-#            six asks are answered as ask nodes, that each of R2's five included ask replies is
-#            answered once as a comment node in role tree under its ask (and that the oldest one,
-#            under the answered ask, arrives on a comments_before page), that neither of R2's two
-#            excluded ask replies appears on any cursor page or comments_before page, and that
-#            GET /api/v1/issues/{key}/asks?state=all&thread=1 at the head still lists all seven
-#            replies with ask_id set and reply_to null.
+#            comments_before beside it, until that cursor is null (lib-tree.sh's tree_read_all). It
+#            asserts that all six asks are answered as ask nodes, that each of R2's five included
+#            ask replies is answered once as a comment node in role tree under its ask (and that
+#            the oldest one, under the answered ask, arrives on a comments_before page), that
+#            neither of R2's two excluded ask replies appears on any cursor page or comments_before
+#            page, and that GET /api/v1/issues/{key}/asks?state=all&thread=1 at the head still
+#            lists all seven replies with ask_id set and reply_to null.
 #
 # Inputs: DATABASE_URL (a loopback database whose name ends _upgrade, which this driver drops and
 # creates again), PROJECT (CORE), DEV_SIGNIN_LOGIN (alice), DISPATCH_TOKEN (the agent bearer both
@@ -175,31 +175,6 @@ car_reply_absent() {
   pass read "the tree read leaves out the $shape reply $reply_id under ask $ask_id"
 }
 
-# car_read_pages FILE POSITION WHAT: reads the tree of $key from the comment position POSITION
-# ("" for the first read, else a comments_before) across every cursor page that read answers,
-# POSITION beside each cursor, until the cursor is null, and appends each page's nodes to FILE as
-# JSONL. It sets car_pages to the number of pages it read and car_before to the comments_before its
-# first page answers, "" where that is null.
-car_read_pages() {
-  local file="$1" position="$2" what="$3" cursor="" query
-  car_pages=0
-  car_before=""
-  while true; do
-    query=""
-    [[ -z "$position" ]] || query="comments_before=$(q "$position")"
-    [[ -z "$cursor" ]] || query="${query:+$query&}cursor=$(q "$cursor")"
-    tree_send GET "/api/v1/issues/$key/tree${query:+?$query}"
-    tree_want 200 read "read cursor page $((car_pages + 1)) of $what of $key's tree, following its cursor until null"
-    car_pages=$((car_pages + 1))
-    if ((car_pages == 1)); then
-      car_before="$(jq -r '.comments_before // empty' "$work/body")"
-    fi
-    jq -c '.nodes[]' "$work/body" >>"$file"
-    cursor="$(jq -r '.cursor // empty' "$work/body")"
-    [[ -n "$cursor" ]] || break
-  done
-}
-
 # --- setup -----------------------------------------------------------------------------------------
 
 tree_section setup
@@ -297,24 +272,25 @@ want_value boot "$key holds its head mark after the boot backfill" 1 \
 # --- tree read across cursor and comments_before pages, with no new write --------------------------
 
 tree_section read
-: >"$work/cursor-nodes.jsonl"
-: >"$work/before-nodes.jsonl"
 
-car_read_pages "$work/cursor-nodes.jsonl" "" "the first read"
-cursor_pages="$car_pages"
-before="$car_before"
+tree_read_all read "$work/first-read.json" "$key"
+jq -c '.nodes[]' "$work/first-read.json" >"$work/cursor-nodes.jsonl"
+cursor_pages="$tree_pages"
+before="$(jq -r '.comments_before // empty' "$work/first-read.json")"
 pass read "read $cursor_pages cursor page(s) of $key's tree with no new write"
 
 [[ -n "$before" ]] ||
   fail read "page 1 of $key's tree returns a comments_before cursor for older comments" \
     "comments_before was null after $filler_comments filler comments"
 
+: >"$work/before-nodes.jsonl"
 before_pages=0 before_cursor_pages=0
 while [[ -n "$before" ]]; do
   before_pages=$((before_pages + 1))
-  car_read_pages "$work/before-nodes.jsonl" "$before" "comments_before page $before_pages"
-  before_cursor_pages=$((before_cursor_pages + car_pages))
-  before="$car_before"
+  tree_read_all read "$work/before-read.json" "$key" "" "$before"
+  jq -c '.nodes[]' "$work/before-read.json" >>"$work/before-nodes.jsonl"
+  before_cursor_pages=$((before_cursor_pages + tree_pages))
+  before="$(jq -r '.comments_before // empty' "$work/before-read.json")"
 done
 ((before_pages >= 1)) ||
   fail read "followed at least one comments_before page" "read $before_pages pages"

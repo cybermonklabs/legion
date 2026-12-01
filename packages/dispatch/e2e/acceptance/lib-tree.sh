@@ -185,15 +185,17 @@ tree_create_project() {
     "$(jq -cn --arg k "$key" --arg p "$tree_person" '[$k, $p]')" '[.key, .default_assignee]'
 }
 
-# tree_read AS ISSUE [VIEW [V [CURSOR]]]: reads ISSUE's tree, GET /api/v1/issues/{key}/tree, as AS
-# (agent or person), with each of `view` (spec, verification or plan), `v` (a version of the
-# query's node) and `cursor` (the next node of the walk a page answered) that is given and not
-# empty, and no other parameter: those three are the route's whole contract (the plan's T16a). The
-# answer is in $work/body and `status`, as every request's is.
+# tree_read AS ISSUE [VIEW [V [CURSOR [POSITION]]]]: reads ISSUE's tree, GET
+# /api/v1/issues/{key}/tree, as AS (agent or person), with each of `view` (spec, verification, plan
+# or decisions), `v` (a version of the query's node), `comments_before` (POSITION, the
+# comments_before a read answered) and `cursor` (the next node of the walk a page answered) that is
+# given and not empty, and no other parameter. The answer is in $work/body and `status`, as every
+# request's is.
 tree_read() {
-  local as="$1" issue="$2" view="${3:-}" version="${4:-}" cursor="${5:-}" parameters=""
+  local as="$1" issue="$2" view="${3:-}" version="${4:-}" cursor="${5:-}" position="${6:-}" parameters=""
   [[ -z "$view" ]] || parameters+="&view=$(q "$view")"
   [[ -z "$version" ]] || parameters+="&v=$(q "$version")"
+  [[ -z "$position" ]] || parameters+="&comments_before=$(q "$position")"
   [[ -z "$cursor" ]] || parameters+="&cursor=$(q "$cursor")"
   tree_request "$as" GET "/api/v1/issues/$(q "$issue")/tree${parameters:+?${parameters#&}}"
 }
@@ -554,24 +556,27 @@ tree_store_census() {
 
 # --- whole reads and kept answers ---------------------------------------------------------------------
 
-# tree_read_all SECTION FILE ISSUE [VIEW]: the agent's tree read of ISSUE (tree_read), every page
-# of it followed through its cursor, as one answer in FILE: the first page's members and every
-# page's nodes and tuples. It leaves the count of pages it read in tree_pages.
+# tree_read_all SECTION FILE ISSUE [VIEW [POSITION]]: the agent's tree read of ISSUE (tree_read),
+# every page of it followed through its cursor, as one answer in FILE: the first page's members and
+# every page's nodes and tuples. With POSITION, a comments_before a read answered, it reads the
+# comment page older than POSITION, and sends POSITION beside each cursor, as the route takes the
+# cursor of such a page back. It leaves the count of pages it read in tree_pages.
 tree_read_all() {
-  local section="$1" file="$2" issue="$3" view="${4:-}" cursor=""
+  local section="$1" file="$2" issue="$3" view="${4:-}" position="${5:-}" cursor=""
+  local what="read the tree of $issue${view:+ (?view=$view)}${position:+ (?comments_before=$position)}"
   tree_pages=0
   : >"$work/pages"
   while true; do
-    tree_read agent "$issue" "$view" "" "$cursor"
-    tree_want 200 "$section" "read the tree of $issue${view:+ (?view=$view)}"
+    tree_read agent "$issue" "$view" "" "$cursor" "$position"
+    tree_want 200 "$section" "$what"
     cat "$work/body" >>"$work/pages"
     tree_pages=$((tree_pages + 1))
     cursor="$(jq -r '.cursor // ""' "$work/body")"
     [[ -n "$cursor" ]] || break
-    ((tree_pages < 500)) || fail "$section" "read the tree of $issue" "its cursor did not end after $tree_pages pages"
+    ((tree_pages < 500)) || fail "$section" "$what" "its cursor did not end after $tree_pages pages"
   done
   jq -s '.[0] + {nodes: [.[].nodes[]?], tuples: [.[].tuples[]?]}' "$work/pages" >"$file" ||
-    fail "$section" "read the tree of $issue" "the pages do not join: $(head -c 600 "$work/pages")"
+    fail "$section" "$what" "the pages do not join: $(head -c 600 "$work/pages")"
 }
 
 # tree_section NAME: starts the section NAME, which the caller's closing line counts in `sections`.
