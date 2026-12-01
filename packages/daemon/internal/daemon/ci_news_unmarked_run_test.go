@@ -2,23 +2,19 @@ package daemon
 
 import (
 	"context"
-	"log/slog"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The issue and the head of the unmarked run's settlement below: runnerIn's own issue, its open
-// pull request, and the commit the settlement is of. They are written here rather than taken from
-// the executor's own tests, because those tests stand above this slice: they hold a whole daemon,
-// whose boot hands a test its outbox (overrides.outbox), and that hook is the daemon's wiring.
+// The issue and the head of the unmarked run's settlement below: runnerIn's own issue, the number
+// of its pull request and the commit the settlement is of. They are written here rather than
+// taken from the executor's own tests, because each of those holds a whole daemon and takes its
+// outbox from the boot (overrides.outbox), while this one drives the outbox runner alone.
 const (
 	unmarkedIssue = "LEGION-208"
 	unmarkedRepo  = "acme/widgets"
@@ -30,8 +26,10 @@ const (
 // of the task's head reaches a recipient for whom Legion has a next act — the testing move
 // waiting for Dispatch's states, which #6589 gives every run — so the settlement is told as a
 // report of the runs it observed (tellChecks, internal/workflow/review.go) rather than as a
-// settlement message. It names no reader, so it is a role message in all but kind. No mark is
-// read on that path, so every run of this release queues such a row before ON turns the fix on.
+// settlement message. It names no reader, so it is a role message in all but kind. tellChecks
+// reads the run's mark (record.Store.RunFixesCI) and hands a run that takes a fix to reportRuns,
+// so this row is the one a run that takes none queues: a run started before this release, since
+// the first plan of a run started in this one is marked (takeFirstPlan).
 func unmarkedSettlementNews(t *testing.T) record.CINews {
 	t.Helper()
 	return record.CINews{
@@ -46,34 +44,23 @@ func unmarkedSettlementNews(t *testing.T) record.CINews {
 // A CI news row of a run that takes no fix is delivered, and the row behind it on its lane is
 // delivered after it.
 //
-// The row is the one tellChecks queues for an unmarked run (unmarkedSettlementNews), which is
-// every run until ON writes the mark. The kind rides the role-message lane
-// (record.LaneRoleMessage), one row at a time for an issue, so a row no executor runs fails, is
-// kept for its backoff, and holds every later row of that lane behind it: the hook prompt here,
-// and in production the update round's ask, the merge queue's reads and the phase's end. The
-// release that queues this kind must therefore carry its executor (case record.CINews, the
-// outbox's ciNews), and this test is what says it does.
+// The row is the one tellChecks queues for such a run (unmarkedSettlementNews). The kind rides
+// the role-message lane (record.LaneRoleMessage), so the release that queues the kind must carry
+// its executor, the arm `case record.CINews` of the outbox's payload switch and the outbox's
+// ciNews behind it, and this test is what says it does.
 //
-// Its control is the executor taken out of the payload switch at this slice's head: the news
-// then finishes no row, the hook prompt behind it is published to nobody, and both rows are
-// still queued.
-func TestAnUnmarkedRunsCINewsIsDeliveredAndHoldsNoLaterRoleMessage(t *testing.T) {
+// Its control is that arm taken out of the payload switch: the lane then answers the row
+// `outbox row %d: no executor for %T`, publishes nothing of the settlement and keeps the row for
+// its backoff, so the report reaches nobody. The hook prompt behind it is published in the same
+// pass all the same, because the lane goes on to the next row that is due rather than stopping at
+// a row that failed; what a failed row holds up is its own retries and whatever comes due while
+// it waits.
+func TestAnUnmarkedRunsCINewsIsDelivered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
-	runner, _, pool := runnerIn(t, phase.Reviewing, "in_progress", publisher, slog.New(slog.NewJSONHandler(&syncBuffer{}, nil)))
-	holdSlot(t, pool, unmarkedIssue)
+	runner, _, pool := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
 	reviewer := mustClaimToken(t, unmarkedIssue, claim.RoleReviewer)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := runner.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: unmarkedIssue, Repo: unmarkedRepo,
-			Number: unmarkedPR, Branch: "legion/" + unmarkedIssue, HeadSHA: unmarkedHead, State: "open"}); err != nil {
-			return err
-		}
-		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: unmarkedIssue, Role: claim.RoleReviewer,
-			Claim: reviewer, Entry: 4, EntryTask: "work", EntryRaisedAt: time.Now().UTC()})
-	}); err != nil {
-		t.Fatalf("write the issue's pull request and the reviewer's entry: %v", err)
-	}
 	news := unmarkedSettlementNews(t)
 	start := time.Now()
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, unmarkedIssue, news, start.Add(-time.Minute)))
@@ -96,15 +83,7 @@ func TestAnUnmarkedRunsCINewsIsDeliveredAndHoldsNoLaterRoleMessage(t *testing.T)
 	if delivered[1].topic != implementerTopic || delivered[1].message != firedHook.Message(unmarkedIssue) {
 		t.Fatalf("the second publish = %+v, want the hook prompt to the implementer at %s", delivered[1], implementerTopic)
 	}
-	left := func(kind record.OutboxKind) int {
-		t.Helper()
-		var n int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(kind)).Scan(&n); err != nil {
-			t.Fatalf("count the %s rows: %v", kind, err)
-		}
-		return n
-	}
-	if news, behind := left(record.OutboxKindCINews), left(record.OutboxKindHookPrompt); news != 0 || behind != 0 {
-		t.Fatalf("the lane left %d CI news rows and %d hook prompts, want both finished", news, behind)
+	if left, behind := outboxRowsOfKindAnywhere(t, pool, record.OutboxKindCINews), outboxRowsOfKindAnywhere(t, pool, record.OutboxKindHookPrompt); left != 0 || behind != 0 {
+		t.Fatalf("the lane left %d CI news rows and %d hook prompts, want both finished", left, behind)
 	}
 }

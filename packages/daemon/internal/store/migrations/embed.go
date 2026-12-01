@@ -78,7 +78,6 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261125163328_message_wake_pacing.up.sql
 //   - 20261125171320_launch_model_totals.up.sql
 //   - 20261126164240_run_retros.up.sql
-//   - 20261130205630_fix_beside_steps.up.sql
 //   - 20261127171352_production_check_look_id.up.sql
 //   - 20261127193428_claim_left.up.sql
 //   - 20261127204213_design_gate_verdict.up.sql
@@ -87,6 +86,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261130205627_check_state_serials.up.sql
 //   - 20261130205628_phase_verdict_gone.up.sql
 //   - 20261130205629_phase_return_to.up.sql
+//   - 20261130205630_fix_beside_steps.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
 // headers by name: it reads each migration file name in this comment as a name of the list.

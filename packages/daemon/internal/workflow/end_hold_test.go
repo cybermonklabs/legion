@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A task is done only once each check that a CI job runs passes at its head. The pass of its last
-// step into its retro holds it before the retro instead, from retro, while one of them runs, has
-// no state held there, or fails; and while a fix of the task runs. These tests stand LEGION-208's
-// task past its testing step (newFixRig) and give the head's checks their states by Dispatch's
-// check.state_changed events, fixChecks being the head's set.
+// A task whose run takes a fix is done only once each check that a CI job runs passes at its
+// head. The pass of its last step into its retro holds it before the retro instead, from retro,
+// while one of them runs, has no state held there, or fails; and while a fix of the task runs.
+// These tests stand LEGION-208's task past its testing step (newFixRig) and give the head's
+// checks their states by Dispatch's check.state_changed events, fixChecks being the head's set.
 
 // noChecksAt applies the event of a head of LEGION-208 whose set holds no check.
 func (r *fixRig) noChecksAt(head string) {
@@ -158,13 +158,6 @@ func TestATaskWithNoImplementationStepIsHeldForCI(t *testing.T) {
 	assertStrings(t, "the fixes", r.fixes(), nil)
 }
 
-// A task of a run that started before this release takes no fix, and its end holds nothing: the
-// hold for CI reads the run's mark too (retroHold), so the pass of its last step starts its
-// retro while a CI job of its head runs, and a failure there opens no fix and tells its owner
-// nothing. TestARunThatTakesNoFixReadsEveryCheckAndEndsWithNoWait
-// (unmarked_run_test.go, c-unmarked-run-unchanged) is that test, with the testing step of the
-// same run beside it.
-
 // noPlanRows is LEGION-208 with no plan rows in accepting, today's line, its pull request #42 open
 // at fixHead and the review's report on the reviewer's row, through engine.
 func noPlanRows(t *testing.T, engine *Engine) *fixRig {
@@ -177,54 +170,38 @@ func noPlanRows(t *testing.T, engine *Engine) *fixRig {
 	return r
 }
 
-// An issue with no plan rows takes no fix: held for CI after its owner's sign-off, its check
-// failing there in two events, its owner is told once.
-func TestAnIssueWithNoPlanRowsHeldForCITellsItsOwnerOnce(t *testing.T) {
+// An issue with no plan rows holds no mark, since only a plan row carries one
+// (record.Store.RunFixesCI), so its task's end waits for no check: it walks today's line, whose
+// last step is the owner's acceptance, and the sign-off while a CI job runs at its head starts
+// its retro at once, with no retro-held notice, the retro's status queued and the retro's task
+// naming the review's report, which the sign-off accepted. A check failing at that head
+// afterwards goes to the merger, opens no fix and tells its owner nothing. Its red is the gate
+// taken out of retroHold: the sign-off then holds the issue before its retro, with no fix to end
+// the hold. The twin of this end on a marked run is TestTheDefaultStepsRetroIsToldTheReviewsReport,
+// whose sign-off is held for CI until the job passes.
+func TestAnIssueWithNoPlanRowsEndsItsTaskWithNoWait(t *testing.T) {
 	t.Parallel()
 	r := noPlanRows(t, returnEngine())
 	r.ciRunsAtTheEnd()
-	r.signsOff()
-	r.assertEndHold(record.HoldForCI)
-
-	r.fails(fixHead, "k-ci")
-	r.fails(fixHead, "k-ci")
-
-	r.assertEndHold(record.HoldForCI)
-	assertStrings(t, "the fixes", r.fixes(), nil)
-	r.assertToldOwnerOnce("k-ci")
-}
-
-// An issue with no plan rows walks today's line, whose last step is the owner's acceptance: the
-// sign-off while CI runs holds it before its retro for its CI, from retro; it keeps the status it
-// showed, since a hold writes none, and its owner gets one retro-held notice naming the check.
-// When CI passes the retro starts, its task naming the review's report, which the sign-off
-// accepted.
-func TestAnIssueWithNoPlanRowsIsHeldForCIAfterItsSignOff(t *testing.T) {
-	t.Parallel()
-	r := noPlanRows(t, returnEngine())
-	r.ciRunsAtTheEnd()
-	before := issueOf(t, r.pool, r.engine, "LEGION-208")
 	statuses := len(statusWrites(t, r.pool, "LEGION-208"))
 
 	r.signsOff()
 
-	held := r.assertEndHold(record.HoldForCI)
-	if held.Status != before.Status {
-		t.Fatalf("LEGION-208 held has status %q, want %q, the status it showed", held.Status, before.Status)
-	}
-	if writes := statusWrites(t, r.pool, "LEGION-208")[statuses:]; len(writes) != 0 {
-		t.Fatalf("the sign-off queued the status writes %+v, want none: a hold has no status", writes)
-	}
-	if reasons := r.retroHeld(); len(reasons) != 1 {
-		t.Fatalf("the retro-held notices = %q, want one", reasons)
-	} else {
-		assertNames(t, "the retro-held notice", reasons[0], []string{"k-ci", fixHead})
-	}
-
-	r.at(fixHead, ciPassing("k-ci"))
-
 	start := r.assertRetroStarted()
 	assertNames(t, "the retro's task", start.Task, []string{reviewedCommit})
+	assertStrings(t, "the retro-held notices", r.retroHeld(), nil)
+	if writes := statusWrites(t, r.pool, "LEGION-208")[statuses:]; len(writes) != 1 || writes[0].Status != PhaseStatus(phase.Retro) {
+		t.Fatalf("the sign-off queued the status writes %+v, want the retro's", writes)
+	}
+
+	r.fails(fixHead, "k-ci")
+	r.fails(fixHead, "k-ci")
+
+	assertStrings(t, "the fixes", r.fixes(), nil)
+	assertStrings(t, "the failures", r.failures(), []string{failureOf("k-ci", "merger", 0)})
+	if told := r.ciFailed(); len(told) != 0 {
+		t.Fatalf("the ci-failed notices = %+v, want none: no end holds the run, so nothing tells its owner", told)
+	}
 }
 
 // A stored walk ending in the owner's acceptance, the project's default steps, is told at its
@@ -289,30 +266,32 @@ func (r *fixRig) assertBackFromTheRetro(result intake.Result) {
 	assertStrings(r.t, "the hook's firings", r.firings(retroReturn.Name), []string{phase.Pair(phase.Retro, phase.Implementing)})
 }
 
-// The owner's act that ends a hold for CI before CI passes is its move back: on an issue with no
-// plan rows held for CI, its check failing and its owner told, the owner's request_backward_move
-// to implementing ends the hold, starts the implementer and counts one return under
-// retro-implementing, where a deployment hook fires; the same for a stored walk. The control,
-// kept: the owner's move back from an issue held escalated, not for CI, is refused with the words
-// a move from held gets.
+// The owner's act that ends a hold for CI before CI passes is its move back: on a task held for
+// CI at its end, while its job still runs, the owner's request_backward_move to implementing
+// ends the hold, starts the implementer and counts one return under retro-implementing, where a
+// deployment hook fires. Each of the two ends holds it: a task whose last step is its owner's
+// acceptance, held by the sign-off, and one whose last step is its review, held by the approval.
+// A check that fails there takes the hold away from this act, since a fix starts for it
+// (TestAFixAtAnyEndHoldRunsWithNoSlot), so the job here still runs. The control, kept: the
+// owner's move back from an issue held escalated, not for CI, is refused with the words a move
+// from held gets.
 func TestTheOwnersMoveBackEndsACIHold(t *testing.T) {
 	t.Parallel()
-	t.Run("an issue with no plan rows", func(t *testing.T) {
-		r := noPlanRows(t, retroReturnEngine())
+	t.Run("a task ending in its acceptance", func(t *testing.T) {
+		r := newFixRig(t, retroReturnEngine(), []string{"implementer", "reviewer", "acceptance:owner"}, TriggerImplementationReady)
 		r.ciRunsAtTheEnd()
+		r.approves()
 		r.signsOff()
-		r.fails(fixHead, "k-ci")
+		r.assertEndHold(record.HoldForCI)
 
 		r.assertBackFromTheRetro(r.ownerMovesBack())
 
-		counts := implementerCounts(t, r.pool, r.engine, "LEGION-208")
-		if counts.Pass != 1 || counts.BackwardMoves[phase.Pair(phase.Retro, phase.Implementing)] != 1 {
-			t.Fatalf("the implementer's row counts %+v, want one return under retro-implementing", counts)
+		if counts := r.counts(); counts.Pass != 1 || counts.BackwardMoves[phase.Pair(phase.Retro, phase.Implementing)] != 1 {
+			t.Fatalf("the task counts %+v, want one return under retro-implementing", counts)
 		}
-		r.assertToldOwnerOnce("k-ci")
 	})
 
-	t.Run("a stored walk", func(t *testing.T) {
+	t.Run("a task ending in its review", func(t *testing.T) {
 		r := newFixRig(t, retroReturnEngine(), []string{"implementer", "reviewer"}, TriggerImplementationReady)
 		r.ciRunsAtTheEnd()
 		r.approves()
@@ -624,7 +603,6 @@ func TestAChildrensHoldComesFirst(t *testing.T) {
 func TestTheJoinsTestingMoveLeavesCIToTheFix(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
-	markRunFixesCI(t, r.pool, "LEGION-208", 1)
 	// The tree runs, as its root's admission opens it, so the release of the end hold starts the
 	// retro (StartHeldRetro reads record.TreeRunning).
 	seedTreeLifecycle(t, r.pool, "LEGION-208")

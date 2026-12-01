@@ -11,14 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The rule of a passing check is judgeStates' alone, read here for a run that takes a fix: a check passes when it reads yes at the tested
-// head, whatever roles its results came from. A check of the head's set with no state waits, since
-// it has no state it ends at, and its kind is not known until its first state. Leaving out the
-// checks a CI job runs, as the testing move does, a check whose state names its CI job's case is no
-// part of the judgement, whatever that state is: k3 here. Every other state is conclusive, and one
-// that is not yes fails and is named with why, a state Dispatch could not read of a check no CI job
-// runs among them. A state of a check outside the set is no part of the judgement, and no set held
-// is no judgement at all.
+// The rule of a passing check is judgeStates' alone, read here for a run that takes a fix: a
+// check passes when it reads yes at the tested head, whatever roles its results came from. A
+// check of the head's set with no state waits, since it has no state it ends at, and its kind is
+// not known until its first state. Leaving out the checks a CI job runs, as the testing move
+// does, a check whose state names its CI job's case is no part of the judgement, whatever that
+// state is: k3 here. Every other state is conclusive, and one that is not yes fails and is named
+// with why, a state Dispatch could not read of a check no CI job runs among them. A state of a
+// check outside the set is no part of the judgement, and no set held is no judgement at all.
 func TestJudgeStates(t *testing.T) {
 	t.Parallel()
 	state := func(check, answer, reason, ciCase string, roles ...string) record.CheckState {
@@ -132,15 +132,17 @@ func TestJudgeStates(t *testing.T) {
 	})
 }
 
-// Each pair of a state of the issue and an event the testing move meets, each its own row, run
-// under the testing move's one rule, which leaves out each check a CI job runs. A completion that
-// waits tells the architect once, in one phase-finished notice carrying what it waits for as
-// fields; a later event that still leaves it waiting tells nothing more. The move decides only once
-// every check it reads holds a conclusive state, so a fail waits while another check has no state,
-// and the notice of a move back carries every check it reads that does not pass, a state Dispatch
-// could not read among them. A check whose state names a CI case (k3, or k1 or k2 where a row puts
-// it in CI) neither holds the move nor sends the work back. A check of the set with no state holds
-// the move, since only its state says whether a CI job runs it.
+// Each pair of a state of the issue and an event the testing move meets, each its own row, on a
+// run that takes a fix (newMarkedStatesRig), whose testing move leaves out each check a CI job
+// runs. A completion that waits tells the architect once, in one phase-finished notice carrying
+// what it waits for as fields; a later event that still leaves it waiting tells nothing more.
+// The move decides only once every check it reads holds a conclusive state, so a fail waits
+// while another check has no state, and the notice of a move back carries every check it reads
+// that does not pass, a state Dispatch could not read among them. A check whose state names a CI
+// case (k3, or k1 or k2 where a row puts it in CI) neither holds the move nor sends the work
+// back. A check of the set with no state holds the move, since only its state says whether a CI
+// job runs it. A run that takes no fix reads every check instead, which TestJudgeStates' two
+// leaveCI=false cases and TestARunThatTakesNoFixReadsEveryCheckAndEndsWithNoWait hold.
 func TestTheTestingMoveStateTable(t *testing.T) {
 	t.Parallel()
 	k3Failed := inCI(stateOf("k3", "no", "fail", "ci"), "failure")
@@ -283,9 +285,17 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, k2 no for fail, k3 no for fail, ci_case failure | the completion | implementing, the task names k2 alone, k3 left out", at: phase.Testing,
+			name: "testing, tester completed, k2 no for fail, k3 no for fail, ci_case failure | the completion | the move waits for the fix k3 opened", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, passOf("k1", "tester"), stateOf("k2", "no", "fail", "tester"), k3Failed)
+			},
+			event: func(r *statesRig) { r.complete(headOne, 3) },
+			then:  func(r *statesRig) { r.waitsForItsFix("k3") },
+		},
+		{
+			name: "testing, tester completed, k2 no for fail, k3 no for no_result, ci_case not_completed | the completion | implementing, the task names k2 alone, k3 left out", at: phase.Testing,
+			given: func(r *statesRig) {
+				r.states(headOne, 1, passOf("k1", "tester"), stateOf("k2", "no", "fail", "tester"), inCI(stateOf("k3", "no", "no_result"), "not_completed"))
 			},
 			event: func(r *statesRig) { r.complete(headOne, 3) },
 			then:  backNaming([]string{"k3"}, failingOf("k2", "no", "fail")),
@@ -435,7 +445,7 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newStatesRig(t, tc.at)
+			r := newMarkedStatesRig(t, tc.at)
 			if tc.given != nil {
 				tc.given(r)
 			}

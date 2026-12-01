@@ -75,15 +75,15 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 }
 
 // markRunFixesCI marks every task of the plan of key's run generation as one whose run takes a
-// fix, as the first step of a run started in this release marks it (takeFirstPlan,
-// record.Store.MarkRunFixesCI). A test of the fix's code marks its own run, so the code is proven
-// before the slice that marks a run on a live path lands.
+// fix, as the first step of a run started in this release marks it (takeFirstPlan), through the
+// store's own write of the mark. A test whose task reaches a step by move alone, which runs
+// transition and not planFirstStep, marks its own run: nothing on that path writes the mark
+// (check_states_move_test.go's TestATestingStepPassesWhenItsChecksPass).
 func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = true where issue = $1 and generation = $2`,
-		key, int64(generation)); err != nil {
-		t.Fatalf("mark %s's run as one that takes a fix: %v", key, err)
-	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunFixesCI(t.Context(), tx, key, generation)
+	})
 }
 
 // tested is the tester's completion of LEGION-208 at head, its test record naming serial as the
@@ -428,15 +428,20 @@ func TestAFailureTheImplementerKeptStartsAFixAtTheEnd(t *testing.T) {
 	}
 }
 
-// The twin task, which takes no fix, with the same row of the implementer's: at its end no fix
-// starts, and its owner is told once.
-func TestAFailureTheImplementerKeptTellsTheOwnerWithoutTheFlag(t *testing.T) {
+// The twin task, whose run takes no fix, with the same row of the implementer's: at its end no
+// fix starts and nothing holds the task, so its retro starts, the failure stays the
+// implementer's and its owner is told nothing. Its red is the gate taken out of retroHold: the
+// task is then held for its CI, with no fix to end the hold.
+func TestAFailureTheImplementerKeptStartsNoFixWithoutTheFlag(t *testing.T) {
 	t.Parallel()
 	r := keptByTheImplementer(t, false)
 
 	assertStrings(t, "the fixes", r.fixes(), nil)
-	r.assertEndHold(record.HoldForCI)
-	r.assertToldOwnerOnce("k-ci")
+	r.assertRetroStarted()
+	assertStrings(t, "the failures", r.failures(), []string{failureOf("k-ci", "implementer", 0)})
+	if told := r.ciFailed(); len(told) != 0 {
+		t.Fatalf("the ci-failed notices = %+v, want none: no end holds the run, so nothing tells its owner", told)
+	}
 }
 
 // A failure while the planner runs, before the task's first implementation step, starts no fix
@@ -494,16 +499,16 @@ func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 }
 
 // The fix rule runs at the tail of every fact of an issue, a review among them, which names the
-// issue only through its pull request. The reviewer's approval of X moves a task that takes no fix,
-// whose k-ci fails at X, into its retro, so the task is held there for its CI, and in the same
-// transaction the rule tells the owner once, by one ci-failed notice naming the check and X. The
-// control is the state before the review: the failure alone, at a task in reviewing that takes no
-// fix, tells the owner nothing and starts no fix.
+// issue only through its pull request. The reviewer's approval of X moves a task with no
+// implementation step, whose k-ci fails at X, into its retro, so the task is held there for its
+// CI — no step of it can run as a fix — and in the same transaction the rule tells the owner
+// once, by one ci-failed notice naming the check and X. The control is the state before the
+// review: the failure alone, at such a task in reviewing, tells the owner nothing and starts no
+// fix.
 func TestAReviewThatHoldsATaskForItsCITellsTheOwnerAtOnce(t *testing.T) {
 	t.Parallel()
-	r := reviewing(t)
+	r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
 	seedClaimSession(t, r.pool, reviewClaim, "ses-reviewer")
-	r.releaseBefore()
 	r.fails(fixHead, "k-ci")
 	assertStrings(t, "the fixes", r.fixes(), nil)
 	if told := r.ciFailed(); len(told) != 0 {
