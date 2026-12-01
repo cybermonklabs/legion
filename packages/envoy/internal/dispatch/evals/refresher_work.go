@@ -875,10 +875,14 @@ type pageIntake struct {
 // rewriteCards call it after their reads and before their publication (publishRewrite). It reads
 // the change log after the page's cursor, up to the page's bound and up to the first settings
 // change, whose page reads the settings again (loadSettings) and which waits with every change
-// after it for the next page. Every change it read that is no Legion change goes into the page's
-// work, which the page applies after the publication as it applies its own changes; the page's
-// cursor moves over all of them, and the page commits it with the span writes the Legion days
-// left (pageIntake.spans). Of what it read it writes at once, in this order:
+// after it for the next page, and writes what it read: a round (takeRound). It then reads the log
+// again, and goes on, round after round, until a read takes no change, the page's bound is
+// reached or a read meets a settings change: so a change that commits while a round writes is
+// taken by the next round, before the checkpoint returns and the rewrite goes on to its
+// publication. Every change a round read that is no Legion change goes into the page's work,
+// which the page applies after the publication as it applies its own changes; the page's cursor
+// moves over all of them, and the page commits it with the span writes the Legion days left
+// (pageIntake.spans). Of what a round read it writes at once, in this order:
 //
 //   - where the page's rule changes move the deploy cards alone (pageIntake.cards, cardsAlone),
 //     the delivery and CI days those other changes name, all but the rows of the evals the rule
@@ -908,26 +912,44 @@ type pageIntake struct {
 // day written here is recorded owed a rewrite in the transaction that writes it (oweDays), since
 // the members that transaction moved no longer name a day an item left.
 //
+// The page's line states a checkpoint's rounds as one (pageTimes): checkpoint_ms is the time of
+// all of them and checkpoint_changes the changes all of them took. The moments of its first write
+// of the delivery rows and of its first write of the Legion rows are those of the one write of the
+// family that came first, in whatever round it was made, and no later round's write moves them.
+//
 // A pass that stops after these writes and before its commit leaves the cursor where it stood,
 // and the delivery days owed: the next pass reads the same changes, runs the rewrite again, since
 // syncSettings compares the recorded rules with the settings on every page, and rewrites the same
 // days whole.
 func (r *refresh) takeChanges(ctx context.Context) error {
+	for {
+		took, err := r.takeRound(ctx)
+		if err != nil || !took {
+			return err
+		}
+	}
+}
+
+// takeRound is one round of takeChanges: one read of the change log after the page's cursor, and
+// the writes of what it read. It answers whether it took a change, and so whether another change
+// may have committed while it wrote; it reads nothing where the page has no intake, where a
+// settings change was met before or where the page's bound is reached.
+func (r *refresh) takeRound(ctx context.Context) (bool, error) {
 	in := r.intake
 	if in == nil || in.stopped || in.read >= in.limit {
-		return nil
+		return false, nil
 	}
 	remaining := in.limit - in.read
 	changes, err := delivery.ChangesSince(ctx, r.store.database.Pool, in.cursor.Seq, remaining)
 	if err != nil {
-		return fmt.Errorf("read the delivery changes after %d: %w", in.cursor.Seq, err)
+		return false, fmt.Errorf("read the delivery changes after %d: %w", in.cursor.Seq, err)
 	}
 	read := len(changes)
 	if at := slices.IndexFunc(changes, func(change delivery.Change) bool { return change.Kind == delivery.ChangeKindSettings }); at >= 0 {
 		changes, in.stopped = changes[:at], true
 	}
 	if len(changes) == 0 {
-		return nil
+		return false, nil
 	}
 	// A read cut at a settings change has not read the log to its end, as a full page has not.
 	bound := remaining
@@ -941,7 +963,7 @@ func (r *refresh) takeChanges(ctx context.Context) error {
 	if r.trace != nil {
 		r.trace.through, r.trace.changes = in.cursor.Seq, r.trace.changes+len(changes)
 	}
-	// taken is the changes this checkpoint took that are no Legion change, where it writes their
+	// taken is the changes this round took that are no Legion change, where it writes their
 	// delivery days.
 	legion := newPageWork()
 	var taken *pageWork
@@ -961,15 +983,15 @@ func (r *refresh) takeChanges(ctx context.Context) error {
 	}
 	if taken != nil {
 		if err := r.writeTaken(ctx, taken, in.cards); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if len(legion.legion) == 0 {
-		return nil
+		return true, nil
 	}
 	spans, err := r.applyLegion(ctx, legion, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if r.trace != nil && r.trace.checkpoint.legion.began.IsZero() {
 		r.trace.checkpoint.legion = r.trace.legion
@@ -980,7 +1002,7 @@ func (r *refresh) takeChanges(ctx context.Context) error {
 			delete(in.work.legion[project], day)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // writeTaken writes, at a checkpoint of a settings rewrite whose page's rule changes move the

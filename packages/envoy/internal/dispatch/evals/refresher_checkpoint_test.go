@@ -29,12 +29,14 @@ import (
 // every eval it names (named), and each publication of a settings rewrite, the mark its
 // transaction sets before it writes anything (MarkSettingsRewrite); at the publication it calls
 // publish where that is set: a stop's cancel, or a read of the rows as they stand before the
-// publication writes any.
+// publication writes any. Where written is set (armWritten) it runs it once, as the first write of
+// delivery day rows before the publication, a checkpoint's, sends its rows.
 type checkpointTrace struct {
 	mu      sync.Mutex
 	hook    func()
 	staged  bool
 	publish func()
+	written func()
 	events  []string
 	named   [][]string
 }
@@ -76,6 +78,11 @@ func (c *checkpointTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 					slugs[id[strings.LastIndex(id, "/")+1:]] = true
 				}
 				c.note("delivery", slices.Sorted(maps.Keys(slugs)))
+				if c.written != nil && !slices.Contains(c.events, "publish") {
+					written := c.written
+					c.written = nil
+					written()
+				}
 			default:
 				continue
 			}
@@ -121,6 +128,15 @@ func (c *checkpointTrace) armStaged(hook, publish func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hook, c.staged, c.publish = hook, true, publish
+}
+
+// armWritten sets the hook the next write of delivery day rows before the rewrite's publication,
+// a checkpoint's, runs as it sends its first row insert: after the checkpoint read the change log
+// and before it commits its write. It leaves what arm and armStaged set as it is.
+func (c *checkpointTrace) armWritten(hook func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.written = hook
 }
 
 // deliveryWrites splits the delivery writes a pass sent (takeNamed) at its rewrite's first
@@ -416,6 +432,72 @@ func TestADeliveryChangeDuringACardRewriteIsWrittenBeforeItsPublicationButForThe
 	fail(walking)
 	rewriting.expectWalked(t, "a production job failed during the rename's rewrite", walking)
 	t.Logf("the pass wrote %v: rows of %v before the publication and of %v after it; the job change at %d", events, early, late, seq)
+}
+
+// TestAFactsChangeThatLandsWhileACheckpointWritesItsDeliveryDaysIsTakenBeforeThePublication
+// (dispatch://INFRA-2918, phase D; the bench's server log, the architect's item 3 of
+// dispatch://INFRA-2918/comment/7a84c0a6-200d-4acb-a18c-4697acde4a14): over the same histories,
+// the staging gate is renamed (rewriteCards), a production job of the deploy repository fails,
+// a delivery change committed on another connection, so a checkpoint takes it and writes its
+// delivery days, and while that checkpoint writes those days a Legion issue's close moves, a
+// facts change committed on another connection after the checkpoint read the change log. The
+// pass writes that issue's Legion days before the rewrite's publication, after the delivery days
+// the checkpoint wrote, commits a change cursor that passes the facts change, and the rows then
+// equal what a whole walk's hold after the same changes. The job fails once as the rewrite sends
+// its first read of the deploy repository's runs, where its first checkpoint takes it and its
+// second, before the publication, takes the facts change, and once as the rewrite stages the
+// rows it built, where the checkpoint before the publication, its last, takes the job change and
+// no checkpoint follows it. Red in the second where a checkpoint reads the change log once: the
+// facts change waits for the publication and the next pass.
+func TestAFactsChangeThatLandsWhileACheckpointWritesItsDeliveryDaysIsTakenBeforeThePublication(t *testing.T) {
+	t.Parallel()
+	for _, timing := range []struct {
+		what   string
+		staged bool
+	}{
+		{"as the rewrite reads the runs", false},
+		{"as the rewrite stages what it built", true},
+	} {
+		t.Run(timing.what, func(t *testing.T) {
+			t.Parallel()
+			rewriting, deliveries, legion := newCheckpointRig(t)
+			walking, _, _ := newCheckpointRig(t)
+			trace := rewriting.traceCheckpoints(t)
+			settings := deliveries.Settings
+			settings.StagingE2EJobName = new(stagingGateRenamed)
+			issue := rewriting.closedIssue(t, legion.Project)
+			rewriting.putSettings(t, settings, alice)
+			walking.putSettings(t, settings, alice)
+			fail := failAProductionJob(t, rewriting)
+			var jobSeq, closeSeq int64
+			arm := trace.arm
+			if timing.staged {
+				arm = trace.armStaged
+			}
+			arm(func() { jobSeq = fail(rewriting) }, nil)
+			trace.armWritten(func() { closeSeq = rewriting.moveClose(t, issue) })
+			rewriting.pass(t)
+			events, named := trace.takeNamed()
+			if jobSeq == 0 || closeSeq == 0 {
+				t.Fatalf("the job change committed at %d and the facts change at %d, want both during the pass's rewrite (it wrote %v)", jobSeq, closeSeq, events)
+			}
+			early, _, publication := deliveryWrites(events, named)
+			if !publication || !slices.Contains(early, SlugProductionDeploy) {
+				t.Fatalf("the pass wrote %v, rows of %v before the rewrite's publication, want the failed job's days, %s's rows among them, before it", events, early, SlugProductionDeploy)
+			}
+			publish := slices.Index(events, "publish")
+			if wrote, legionAt := slices.Index(events, "delivery"), slices.Index(events, "legion"); legionAt < wrote || legionAt > publish {
+				t.Errorf("the pass wrote %v, want %s's Legion days after the delivery days its checkpoint wrote and before the rewrite's publication", events, issue)
+			}
+			if cursor := rewriting.changeCursor(t); cursor < closeSeq {
+				t.Errorf("the pass committed the change cursor at %d, before the facts change at %d", cursor, closeSeq)
+			}
+			fail(walking)
+			walking.moveClose(t, issue)
+			rewriting.expectWalked(t, "a production job failed, and "+issue+"'s close moved while the checkpoint wrote the job's days, during the rename's rewrite", walking)
+			t.Logf("the pass wrote %v; the job change at %d, the facts change at %d", events, jobSeq, closeSeq)
+		})
+	}
 }
 
 // TestADeliveryChangeDuringAProductionRuleRewriteWaitsForItsPublication: over the same histories,
