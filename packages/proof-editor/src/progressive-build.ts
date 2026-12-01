@@ -203,12 +203,12 @@ function isTheDocumentsOwn(tr: Transaction): boolean {
   return meta?.isChangeOrigin === true;
 }
 
-/** The two members of `prosemirror-view`'s `DOMObserver` that `change` uses. */
+/** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` uses. */
 interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
-  /** Reads those changes, and the page's selection where the editor has not read it yet, and
-   *  dispatches what it finds. */
+  /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
+   *  the page's selection where the editor has not read it yet, and dispatches what it finds. */
   flush(): void;
 }
 
@@ -219,6 +219,75 @@ interface DOMObserver {
 function domObserverOf(view: EditorView): DOMObserver {
   const observed = view as unknown as { domObserver: DOMObserver };
   return observed.domObserver;
+}
+
+/**
+ * Has ProseMirror read what the page holds that it has not read yet, so that the write of the
+ * build's own that follows is made over what the reader did. Each of those writes calls this
+ * right before it: each batch, the binding's adoption, and the peer cursors' install
+ * (`./lib.ts`'s `installCollabCursorsWhenReady`).
+ *
+ * What the page may hold unread. A key the browser moves the caret with - End, Home, an arrow -
+ * and a click move the page's selection at once, and ProseMirror reads the move only when the
+ * browser reports it, with a `selectionchange` a task later (`prosemirror-view`'s
+ * `DOMObserver.onSelectionChange`). A character the browser puts in is in the DOM before
+ * ProseMirror's `MutationObserver` delivers the change, a microtask after it. A write made in
+ * between carries the editor's selection from before the act, and a write that redraws the
+ * editor has ProseMirror write that selection over the page's (`selectionToDOM`, from
+ * `EditorView.updateState`): the caret move is lost, and the page's caret goes back in front of
+ * the character, where the reader's next key goes in, while ProseMirror reads the character
+ * 20 ms later (`DOMObserver.stop`). The DOM observer's `flush` reads both now, as their reports
+ * would have - the change the `MutationObserver` still holds, which it takes with
+ * `takeRecords`, and the move - and dispatches what it finds: the move in a transaction that
+ * changes no document, the character as the reader's edit it is.
+ *
+ * The page is not read while a DOM change waits in the observer's `queue`, which ProseMirror
+ * leaves there for a timer of its own: when it stops observing before its `MutationObserver`
+ * has delivered a change (`DOMObserver.stop`), and when it puts a read off on purpose
+ * (`flushSoon`). Read inside one of the build's writes, that change would be written wrong or
+ * not at all: `place` has moved the frontier past its batch, so the window is a batch wider
+ * than the editor, and the write would delete that batch's blocks from the fragment;
+ * `applyTheirChange` has set `writing`, so the write path would leave it out of the fragment.
+ * ProseMirror reads it in a task of its own, as it would without this read, and the write
+ * carries the selection the editor holds.
+ */
+export function readThePage(view: EditorView): void {
+  const observer = domObserverOf(view);
+  if (observer.queue.length === 0) observer.flush();
+}
+
+/** How long `afterTheComposition` waits for a `compositionend` before it reads `composing`
+ *  again. ProseMirror also ends a composition with no such event - on Android after 5 s without
+ *  input (`timeoutComposition`), and where a transaction brings stored marks
+ *  (`clearComposition`) - and a view destroyed while the reader composes hears no more of it,
+ *  so the wait reads both again at this pace rather than wait on an event that may not come. */
+const COMPOSITION_RECHECK_MS = 100;
+
+/**
+ * Resolves once `view` holds no composition - the text an input method puts together, which
+ * the reader has not finished - or is destroyed: at once where it holds none, and otherwise in
+ * the task after the composition ends, since ProseMirror reads the composed text in its own
+ * `compositionend` handler or a microtask after it (`prosemirror-view`'s `editHandlers`). It
+ * reads `composing` again before it resolves, so a write that follows it in the same task finds
+ * the reader composing nothing.
+ *
+ * No write of the build's own goes into the editor while the reader composes: each batch, the
+ * binding's adoption and the peer cursors' install wait for this first. A write that redraws
+ * the editor or writes its selection to the page is made under text the input method still
+ * holds, and the composition the reader is in the middle of does not end as it would with no
+ * write between.
+ */
+export async function afterTheComposition(view: EditorView): Promise<void> {
+  while (view.composing && !view.isDestroyed) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const ended = (): void => resolve();
+    const recheck = setTimeout(ended, COMPOSITION_RECHECK_MS);
+    view.dom.addEventListener("compositionend", ended);
+    await promise;
+    clearTimeout(recheck);
+    view.dom.removeEventListener("compositionend", ended);
+    await endOfTask();
+  }
 }
 
 /** Where the editor's top-level block `index` starts. */
@@ -274,6 +343,11 @@ export interface ProgressiveBuild {
  * the binding the mapping those batches made. Every block of the fragment is in the editor's
  * document, and in the real DOM, when this resolves.
  *
+ * Each batch and the adoption are made over what the reader did on the page that ProseMirror has
+ * not read yet (`readThePage`), and none of them while the reader composes
+ * (`afterTheComposition`), so a caret move, a key, a click or a composition during the build
+ * ends as it would with no batch between.
+ *
  * The last batch, the adoption, the peer cursors and the host's continuation (which runs when
  * `createProofEditor` resolves) are four tasks, not one: together they were 1,370 ms on a phone
  * at 4x CPU throttling, over the 500 ms a reader feels as a freeze. The task between the last
@@ -315,29 +389,9 @@ export async function buildTheDocumentInBatches({
   /**
    * Puts a change of the document's own in the editor: never undoable, marked as
    * `_forceRerender`'s own transaction is, so no plugin reads it as a reader's edit and
-   * nothing writes it back to the Yjs document it came from, and leaving the reader's
-   * selection exactly where they left it on the page, which it has ProseMirror read first.
-   * While a DOM change still waits to be read, it leaves the selection the editor holds.
-   *
-   * Why the page is read first. A key the browser moves the caret with - End, Home, an arrow -
-   * moves the page's selection at once, and ProseMirror reads the move only when the browser
-   * reports it, with a `selectionchange` a task later (`prosemirror-view`'s
-   * `DOMObserver.onSelectionChange`). A change made in between would carry the selection from
-   * before the key, and ProseMirror would write it over the page's (`selectionToDOM`, from
-   * `EditorView.updateState`): the key's move would be lost. The DOM observer's `flush` reads
-   * that move now, as the `selectionchange` would have, and dispatches it in a transaction
-   * that changes no document and that the write path passes over; the selection this change
-   * carries is then the page's.
-   *
-   * The page is not read while a DOM change waits in the observer's `queue`, which ProseMirror
-   * leaves there for a timer of its own: when it stops observing before its
-   * `MutationObserver` has delivered a change (`DOMObserver.stop`), and when it puts a read
-   * off on purpose (`flushSoon`). Read here, that change would be written wrong or not at
-   * all. `place` has moved the frontier past its batch before it calls this, so the window is
-   * a batch wider than the editor, and the write would delete that batch's blocks from the
-   * fragment; `applyTheirChange` has set `writing`, so the write path would leave it out of
-   * the fragment. ProseMirror reads it in a task of its own, as it would without this read,
-   * and the selection carried is then the one the editor holds.
+   * nothing writes it back to the Yjs document it came from, and made over what the reader did
+   * on the page, which it has ProseMirror read first (`readThePage`), with their selection kept
+   * exactly where they left it.
    *
    * Why the selection is carried by hand. A transaction maps the selection through its own
    * steps with a forward bias (`Transaction.selection`, `StepMap.map` with `assoc` 1), which
@@ -357,8 +411,7 @@ export async function buildTheDocumentInBatches({
    * transaction's own mapping, which keeps it a node selection.
    */
   const change = (edit: (tr: Transaction) => void): void => {
-    const observer = domObserverOf(view);
-    if (observer.queue.length === 0) observer.flush();
+    readThePage(view);
     const tr = view.state.tr;
     const kept = view.state.selection;
     edit(tr);
@@ -590,6 +643,11 @@ export async function buildTheDocumentInBatches({
     let batchesDone = 0;
     /** One batch: the fragment's next `take` unbuilt blocks into the editor, in this task. */
     const batchOfBlocks = (): void => {
+      // The page is read before the frontier moves, not in `place` after it: a reader's edit
+      // read there goes through the window while it is still the editor's own run of blocks,
+      // where in `place` the window is a batch wider than the editor and the write would
+      // delete that batch's blocks from the fragment.
+      readThePage(view);
       const began = performance.now();
       const batch = fragment.slice(built, built + take) as Block[];
       const landed = onBatch?.(idsOf(batch));
@@ -630,6 +688,7 @@ export async function buildTheDocumentInBatches({
     // fragment does not, and write that paragraph to the Yjs document at the reader's first
     // keystroke.
     do {
+      while (view.composing && !view.isDestroyed) await afterTheComposition(view);
       if (view.isDestroyed) return;
       batchOfBlocks();
       batchesDone += 1;
@@ -637,8 +696,11 @@ export async function buildTheDocumentInBatches({
     } while (built < fragment.length);
     // The last batch ends here, and the adoption is a task of its own; the live write path ends
     // in the task the binding starts in, so no edit falls between the two and anything that
-    // arrives afterwards is the binding's, which is what it is for.
+    // arrives afterwards is the binding's, which is what it is for. A composition the reader is
+    // in is waited out before that task, and `composing` is read again in it, before the
+    // synchronous run below begins.
     await endOfTask();
+    while (view.composing && !view.isDestroyed) await afterTheComposition(view);
     if (view.isDestroyed) return;
     // What another person appended while that await waited, in this task, before the live path
     // comes down. `restructure` leaves a block added at or past the frontier to the batch that
@@ -648,6 +710,10 @@ export async function buildTheDocumentInBatches({
     // document in that one task lost the block they had just made.
     // Synchronously, because no socket message can arrive inside this loop, so it ends.
     while (built < fragment.length) batchOfBlocks();
+    // The adoption is made over what the reader did (`readThePage`), read while the live write
+    // path still stands, so an edit it reads reaches the fragment through the window as every
+    // edit before the adoption does.
+    readThePage(view);
     stopWatching();
     adopt(meta.mapping);
   } finally {

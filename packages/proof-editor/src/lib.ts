@@ -56,9 +56,11 @@ import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
 import {
+  afterTheComposition,
   buildTheDocumentInBatches,
   endOfTask,
   type ProsemirrorMapping,
+  readThePage,
 } from './progressive-build';
 import { keepTheEditableInItsBox } from './view-container';
 import type { Awareness } from 'y-protocols/awareness';
@@ -384,6 +386,13 @@ function installCollabCursorsWhenReady(
   const maxAttempts = 120;
   const attemptInstall = (attempt: number) => {
     if (!isAlive() || hasCursorPlugin()) return;
+    // No write while the reader composes (`afterTheComposition`): the install tries again once
+    // the composition has ended, with the same attempt, so a long composition does not use up
+    // the frames the binding's mapping is given to arrive in.
+    if (view.composing) {
+      void afterTheComposition(view).then(() => attemptInstall(attempt));
+      return;
+    }
 
     let mappingReady = false;
     try {
@@ -411,6 +420,8 @@ function installCollabCursorsWhenReady(
       const cursorPlugin = collabCursorPlugin(awareness);
       const nextPlugins = view.state.plugins.concat(cursorPlugin);
       ctx.set(prosePluginsCtx, nextPlugins);
+      // Made over what the reader did that ProseMirror has not read yet (`readThePage`).
+      readThePage(view);
       view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
     } catch (error) {
       console.warn('[@sjawhar/proof-editor] failed to install yCursor plugin', error);
