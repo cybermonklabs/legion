@@ -107,10 +107,10 @@ type PausePodHold struct {
 	// it for the one exception of an update round (internal/daemon's podHolds.owes).
 	Owed []claim.Role
 	// ClaimsOnlySince is the end of the latest pause since this hold opened, when the hold
-	// still stands and pausePodNeededOnlyByClaims is true. Otherwise it is zero.
-	// ClaimsOnly lists the tokens that may run or are owed a launch (claimMayRun,
-	// pauseOwesLaunch). Only PausePodHoldsSince fills these fields. A round can treat the
-	// hold as unused when all those claims await that round.
+	// still stands, pausePodNeededOnlyByClaims is true, and at least one claim may run or
+	// is owed a launch (claimMayRun, pauseOwesLaunch). Otherwise it is zero.
+	// ClaimsOnly lists the tokens of those claims. Only PausePodHoldsSince fills these
+	// fields. A round can treat the hold as unused when all those claims await that round.
 	// Decline is the issue's decline on record (idle_release_declines, as the
 	// idle view reads it) beside such a hold, and the zero pods.IdleDecline otherwise; ControllerTold
 	// is whether that row is the controller's: its role is the controller, and the controller was
@@ -253,9 +253,10 @@ func unusedPausePod(project, issue string) string {
 		and not exists (` + pauseOwesLaunch(project, issue) + `)`
 }
 
-// pausePodNeededOnlyByClaims requires an ended pause, no queued held work other than
-// the waiting reviewer's messages, and a claim for every owed launch. reviewerWaiting
-// is a SQL boolean on the hold's issue. unusedPausePod passes false for both its readers.
+// pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a claim for
+// every owed launch. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL
+// boolean), it ignores only merge_forward rows for the reviewer and role_message rows to
+// the token of that issue's reviewer claim.
 func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null

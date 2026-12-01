@@ -5391,10 +5391,10 @@ So a configuration a live role writes into the workspace's `.jj` between the rea
 A pod made by a daemon before that entry runs a role-init that makes no such clone, so a reviewer starts or relaunches only in a pod at or above the floor.
 The Sandbox runtime refuses a reviewer's launch that would keep a pod below it until the pod's update round replaces the pod (`reviewerAwaitsFloor`, `internal/runtime/sandbox/relaunch.go`), and a reviewer whose process already runs in such a pod is handed no task and no held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
 The wait exempts the update round from `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`.
-It does not override an active pause or an ended pause's hold.
+An active pause still prevents replacement.
 After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
-When its launch awaits that pod's round at the contract floor, a held message for that reviewer does not keep the old pod.
-The message stays queued.
+When its launch awaits that pod's round at the contract floor, only its held merge-forward messages and role messages addressed to its claim do not keep the old pod.
+Those messages stay queued.
 The launch keeps the round's normal grace, and the [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
 The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.

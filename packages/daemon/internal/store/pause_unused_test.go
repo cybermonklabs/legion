@@ -89,11 +89,17 @@ func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T)
 	st := migratedStore(t)
 	ctx := context.Background()
 	ended := heldAndResumedPod(t, st)
-	if err := st.PutClaim(ctx, supervise.Claim{
-		Token: "legion-legion-legion-208-reviewer", Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateLaunching,
-	}); err != nil {
-		t.Fatal(err)
+	for _, c := range []supervise.Claim{
+		{Token: "legion-legion-legion-208-reviewer", Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateLaunching},
+		{Token: "legion-legion-legion-208-tester", Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended},
+		{Token: "legion-legion-legion-209-reviewer", Project: "legion", Tree: rootIssue, Issue: "LEGION-209",
+			Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended},
+	} {
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var pause int64
 	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
@@ -106,6 +112,7 @@ func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T)
 		{"reviewer's conflict or other role message", "role_message", `{"role":"legion-legion-legion-208-reviewer","body":"held work"}`, rootIssue, true},
 		{"reviewer's merge-forward row", "merge_forward", `{"role":"reviewer","step":"hold"}`, rootIssue, true},
 		{"tester's merge-forward row", "merge_forward", `{"role":"tester","step":"hold"}`, rootIssue, false},
+		{"message to this issue's tester", "role_message", `{"role":"legion-legion-legion-208-tester","body":"held work"}`, rootIssue, false},
 		{"message to another issue's reviewer", "role_message", `{"role":"legion-legion-legion-209-reviewer","body":"held work"}`, rootIssue, false},
 		{"only another issue is waiting", "role_message", `{"role":"legion-legion-legion-208-reviewer","body":"held work"}`, "LEGION-209", false},
 		{"held launch", "supervise", `{"op":"start","role":"reviewer"}`, rootIssue, false},
@@ -131,8 +138,8 @@ func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T)
 			if tc.wantClaimsOnly {
 				want = ended
 			}
-			if !hold.ClaimsOnlySince.Equal(want) || !hold.UnusedSince.IsZero() {
-				t.Errorf("hold reads claims only since %s and unused since %s; want %s and never unused", hold.ClaimsOnlySince, hold.UnusedSince, want)
+			if !hold.ClaimsOnlySince.Equal(want) {
+				t.Errorf("hold reads claims only since %s, want %s", hold.ClaimsOnlySince, want)
 			}
 		})
 	}

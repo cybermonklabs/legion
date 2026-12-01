@@ -475,8 +475,9 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // round any of claims records opened, and every hold whose pause still owes a role of its pod a
 // launch, with each role it owes one. These are the holds a round's bound can move by
 // (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
-// issue's holds are read through its claims (podHolds.awaited). A reviewer whose launch
-// awaits its live pod's round at the contract floor does not keep that pod for queued messages.
+// issue's holds are read through its claims (podHolds.awaited). For a reviewer awaiting the
+// contract-floor round, only held merge-forward rows and role messages to its claim stop
+// counting as held work for that round.
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
 	since := now
 	groups := map[string][]supervise.Claim{}

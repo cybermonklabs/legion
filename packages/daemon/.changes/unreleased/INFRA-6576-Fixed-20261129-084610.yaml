@@ -16,9 +16,9 @@ body: |-
     waiting for that round needs, which before waited for ever: the launch was refused until the
     round replaced the pod, and the pause held the round for the launch. A held conflict notice
     or merge-forward message can wake a released reviewer without going to its old pod. When
-    the launch awaits the old pod's round at the contract floor, its held messages do not keep
-    the pod. The round keeps its grace and the messages stay queued. Where the disk read keeps
-    such a pod, the daemon
+    the launch awaits the old pod's round at the contract floor, its held merge-forward
+    messages and role messages addressed to its claim do not keep the pod. The round keeps its
+    grace and those messages stay queued. Where the disk read keeps such a pod, the daemon
     tells the controller by an update-stalled notice that names the pod, the
     waiting roles and what the read found, again only when a later read finds something else,
     and once it has told the controller it opens no other round over the pod while that read
