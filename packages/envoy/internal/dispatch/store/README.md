@@ -170,3 +170,14 @@ The same is true while the cursor is more than 5,000 events behind the newest ev
 The fill stores the reach in each batch's transaction and never lowers it, and a reset of the event log sets it to null.
 `Store.TextVersionsReach` computes the reach again and answers the later of the computed reach and the stored reach.
 So a database whose fill is caught up and quiet is not refused a cut that the fill has reached.
+
+**The search table holds one row for every item that today's keyword arms search.**
+Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
+`search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`searchKeywordLegsIn` in `../api/search.go`).
+A row holds the item's project, issue, author, written time and the node that `refs.VisibleEnd` reads, its text and vector as the functions of its kind's `search` column make them, and a name field that `SearchNameWords` normalizes; it holds no issue status, no issue `updated_at` and no visibility.
+A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes one queue row inside the person's transaction, and nothing else.
+The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more.
+The fill (`Store.FillSearchItems`) walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
+The migration records the fill done itself on a database that holds no searchable item.
+Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
+Nothing in this release reads the table: INFRA-5537 builds its indexes on the filled table.

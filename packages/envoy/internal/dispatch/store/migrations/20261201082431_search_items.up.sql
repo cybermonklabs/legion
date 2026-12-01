@@ -1,0 +1,97 @@
+-- 20261201082431_search_items.up.sql — one row for every item today's five keyword arms search
+-- (api/search.go, searchKeywordLegsIn and searchDocumentKeywordLegIn), and the one row that
+-- records how far the fill of them has got (INFRA-7142).
+--
+-- INFRA-5537 ranks every kind of item with one bm25 index over one table, and that index has to
+-- be built on the filled table: built before the fill it was 4,101 MB on the copy of production,
+-- against 470 MB built after it (INFRA-6563). So this release ships the table, the worker that
+-- keeps it current (20261201082432's queue, store.DrainSearchItemsQueue) and the fill
+-- (store.FillSearchItems), and nothing that reads them. INFRA-5537 adds the indexes and the
+-- statement that reads the table, in a later release.
+--
+-- search_items. One row per item, keyed by its kind and the id today's arm answers for it: an
+-- issue's key, and the uuid of a document's artifact, a comment, an ask or a message, as text.
+-- The rows are exactly the arms' rows: every issue; every artifact of kind 'doc' in a project
+-- whose document_search row holds its latest version with markdown; every comment and every ask;
+-- and every message on an issue. The columns are the values that change only with the item's
+-- text or never - its project, its issue (an issue's own key; none for a project document, or for
+-- a comment or an ask on one), its author, the time searchRowFilters reads as the item's written
+-- time, and the node refs.VisibleEnd reads for it, a document's by its ref_key - and its text,
+-- that text's vector, and its name. The text and the vector come from the functions that make the
+-- kind's search column today (search_text, search_document_text, search_vector,
+-- issue_search_vector; an issue's, a comment's, an ask's and a message's vector is a copy of the
+-- item's own search column), so a match on this table is a match today's arm makes, and a text
+-- whose vector would pass Postgres's 1 MB limit gets the bounded vector 0087 gives it. The name
+-- is an issue's key and title, or a document's name and slug, in the words
+-- store.SearchNameWords makes of them, and empty for the other three kinds.
+--
+-- It holds no issue status, no issue updated_at, and no copy of graph_nodes' visibility or
+-- made_by: INFRA-5537 reads those live, so a status change, and a change of who may see an
+-- item, write nothing here.
+--
+-- No foreign key, to any table. A `references` makes the pre-deploy census size the table it
+-- points at (internal/pgmigrate/touched.go), and a row here is derived from the live tables,
+-- which stay the source of truth: an item's delete must not wait for, or be refused by, the row
+-- the worker deletes after it. No index but the primary key, which the worker's upsert and the
+-- fill's keyset need; INFRA-5537 builds its indexes on the filled table.
+--
+-- search_items_fill. One row, in embeddings_project_key_backfill's shape (20261109120100): the
+-- kind the fill is walking and the last id it wrote of that kind, whether it has finished, and
+-- when. The pass is store.FillSearchItems, which the server runs in the background in committed
+-- batches under a lease, so that no migration holds the hours a fill of production's items
+-- takes and no person runs a command for it. INFRA-5537 reads done before it builds its indexes.
+--
+-- A database that holds no searchable item has nothing to fill, so this migration records the
+-- fill done itself, and a new database - CI's, testpg's, an issue pod's - reads complete before
+-- any server boots. Each `exists` below is one kind's source, as the fill reads it
+-- (store/search_items.go, searchItemSources), and stops at the first row it finds. The document
+-- arm's join to artifact_versions is left out: the document_search row is written from that very
+-- version inside the version's write (20261101182454), and artifact_versions is the 5.2 GiB table
+-- no migration should plan a read of. A database whose only document had lost its version would
+-- read not done, and the fill would walk it, find nothing and record itself done: the cost of a
+-- wrong answer here is one short pass, where a wrong done would leave items out of the table for
+-- good.
+--
+-- This migration creates two tables and inserts one row. It locks no existing table above ACCESS
+-- SHARE, reads at most one row of each item table, and commits in milliseconds; its census
+-- answers 0.
+create table search_items (
+  kind text not null check (kind in ('issue', 'document', 'comment', 'ask', 'message')),
+  id text not null,
+  -- Null for a comment or an ask on a session's document, which belongs to no project, as
+  -- today's arm reads it.
+  project_key text,
+  issue_key text,
+  author jsonb,
+  written_at timestamptz not null,
+  node_kind text not null,
+  node_id text not null,
+  name text not null default '',
+  text text not null,
+  search tsvector not null,
+  primary key (kind, id)
+);
+
+create table search_items_fill (
+  singleton boolean primary key default true check (singleton),
+  kind text not null default '',
+  id text not null default '',
+  done boolean not null default false,
+  completed_at timestamptz
+);
+
+insert into search_items_fill (done, completed_at)
+select not held.searchable, case when not held.searchable then now() end
+  from (
+    select exists (select 1 from issues)
+        or exists (
+             select 1
+               from artifacts a
+               join projects p on p.key = a.project_key
+               join document_search d on d.artifact_id = a.id
+              where a.kind = 'doc')
+        or exists (select 1 from comments)
+        or exists (select 1 from asks)
+        or exists (select 1 from messages m join issues i on i.key = m.issue_key)
+        as searchable
+  ) held;
