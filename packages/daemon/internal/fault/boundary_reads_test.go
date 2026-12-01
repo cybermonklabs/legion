@@ -644,7 +644,7 @@ func envoyReads(info *types.Info, n ast.Node) []boundaryRead {
 	return constants
 }
 
-func exemptEnvoyRead(info *types.Info, stack []ast.Node, read boundaryRead) bool {
+func exemptEnvoyRead(info *types.Info, stack []ast.Node, read boundaryRead, _ procRoots) bool {
 	if read.name == "listenerwire.Outage" {
 		return false
 	}
