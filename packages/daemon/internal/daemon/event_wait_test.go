@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -311,7 +312,8 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 	return token, machine
 }
 
-// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20) makes its row wait
+// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20), and the wait
+// main's reviewer hold added after the plan (E21, reviewerAtRecordedHead), makes its row wait
 // for that event's key on the capped backoff, and the event makes the row due at once, at its
 // first outbox run after it; each wait whose end the daemon does not record (O1 to O5) keeps the
 // outbox's backoff (record.RetryBackoff) or the moment it names
@@ -342,6 +344,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"E19b three notices behind a held one drain in three runs once it ends", eventWaitEarlierNotices},
 		{"E19c a notice behind an earlier notice the listener refuses for itself runs at that end", eventWaitEarlierNoticeRefused},
 		{"E20 a suspend waits for the turn its suspension is held for", eventWaitSuspendHeld},
+		{"E21 a held message to a reviewer waits for its relaunch at the record's head", eventWaitReviewerAtAnotherHead},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
 		{"O2 a claim release waits for Dispatch to apply it", eventWaitClaimRelease},
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
@@ -932,6 +935,57 @@ func eventWaitSuspendHeld(t *testing.T) {
 	stop.dueAtItsEvent(func() { endTurn(h.ctx, t, machine, implementer) })
 	if got := machine.Claim().State; got != supervise.StateSuspended {
 		t.Fatalf("%s after the suspend ran again is %s, want suspended", implementer, got)
+	}
+}
+
+// E21: a merge forward's message held for a reviewer whose process was launched at another head
+// than the one its record holds now waits while the reviewer is started again at the record's
+// head (reviewerAtRecordedHead, supervise's ReviewHeadHolds), for the reviewer's claim's change.
+// The reviewer is in a turn, which its relaunch is left to, so the row waits on the head alone
+// until the turn's end makes it due; that run raises the relaunch at the record's head, and the
+// ready of the process it starts makes the row due again, whose run publishes the message.
+func eventWaitReviewerAtAnotherHead(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Reviewing, "in_progress", nil)
+	recorded := &pullRequestHead{head: "sha-1"}
+	h.sup.deps.ReviewHead = recorded.read
+	h.sup.deps.Specs = headSpecs{recorded: recorded}
+	reviewer, machine := h.working("LEGION-208", "LEGION-208", claim.RoleReviewer)
+	// The merge forward of sha-1 lands at sha-2 while the reviewer's clone stands at sha-1.
+	recorded.set("sha-2")
+	if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return h.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
+			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-2", HeadUpdatedAt: h.clock.Now(), Failing: []string{},
+			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: "sha-1", Base: "main",
+				Phase: phase.Reviewing, Why: record.ConflictCheckNotGreen, AskedAt: h.clock.Now(), Landed: "sha-2"}})
+	}); err != nil {
+		t.Fatalf("record the pull request: %v", err)
+	}
+	landed := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
+	told := h.queue("LEGION-208", landed, h.clock.Now())
+	publisher := h.runner.notices.(*outboxPublisher)
+
+	told.waitsOnToTheCap(record.WaitForClaim(reviewer))
+	if published, resumes := publisher.publishes(), resumesOf(h.rt, reviewer); len(published) != 0 || len(resumes) != 0 {
+		t.Fatalf("while the reviewer's turn ran at sha-1 the row published %+v and the reviewer was resumed %+v, want neither", published, resumes)
+	}
+	told.dueAtItsEvent(func() { endTurn(h.ctx, t, machine, reviewer) })
+	machine.Wait()
+	if resumes := resumesOf(h.rt, reviewer); len(resumes) != 1 || resumes[0].Spec.ReviewHead != "sha-2" {
+		t.Fatalf("the reviewer was resumed %+v once its turn ended, want once, at sha-2", resumes)
+	}
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("the row published %+v before the relaunched reviewer came up, want nothing", published)
+	}
+	told.dueAtItsEvent(func() { comesUp(t, machine, true) })
+	if got := told.state(); got.queued {
+		t.Fatalf("the row still waits for %q at step %d once the reviewer is ready at sha-2, want it published and ended", got.key, got.step)
+	}
+	published := publisher.publishes()
+	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(reviewer) ||
+		published[0].message != landed.Message("LEGION-208", "acme/widgets") || published[0].key != record.OutboxKey(told.id) {
+		t.Fatalf("the row published %+v, want the landed once to the reviewer's topic under its row's key", published)
 	}
 }
 

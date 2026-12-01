@@ -371,12 +371,14 @@ func claimWait(token claim.Token, tree string, err error) error {
 // launchWait is waiting, the wait of a row of a kind that waits for its role
 // (record.OutboxKind.WaitsForRole) for a launch of token's claim still to come, as the row's event
 // wait for any change of that claim (record.WaitForClaim): the launch its own run's wake asked of
-// the released role (wakeForDelivery), the start queued that brings the role back, or the launch the
-// wake pacing holds over no process (parkedWait). That launch, its registration and its ready are
-// each a change of the claim the machine tells (supervise.Deps.ClaimChanged), so each makes the row
-// due at once, and its ready finds the row however far its backoff has climbed
-// (dispatch://INFRA-4131/spec#b-r-wait-ready). Such a wait that names its moment (wait.Until) keeps
-// it, so the row runs then at the latest.
+// the released role (wakeForDelivery), the start queued that brings the role back, the launch the
+// wake pacing holds over no process (parkedWait), or a reviewer's relaunch at the head its record
+// holds (reviewerAtRecordedHead). That launch, its registration and its ready are each a change of
+// the claim the machine tells (supervise.Deps.ClaimChanged), so each makes the row due at once, and
+// its ready finds the row however far its backoff has climbed
+// (dispatch://INFRA-4131/spec#b-r-wait-ready); so does the end of a decision that held the machine
+// a held message for a reviewer found locked (supervise.ErrMachineBusy), which the machine tells
+// too. Such a wait that names its moment (wait.Until) keeps it, so the row runs then at the latest.
 func launchWait(token claim.Token, waiting error) error {
 	return eventWait(record.WaitForClaim(token), waiting)
 }
