@@ -85,10 +85,11 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
-// task that take work name the role of the phase it stands in outside step
-// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameTheBasesOpenRole). Each path that composes a
-// step's start (the boot's start, the ready's start, the silence repair's prompt) is held at its
-// selection here: that start reads the walk of the issue's run, which reads the one task of a plan.
+// task that take work name the role of the phase it stands in, and at step the role of its step
+// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). Each path
+// that composes a step's start (the boot's start, the ready's start, the silence repair's prompt)
+// is held at its selection here: that start reads the walk of the issue's run, which reads the one
+// task of a plan.
 //
 // The fault it catches is a running step that no resume path reaches (its control: one path read
 // through the role of the issue's phase alone, phase.RoleFor, which gives the reviewer
@@ -326,18 +327,17 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 	}
 }
 
-// The steps of an issue of one task that take work (OpenStepsOf) name, in every phase of
-// phase.All and in each hold the issue can take, the role the base's one reading of an issue's
-// role named (OpenPhaseRole of its phase: phase.RoleFor's role, none for the architect's admitted
-// and accepting, none while it is held and none where no role works), and at step, where that
-// reading named none and no issue of the base stood, the role of the step the plan names. Each
-// row reads its running steps from the rows the read of its plan rows gives (pods.RunningColumn:
-// one row for its task while that task runs, none for a task waiting, stopped or done), as the
-// issue's own record reads them (record.IssueStanding).
+// The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and
+// in each hold the issue can take, name the role of the phase it stands in (phase.RoleFor) and, at
+// step, the role of the step the plan names. They name none at the architect's admitted and
+// accepting, none while the issue is held and none where no role works. Each row reads its running
+// steps from the rows the read of its plan rows gives (pods.RunningColumn: one row for its task
+// while that task runs, none for a task waiting, stopped or done), as the issue's own record reads
+// them (record.IssueStanding).
 //
 // The fault it catches is a change to OpenStepsOf itself: one that reads a held issue's steps as
 // taking work fails the rows of the holds, and one that takes the architect's step fails accepting.
-func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameTheBasesOpenRole(t *testing.T) {
+func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
 	t.Parallel()
 	row := func(kind string, position int, role string, at int) []pods.RunningRow {
 		return []pods.RunningRow{{Task: "a", Kind: kind, Position: position, Role: role, At: at}}

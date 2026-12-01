@@ -91,13 +91,12 @@ func oneTaskStandings() []oneTaskStanding {
 
 // The guard of every issue of one task: an issue whose plan holds one task, standing in each phase
 // of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
-// read from its plan rows: at step the step's role, a role the deployment defines, where the
-// base's one reading of an issue's role (workflow.OpenPhaseRole of its phase) answered none and no
-// issue of the base stood at step. An issue that stands at no step (admitted, awaiting_person,
-// awaiting_children and done) reads none, whatever place its task keeps, and so does one its
-// stopped task holds, whose step is no running step. A held issue reads the step its hold keeps.
-// Which of those steps take work is workflow.OpenStepsOf's to say, and internal/workflow's
-// TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameTheBasesOpenRole holds it to the base's answer.
+// read from its plan rows: at step the step's role, a role the deployment defines. An issue that
+// stands at no step (admitted, awaiting_person, awaiting_children and done) reads none, whatever
+// place its task keeps, and so does one its stopped task holds, whose step is no running step. A
+// held issue reads the step its hold keeps. Which of those steps take work is
+// workflow.OpenStepsOf's to say, and internal/workflow's
+// TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole holds it.
 //
 // The fault it catches is a Running that reads the task's row and not the issue's own standing:
 // an issue awaiting a person or its children then reads the step its task keeps, and those rows

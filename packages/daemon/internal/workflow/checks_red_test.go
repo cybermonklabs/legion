@@ -77,9 +77,8 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 }
 
 // A settlement on an issue of one task whose owner stopped it in testing tells the tester, the role
-// of the step the stop ended, as the role of the phase the hold is from was told on the base: a
-// stopped task's step is no running step, so the roles told are read with the step its stop ended
-// (record.WorkingRoles), beside the architect and the implementer.
+// of the step the stop ended, beside the architect and the implementer: a stopped task's step is no
+// running step, so the roles told are read with the step its stop ended (record.WorkingRoles).
 //
 // The fault it catches is a settlement that reads the running steps alone (its control: the roles
 // of issue.RunningAt(record.StandsAt(*issue)), which names no role of the stopped task).

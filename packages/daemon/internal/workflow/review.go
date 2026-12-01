@@ -658,13 +658,14 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // request's head says (settledChecks), and moves nothing: the daemon passes the CI result on, and
 // the worker that holds the phase decides whether to re-run, wait or fix
 // (dispatch://INFRA-714/spec R1). One message goes to each role told - the worker of each running
-// step where the issue stands (record.Issue.RunningAt of record.StandsAt), the implementer, whose
-// code the checks ran on, and the architect that owns the issue
+// step where the issue stands and, for an issue held for its stopped task, the worker of the step
+// the stop ended, which is no running step (record.WorkingRoles of record.StandsAt), the
+// implementer, whose code the checks ran on, and the architect that owns the issue
 // (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
 // a role holder with a message. In merging the implementer is not told: the merge and what breaks
-// it are the merger's to decide, and the merger asks the implementer when it needs it
-// (cybermonklabs/legion#4979). A held issue keeps the worker of the step its hold keeps at
-// Hold.From (record.StandsAt, whose running steps there are held).
+// it are the merger's to decide, and the merger asks the implementer when it needs it. A held
+// issue stands at the phase its hold is from (record.StandsAt), so the worker of the step its hold
+// keeps is told.
 // A role named twice, the implementer holding the step, is told once, and an issue with no running
 // step where it stands names no worker of a step (addressRoles). told is what the settlement
 // standing for the head said before this
@@ -743,9 +744,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		recipients = append(recipients, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key})
 	}
-	// The roles that work the issue where it stands (record.WorkingRoles): each running step's, and
-	// for an issue held for its stopped task the role of the step the stop ended, which runs no
-	// longer and is told all the same.
 	roles, err := record.WorkingRoles(ctx, e.store, tx, *issue, record.StandsAt(*issue))
 	if err != nil {
 		return err
