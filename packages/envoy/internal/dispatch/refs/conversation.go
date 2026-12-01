@@ -166,7 +166,7 @@ func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issu
 // by spaces. All four are null for an ask on no block, whose chain holds no text_rank at some
 // step, reaches no document or reaches a document the store holds no row of, and for a comment
 // and a message. The asked_on and each step read the tuples out of their node as the walk reads a
-// node's value and its placement (asOfValue, asOfRelation), each keyed on the node and the kind,
+// node's value and its placement (AsOfValue, asOfRelation), each keyed on the node and the kind,
 // through graph_tuples_as_of_out, graph_tuples_current or, for the text_rank, graph_tuples_values,
 // whichever the planner costs lower, and the block's document by artifacts' key, all in this one
 // statement.
@@ -183,7 +183,7 @@ func conversationItemsStatement(comments string) string {
 			union all
 			select up.ask, parent.to_kind, parent.to_id, up.depth + 1, rank.held || coalesce(' ' || up.path, '')
 			from up
-			cross join lateral (` + asOfValue(`up.kind`, `up.id`, AttributeTextRank, cutBound(`$3`, `$4`), false) + `) rank
+			cross join lateral (` + AsOfValue(`up.kind`, `up.id`, AttributeTextRank, cutBound(`$3`, `$4`), false) + `) rank
 			cross join lateral (` + asOfRelation(`up.kind`, `up.id`, TupleTextParent, cutBound(`$3`, `$4`)) + `) parent
 			where up.kind = '` + BlockNodeKind + `' and rank.held is not null and up.depth < ` + strconv.Itoa(authoredChainDepth) + `
 		)

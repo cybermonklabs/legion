@@ -120,12 +120,12 @@ func TurnJITOff(ctx context.Context, q Queryer) error {
 	return nil
 }
 
-// asOfValue is a lateral's body reading, at the cut the SQL predicate bound names (cutBound), the
+// AsOfValue is a lateral's body reading, at the cut the SQL predicate bound names (cutBound), the
 // value of attribute out of the node whose kind and id the SQL kind and id name: the newest value
 // tuple of that name, by its time and then its seq, as held where it asserts and null where it
 // retracts. The opening of a text value is its first line alone, which says the type of a typed
-// block (TreeNodeType).
-func asOfValue(kind, id, attribute, bound string, opening bool) string {
+// block (TreeNodeType). The tree read reads a node's value at its cut with it.
+func AsOfValue(kind, id, attribute, bound string, opening bool) string {
 	held := `t.to_id`
 	if opening {
 		held = `split_part(t.to_id, chr(10), 1)`
@@ -138,10 +138,10 @@ func asOfValue(kind, id, attribute, bound string, opening bool) string {
 		limit 1`
 }
 
-// asOfPlacement is a lateral's body reading, at the cut the SQL predicate bound names, the parent
+// AsOfPlacement is a lateral's body reading, at the cut the SQL predicate bound names, the parent
 // of the node whose kind and id the SQL kind and id name: its newest part_of (asOfRelation), so a
-// node stands under one parent at a time.
-func asOfPlacement(kind, id, bound string) string {
+// node stands under one parent at a time. The tree read reads a node's parent at its cut with it.
+func AsOfPlacement(kind, id, bound string) string {
 	return asOfRelation(kind, id, graphstore.TuplePartOf, bound)
 }
 
@@ -171,9 +171,9 @@ const treeNodeColumns = `rank.held, coalesce(node.supertag, ''), node.made_at, c
 // treeNodeColumns reads, at the cut the SQL predicate bound names: its rank, its state, which a
 // read keeps out where it is gone, the opening of its text, and its row.
 func asOfNodeJoins(kind, id, bound string) string {
-	return `left join lateral (` + asOfValue(kind, id, AttributeRank, bound, false) + `) rank on true
-		left join lateral (` + asOfValue(kind, id, graphstore.AttributeState, bound, false) + `) state on true
-		left join lateral (` + asOfValue(kind, id, graphstore.AttributeText, bound, true) + `) opening on true
+	return `left join lateral (` + AsOfValue(kind, id, AttributeRank, bound, false) + `) rank on true
+		left join lateral (` + AsOfValue(kind, id, graphstore.AttributeState, bound, false) + `) state on true
+		left join lateral (` + AsOfValue(kind, id, graphstore.AttributeText, bound, true) + `) opening on true
 		left join graph_nodes node on node.kind = ` + kind + ` and node.id = ` + id
 }
 
@@ -200,7 +200,7 @@ func treeChildJoins(kind, id string) string {
 		  and t.to_kind <> '` + graphstore.KindValue + `' and ` + cutBound(`$3`, `$4`) + `
 		order by t.from_kind, t.from_id, t.at desc, t.seq desc
 	) child
-	cross join lateral (` + asOfPlacement(`child.from_kind`, `child.from_id`, cutBound(`$3`, `$4`)) + `) placed
+	cross join lateral (` + AsOfPlacement(`child.from_kind`, `child.from_id`, cutBound(`$3`, `$4`)) + `) placed
 	` + asOfNodeJoins(`child.from_kind`, `child.from_id`, cutBound(`$3`, `$4`))
 }
 
@@ -603,7 +603,7 @@ var treePlacedAboveStatement = `
 	)
 	select placed.to_kind, placed.to_id, '` + BlockNodeKind + `', blocks.id, ` + treeNodeColumns + `
 	from blocks
-	cross join lateral (` + asOfPlacement(`'`+BlockNodeKind+`'`, `blocks.id`, cutBound(`$3`, `$4`)) + `) placed
+	cross join lateral (` + AsOfPlacement(`'`+BlockNodeKind+`'`, `blocks.id`, cutBound(`$3`, `$4`)) + `) placed
 	` + asOfNodeJoins(`'`+BlockNodeKind+`'`, `blocks.id`, cutBound(`$3`, `$4`)) + `
 	where state.held is distinct from '` + graphstore.StateGone + `'
 	  and (placed.to_kind = '` + BlockNodeKind + `' and split_part(placed.to_id, '/', 1) = any($2::text[])

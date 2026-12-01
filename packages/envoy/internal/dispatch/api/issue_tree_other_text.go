@@ -28,7 +28,7 @@ import (
 // most $8 links down (pmdoc.MaxTreeDepth), each placed under the one above by its current part_of
 // (texts) and, as typedOwnText reads a typed block's own text at the read's cut, no typed block -
 // its node row's supertag is a block's - placed by the text: its placement value at the cut
-// (treeCutValue) is refs.PlacementText, which only the block index states, of a block of a
+// (refs.AsOfValue) is refs.PlacementText, which only the block index states, of a block of a
 // document's text. A block a move of the node route placed under the node (refs.PlacementStored)
 // and a finding moved there, which holds no placement, are no text of it: a comment on one stands
 // on it only where the answer returns it as a node of its own (R8). A paragraph of a typed block's
@@ -78,7 +78,7 @@ var otherTextCommentsStatement = `
 			where parents.asserted
 			order by parents.seq desc limit 1
 		) placed
-		cross join lateral (` + treeCutValue(refs.BlockNodeKind, `below.from_id`, refs.AttributePlacement, false) + `) placement
+		cross join lateral (` + refs.AsOfValue(`'`+refs.BlockNodeKind+`'`, `below.from_id`, refs.AttributePlacement, treeCutSQL, false) + `) placement
 		left join graph_nodes typed on typed.kind = '` + refs.BlockNodeKind + `' and typed.id = below.from_id
 		where texts.kind = '` + refs.BlockNodeKind + `' and texts.depth < $8
 		  and placed.to_kind = texts.kind and placed.to_id = texts.id

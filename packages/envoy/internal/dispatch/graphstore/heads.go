@@ -229,7 +229,7 @@ func headOwnIssueSQL(kind, id string) string {
 // headPlacementSQL is a lateral's body answering the far end of the standing part_of of the node
 // whose kind and id the SQL kind and id name, as up.to_kind and up.to_id: of its part_of tuples, the
 // newest of each far end kept while it asserts, and of those the newest, by time and then seq, as
-// the walk of the tree reads it (refs' asOfPlacement at the head).
+// the walk of the tree reads it (refs.AsOfPlacement at the head).
 func headPlacementSQL(kind, id string) string {
 	return `select held.to_kind, held.to_id from (
 			select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq

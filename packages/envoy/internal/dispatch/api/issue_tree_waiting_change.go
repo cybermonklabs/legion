@@ -35,7 +35,7 @@ import (
 // names the block climb.id: of each node's part_of tuples into it, read into the block through
 // graph_tuples_as_of_in, the newest by its time and then its seq, answered as from_id and asserted;
 // a caller keeps those that assert and whose newest standing part_of is that one
-// (waitingPlacement), as the walk's children read does (refs' treeChildJoins). The kind is tested
+// (refs.AsOfPlacement), as the walk's children read does (refs' treeChildJoins). The kind is tested
 // past an `offset 0`, on the tuples into the block of every kind, so no index keyed on the near
 // end's kind reads them: given `t.from_kind = 'comment'` among its conditions, the planner read
 // the comments under a decision of an issue of the largest plan through graph_tuples_current,
@@ -52,23 +52,6 @@ func waitingChildren(kind string) string {
 			order by t.from_kind, t.from_id, t.at desc, t.seq desc
 			offset 0) inbound
 		where inbound.from_kind = '` + kind + `'`
-}
-
-// waitingPlacement is a lateral's body reading, at the read's cut, the parent of the node of kind
-// whose id the SQL id names: of its part_of tuples, the newest to each far end kept while it
-// asserts, and of those the newest, so a node stands under one parent at a time (refs'
-// asOfPlacement).
-func waitingPlacement(kind, id string) string {
-	return `select held.to_kind, held.to_id from (
-			select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
-			from graph_tuples t
-			where t.from_kind = '` + kind + `' and t.from_id = ` + id + ` and t.kind = '` + graphstore.TuplePartOf + `'
-			  and t.to_kind <> '` + graphstore.KindValue + `' and ` + treeCutSQL + `
-			order by t.to_kind, t.to_id, t.at desc, t.seq desc
-		) held
-		where held.asserted
-		order by held.at desc, held.seq desc
-		limit 1`
 }
 
 // waitingChangesStatement reads, at the read's cut ($3 and $4, treeCutSQL), for each
@@ -92,16 +75,16 @@ var waitingChangesStatement = `
 		select climb.decision, climb.since, child.from_id, climb.id, climb.depth + 1
 		from climb
 		cross join lateral (` + waitingChildren(refs.BlockNodeKind) + `) child
-		cross join lateral (` + waitingPlacement(refs.BlockNodeKind, `child.from_id`) + `) placed
+		cross join lateral (` + refs.AsOfPlacement(`'`+refs.BlockNodeKind+`'`, `child.from_id`, treeCutSQL) + `) placed
 		where child.asserted and placed.to_kind = '` + refs.BlockNodeKind + `' and placed.to_id = climb.id and climb.depth < $6
 	)
 	select climb.decision, climb.id, climb.parent, climb.depth, false, coalesce(node.supertag, ''), coalesce(opening.held, ''),
 	       coalesce(placement.held, ''), coalesce(document.band, ''), state.held is not distinct from '` + graphstore.StateGone + `',
 	       coalesce(` + refs.VisibleKindRow(refs.BlockNodeKind, "node", "$5") + `, true), null::timestamptz
 	from climb
-	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, graphstore.AttributeText, true) + `) opening on true
-	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, refs.AttributePlacement, false) + `) placement on true
-	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, graphstore.AttributeState, false) + `) state on true
+	left join lateral (` + refs.AsOfValue(`'`+refs.BlockNodeKind+`'`, `climb.id`, graphstore.AttributeText, treeCutSQL, true) + `) opening on true
+	left join lateral (` + refs.AsOfValue(`'`+refs.BlockNodeKind+`'`, `climb.id`, refs.AttributePlacement, treeCutSQL, false) + `) placement on true
+	left join lateral (` + refs.AsOfValue(`'`+refs.BlockNodeKind+`'`, `climb.id`, graphstore.AttributeState, treeCutSQL, false) + `) state on true
 	left join lateral (
 		select ` + refs.DocumentBandSQL("a") + ` as band
 		from document_blocks d join artifacts a on a.id = ` + refs.BlockDocumentSQL("d") + `
@@ -114,8 +97,8 @@ var waitingChangesStatement = `
 	select climb.decision, held.from_id, climb.id, climb.depth, true, '', '', '', '', false, true, c.created_at
 	from climb
 	cross join lateral (` + waitingChildren(graphstore.KindComment) + `) held
-	cross join lateral (` + waitingPlacement(graphstore.KindComment, `held.from_id`) + `) placed
-	left join lateral (` + treeCutValue(graphstore.KindComment, `held.from_id`, graphstore.AttributeState, false) + `) state on true
+	cross join lateral (` + refs.AsOfPlacement(`'`+graphstore.KindComment+`'`, `held.from_id`, treeCutSQL) + `) placed
+	left join lateral (` + refs.AsOfValue(`'`+graphstore.KindComment+`'`, `held.from_id`, graphstore.AttributeState, treeCutSQL, false) + `) state on true
 	join comments c on c.id = ` + store.CastableUUID(`held.from_id`) + `
 	where held.asserted and placed.to_kind = '` + refs.BlockNodeKind + `' and placed.to_id = climb.id
 	  and state.held is distinct from '` + graphstore.StateGone + `'

@@ -837,7 +837,7 @@ func (b *issueTreeBuilder) queueCommentAnchors(batch *pgx.Batch, comments []stri
 
 // anchorContainersStatement climbs, at the read's cut (treeCutSQL), from the block that
 // the orphaned document anchor of each comment $1 names (graphstore.AnchorBlockAddressSQL) up that
-// block's part_of chain, as the walk of the tree reads a node's part_of at a cut (refs.TreeCut): of
+// block's part_of chain, each link read as the walk of the tree reads it (refs.AsOfPlacement): of
 // each block's part_of tuples, the newest to each far end by its time and then its seq, kept while
 // it asserts, and of those the newest; the climb goes on while that names a block, at most $2
 // links (pmdoc.MaxTreeDepth, the deepest a block stands in its document). It reads the chain in the
@@ -856,26 +856,15 @@ var anchorContainersStatement = `
 		union all
 		select climb.comment, placed.to_id, climb.depth + 1
 		from climb
-		cross join lateral (
-			select held.to_kind, held.to_id from (
-				select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
-				from graph_tuples t
-				where t.from_kind = '` + refs.BlockNodeKind + `' and t.from_id = climb.id and t.kind = '` + graphstore.TuplePartOf + `'
-				  and t.to_kind <> '` + graphstore.KindValue + `' and ` + treeCutSQL + `
-				order by t.to_kind, t.to_id, t.at desc, t.seq desc
-			) held
-			where held.asserted
-			order by held.at desc, held.seq desc
-			limit 1
-		) placed
+		cross join lateral (` + refs.AsOfPlacement(`'`+refs.BlockNodeKind+`'`, `climb.id`, treeCutSQL) + `) placed
 		where placed.to_kind = '` + refs.BlockNodeKind + `' and climb.depth < $2
 	)
 	select climb.comment, climb.id, coalesce(node.supertag, ''), coalesce(opening.held, ''),
 	       state.held is not distinct from '` + graphstore.StateGone + `',
 	       coalesce(` + refs.VisibleKindRow(refs.BlockNodeKind, "node", "$5") + `, true)
 	from climb
-	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, graphstore.AttributeText, true) + `) opening on true
-	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, graphstore.AttributeState, false) + `) state on true
+	left join lateral (` + refs.AsOfValue(`'`+refs.BlockNodeKind+`'`, `climb.id`, graphstore.AttributeText, treeCutSQL, true) + `) opening on true
+	left join lateral (` + refs.AsOfValue(`'`+refs.BlockNodeKind+`'`, `climb.id`, graphstore.AttributeState, treeCutSQL, false) + `) state on true
 	left join graph_nodes node on node.kind = '` + refs.BlockNodeKind + `' and node.id = climb.id
 	order by climb.comment, climb.depth`
 

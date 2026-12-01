@@ -606,23 +606,6 @@ func (b *issueTreeBuilder) enterWalk() {
 // seq, and $4, its time (treeCutBounds): at a seq up to $3 and, where $4 is not null, up to $4.
 const treeCutSQL = `t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)`
 
-// treeCutValue is a lateral's body reading, at the read's cut (treeCutSQL), the value of attribute
-// out of the node of kind whose id the SQL id names, as the walk of the tree reads a node's value
-// at a cut (refs.TreeFactsOf): the newest tuple of that attribute by its time and then its seq,
-// held where it asserts and null where it retracts, its first line alone where opening says so.
-func treeCutValue(kind, id, attribute string, opening bool) string {
-	held := `t.to_id`
-	if opening {
-		held = `split_part(t.to_id, chr(10), 1)`
-	}
-	return `select case when t.asserted then ` + held + ` end as held
-		from graph_tuples t
-		where t.from_kind = '` + kind + `' and t.from_id = ` + id + ` and t.kind = '` + attribute + `'
-		  and t.to_kind = '` + graphstore.KindValue + `' and ` + treeCutSQL + `
-		order by t.at desc, t.seq desc
-		limit 1`
-}
-
 // placementSeqsStatement reads, for each node the arrays $1 and $2 name by its kind and its id, its
 // placement_seq at the cut (treeCutSQL, R8): the seq of its current part_of, read as a current
 // relation is read (graphstore.CurrentTupleRead: the newest tuple to each far end, kept while it
