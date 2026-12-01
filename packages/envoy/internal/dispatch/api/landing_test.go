@@ -463,7 +463,7 @@ func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 // every cold page behind it that long: with one open ask on a routed issue, every landing reads
 // a routed issue's route.
 func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
-	// Not parallel: it holds each landing to a wall-clock bound, landingServiceBound plus
+	// Not parallel: it holds each landing to a wall-clock bound, landingServiceSpecBound plus
 	// landingServiceTestMargin, and a landing read under the load of the package's parallel tests
 	// could miss that bound.
 	listenerURL, _ := silentService(t)
@@ -504,20 +504,25 @@ func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Errorf("GET %s: status=%d, want 200", target, response.Code)
 		}
-		if took > landingServiceBound+landingServiceTestMargin {
+		if took > landingServiceSpecBound+landingServiceTestMargin {
 			t.Errorf("GET %s answered after %v, want within %v: a routed issue's roster read waits on the silent listener outside the bound",
-				target, took.Round(time.Millisecond), landingServiceBound+landingServiceTestMargin)
+				target, took.Round(time.Millisecond), landingServiceSpecBound+landingServiceTestMargin)
 		}
 	}
 }
 
+// landingServiceSpecBound is the one second R5 of dispatch://INFRA-6276/spec gives a landing
+// beside a silent service. It is written out here rather than read from landingServiceBound, the
+// constant under test, so a bound raised past R5's second fails these tests on a landing's time.
+const landingServiceSpecBound = time.Second
+
 // landingServiceTestLimit is where a test ends the request of a landing it holds to
-// landingServiceBound. It is below the listener's and the broker's own five-second windows, so a
-// landing that waits on a silent service fails its test on time rather than reaching the client's
-// window, or hanging the package where a client honoured no window at all.
+// landingServiceSpecBound. It is below the listener's and the broker's own five-second windows, so
+// a landing that waits on a silent service fails its test on time rather than reaching the
+// client's window, or hanging the package where a client honoured no window at all.
 const landingServiceTestLimit = 4 * time.Second
 
-// landingServiceTestMargin is how far past landingServiceBound a landing may answer and still
+// landingServiceTestMargin is how far past landingServiceSpecBound a landing may answer and still
 // pass: the database parts it reads beside the silent ones, and the document page's own document,
 // which the page reads before it can ask the listener for that document's subscribers. It is
 // under the second by which routeRosterTimeout outlasts the bound, so a landing whose agents part
@@ -547,7 +552,7 @@ const (
 // the failure it is rather than waiting out landingServiceBound.
 func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) and holds each landing to a
-	// wall-clock bound, landingServiceBound plus landingServiceTestMargin.
+	// wall-clock bound, landingServiceSpecBound plus landingServiceTestMargin.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	listenerURL, _ := silentService(t)
@@ -570,10 +575,10 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 		took := time.Since(started)
 		landing := landingFrom(t, target, response)
 		t.Logf("GET %s answered in %v", target, took.Round(time.Millisecond))
-		if took > landingServiceBound+landingServiceTestMargin {
-			t.Errorf("GET %s answered after %v, want within %v: the bound of %v and a margin of %v",
-				target, took.Round(time.Millisecond), landingServiceBound+landingServiceTestMargin,
-				landingServiceBound, landingServiceTestMargin)
+		if took > landingServiceSpecBound+landingServiceTestMargin {
+			t.Errorf("GET %s answered after %v, want within %v: R5's bound of %v and a margin of %v",
+				target, took.Round(time.Millisecond), landingServiceSpecBound+landingServiceTestMargin,
+				landingServiceSpecBound, landingServiceTestMargin)
 		}
 		for _, part := range []struct {
 			part string
