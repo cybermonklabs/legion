@@ -142,23 +142,8 @@ func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, used Usa
 	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed, used})
 }
 
-func DecidingStages(p manifest.Property) []string {
-	switch {
-	case p.Stage != "":
-		return []string{p.Stage}
-	case p.GoTest != "":
-		return []string{"go-tests", "fuzz"}
-	case p.Theorem != "":
-		return []string{"axioms"}
-	case p.Temporal:
-		return []string{"exhaustive"}
-	default:
-		return []string{"simulate", "exhaustive"}
-	}
-}
-
 func decided(rows []Row, prop manifest.Property) bool {
-	stages := DecidingStages(prop)
+	stages := prop.DecidingStages()
 	return slices.ContainsFunc(rows, func(row Row) bool {
 		return row.Fault == "" && (row.Verdict.Status == verdict.Fail ||
 			(row.Verdict.Status == verdict.Pass && !row.AwaitingTLC && slices.Contains(stages, row.Stage)))

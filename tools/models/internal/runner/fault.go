@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -12,8 +13,38 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-type faultTask func(context.Context) []report.Row
+// A faultCheck is one row of a planted fault with what the check that gave it used. One fault can
+// give two rows, the simulator's and TLC's, and each check is metered on its own, from its start.
+type faultCheck struct {
+	row  report.Row
+	used report.Usage
+}
+
+type faultTask func(context.Context) []faultCheck
 type faultTasks map[string]faultTask
+
+// oneCheck runs a fault task that is a single check under a meter of its own, from its start.
+func oneCheck(ctx context.Context, check func(context.Context) []report.Row) []faultCheck {
+	rows, used := measure(ctx, check)
+	checks := make([]faultCheck, 0, len(rows))
+	for _, row := range rows {
+		checks = append(checks, faultCheck{row, used})
+	}
+	return checks
+}
+
+// unmetered gives rows that no check produced, so they carry no usage.
+func unmetered(rows ...report.Row) []faultCheck {
+	checks := make([]faultCheck, 0, len(rows))
+	for _, row := range rows {
+		checks = append(checks, faultCheck{row: row})
+	}
+	return checks
+}
+
+func unfinishedChecks(checks []faultCheck) bool {
+	return len(checks) == 0 || slices.ContainsFunc(checks, func(c faultCheck) bool { return c.row.Verdict.Status == verdict.NoResult })
+}
 
 func faultConcurrency(jobs, workers, tasks int) int {
 	return min(tasks, max(1, jobs/workers))
@@ -38,13 +69,14 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	if len(ordered) == 0 {
 		return
 	}
-	runCheckPoolInOrder(ctx, s.options.Jobs, workers, len(ordered), append(ready, later...), func(ctx context.Context, i int) []report.Row {
+	runCheckPoolInOrder(ctx, s.options.Jobs, workers, len(ordered), append(ready, later...), func(ctx context.Context, i int) []faultCheck {
 		return ordered[i](ctx)
-	}, unfinishedRows, func(_ int, rows []report.Row, used report.Usage) {
-		for _, row := range rows {
-			used.Go = row.Go
-			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed, used)
-			s.record(row)
+	}, unfinishedChecks, func(_ int, checks []faultCheck, _ report.Usage) {
+		// Each check has its own usage; the pool's spans the whole task, its waits and tree included.
+		for _, c := range checks {
+			c.used.Go = c.row.Go
+			s.time(m.ID, c.row.Stage+" fault "+c.row.Fault, c.row.Bounds, c.row.Elapsed, c.used)
+			s.record(c.row)
 		}
 	})
 }
@@ -87,14 +119,14 @@ type faultSearch struct {
 	base verdict.Verdict
 }
 
-func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []report.Row {
+func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
 		if detail := limitDetail(ctx, ""); detail != "" {
 			v = noResult(detail)
 		}
-		return []report.Row{{Model: m.ID, Property: p.Name, Fault: f.Name, Stage: "exhaustive", Backend: report.Pipeline,
-			Verdict: v}}
+		return unmetered(report.Row{Model: m.ID, Property: p.Name, Fault: f.Name, Stage: "exhaustive", Backend: report.Pipeline,
+			Verdict: v})
 	}
 	var tree string
 	for _, q := range searches {
@@ -107,25 +139,28 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 				}
 				row := q.row(p.Name, "fault", f.Timeout, verdict.Verdict{})
 				row.Fault = f.Name
-				return faultTreeError(ctx, row, err)
+				return unmetered(faultTreeError(ctx, row, err)...)
 			}
 			defer s.removeTree(tree)
 			break
 		}
 	}
 	follows := len(searches) == 2
-	var rows []report.Row
+	var checks []faultCheck
 	for _, q := range searches {
 		if interruptErr(ctx) != nil {
 			break
 		}
 		var row report.Row
+		var used report.Usage
 		switch {
 		case limitDetail(ctx, "") != "":
 			row = q.row(p.Name, "fault", f.Timeout, noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
 		case q.unavailable() || q.base.Status == verdict.Pass:
-			row = q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
+			row, used = measure(ctx, func(ctx context.Context) report.Row {
+				return q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
+			})
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		default:
@@ -135,12 +170,12 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 		if follows && !q.tlc() {
 			row = deferSample(row)
 		}
-		rows = append(rows, row)
+		checks = append(checks, faultCheck{row, used})
 		if !q.tlc() && backed && row.Verdict.Status == verdict.Pass {
 			break
 		}
 	}
-	return rows
+	return checks
 }
 
 func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, warm, backend string, passed bool) []report.Row {

@@ -2,7 +2,10 @@ package checker
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,18 +26,63 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
-// A checker's CPU time holds what its children used once it waited for them, and a checker that
-// waits on nothing but the clock uses next to none: the CPU time splits a check's time into work
-// and waiting.
-func TestCaptureMeasuresCPUTimeWithTheChildrenWaitedFor(t *testing.T) {
-	const busy = `i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done`
-	worked := Capture(t.Context(), Command{Args: []string{"sh", "-c", "sh -c '" + busy + "'; wait"}})
-	slept := Capture(t.Context(), Command{Args: []string{"sh", "-c", "sleep 0.5"}})
-	if worked.CPU == nil || slept.CPU == nil || *worked.CPU < 100*time.Millisecond || *slept.CPU > 100*time.Millisecond || *slept.Elapsed < 500*time.Millisecond {
-		t.Fatalf("worked: cpu %v of %v; slept: cpu %v of %v", worked.CPU, worked.Elapsed, slept.CPU, slept.Elapsed)
+// waitedFor is a shell that runs its first argument as a child, waits for it, and prints from /proc
+// the clock ticks of CPU the kernel charged to the shell itself and to the children it waited for.
+const waitedFor = `sh -c "$1"; read -r s < /proc/$$/stat; set -- $s; echo $((${14} + ${15})) $((${16} + ${17}))`
+
+// spinFiveTicks spins until the kernel has charged it five clock ticks of CPU, however fast the
+// host is.
+const spinFiveTicks = `while :; do read -r s < /proc/$$/stat; set -- $s; [ $((${14} + ${15})) -ge 5 ] && exit; done`
+
+// clockTick is the unit of the CPU times /proc gives.
+func clockTick(t *testing.T) time.Duration {
+	t.Helper()
+	hz, err := exec.Command("getconf", "CLK_TCK").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(hz)))
+	if err != nil || n <= 0 {
+		t.Fatalf("CLK_TCK %q: %v", hz, err)
+	}
+	return time.Second / time.Duration(n)
+}
+
+// A checker's CPU time holds what the children it waited for used: more than the checker alone
+// could have used.
+func TestCaptureCountsTheCPUOfTheChildrenWaitedFor(t *testing.T) {
+	tick := clockTick(t)
+	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", waitedFor, "sh", spinFiveTicks}})
+	var own, children int64
+	if _, err := fmt.Sscan(out.Text, &own, &children); err != nil || out.Incomplete() || out.CPU == nil || children < 5 {
+		t.Fatalf("checker: %+v (%v)", out, err)
+	}
+	// /proc rounds down, and the shell did next to nothing after it read its own ticks, so alone it
+	// used less than own+2 of them; with its child it used at least own+5.
+	if alone := time.Duration(own+2) * tick; *out.CPU <= alone {
+		t.Fatalf("cpu %v, no more than the %v the shell alone could have used; /proc: own %d, children %d ticks", *out.CPU, alone, own, children)
 	}
 	if missing := Capture(t.Context(), Command{Args: []string{filepath.Join(t.TempDir(), "not-a-checker")}}); missing.CPU != nil {
 		t.Fatalf("a checker that never started has CPU %v", *missing.CPU)
+	}
+}
+
+// A wait that fails leaves no process state, so Capture reads no CPU and keeps the wait's error as
+// the problem. With SIGCHLD ignored the kernel reaps the child itself, and the wait finds none; the
+// test runs in a process of its own so that no other test loses its children's exit status.
+func TestCaptureKeepsAFailedWaitAsTheProblem(t *testing.T) {
+	if os.Getenv("CHECKER_TEST_FAILED_WAIT") == "1" {
+		signal.Ignore(syscall.SIGCHLD)
+		out := Capture(t.Context(), Command{Args: []string{"true"}})
+		if out.CPU != nil || out.Code != -1 || !strings.Contains(out.Problem, "no child processes") || out.Elapsed == nil {
+			t.Fatalf("failed wait: %+v", out)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCaptureKeepsAFailedWaitAsTheProblem$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "CHECKER_TEST_FAILED_WAIT=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
 	}
 }
 

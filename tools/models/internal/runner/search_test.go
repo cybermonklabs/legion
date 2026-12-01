@@ -379,7 +379,8 @@ func TestTLCRerunsCombinedHoldAndUsesKindBounds(t *testing.T) {
 		return checker.Output{Text: tlcOK}
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	want := []string{"q_inv == first /\\ second 1s", "q_inv == expected 2s", "q_temporalProps == live 3s", "q_noObservation0 == ~reached 4s", "q_inv == first 1s", "q_inv == second 1s", "q_inv == first 5s"}
+	// The two reruns share the hold bound the combined run left, here all of it.
+	want := []string{"q_inv == first /\\ second 1s", "q_inv == expected 2s", "q_temporalProps == live 3s", "q_noObservation0 == ~reached 4s", "q_inv == first 500ms", "q_inv == second 500ms", "q_inv == first 5s"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("got %v, want %v", calls, want)
 	}
@@ -436,6 +437,66 @@ func TestTLCUsesAPerRunBoundWhereNamedAndTheKindBoundElsewhere(t *testing.T) {
 		if !strings.Contains(bounds[key], want) {
 			t.Fatalf("%q bounds %q, want %s", key, bounds[key], want)
 		}
+	}
+}
+
+// The deep budget and the Job deadline count one hold run, so the holds that a combined violation
+// leaves undecided rerun within what the combined TLC run left of the hold bound, evenly shared,
+// whatever the transpile took.
+func TestTLCHoldRerunsShareWhatTheCombinedRunLeftOfTheHoldBound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		combined time.Duration
+		calls    []string
+		rows     []string
+	}{
+		{"share", 400 * time.Millisecond,
+			[]string{"q_inv == first /\\ second /\\ third 1s", "q_inv == first 200ms", "q_inv == second 200ms", "q_inv == third 200ms"},
+			[]string{"first PASS no violation of first found timeout=200ms", "second FAIL second was violated timeout=200ms",
+				"third NORESULT after a combined hold violation, timed out after 0.2s timeout=200ms"}},
+		{"none left", time.Second,
+			[]string{"q_inv == first /\\ second /\\ third 1s"},
+			[]string{"first NORESULT after a combined hold violation, no time was left of the hold bound timeout=0s",
+				"second NORESULT after a combined hold violation, no time was left of the hold bound timeout=0s",
+				"third NORESULT after a combined hold violation, no time was left of the hold bound timeout=0s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "second", Kind: "hold"}, {Name: "third", Kind: "hold"}}
+			m.Depths["ci"].Exhaustive.Timeouts["hold"] = "1s"
+			var calls []string
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "git" {
+					return checker.Capture(ctx, c)
+				}
+				if isTranspile(c) {
+					out := transpiledFrom(t, c)
+					out.Elapsed = new(time.Minute) // Not part of the hold bound.
+					return out
+				}
+				op := tlcCheckOf(t, c)
+				calls = append(calls, op+" "+c.Timeout.String())
+				switch op {
+				case "q_inv == first /\\ second /\\ third":
+					return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(tc.combined)}
+				case "q_inv == second":
+					return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(c.Timeout / 2)}
+				case "q_inv == third":
+					return timedOut(c)
+				}
+				return checker.Output{Text: tlcOK, Elapsed: new(c.Timeout / 2)}
+			}
+			s.runSearchForTest(t, *m, []string{"exhaustive"})
+			var rows []string
+			for _, row := range s.results.Rows {
+				_, bound, _ := strings.Cut(row.Bounds, " timeout=")
+				bound, _, _ = strings.Cut(bound, " ")
+				rows = append(rows, row.Property+" "+row.Verdict.Status+" "+row.Verdict.Detail+" timeout="+bound)
+			}
+			if !slices.Equal(calls, tc.calls) || !slices.Equal(rows, tc.rows) {
+				t.Fatalf("calls %q, want %q\nrows %q, want %q", calls, tc.calls, rows, tc.rows)
+			}
+		})
 	}
 }
 

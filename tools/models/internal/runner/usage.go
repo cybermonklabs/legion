@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/report"
 )
 
-// A meter adds up what one check's checker processes used: their CPU time and, for an exhaustive
-// check, the time it spent transpiling its entry. A check runs with a meter of its own in its
-// context, and every checker the check starts through captureSlots adds to it, so the summary
-// splits a check's time into the CPU it took and the time it waited, under contention, for CPU.
+// A meter adds up what one check's checker processes used: their user and system CPU time, each
+// with the children it waited for, and, for an exhaustive check, the time it spent transpiling its
+// entry. A check runs with a meter of its own in its context, and every checker the check starts
+// through captureSlots adds to it, so the summary gives that CPU time beside the check's time.
 type meter struct {
 	mu             sync.Mutex
 	cpu, transpile *time.Duration
@@ -58,11 +58,24 @@ func addTranspile(ctx context.Context, elapsed *time.Duration) {
 	}
 }
 
-// usage is what the metered check used, with when it ran and its go test split.
-func (m *meter) usage(at report.Span, goTime *report.GoTime) report.Usage {
+// transpiled is the time the metered check has spent transpiling so far, zero without a meter.
+func (m *meter) transpiled() time.Duration {
+	if m == nil {
+		return 0
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return report.Usage{At: at, CPU: m.cpu, Transpile: m.transpile, Go: goTime}
+	if m.transpile == nil {
+		return 0
+	}
+	return *m.transpile
+}
+
+// usage is what the metered check used, with when it ran. A go test's row carries its split.
+func (m *meter) usage(at report.Span) report.Usage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return report.Usage{At: at, CPU: m.cpu, Transpile: m.transpile}
 }
 
 // measure runs one check under a meter of its own and returns what it used.
@@ -70,5 +83,5 @@ func measure[T any](ctx context.Context, check func(context.Context) T) (T, repo
 	ctx, m := metered(ctx)
 	start := time.Now()
 	value := check(ctx)
-	return value, m.usage(since(start), nil)
+	return value, m.usage(since(start))
 }

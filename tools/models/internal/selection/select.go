@@ -2,6 +2,7 @@
 package selection
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -15,13 +16,20 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
 
+// decidedIn reports whether a stage of leg decides p.
+func decidedIn(p manifest.Property, leg []string) bool {
+	return slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(leg, stage) })
+}
+
 type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
-	Seed, ChangedSince         *string
-	Samples, Steps             *int
-	Jobs                       int
-	All                        bool
+	// Leg names one leg of the model's depth: the run takes its stages, and the checks they decide.
+	Leg                string
+	Seed, ChangedSince *string
+	Samples, Steps     *int
+	Jobs               int
+	All                bool
 }
 
 type Model struct {
@@ -76,6 +84,16 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 			return refuse("sim runs only the simulate stage of Quint models")
 		}
 	}
+	if o.Leg != "" {
+		switch {
+		case o.All || len(o.Models) != 1:
+			return refuse("--leg needs one model, named by its ID")
+		case len(o.Stages) != 0:
+			return refuse("--leg runs the stages the leg names; leave out --stage")
+		case o.Depth == "sim":
+			return refuse("--leg needs --depth ci or deep")
+		}
+	}
 	return filterModels(ctx, root, catalog, o, lister, stderr, "run")
 }
 
@@ -104,10 +122,22 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			}
 			continue
 		}
+		var leg []string
+		if o.Leg != "" {
+			l, ok := m.Depths[o.Depth].Leg(o.Leg)
+			if !ok {
+				var names []string
+				for _, l := range m.Depths[o.Depth].Legs {
+					names = append(names, l.Name)
+				}
+				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
+			}
+			leg = l.Stages
+		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
 			stageNames[stage] = true
-			if len(o.Stages) == 0 || slices.Contains(o.Stages, stage) {
+			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg == nil || slices.Contains(leg, stage)) {
 				if !sim || stage == "simulate" {
 					stages = append(stages, stage)
 				}
@@ -116,11 +146,13 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg == nil || decidedIn(p, leg)) {
 				props = append(props, p)
 			}
 		}
-		if len(stages) != 0 && len(props) != 0 {
+		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
+		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
+		if len(stages) != 0 && (len(props) != 0 || checksModel) {
 			m.Properties = props
 			candidate := Model{Model: m, Stages: stages}
 			if checkBun &&

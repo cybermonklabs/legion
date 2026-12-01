@@ -131,33 +131,49 @@ func relative(value any) bool {
 	return ok && s != "" && !filepath.IsAbs(s) && !strings.ContainsAny(s, "\x00\n\r") && !slices.Contains(strings.Split(s, "/"), "..")
 }
 
-// resolve follows symlinks even when their target or a suffix does not yet exist. Where visit is
-// not nil, it is called with each symlink the resolution follows, those in the parent directories
-// included.
-func resolve(path string, links int, visit func(string)) (string, error) {
-	if links > 255 {
-		return "", fmt.Errorf("too many symlinks resolving %s", path)
+// resolve follows symlinks as the kernel and the scratch copy do: one component at a time, a link
+// where the walk meets it, so a `..` after a link leaves the link's target, not the directory that
+// holds the link. A component that does not exist yet is taken as it is, and the rest of the path
+// applies to it. Where visit is not nil, it is called with each symlink the resolution follows,
+// those in the parent directories included.
+func resolve(path string, visit func(string)) (string, error) {
+	start, links := ".", 0
+	if filepath.IsAbs(path) {
+		start = string(filepath.Separator)
 	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return path, nil
+	return resolveFrom(start, path, &links, visit)
+}
+
+// resolveFrom applies the components of path to dir, which holds no symlink.
+func resolveFrom(dir, path string, links *int, visit func(string)) (string, error) {
+	for name := range strings.SplitSeq(path, string(filepath.Separator)) {
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Join(dir, name)
+			continue
+		}
+		next := filepath.Join(dir, name)
+		target, err := os.Readlink(next)
+		if err != nil {
+			dir = next
+			continue
+		}
+		if *links++; *links > 255 {
+			return "", fmt.Errorf("too many symlinks resolving %s", path)
+		}
+		if visit != nil {
+			visit(next)
+		}
+		if filepath.IsAbs(target) {
+			dir = string(filepath.Separator)
+		}
+		if dir, err = resolveFrom(dir, target, links, visit); err != nil {
+			return "", err
+		}
 	}
-	base, err := resolve(parent, links, visit)
-	if err != nil {
-		return "", err
-	}
-	path = filepath.Join(base, filepath.Base(path))
-	target, err := os.Readlink(path)
-	if err != nil {
-		return path, nil
-	}
-	if visit != nil {
-		visit(path)
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(base, target)
-	}
-	return resolve(target, links+1, visit)
+	return dir, nil
 }
 
 func (v validator) recordPath(full string) {
@@ -178,7 +194,7 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	name := value.(string)
 	full := filepath.Join(parent, name)
 	v.recordPath(full)
-	resolved, err := resolve(full, 0, nil)
+	resolved, err := resolve(full, nil)
 	if err != nil {
 		return "", v.error(field, err.Error())
 	}
@@ -370,6 +386,9 @@ func (v validator) model(ctx context.Context, m object) error {
 		if err := v.quintImports(m, dir); err != nil {
 			return err
 		}
+	}
+	if err := v.legs(m, facts); err != nil {
+		return err
 	}
 	return v.budget(m.obj("depths").obj("deep"), &facts)
 }

@@ -1,0 +1,213 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+)
+
+// One Apalache server serves every transpile of a run. `quint compile --target=tlaplus` uses the
+// server that answers on its --server-endpoint, and starts one of its own there only when none
+// answers (quint/src/apalache.ts:572-627 at v0.35.0), so a transpile on a fresh port started a JVM
+// and stopped it after. The run starts the server quint would have started, the same launcher with
+// the same argument (`apalache-mc server --port=N`, quint/src/apalache.ts:497-507), on a free port
+// the run picks, never Apalache's default 8822, and stops it when the run ends, also on an
+// interrupt or a limit. One server serves concurrent requests, as the launcher's note on its GC
+// settings says.
+//
+// A server that exits or stops accepting connections, and a port another process has taken, give
+// the transpile NORESULT that names the server, never a verdict on the model; the next transpile
+// starts another server.
+
+// Server is the run's Apalache server as the runner sees it.
+type Server interface {
+	Pid() int
+	Exited() bool        // Whether the process has exited.
+	Exit() string        // How it exited, once it has.
+	Tail() string        // Its last line of output.
+	Accepts() bool       // Whether a connection to its port succeeds now.
+	Stop() time.Duration // Ends it and returns its CPU time.
+}
+
+// StartServer starts command, an Apalache server on localhost:port, and returns it once it
+// accepts a connection there, within ctx.
+type StartServer func(ctx context.Context, command checker.Command, port int) (Server, error)
+
+type apalacheProcess struct {
+	*checker.Server
+	addr string
+}
+
+func (p apalacheProcess) Accepts() bool {
+	conn, err := net.DialTimeout("tcp", p.addr, time.Second)
+	if err == nil {
+		conn.Close()
+	}
+	return err == nil
+}
+
+// startApalache starts the server on a port no other process accepts connections on, and waits
+// until it accepts one, it exits, or ctx ends.
+func startApalache(ctx context.Context, command checker.Command, port int) (Server, error) {
+	addr := "localhost:" + strconv.Itoa(port)
+	if (apalacheProcess{addr: addr}).Accepts() {
+		return nil, errors.New("another process accepts connections there")
+	}
+	started, err := checker.Start(command)
+	if err != nil {
+		return nil, err
+	}
+	proc := apalacheProcess{started, addr}
+	for {
+		if proc.Accepts() && !proc.Exited() {
+			return proc, nil
+		}
+		select {
+		case <-proc.Done():
+			return nil, fmt.Errorf("pid %d exited (%s) before it accepted a connection: %s", proc.Pid(), proc.Exit(), proc.Tail())
+		case <-ctx.Done():
+			proc.Stop()
+			return nil, fmt.Errorf("pid %d did not accept a connection: %w", proc.Pid(), ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+type apalacheServer struct {
+	mu      sync.Mutex
+	proc    Server
+	port    int
+	release func()
+	served  int
+	log     io.Writer
+}
+
+// A session made outside a run (as some tests make one) gets its server on first use.
+var apalacheServerInit sync.Mutex
+
+func (s *session) apalacheServer() *apalacheServer {
+	apalacheServerInit.Lock()
+	defer apalacheServerInit.Unlock()
+	if s.server == nil {
+		s.server = &apalacheServer{}
+	}
+	if s.server.log == nil {
+		s.server.log = io.Discard
+		if s.Stderr != nil {
+			s.server.log = s.Stderr
+		}
+	}
+	return s.server
+}
+
+func serverName(port int, proc Server) string {
+	return fmt.Sprintf("the Apalache server on localhost:%d (pid %d)", port, proc.Pid())
+}
+
+// lateServer is a server that did not accept a connection within the transpile's bound.
+type lateServer struct{ error }
+
+// endpoint returns the port of the run's server and the server, first starting one, within
+// bound, the transpile's own, where none runs or the last one has exited.
+func (a *apalacheServer) endpoint(ctx context.Context, q *search, bound time.Duration) (int, Server, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.proc != nil && a.proc.Exited() {
+		logf(a.log, "models: %s exited (%s): %s; starting another\n", serverName(a.port, a.proc), a.proc.Exit(), a.proc.Tail())
+		a.discard()
+	}
+	if a.proc == nil {
+		if err := a.start(ctx, q, bound); err != nil {
+			return 0, nil, err
+		}
+	}
+	a.served++
+	return a.port, a.proc, nil
+}
+
+func (a *apalacheServer) start(ctx context.Context, q *search, bound time.Duration) error {
+	port, release, err := tlcPorts.reserve(ctx)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(q.work, "apalache-") // The launcher writes tmp/ and _apalache-out/ here.
+	if err != nil {
+		release()
+		return err
+	}
+	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")
+	start := q.StartServer
+	if start == nil {
+		start = startApalache
+	}
+	waited, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	began := time.Now()
+	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=" + strconv.Itoa(port)}, Dir: dir, Env: q.env}, port)
+	if err != nil {
+		release()
+		name := fmt.Sprintf("the Apalache server on localhost:%d", port)
+		switch {
+		case ctx.Err() != nil:
+			return fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
+		case waited.Err() != nil:
+			return lateServer{fmt.Errorf("%s did not accept a connection within %gs", name, bound.Seconds())}
+		}
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	a.proc, a.port, a.release, a.served = proc, port, release, 0
+	logf(a.log, "models: %s accepts connections after %.1fs\n", serverName(port, proc), time.Since(began).Seconds())
+	return nil
+}
+
+// gone names proc, the server on port that a failed transpile used, where it is no longer the
+// run's server: it exited, or it no longer accepts a connection, and then it is stopped. It
+// returns "" for a server that still serves, where the failure is the transpile's own.
+func (a *apalacheServer) gone(port int, proc Server) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	name := serverName(port, proc)
+	if proc == a.proc && !proc.Exited() {
+		if proc.Accepts() {
+			return ""
+		}
+		logf(a.log, "models: %s no longer accepts a connection; stopping it\n", name)
+		a.discard()
+		return name + " stopped accepting connections"
+	}
+	detail := fmt.Sprintf("%s exited (%s): %s", name, proc.Exit(), proc.Tail())
+	if proc == a.proc {
+		logf(a.log, "models: %s\n", detail)
+		a.discard()
+	}
+	return detail
+}
+
+// discard stops the run's server, says what it served, and frees its port.
+func (a *apalacheServer) discard() {
+	cpu := a.proc.Stop()
+	logf(a.log, "models: %s served %d transpiles with %.1fs of CPU\n", serverName(a.port, a.proc), a.served, cpu.Seconds())
+	a.release()
+	a.proc, a.release = nil, nil
+}
+
+// stop ends the run's server, if one runs.
+func (a *apalacheServer) stop() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.proc != nil {
+		a.discard()
+	}
+}

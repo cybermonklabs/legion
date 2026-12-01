@@ -43,6 +43,8 @@ type Runner struct {
 	Packages       selection.ListPackages
 	Tools          func(context.Context, string, bool, io.Writer) (map[string]string, error)
 	InstallLean    func(context.Context, checker.Env, string) error
+	// StartServer starts the Apalache server the run's transpiles share; nil starts apalache-mc.
+	StartServer StartServer
 }
 
 func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (int, error) {
@@ -61,7 +63,7 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if options.Jobs <= 0 {
 		options.Jobs = DefaultJobs
 	}
-	s := session{Runner: r, options: options, results: report.Run{Models: models}}
+	s := session{Runner: r, options: options, results: report.Run{Models: models}, server: &apalacheServer{}}
 	var toolsErr error
 	if ctx.Err() == nil && len(models) != 0 {
 		work, err := os.MkdirTemp("", "legion-models-")
@@ -70,6 +72,7 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 		}
 		defer os.RemoveAll(work)
 		s.work = work
+		defer s.server.stop() // Before the work directory, which holds the server's own.
 		s.env = checker.Environment()
 		s.env["NO_COLOR"], s.env["FORCE_COLOR"] = "1", "0"
 		if slices.ContainsFunc(models, func(m selection.Model) bool { return m.Kind == "quint" }) {
@@ -122,11 +125,12 @@ type session struct {
 	leanEnv  checker.Env
 	// The one --jobs pool of the model's checkers, and the transpiled TLA+ of its entries. A stage
 	// that runs beside others gets a copy of the session that shares both, and the model's clock,
-	// and records into lane.
-	slots *slots
-	tla   *tlaCache
-	clock *clock
-	lane  *lane
+	// and records into lane. The run's one Apalache server serves every transpile of every model.
+	slots  *slots
+	tla    *tlaCache
+	server *apalacheServer
+	clock  *clock
+	lane   *lane
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -136,6 +140,7 @@ func noResult(detail string) verdict.Verdict {
 func (s *session) model(ctx context.Context, model selection.Model, toolsErr error) {
 	start := len(s.results.Rows)
 	s.slots, s.tla = newSlots(s.options.Jobs), &tlaCache{}
+	s.apalacheServer() // Before the stages copy the session, so every copy shares it.
 	m := model.Model
 	profile := s.options.Depth
 	if profile == "sim" {
@@ -344,10 +349,10 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 						continue
 					}
 					waits[f.Name] = true
-					tasks[f.Name] = func(ctx context.Context) []report.Row {
+					tasks[f.Name] = func(ctx context.Context) []faultCheck {
 						<-goTested
 						if task := goTasks[f.Name]; task != nil {
-							return task(ctx)
+							return task(ctx) // Its check is metered from here, once the Go stage ended.
 						}
 						return nil
 					}
@@ -417,7 +422,7 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz, expired 
 		if !p.ChecksAt(s.options.Depth) {
 			continue
 		}
-		deciding := report.DecidingStages(p)
+		deciding := p.DecidingStages()
 		if deciding[len(deciding)-1] == "exhaustive" && slices.ContainsFunc(deciding, func(stage string) bool { return ran[[2]string{p.Name, stage}] }) {
 			continue
 		}
@@ -515,7 +520,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	if err != nil {
 		return "", err
 	}
-	s.time(m.ID, "build", "", out.Elapsed, buildMeter.usage(at, nil))
+	s.time(m.ID, "build", "", out.Elapsed, buildMeter.usage(at))
 	if slices.Contains(model.Stages, "build") {
 		recorded := false
 		for _, prop := range m.Properties {
@@ -554,8 +559,10 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 			s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: "axioms", Verdict: v, Backend: backend, Elapsed: check.Elapsed})
 			for _, f := range m.Faults {
 				if f.Violates == prop.Name {
-					tasks[f.Name] = func(ctx context.Context) []report.Row {
-						return s.leanFault(ctx, m, prop, f, tree, backend, v.Status == verdict.Pass)
+					tasks[f.Name] = func(ctx context.Context) []faultCheck {
+						return oneCheck(ctx, func(ctx context.Context) []report.Row {
+							return s.leanFault(ctx, m, prop, f, tree, backend, v.Status == verdict.Pass)
+						})
 					}
 				}
 			}

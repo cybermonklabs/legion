@@ -33,7 +33,7 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 	secondFinished := make(chan struct{})
 	tasks := make(faultTasks)
 	for _, f := range slices.Backward(m.Faults) {
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			if f.Name == "first" {
 				select {
 				case <-secondFinished:
@@ -43,7 +43,7 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 			} else {
 				defer close(secondFinished)
 			}
-			return []report.Row{{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}}}
+			return unmetered(report.Row{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}})
 		}
 	}
 	s.runFaults(ctx, *m, tasks, 1, nil)
@@ -83,14 +83,14 @@ func TestInterruptKillsBothRunningFaultCheckers(t *testing.T) {
 	outputs := make(chan [2]checker.Output, 2)
 	tasks := make(faultTasks)
 	for _, f := range m.Faults[:2] {
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			out := checker.Capture(ctx, checker.Command{Args: []string{"sh", "-c", `printf '%s\n' "$$" > "$1"; exec sleep 30`, "checker", f.Name}, Dir: s.work, Timeout: 20 * time.Second})
 			next := checker.Capture(ctx, checker.Command{Args: []string{"sleep", "0"}, Dir: s.work})
 			outputs <- [2]checker.Output{out, next}
 			return nil
 		}
 	}
-	tasks["never"] = func(context.Context) []report.Row { t.Error("started a queued fault after cancellation"); return nil }
+	tasks["never"] = func(context.Context) []faultCheck { t.Error("started a queued fault after cancellation"); return nil }
 	done := make(chan struct{})
 	go func() { s.runFaults(ctx, *m, tasks, 1, nil); close(done) }()
 	tick := time.NewTicker(5 * time.Millisecond)
@@ -201,98 +201,6 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-// Only a transpile talks to an Apalache server; TLC runs on the transpiled file without one.
-func TestConcurrentFaultTranspilesGetDistinctApalacheEndpoints(t *testing.T) {
-	s, m := searchFixture(t)
-	s.options.Jobs = 2
-	m.Properties = append(m.Properties, manifest.Property{Name: "reached", Kind: "witness"})
-	for _, name := range []string{"first", "second"} {
-		f := faultPatch(t, s, name, "model/model.qnt", "baseline", name)
-		f.Violates = "mutex"
-		m.Faults = append(m.Faults, f)
-	}
-	faultPorts := make(chan string, 2)
-	var hold, witness string
-	both := make(chan struct{})
-	done := make(chan []string, 1)
-	go func() {
-		var ports []string
-		for range 2 {
-			select {
-			case port := <-faultPorts:
-				ports = append(ports, port)
-			case <-time.After(5 * time.Second):
-				t.Error("faults were not concurrent")
-			}
-		}
-		close(both)
-		done <- ports
-	}()
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] == "git" {
-			return checker.Capture(ctx, c)
-		}
-		port := ""
-		for _, arg := range c.Args {
-			if v, ok := strings.CutPrefix(arg, "--server-endpoint="); ok {
-				port = strings.TrimPrefix(v, "localhost:")
-			}
-		}
-		if isTLC(c) {
-			if port != "" {
-				t.Errorf("TLC run holds an Apalache endpoint: %v", c.Args)
-			}
-			switch source := tlcSourceOf(t, c); {
-			case strings.HasPrefix(tlcCheckOf(t, c), "q_noObservation0 =="):
-				witness = source
-				return checker.Output{Text: tlcWitness, Code: 1}
-			case source == "baseline":
-				return checker.Output{Text: tlcOK}
-			}
-			return checker.Output{Text: tlcBad, Code: 1}
-		}
-		if n, err := strconv.Atoi(port); err != nil || n <= 0 {
-			t.Error(c.Args)
-		}
-		out := transpiledFrom(t, c)
-		if strings.Contains(out.Text, "source: baseline") {
-			hold = port
-			return out
-		}
-		faultPorts <- port
-		<-both
-		return out
-	}
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	ports := <-done
-	if hold == "" || witness != "baseline" || len(ports) != 2 || ports[0] == ports[1] || len(s.results.Rows) != 4 || s.results.ExitCode() != 0 {
-		t.Fatalf("ports %v; rows %v", ports, s.results.Rows)
-	}
-}
-
-func TestTLCReservationRetriesProbeAndReleasesBothEndpoints(t *testing.T) {
-	var ports = []int{12345, 12345, 12346}
-	e := endpoints{probe: func() (int, error) { n := ports[0]; ports = ports[1:]; return n, nil }}
-	func() {
-		first, releaseFirst, err := e.reserve(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseFirst()
-		second, releaseSecond, err := e.reserve(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseSecond()
-		if first != "--server-endpoint=localhost:12345" || second != "--server-endpoint=localhost:12346" || len(e.held) != 2 || len(ports) != 0 {
-			t.Fatalf("%s %s %v", first, second, e.held)
-		}
-	}()
-	if len(e.held) != 0 {
-		t.Fatal(e.held)
 	}
 }
 
