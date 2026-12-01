@@ -19,9 +19,11 @@ import { flexRender } from "./DataTable";
  * the page's own (`type="search"`, `role="searchbox"`, or a raw input marked as a list filter),
  * a `<table>`, a panel opened through `AnchoredPanel` rather than through `PanelTrigger`,
  * `DisplayMenu` or `MultiSelect`, a `data-control` written by hand, and a value import of the table
- * library (`SHARED_MARKS`, `tableImportRefusals`). In the seven features whose address that
- * module owns (`ADDRESS_FEATURES`) it refuses every read and write of the address that goes
- * round it - the router's hooks, a hand-built query, a `navigate` or a
+ * library (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds query parameters
+ * through `URLSearchParams` or `URL`, not by joining strings (`HAND_JOINED_QUERY`); exact API
+ * request URLs are outside that rule. In the seven features whose address that module owns
+ * (`ADDRESS_FEATURES`) it refuses every read and write of the address that goes round it - the
+ * router's hooks, a hand-built query, a `navigate` or a
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
  * router's own `<Navigate>` redirect (`ADDRESS_MARKS`).
  *
@@ -79,6 +81,61 @@ const SHARED_MARKS: readonly Mark[] = [
     pattern: /components\/AnchoredPanel(?:\.js)?["']/,
   },
 ];
+
+const HAND_JOINED_QUERY: Mark = {
+  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
+  // A query separator can start a string, follow a path literal, or follow a template
+  // interpolation with or without a path suffix. The separator and the parameter name can
+  // each be supplied by an interpolation.
+  pattern:
+    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
+};
+
+/** The exact request URL expressions the mark sees that do not build app addresses. */
+const API_QUERY_EXCEPTIONS = [
+  {
+    file: "features/artifacts/ArtifactHeader.tsx",
+    text: `\`\${url}?download=true\``,
+    reason: "The artifact version download requests the Dispatch API, not a page.",
+  },
+  {
+    file: "features/issue/GitHubLink.tsx",
+    text: `api.githubRest(\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\`)`,
+    reason: "The pagination parameters belong to a GitHub API request, not a page.",
+  },
+  {
+    file: "features/issue/GitHubLink.tsx",
+    text: `\`\${repositoryPath}/actions/runs?head_sha=\${headSHA}\``,
+    reason: "The workflow runs path is a GitHub API request URL, not a page.",
+  },
+] as const;
+
+/** The line, counted from 1, where each match starts in the stripped source. */
+function matchingLines(code: string, pattern: RegExp): number[] {
+  return Array.from(
+    code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
+    ({ index }) => code.slice(0, index).split("\n").length
+  );
+}
+
+function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
+  const refused: string[] = [];
+  for (const { file, text, reason } of API_QUERY_EXCEPTIONS) {
+    if (file !== relativePath) continue;
+    if (!code.includes(text) || !HAND_JOINED_QUERY.pattern.test(text)) {
+      refused.push(`${file} no longer needs the API query exception for ${text}. ${reason}`);
+      continue;
+    }
+    // Exempt one occurrence without shifting the lines for any remaining matches.
+    code = code.replace(text, text.replace(/[^\n]/g, " "));
+  }
+  return [
+    ...refused,
+    ...matchingLines(code, HAND_JOINED_QUERY.pattern).map(
+      (line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`
+    ),
+  ];
+}
 
 /** The feature directories whose whole address is `lib/page-address.ts`'s: the pages this change
  *  moved onto it. A feature outside this list still owns its own route reading. */
@@ -288,12 +345,7 @@ function codeRefusals(relativePath: string, code: string): string[] {
     ? [...SHARED_MARKS, ...ADDRESS_MARKS]
     : SHARED_MARKS;
   const found = marks
-    .flatMap(({ pattern, what }) =>
-      Array.from(code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)), (match) => ({
-        line: code.slice(0, match.index).split("\n").length,
-        what,
-      }))
-    )
+    .flatMap(({ pattern, what }) => matchingLines(code, pattern).map((line) => ({ line, what })))
     .sort((left, right) => left.line - right.line)
     .map(({ line, what }) => `${relativePath}:${line} ${what}`);
   return [...found, ...tableImportRefusals(relativePath, code)];
@@ -304,6 +356,46 @@ describe("no page builds a control or an address of its own", () => {
     // A guard on the walk itself: a collection that collapsed to nothing would let every check
     // below pass while covering no page at all.
     expect(FEATURE_FILES.length).toBeGreaterThan(200);
+  });
+
+  test("a query parameter written by hand into an address of the app is refused in every directory under features/", () => {
+    const probePath = "features/refs/probe-query.ts";
+    for (const source of [
+      `\`\${artifact}?v=\${route.version}\``,
+      `\`\${buildIssuePath({\n  kind: "artifact",\n})}&ask=\${id}\``,
+      `\`\${path}&ask=\${id}\``,
+      `\`\${path}?\${kind}=\${id}\``,
+      `\`\${search.length > 1 ? \`\${search}&\` : "?"}\${PARAMETER}=\${NEW_PAGE}\``,
+      `\`?component=\${id}\``,
+      `\`/issues/\${key}/artifacts/spec?v=2\``,
+      '"/issues/CORE-1/spec?comment=one"',
+      'path +\n  "&comment=" + id',
+      'const search = "?comment=" + id;',
+      "const suffix = '&ask=' + id;",
+      'to={{ pathname: p, search: "?ask=" + id }}',
+      `to={\`/files/\${name}.md?v=2\`}`,
+    ]) {
+      expect(handJoinedQueryRefusals(probePath, source), source).toHaveLength(1);
+    }
+    for (const source of [
+      "addressPath(artifact, new URLSearchParams({ v: String(route.version) }))",
+      'const query = copyAddress();\nquery.set("ask", id);\naddressPath(path, query);',
+      'const url = new URL(path, origin);\nurl.searchParams.set("ask", id);',
+      `// Do not write \`\${path}&ask=\${id}\`.`,
+    ]) {
+      expect(handJoinedQueryRefusals(probePath, stripComments(source, probePath))).toEqual([]);
+    }
+
+    // Do not use SCANNED_FILES here: the other marks' deferred migrations do not exempt any
+    // feature from this rule, including fixtures that the file walk treats as source.
+    const refused = FEATURE_FILES.flatMap(([relativePath, file]) =>
+      handJoinedQueryRefusals(relativePath, codeOf(relativePath, file))
+    );
+    const missingFiles = API_QUERY_EXCEPTIONS.filter(
+      (entry) => !FEATURE_FILES.some(([relativePath]) => relativePath === entry.file)
+    );
+    expect(missingFiles).toEqual([]);
+    expect(refused).toEqual([]);
   });
 
   test("a page of the seven that redirects with `<Navigate>` is sent to `AddressRedirect`", () => {

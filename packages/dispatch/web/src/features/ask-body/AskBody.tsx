@@ -1,8 +1,9 @@
 import { dispatchWritingBox } from "@legion/contracts";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
+import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -43,6 +44,7 @@ import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationRefusal } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -266,6 +268,7 @@ export function AskBody({
     startChanging,
     submit,
     submitHint,
+    takeChangeFocus,
     takeFormRefusalFocus,
     toggleOther,
     submitGuard,
@@ -304,6 +307,13 @@ export function AskBody({
     pending: mutation.isPending,
     takeFormRefusalFocus,
   });
+  // The change form takes the press's focus once, after its controls enter the page.
+  useLayoutEffect(() => {
+    const node = formRef.current;
+    if (changing && node !== null && takeChangeFocus()) {
+      firstFocusableIn(node, () => true)?.focus();
+    }
+  }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   // Ask back instead takes the focus as it is drawn, once: this one callback, stable across
   // renders as the form's callback ref (`useAnswerFormFocus`) is, focuses it once, since a focus
@@ -412,6 +422,7 @@ export function AskBody({
                 if (!refusing) upload.paste(event, uploadOwner, ask.id);
               }
         }
+        pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
         placeholder={answerPlaceholder}
         project={askDocumentProject(ask, displayedAsk, owner)}
         readOnly={refusing}
