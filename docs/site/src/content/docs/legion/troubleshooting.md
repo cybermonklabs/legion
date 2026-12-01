@@ -536,6 +536,66 @@ ancestor, not an approval request on the root. On a root, `treeRuns` says whethe
 `false` on a root that lingers, or that waits in the line for its tree to open after a
 re-admission, whatever its architect's claim reads.
 
+<a id="an-approval-that-opened-no-gate"></a>**An approval that opened no gate.** A gate opens only
+on an approval that Dispatch records as a person's, or on Dispatch's carry of one
+([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
+person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
+whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
+opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
+such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
+person's opens nothing`: once when it applies the approval's event, and once for each of its own
+reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
+pending-basis seed's, the read of a re-parented root's new parent, and the design news. The line
+has these fields:
+
+- `issue` and `artifact`: the issue and the document that the review is on.
+- `version`: the version of the document that the review is of.
+- `actor`: the reviewer as Dispatch records it, as `<kind>:<id>`. `session:<id>` is an agent
+  session that approved with its own credential, `github_app:<slug>` is a GitHub App, and an empty
+  value names nobody.
+- `review_kind`: `plan_review` for a plan review's approval, or null where Dispatch's record holds
+  no kind.
+- `carries_version`: the version of the approval that the review is Dispatch's carry of, or null
+  for a review that is no carry. `carry_known` says whether Dispatch sent the `carries_version` key
+  at all: it is `false` from a Dispatch that does not serve it.
+- `seq`: the sequence of the review's event in the issue's Dispatch event log. A line about a
+  review from a document's list of reviews has no `seq`.
+- `read`, on the lines of `register_gate` and of the design news only: the read that showed the
+  review. `register_gate` writes `approval` (the root's own document), `reviews` (the newest
+  review of that document), and `ancestor`, `nearer` and `ancestor_reviews` (the reads of a
+  registration on an ancestor's approval). The design news writes `design_news`, with `tree`, the
+  root of the tree whose news it is, and with no `issue` and no `seq`.
+
+To open the gate, a person approves the current version, from the document's header or from the
+approval question in their Dispatch Inbox.
+
+<a id="a-dispatch-event-that-dispatch-does-not-store"></a>**A Dispatch event that Dispatch does not
+store.** Before the daemon acts on a Dispatch event that it takes from the `ENVOY_NOTIFICATIONS`
+stream, it reads that event back from Dispatch, by the issue that the message's subject names and
+by the number in the message's `event_id` (`dispatch-<id>`). It then applies the event as
+Dispatch stores it. An event that Dispatch does not store applies nothing and is recorded nowhere.
+The daemon acknowledges its message and writes the warning `intake: a Dispatch event that
+Dispatch does not store was dropped`, with `event_id`, `issue` (the issue key of the subject),
+`seq` (the sequence that the message's payload claims), `subject`, `stream_seq` and
+`delivery_seq`. After a read, the line has `dispatch_answer`, which is `[]`, Dispatch's answer for
+an event it does not store. An `event_id` that is not `dispatch-<id>` names no event, so the
+daemon drops its message with no read, and the line has `reason` in place of `dispatch_answer`.
+Read the event yourself, with the line's `issue` as `<KEY>` and the number of its `event_id` as
+`<id>`:
+
+```sh
+dispatch api --path '/api/v1/issues/<KEY>/events?ids=<id>'
+```
+
+Dispatch publishes an event only after it stores it, so an event that Dispatch published never
+reads as not stored. Something other than Dispatch put this message on a Dispatch subject: find
+which NATS users can publish on `notifications.dispatch.issue.>`. The daemon keeps no record of
+the dropped message, so an event of that id that Dispatch stores later applies when it comes. A
+replay of a message the intake gave up takes the same read, and a message that it drops closes its
+record as `no fact`, with `replay` on the line in place of `delivery_seq`. A read that fails drops
+nothing: the delivery fails with `read the Dispatch event back` and comes again
+([A message the intake gave up](#a-message-the-intake-gave-up)).
+
 ## A parked tree did not come back after a decision
 
 A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
@@ -2335,9 +2395,25 @@ minutes. When GitHub's rate limit names a longer wait, the daemon waits that lon
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Six name a step of the handling: the first five are the reads and
-preparations the daemon makes before the event's database transaction, and the last is that
-transaction:
+the step that failed. Eleven name a step of the handling. A Dispatch event takes the first five
+before every other step, for its read-back
+([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
+
+- `read whether the Dispatch fact is applied`: the daemon's database did not answer whether the
+  daemon applied an event of this id already.
+- `record the Dispatch fact applied already`: the daemon applied an event of this id already, and
+  the database did not take the write that records this delivery as a duplicate.
+- `read the Dispatch event back`: the read of the event from Dispatch failed. Dispatch did not
+  answer, answered a status that is not 2xx, or answered something other than that one event or
+  an empty list.
+- `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
+  what Dispatch answered for it.
+- `delete the open failure of a Dispatch fact Dispatch does not store`: Dispatch does not store
+  the event, and the database did not take the delete of the message's recorded failure, which
+  the daemon makes before it drops the message.
+
+The next five are the reads and preparations the daemon makes before the event's database
+transaction, and the last is that transaction:
 
 - `read whether the pull request is recorded`
 - `prepare the issue's repository`
@@ -2351,7 +2427,7 @@ delivery rather than being given up: `record the give-up of a message that does 
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the six above.
+that handling's own line from the eleven above.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
@@ -2426,7 +2502,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    Read the outcome of each record. `applied` (its fact applied now), `already applied` (the
    daemon had applied the same fact before, so nothing changed) and `no fact` (the message holds
-   nothing the daemon acts on now, such as an event of a repository it no longer hears) each close
+   nothing the daemon acts on now, such as an event of a repository it no longer hears, or a
+   Dispatch event that Dispatch does not store) each close
    the record. `failed`, with its error, leaves the record as it was. One call takes at most 100
    records, the lowest stream sequences first, and `remaining` counts the open records of the
    selection left after it: make the same call again. A record that fails stays open and comes

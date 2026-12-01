@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+    Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it reads the
+    event back from Dispatch (`GET /api/v1/issues/<KEY>/events?ids=<id>`, by the issue of the
+    message's subject and the id of its `event_id`) and applies the event as Dispatch stores it.
+    An event that Dispatch does not store applies nothing and is recorded nowhere: the daemon
+    acknowledges its message and writes the warning `intake: a Dispatch event that Dispatch does
+    not store was dropped`, with `event_id`, `issue`, `seq`, and `dispatch_answer` after the read
+    or `reason` where the `event_id` is not `dispatch-<n>`. A read that fails is retried and given
+    up at the intake's bound, as a failed preparation is. Before, a message that something other
+    than Dispatch put on a Dispatch subject could approve a spec in a person's name, answer a
+    person's question, or make an issue drop every later event with one high sequence.
+
+    A design gate, a step's wait on an ancestor's approval and a parked root's handover now move
+    only on an approval that Dispatch records as a person's (an actor of kind `user` with an id,
+    and a review of kind `person`), or on Dispatch's carry of one. An approval by an agent session
+    with its own credential, by a GitHub App or by nobody, and a plan review's approval, open no
+    gate, end no wait and queue no root, and the daemon writes the info line `intake: an approval
+    Dispatch does not record as a person's opens nothing` for each. The daemon tells a carry by
+    the review's `carries_version` and reads no words of its reason: a person's approval whose
+    reason opens with Dispatch's carry words now queues a parked root, and a carry queues none,
+    whatever its reason says. A Dispatch that does not serve `carries_version` marks no carry, so
+    the daemon reads a carry from it as the person's own approval, which can queue a parked
+    labelled root.
+time: 2026-12-01T19:17:06Z
+custom:
+    Issue: dispatch-read-back

@@ -77,8 +77,8 @@ import (
 // words, so the carry is recorded on the review itself (carries_version, writeCarriedReview). The
 // rule of migration 20261130181700 spells the sentences the releases before carries_version wrote,
 // for the rows only those releases write, so a change of their words here changes no row. The
-// Legion daemon reads the same words from its own module (intake.CarriedApprovalReasonPrefix),
-// which no import can share.
+// Legion daemon tells a carry by the review's carries_version as well, and reads no words of its
+// reason.
 const CarriedReviewReasonPrefix = "Carried forward from the approval of version "
 
 // restoreReason is the reason a review carried to a version restoring the approved text records,
@@ -339,8 +339,8 @@ func restoredReason(newest model.ArtifactReview) (string, int) {
 // field alone, never by newest's reason, and nothing else is read: a reason a person or an agent
 // wrote in a carry's words is the reason of a review that records no carry, and newest's own
 // version stands. The comparison itself is with newest's own version, whose text the carry stands
-// on (restoresApprovedText, approvedVersion). The Legion daemon reads a carried reason's opening
-// alone (intake.CarriedApprovalReasonPrefix), never its number.
+// on (restoresApprovedText, approvedVersion). The Legion daemon tells a carry by the review's
+// carries_version as well, and reads no words of its reason.
 func approvalOrigin(newest model.ArtifactReview) int {
 	if newest.CarriesVersion != nil {
 		return *newest.CarriesVersion
