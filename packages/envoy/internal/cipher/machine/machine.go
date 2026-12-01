@@ -189,9 +189,10 @@ type Service struct {
 	// device login moves its expiry.
 	CredentialLifetime time.Duration
 	// Clock is what an approval stamps its credential's expiry from, CredentialLifetime past its
-	// present, and what a deny's member-kind read of Dispatch is bounded on (readServiceDenier,
+	// present, what LoginDevice stamps a login's deadline from, PendingTTL past its present, and
+	// what a deny's member-kind read of Dispatch is bounded on (readServiceDenier,
 	// projectaccess.RelayedReadBound); nil is the wall clock (clock.Real). A test hands it a
-	// clocktest.Fake to read that expiry exactly, and to end that read at its bound by moving the
+	// clocktest.Fake to read either stamp exactly, and to end that read at its bound by moving the
 	// fake rather than by waiting the bound out.
 	Clock clock.Clock
 
@@ -322,7 +323,7 @@ func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time
 // transaction took and never waits for another, and a refused login leaves no jti behind. The
 // record's code is the user code; the machine polls with its device code. The record also carries
 // the request object, its approver, the credential lifetime an approval mints (CredentialLifetime),
-// the policy version, and an expiry PendingTTL after now.
+// the policy version, and an expiry PendingTTL past Clock's present.
 //
 // form's scope (DeviceScope, servedScope) decides what the record is, and the record keeps it in
 // its dispatch_scopes column (migration 0053), which credential_requests' append-only trigger
@@ -342,6 +343,8 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 	if scope, err = s.servedScope(scope); err != nil {
 		return err
 	}
+	// The request object is verified at the wall clock's now, against its own iat and exp; the
+	// login's deadline is stamped from Clock, as an approval's credential expiry is.
 	now := time.Now()
 	compact := form.Get("request")
 	obj, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"), scope)
@@ -362,7 +365,7 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-", Operator: ""},
 		LifetimeSeconds: new(int(s.CredentialLifetime.Seconds())),
 		RulesVersion:    s.Policy.Get().Version,
-		ExpiresAt:       now.Add(s.PendingTTL).UTC().Truncate(time.Second),
+		ExpiresAt:       s.clock().Now().Add(s.PendingTTL).UTC().Truncate(time.Second),
 		Code:            userCode,
 	}
 	_, err = tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values ($1,$2,'launcher_credential',$3,$4,$5,$6)`,
@@ -609,7 +612,7 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 			}
 		}
 		id, err := s.Enroll.MintLauncherCredentialTx(ctx, tx, login, detail.Identifier, obj.Thumbprint, jwk, recordID,
-			s.serviceClock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
+			s.clock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
 		if enroll.KeyHeld(err) {
 			return "", "", ErrKeyHoldsLiveCredential
 		}
@@ -663,7 +666,7 @@ type serviceDenier struct {
 // through the enroll service's client) only for a record that is a service's login, so a person's
 // deny of their own machine login asks nothing; a broker with no client of Dispatch asks nothing
 // either. The read runs within projectaccess.RelayedReadBound on the Service's clock
-// (serviceClock), since Dispatch relays the deny and waits for its answer no longer than that read
+// (Service.Clock), since Dispatch relays the deny and waits for its answer no longer than that read
 // could otherwise take. A failure to ask, one the bound cut short included, is the
 // *projectaccess.MemberKindUncheckable it carries, and a failure to read the record is that read's
 // error; the transaction answers either for a service's login alone, after the code and the
@@ -695,7 +698,7 @@ func (s *Service) readServiceDenier(ctx context.Context, recordID, login string)
 	if err != nil || obj.Service() == "" {
 		return serviceDenier{}
 	}
-	ctx, cancel := s.serviceClock().WithTimeout(ctx, projectaccess.RelayedReadBound)
+	ctx, cancel := s.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	restricted, err := projectaccess.Restricted(ctx, s.Enroll.Projects, record.CanonicalLogin(login))
 	return serviceDenier{restricted: restricted, err: err}
@@ -754,9 +757,9 @@ func (s *Service) Refreshed(ctx context.Context, credentialID string) (time.Time
 	return expires, err
 }
 
-// serviceClock is Clock, or the wall clock when it is nil: what an approval stamps its credential's
-// expiry from, and what a deny's member-kind read is bounded on (readServiceDenier).
-func (s *Service) serviceClock() clock.Clock {
+// clock is Clock, or the wall clock when it is nil: a login's deadline and an approved credential's
+// expiry are stamped from it, and a deny's member-kind read is bounded on it (readServiceDenier).
+func (s *Service) clock() clock.Clock {
 	if s.Clock == nil {
 		return clock.Real()
 	}

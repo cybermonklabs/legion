@@ -1,0 +1,100 @@
+name: Image Candidate
+
+# A branch's image, built by a run that held no write scope, pushed here as data once that run has
+# ended green. This is the default branch's copy of the workflow: it checks out nothing and runs no
+# code of the run it reads.
+# why: .github/ci-notes/image-candidate.md#what-this-workflow-pushes-and-why-on-workflow_run
+on:
+  workflow_run:
+    workflows: [Release Envoy Listener]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  # One leg per image a Release Envoy Listener run hands over, each image named by its artifact.
+  # why: .github/ci-notes/image-candidate.md#which-runs-it-admits
+  listener:
+    name: listener candidate (${{ matrix.image }})
+    if: >-
+      github.event.workflow_run.name == 'Release Envoy Listener' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+      github.event.workflow_run.event == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: envoy
+            artifact: envoy-image-oci
+            legs: 2
+          - image: envoy-merge-window
+            artifact: merge-window-image-oci
+            legs: 2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # actions: read downloads the run's artifacts and packages: write pushes the image; nothing here
+    # writes to the repository.
+    permissions:
+      actions: read
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      # .github/scripts/repo-paths.sh's envoy_image, and the merge window worker's beside it,
+      # written out here: this job runs no script.
+      IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.image }}
+      LEGS: ${{ matrix.legs }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ${{ matrix.artifact }}-*
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Each leg's archive is pushed by the digest of its one manifest, read back and hashed, and
+      # the index of the legs takes the run's head commit as its tag.
+      # why: .github/ci-notes/image-candidate.md#what-the-push-checks
+      - name: Push the candidate
+        run: |
+          if [[ ! $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the run's head_sha '$HEAD_SHA' is not a full commit sha"
+            exit 1
+          fi
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/oci/*/*.oci.tar)
+          if [ "${#archives[@]}" -ne "$LEGS" ]; then
+            echo "::error::$IMAGE expected $LEGS archives from the run's legs, found ${#archives[@]}"
+            exit 1
+          fi
+          sources=()
+          for archive in "${archives[@]}"; do
+            digest=$(tar -xOf "$archive" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end')
+            if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::${archive##*/}'s index.json names no single sha256 manifest"
+              exit 1
+            fi
+            skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$IMAGE@$digest"
+            skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json"
+            pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+            if [ "sha256:${pushed%% *}" != "$digest" ]; then
+              echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@$digest"
+              exit 1
+            fi
+            sources+=("$IMAGE@$digest")
+          done
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+            --tag "$IMAGE:$HEAD_SHA" "${sources[@]}"
+          index=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
+          if [[ ! $index =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
+            exit 1
+          fi
+          echo "$IMAGE:$HEAD_SHA is $IMAGE@$index" | tee -a "$GITHUB_STEP_SUMMARY"

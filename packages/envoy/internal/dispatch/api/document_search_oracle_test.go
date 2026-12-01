@@ -781,7 +781,7 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // and compares each row's document, window, date and cosine, for every project scope and with
 // an updated_since between two versions' dates. Then it runs each whole statement, this build's
 // and main's, under the settings the route runs meaning statements under
-// (searchScanSettings(searchMeaningScan), the bound among them), and compares the answers row
+// (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers row
 // for row.
 //
 // The statements are search's three meaning statements and the related-item check's six, which
@@ -814,7 +814,7 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			}
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
-			settings := searchScanSettings(searchMeaningScan)
+			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
 			wantAnswer := documentSearchRows(t, ctx, fixture.database, statement.main, statement.arguments, settings)
 			gotAnswer := documentSearchRows(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer, wantAnswer) {
