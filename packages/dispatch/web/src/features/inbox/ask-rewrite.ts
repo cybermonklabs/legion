@@ -46,7 +46,6 @@ export function newerRewrite(
  *  (`document`). `version` is the saved version of the document the page draws (`VersionView`),
  *  at which Dispatch reads the document, and a decision block's question and options; the live
  *  document names none, and is read at its latest version. */
-export type DefinitionPlace = (
-  | { readonly ask_id: string }
-  | { readonly document: string }
-) & { readonly version?: number };
+export type DefinitionPlace = ({ readonly ask_id: string } | { readonly document: string }) & {
+  readonly version?: number;
+};

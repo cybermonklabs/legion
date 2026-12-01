@@ -24,8 +24,8 @@ import {
   hasFocusVisibleRing,
   PAGE_COLORS,
 } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
+import { focusVisibleRing } from "../../theme/shell-classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
