@@ -202,8 +202,14 @@ func (e *executor) graph() ([]*node, error) {
 		for _, j := range wf.Jobs {
 			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{}), decided: make(chan struct{}), needsDone: make(chan struct{}), inputsReady: make(chan struct{})}
 			// GitHub names a job by its name:, else its id, and a called workflow's job after the
-			// job that calls it.
+			// job that calls it. A name that holds an expression is named by its value, read with
+			// the run's contexts; one that reads what this run cannot know keeps its text.
 			n.display = firstNonEmpty(j.Name, j.ID)
+			if strings.Contains(j.Name, "${{") {
+				if name, err := Interpolate(j.Name, e.sel.Contexts); err == nil && name != "" {
+					n.display = name
+				}
+			}
 			if caller != nil {
 				n.display = caller.display + " / " + n.display
 			}

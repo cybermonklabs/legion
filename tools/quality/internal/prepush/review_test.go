@@ -350,3 +350,14 @@ func TestTestsWriteNothingIntoAnOuterRun(t *testing.T) {
 		t.Fatalf("the outer run's file holds %q", raw)
 	}
 }
+
+// A job whose name is an expression is named as GitHub names it, the expression read: CI's record
+// names ci.yaml's pr-title job "pr-title" on a pull request, and so does the local result.
+func TestAJobNamedByAnExpressionIsNamedAsGitHubNamesIt(t *testing.T) {
+	job := routerWorkflow + "  pr-title:\n    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the title\n        run: echo ok\n"
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	if r := result(t, res, "Check the title"); r.Job != "pr-title" {
+		t.Fatalf("the job is named %q, want pr-title", r.Job)
+	}
+}
