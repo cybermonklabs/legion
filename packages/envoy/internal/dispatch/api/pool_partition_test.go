@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -349,16 +351,70 @@ func TestAHubWarnsOfARunWithNoProductionJobWhileTheRequestPoolIsFullyAcquired(t 
 	}
 }
 
+// statementPoolsKey is the key of the statementPools a context carries (statementPools.on).
+type statementPoolsKey struct{}
+
+// statementPools is the pool of each statement run on a context that carries it, in the order the
+// statements started, as poolTracer records it.
+type statementPools struct {
+	mu    sync.Mutex
+	pools []string
+}
+
+// on is ctx carrying p, so poolTracer records in p the pool of each statement run on it.
+func (p *statementPools) on(ctx context.Context) context.Context {
+	return context.WithValue(ctx, statementPoolsKey{}, p)
+}
+
+// all is the pool of each statement p has recorded, in the order they started.
+func (p *statementPools) all() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.pools)
+}
+
+// poolTracer is a pool tracer that records, in the statementPools a statement's context carries,
+// the pool of the connection the statement runs on, and records nothing for a statement whose
+// context carries none. The pool is the connection's application_name after its last slash,
+// dispatch-<pool>: what comes before a slash is the client's own name (store's applicationName),
+// and on a traced server that is dispatch-requests for every separate pool, since the request
+// pool's configuration carries the test's tracer in place of the acquire tracer that keeps the
+// client's name (storetest.Traced, store's configurePool). It sees the statements sent on their
+// own (pgx.QueryTracer), not those of a batch.
+type poolTracer struct{}
+
+func (poolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if pools, marked := ctx.Value(statementPoolsKey{}).(*statementPools); marked {
+		name := conn.PgConn().ParameterStatus("application_name")
+		pools.mu.Lock()
+		pools.pools = append(pools.pools, name[strings.LastIndex(name, "/")+1:])
+		pools.mu.Unlock()
+	}
+	return ctx
+}
+
+func (poolTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // The mention sender's own statements take their connections from the background pool
 // (mentionSenderPool): the claim refresh its ticker makes and the release its drain makes are each
 // one background connection and none of the request pool's. The claim a keyed repeat takes before
 // it queues an owed send again (claimQueuedMention) is the repeat's own statement, which its
 // answer waits on, so it takes one request-pool connection and none of the background pool's.
+//
+// The test counts the statements of those three calls, by the pool each ran on, and not every
+// acquire of the two pools: the requests before the calls - the issue's create and the two
+// comments that mention session:s1 - leave work running past their answers on both pools, and the
+// held mention send keeps the test from waiting that work out. Each call is made on a context
+// that carries a statementPools of its own, which the server's tracer (poolTracer, copied onto the
+// separate pools with the request pool's configuration) fills with the pool of each statement run
+// on that context. Each call hands the context it is given to its one statement, sent on its own
+// and not in a batch, so the tracer records that statement and nothing of the other work, whose
+// contexts carry no statementPools.
 func TestTheMentionSendersOwnStatementsTakeBackgroundConnections(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
+		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, tracer: poolTracer{},
 	})
 	release := state.hold("s1")
 	defer release()
@@ -374,27 +430,34 @@ func TestTheMentionSendersOwnStatementsTakeBackgroundConnections(t *testing.T) {
 		claimedAt: attemptClaimedAt(t, database, queued, "session:s1"),
 	}}
 
-	requests := settledAcquires(t, database, store.RequestsPool)
-	background := settledAcquires(t, database, store.BackgroundPool)
-	refreshed, err := served.refreshMentionClaims(t.Context(), held)
+	var refreshing, releasing, claiming statementPools
+	refreshed, err := served.refreshMentionClaims(refreshing.on(t.Context()), held)
 	if err != nil {
 		t.Fatalf("write the queued attempt's claim again: %v", err)
 	}
 	if len(refreshed) != 1 {
 		t.Fatalf("the refresh wrote %d claims, want the queued attempt's", len(refreshed))
 	}
-	if err := served.releaseMentionClaims(t.Context(), refreshed); err != nil {
+	if err := served.releaseMentionClaims(releasing.on(t.Context()), refreshed); err != nil {
 		t.Fatalf("give the queued attempt's claim back: %v", err)
 	}
-	if _, mine, err := served.claimQueuedMention(t.Context(), held[0].key); err != nil || !mine {
+	if _, mine, err := served.claimQueuedMention(claiming.on(t.Context()), held[0].key); err != nil || !mine {
 		t.Fatalf("claim the attempt a repeat would queue again: mine=%v err=%v", mine, err)
 	}
 
-	if got := poolAcquires(database, store.BackgroundPool); got != background+2 {
-		t.Fatalf("background-pool acquires = %d, want %d: one for each of the sender's two statements", got, background+2)
-	}
-	if got := poolAcquires(database, store.RequestsPool); got != requests+1 {
-		t.Fatalf("request-pool acquires = %d, want %d: the %d before the sender's statements and the repeat's claim", got, requests+1, requests)
+	background, requests := "dispatch-"+store.BackgroundPool, "dispatch-"+store.RequestsPool
+	for _, call := range []struct {
+		name  string
+		pools *statementPools
+		want  string
+	}{
+		{"the claim refresh", &refreshing, background},
+		{"the release", &releasing, background},
+		{"the repeat's claim", &claiming, requests},
+	} {
+		if got := call.pools.all(); !slices.Equal(got, []string{call.want}) {
+			t.Errorf("%s ran its statements on the pools %q, want its one statement on %s", call.name, got, call.want)
+		}
 	}
 }
 
