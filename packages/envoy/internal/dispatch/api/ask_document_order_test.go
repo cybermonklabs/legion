@@ -69,12 +69,14 @@ const (
 // Two pairs of the asks run against what would order them but the document. Each ask's id is
 // random, so the test puts the top-level block whose ask has the larger id first in the text, with
 // no chance in it: where q-one's ask has the smaller id, it moves q-one after q-two in the text
-// (the `move` op), which keeps both asks, their ids and their one made_at; the second block's ask
-// then has the smaller id, so the order of their addresses is the reverse of the document's. And
+// (the `move` op), which keeps both asks, their ids and their one made_at - the test reads each
+// ask and its made_at, off its row and its node, again after the move and fails unless both are
+// kept, since a move that dated an ask anew would leave no tie to order - and the second block's
+// ask then has the smaller id, so the order of their addresses is the reverse of the document's. And
 // q-three, in the first callout, comes before q-four, in the second, while its text_rank sorts
 // after q-four's: a text_rank orders a block among the blocks of its own text parent alone, so
 // only the block's place in the whole document's reading order orders the two. The test reads both
-// text_ranks and fails unless they run so.
+// text_ranks, and those of the top-level pair after the move, and fails unless each runs so.
 //
 // Every read that answers the asks answers each pair's first block's ask first: the tree read with
 // no view, `?view=decisions`, the walk of the issue's tree every record and render is built from
@@ -100,6 +102,13 @@ const (
 // the later block text_rank, while every read answers the ask of the document created first first.
 // Its control drops the created time from refs.DocumentPlace.compare, and each read then answers
 // the later-created document's ask first and fails, naming both asks and both documents.
+//
+// A fifth case holds refs.CompareSiblings itself to the whole place it breaks a tie of made_at by
+// and to the address after it (requireThePlaceOrdersTheAsksOfOneTime): the band of each of the
+// five, of two documents of one band when each was created and then the ref_key, then the path,
+// and last the address, each against every key it outranks. Its controls drop the ref_key from
+// refs.DocumentPlace.compare, compare the Verification document's band before the spec's, or
+// drop the address from refs.CompareSiblings, and the test then fails, naming both asks.
 func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -132,14 +141,19 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 				first, second = "q-two", "q-one"
 			}
 			awaitNoSettlementOwed(t, database)
-			for block, ask := range asked {
+			for _, block := range blocks {
+				ask := asked[block]
 				if again := askOfBlock(t, database, key, block); again != ask {
 					t.Fatalf("the move of q-one in the text of %s gave %s the ask %s, want its ask %s kept: this case proves nothing", key, block, again, ask)
 				}
+				if row, node := askMadeAt(t, database, ask, block); !row.Equal(madeAt) || !node.Equal(madeAt) {
+					t.Fatalf("the move of q-one in the text of %s left the ask %s of %s made at %s (its node at %s), want it kept at %s, the one time the index pass made the four asks at: this case proves nothing",
+						key, ask, block, row, node, madeAt)
+				}
 			}
-			if !(asked[second] < asked[first]) {
-				t.Fatalf("the ask %s of the second block %s of %s does not have the smaller id beside the ask %s of the first block %s: this case proves nothing",
-					asked[second], second, key, asked[first], first)
+			_, firstRank := askBlockPlace(t, database, asked[first], first)
+			if _, secondRank := askBlockPlace(t, database, asked[second], second); firstRank >= secondRank || !(asked[second] < asked[first]) {
+				t.Fatalf("the block %s of %s holds the text_rank %q and its ask the id %s, and the block %s the text_rank %q and its ask the id %s: want %s first in the text and the ask of %s the smaller id: this case proves nothing", first, key, firstRank, asked[first], second, secondRank, asked[second], first, second)
 			}
 			_, three := askBlockPlace(t, database, asked["q-three"], "q-three")
 			if _, four := askBlockPlace(t, database, asked["q-four"], "q-four"); three <= four {
@@ -160,6 +174,7 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 	}
 	t.Run("three documents of one room", requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands)
 	t.Run("two documents of one band", requireTheAsksOfTwoDocumentsOfOneBand)
+	t.Run("the place of asks made at one time", requireThePlaceOrdersTheAsksOfOneTime)
 }
 
 // requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands is the case of
@@ -481,4 +496,52 @@ func askPositions(t *testing.T, read askOrderRead, key, first, second string) (a
 		t.Fatalf("%s of %s answers the asks %s at %d and %s at %d, want both: it answers %v", read.name, key, first, at, second, after, read.addresses)
 	}
 	return at, after
+}
+
+// requireThePlaceOrdersTheAsksOfOneTime is the case of
+// TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder that holds refs.CompareSiblings, by
+// which each read the other cases read orders the asks of an issue, to the whole of the place it
+// breaks a tie of made_at by, where no write of the other cases reaches: an ask of each band - the
+// spec, the issue room's own fragment, the Verification document, the plan, then any other
+// document - two documents of one band created at one time, which only their ref_keys order, and
+// two blocks of one document, which only their paths order, and last two asks of one place, which
+// only their addresses order. The asks are made at one time, and wherever the part of the place
+// that orders two neighbours leaves another key a say, that key runs against the order they stand
+// in: the ids descend all through but for the last two; from one band to the next the created
+// times descend (the paths open with their band's byte, as a block's path does, so they rise with
+// the band and cannot run against it); of the band of other documents, the one created first has
+// the later ref_key and the later path, and of the two created at one time the lower ref_key has
+// the later path. So of each two neighbours one key alone answers their order: the band, the
+// created time, the ref_key, the path or the address. Each two neighbours must stand so both ways
+// round; else the test fails, printing `refs.CompareSiblings answers <n> for the ask <id> in
+// <document> (band <band>, created <time>, path <path>) against the ask <id> in <document> (...),
+// and <n> the other way, both made at <time>: want the first before the second, ...`.
+func requireThePlaceOrdersTheAsksOfOneTime(t *testing.T) {
+	madeAt := time.Date(2026, time.December, 1, 2, 0, 0, 0, time.UTC)
+	ask := func(id string, band byte, createdMinutes int, document, path string) refs.TreeChild {
+		return refs.TreeChild{
+			Node: refs.Target{Kind: graphstore.KindAsk, ID: id}, MadeAt: madeAt,
+			Place: refs.DocumentPlace{Band: band, Created: madeAt.Add(time.Duration(createdMinutes-60) * time.Minute), Document: document, Path: path},
+		}
+	}
+	order := []refs.TreeChild{
+		ask("f0000000-0000-4000-8000-000000000008", refs.RankBandSpec, 8, "ASKP-1/spec", "1z"),
+		ask("f0000000-0000-4000-8000-000000000007", refs.RankBandTree, 7, "ASKP-1/tree", "2y"),
+		ask("f0000000-0000-4000-8000-000000000006", refs.RankBandVerification, 6, "ASKP-1/verification-md", "3x"),
+		ask("f0000000-0000-4000-8000-000000000005", refs.RankBandPlan, 5, "ASKP-1/plan-md", "4w"),
+		ask("f0000000-0000-4000-8000-000000000004", refs.RankBandOther, 1, "ASKP-1/z-notes-md", "5v"),
+		ask("f0000000-0000-4000-8000-000000000003", refs.RankBandOther, 2, "ASKP-1/b-notes-md", "5u"),
+		ask("f0000000-0000-4000-8000-000000000002", refs.RankBandOther, 2, "ASKP-1/c-notes-md", "5t"),
+		ask("f0000000-0000-4000-8000-000000000001", refs.RankBandOther, 2, "ASKP-1/c-notes-md", "5t 1"),
+		ask("f0000000-0000-4000-8000-000000000009", refs.RankBandOther, 2, "ASKP-1/c-notes-md", "5t 1"),
+	}
+	for index := range order[1:] {
+		first, second := order[index], order[index+1]
+		if got, back := refs.CompareSiblings(first, second), refs.CompareSiblings(second, first); got >= 0 || back <= 0 {
+			t.Errorf("refs.CompareSiblings answers %d for the ask %s in %s (band %q, created %s, path %q) against the ask %s in %s (band %q, created %s, path %q), and %d the other way, both made at %s: want the first before the second, by the band of its document (the spec, the room's own fragment, the Verification document, the plan, then any other), then, of two documents of one band, by when each was created and then by ref_key, then by its path, and last by its address",
+				got, first.Node.ID, first.Place.Document, string(first.Place.Band), first.Place.Created.Format(time.RFC3339), first.Place.Path,
+				second.Node.ID, second.Place.Document, string(second.Place.Band), second.Place.Created.Format(time.RFC3339), second.Place.Path,
+				back, madeAt.Format(time.RFC3339))
+		}
+	}
 }
