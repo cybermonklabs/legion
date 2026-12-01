@@ -26,26 +26,26 @@ import (
 // marks the comparison unordered, and each merged head stays a basis. An issue with no pull
 // request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
 //
-// repo is the repository a check CI proves names in `ci_repo` (comparedWith), and "" for every
-// other check. Where it names one, the heads are the issue's pull requests in that repository
-// alone (repositoryHeads, R3), and each decision above is made within them: whether a pull
-// request is open there, whether the merged ones there can be ordered, and which of them merged
-// last there. A head of another repository is then neither a basis nor a subject of the check,
-// and where the issue has no pull request in that repository, the check compares with nothing
-// for the reason nothingReason gives an issue with none.
+// scope is the scope of the repository a check CI proves names in `ci_repo` (ciRepoScope), and ""
+// for every other check. Where it names one, the heads are the issue's pull requests in that
+// repository alone (repositoryHeads, R3), and each decision above is made within them: whether a
+// pull request is open there, whether the merged ones there can be ordered, and which of them
+// merged last there. A head of another repository is then neither a basis nor a subject of the
+// check, and where the issue has no pull request in that repository, the check compares with
+// nothing for the reason nothingReason gives an issue with none.
 //
 // The pull request heads answer whether or not Dispatch can read the repository. A head
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
-func (c *comparisonReader) headBases(ctx context.Context, issueKey, repo string) comparison {
+func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string) comparison {
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		return noBases(model.ReasonReadFailed)
 	}
-	if repo != "" {
-		heads = repositoryHeads(heads, repo)
+	if scope != "" {
+		heads = repositoryHeads(heads, scope)
 	}
 	var issueRepo *string
 	if len(heads) > 0 {

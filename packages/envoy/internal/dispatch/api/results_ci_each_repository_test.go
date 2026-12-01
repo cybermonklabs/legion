@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -105,9 +106,7 @@ func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 // ciRepoVerification is c1 of ciEachHeadVerification naming repo in ci_repo: the repository whose
 // CI runs go-checks.
 func ciRepoVerification(repo string) string {
-	return ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" ci_repo=\"" + repo + "\"}\n" +
-		"The server builds at the head.\n" +
-		":::\n"
+	return strings.Replace(ciEachHeadVerification, `ci_check="go-checks"`, `ci_check="go-checks" ci_repo="`+repo+`"`, 1)
 }
 
 // read is c1 as the results read answers it.
@@ -604,4 +603,50 @@ func TestACheckNamingARepositoryWithNoPullRequestReadsNoHead(t *testing.T) {
 	if read.PassStands.Answer != "no" {
 		t.Errorf("c1 reads %q (reason %q), want no: the issue has no pull request in acme/other", read.PassStands.Answer, read.PassStands.Reason)
 	}
+}
+
+// TestACheckNamingARenamedRepositorysOldNameReadsItsRows: the deployment renamed oldco/widgets to
+// acme/widgets, and Dispatch stores every pull request row under the new name. c1 names the old
+// name in ci_repo; #70 of acme/widgets is open at ciEachHeadH1, where go-checks passed, and #9 of
+// acme/infra is open at ciEachHeadH3, which holds no run of that name. c1 is read at #70's head
+// alone, as a check naming acme/widgets is, and a pass of it stands there. Its ci_repo is served
+// as written.
+func TestACheckNamingARenamedRepositorysOldNameReadsItsRows(t *testing.T) {
+	// Not parallel: it writes c1 under the next release's manifest, which every test of the
+	// package reads.
+	github := newCIEachHeadGitHub()
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	options.store, options.renames = renamedRepositoryStore(t, "RESRN", "oldco/widgets", "acme/widgets")
+	handler, database, _ := newTestServer(t, options)
+	setDefaultRepository(t, handler, "RESRN", "acme/widgets")
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "RESRN", "title": "A check naming a renamed repository", "spec": "A spec\n"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	restore := useTheNextReleasesManifest(t)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciRepoVerification("oldco/widgets"))
+	restore()
+	rig := ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
+		writeHead(t, database, repo, number, sha, "open", issue.Key)
+	}}
+	rig.write("acme/widgets", 70, ciEachHeadH1)
+	rig.write("acme/infra", 9, ciEachHeadH3)
+	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(95, "go-checks", "success"))
+	rig.github.set("acme/infra", ciEachHeadH3, completedRun(96, "lint", "success"))
+	read := rig.read(t)
+
+	if read.PassStands.Answer != "yes" {
+		t.Errorf("c1 reads %q (reason %q), want yes: go-checks passed at the head of acme/widgets, the new name of the repository it names",
+			read.PassStands.Answer, read.PassStands.Reason)
+	}
+	if subjects := ciSubjectCommits(read); !slices.Equal(subjects, []string{ciEachHeadH1}) {
+		t.Errorf("c1's subjects are at %v, want the head of #70 of acme/widgets (%s) alone", subjects, ciEachHeadH1)
+	}
+	if asked := rig.github.requests("acme/infra", ciEachHeadH3); asked != 0 {
+		t.Errorf("GitHub was asked %d times for the check runs at the head of #9 of acme/infra, want never: it is no head of c1", asked)
+	}
+	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c1", "ci_repo", `"oldco/widgets"`)
 }

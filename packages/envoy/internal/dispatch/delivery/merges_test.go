@@ -25,6 +25,8 @@ const (
 	headOfFive   = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
 	headOfSix    = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
 	headOfSeven  = "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7"
+	headOfNine   = "f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9"
+	headOfTen    = "fafafafafafafafafafafafafafafafafafafafa"
 )
 
 // mergeTestTime reads an RFC 3339 time a test writes as a literal.
@@ -497,8 +499,8 @@ func TestTheNewestMergeIsMarkedInTheIssueAndInEachRepository(t *testing.T) {
 	write("acme/widgets", 6, headOfSix, "merged", "2026-03-01T10:00:00Z")
 	write("Acme/Widgets", 7, headOfSeven, "merged", "2026-03-02T10:00:00Z")
 	write("acme/widgets", 5, headOfFive, "merged", "2026-03-03T10:00:00Z")
-	write("acme/tools", 9, mergeOfFive, "merged", "2026-03-04T10:00:00Z")
-	write("acme/tools", 10, mergeOfSix, "open", "")
+	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
+	write("acme/tools", 10, headOfTen, "open", "")
 
 	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
 	if err != nil {

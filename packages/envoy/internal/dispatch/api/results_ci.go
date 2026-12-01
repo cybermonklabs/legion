@@ -156,7 +156,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo})
+			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo)})
 			names[attributes.CICheck] = struct{}{}
 		}
 	}
@@ -178,7 +178,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var heads []delivery.NewestHead
 	readAt := map[ciHeadKey]int{}
 	for _, p := range proved {
-		for _, head := range sets[strings.ToLower(p.repo)].heads {
+		for _, head := range sets[p.scope].heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			if _, held := readAt[key]; !held {
 				readAt[key] = len(heads)
@@ -193,7 +193,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var jobs map[string]map[ciHeadKey]jobAtHead
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
 	for _, p := range proved {
-		set := sets[strings.ToLower(p.repo)]
+		set := sets[p.scope]
 		switch {
 		case !set.ordered:
 			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed,
@@ -304,25 +304,25 @@ type ciHeadSet struct {
 	ordered bool
 }
 
-// ciHeadSetsOf is the heads each scope of proved is read at, by the scope: "" for the checks that
-// name no repository in `ci_repo`, whose heads are of every repository (R4), and each `ci_repo`
-// lowercased for the checks that name it, whose heads are of that repository alone (R3). Each
-// scope's heads are read once (ciHeadsOf), at a generation of the read's fill its own read ended
-// at. A refresh one scope's fill makes can move another scope's rows, so where a later scope's
-// read ended at another generation than an earlier one's, every scope is read again, as
-// comparedWith reads the bases again: the heads each check is read at are then the heads its
-// comparison names. Each row is refreshed once a read (refreshMerge), so the reads settle.
+// ciHeadSetsOf is the heads each scope of proved is read at, by the scope (ciRepoScopeOf): "" for
+// the checks that name no repository in `ci_repo`, whose heads are of every repository (R4), and
+// the repository's canonical name, lower-cased, for the checks that name one, whose heads are of
+// that repository alone (R3). Each scope's heads are read once (ciHeadsOf), at a generation of
+// the read's fill its own read ended at. A refresh one scope's fill makes can move another
+// scope's rows, so where a later scope's read ended at another generation than an earlier one's,
+// every scope is read again, as comparedWith reads the bases again: the heads each check is read
+// at are then the heads its comparison names. Each row is refreshed once a read (refreshMerge),
+// so the reads settle.
 func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comparisonReader, proved []provedCI) (map[string]ciHeadSet, error) {
 	for {
 		sets := map[string]ciHeadSet{}
 		var settled uint64
 		moved := false
 		for _, p := range proved {
-			scope := strings.ToLower(p.repo)
-			if _, read := sets[scope]; read {
+			if _, read := sets[p.scope]; read {
 				continue
 			}
-			heads, ordered, err := s.ciHeadsOf(ctx, issueKey, p.repo, reader)
+			heads, ordered, err := s.ciHeadsOf(ctx, issueKey, p.scope, reader)
 			if err != nil {
 				return nil, err
 			}
@@ -330,7 +330,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 				moved = true
 			}
 			settled = reader.fills.generation
-			sets[scope] = ciHeadSet{heads: heads, ordered: ordered}
+			sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
 		}
 		if !moved {
 			return sets, nil
@@ -339,27 +339,27 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 }
 
 // ciHeadsOf is the heads a check CI proves is read at, of the pull requests of issueKey
-// (delivery.Attributor.HeadsAttributedTo) in repo, compared without case (repositoryHeads), where
-// repo is the check's `ci_repo`, and of every repository where it is "". Each decision it makes is
-// made within those rows alone. The heads are the head of each open pull request there, each in
-// its own row's repository and each commit of a repository once, the open pull request of the
-// highest number first, whose read is the check's `ci`; where none is open there, the final head of
-// the merged pull request that merged last there: in every repository the one head
+// (delivery.Attributor.HeadsAttributedTo) in the repository scope names (repositoryHeads), where
+// scope is the check's (ciRepoScopeOf), and of every repository where it is "". Each decision it
+// makes is made within those rows alone. The heads are the head of each open pull request there,
+// each in its own row's repository and each commit of a repository once, the open pull request
+// of the highest number first, whose read is the check's `ci`; where none is open there, the
+// final head of the merged pull request that merged last there: in every repository the one head
 // delivery.NewestPullRequestHead answers, and in one the head SQL marks as the newest merge among
 // its rows (delivery.AttributedHead.NewestMergedInRepo); and none where Dispatch holds neither
-// there. Where none is open, the merged pull requests are taken in the order they merged only once
-// the read's fill (fillMergeTimes, over fills) says those rows can be: where it says they cannot,
-// ordered is false and no head is read, since the head of the highest number, or of a merge with
-// no time ordered last, may be an older merge's than the newest.
-func (s *server) ciHeadsOf(ctx context.Context, issueKey, repo string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
+// there. Where none is open, the merged pull requests are taken in the order they merged only
+// once the read's fill (fillMergeTimes, over fills) says those rows can be: where it says they
+// cannot, ordered is false and no head is read, since the head of the highest number, or of a
+// merge with no time ordered last, may be an older merge's than the newest.
+func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
 	for {
 		generation := reader.fills.generation
 		attributed, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey, reader.answers)
 		if err != nil {
 			return nil, false, err
 		}
-		if repo != "" {
-			attributed = repositoryHeads(attributed, repo)
+		if scope != "" {
+			attributed = repositoryHeads(attributed, scope)
 		}
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
@@ -385,7 +385,7 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey, repo string, reader *c
 		if !ordered {
 			return nil, false, nil
 		}
-		if repo != "" {
+		if scope != "" {
 			for _, head := range attributed {
 				if head.NewestMerged {
 					return []delivery.NewestHead{{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}}, true, nil
@@ -450,22 +450,37 @@ func newerResultFirst(a, b model.CheckResult) int {
 // provedCI is a check CI proves, name, the run its `ci_check` names, and repo, the repository its
 // `ci_repo` names or "" where it names none, each as the rules read it, trimmed
 // (docs.CheckAttributesOfBlock): the block as served keeps `ci_check` and `ci_repo` as written.
+// scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
+// writes it, is what its `ci` names.
 type provedCI struct {
 	check *model.CheckBlock
 	name  string
 	repo  string
+	scope string
 }
 
-// ciRepoScope is the repository whose heads alone a check is read at and compared with (R3): the
-// trimmed `ci_repo` of a check CI proves that carries one, and "" for every other check. The read
-// sets check.CI for exactly the checks CI proves (deriveCIResults), so the `ci_repo` of an
-// ordinary check, one whose `ci_check` is missing or breaks a rule of a check CI proves, scopes
-// nothing.
-func ciRepoScope(check model.CheckBlock) string {
+// ciRepoScope is the scope of the repository whose heads alone a check is read at and compared
+// with (R3): that of the trimmed `ci_repo` of a check CI proves that carries one (ciRepoScopeOf),
+// and "" for every other check. The read sets check.CI for exactly the checks CI proves
+// (deriveCIResults), so the `ci_repo` of an ordinary check, one whose `ci_check` is missing or
+// breaks a rule of a check CI proves, scopes nothing.
+func (s *server) ciRepoScope(check model.CheckBlock) string {
 	if check.CI == nil {
 		return ""
 	}
-	return docs.CheckAttributesOfBlock(check).CIRepo
+	return s.ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
+}
+
+// ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository's
+// canonical name under this deployment's rename pairs (refs.Renames.Canonical), since every pull
+// request row is stored under the canonical name, lower-cased, since rows are compared with it
+// without case (repositoryHeads); and "" where it names none. Every key of a scope's heads and
+// comparison is made here, so a check is read at the heads its comparison names.
+func (s *server) ciRepoScopeOf(repo string) string {
+	if repo == "" {
+		return ""
+	}
+	return strings.ToLower(s.deps.Renames.Canonical(repo))
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,

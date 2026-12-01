@@ -356,14 +356,15 @@ func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
 // with the same branch. Every head GitHub had to be asked for is in that memo before the first
 // check is answered (learn), so the two checks name one list and not two.
 //
-// The scope is the repository a check CI proves names in `ci_repo` (ciRepoScope), compared
-// without case, and "" for every other check: such a check compares with that repository's heads
-// alone (headBases), so two checks naming one repository share one list, and neither shares the
-// list of a check that names none. The read sets check.CI for exactly the checks CI proves
-// (deriveCIResults) before it answers any check (answer), so the scope is the scope of the check
-// it answers. learn reads the bases before that, unscoped for every `before_merge` check; a check
-// CI proves holds no recorded result for learn to place, so that read places nothing of it, and
-// the memo it leaves under the unscoped key is the one an ordinary check reads.
+// The scope is the repository a check CI proves names in `ci_repo`, under its canonical name and
+// lower-cased (ciRepoScope), and "" for every other check: such a check compares with that
+// repository's heads alone (headBases), so two checks naming one repository share one list, and
+// neither shares the list of a check that names none. The read sets check.CI for exactly the
+// checks CI proves (deriveCIResults) before it answers any check (answer), so the scope is the
+// scope of the check it answers. learn reads the bases before that, unscoped for every
+// `before_merge` check; a check CI proves holds no recorded result for learn to place, so that
+// read places nothing of it, and the memo it leaves under the unscoped key is the one an ordinary
+// check reads.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -371,8 +372,8 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
-	scope := ciRepoScope(check)
-	key := [3]string{check.IssueKey, check.When, strings.ToLower(scope)}
+	scope := c.server.ciRepoScope(check)
+	key := [3]string{check.IssueKey, check.When, scope}
 	for {
 		if c.headGeneration != c.fills.generation {
 			c.clearHeadComparisons()

@@ -21,7 +21,7 @@ const (
 	ciCheckRuleRecorded        = "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 )
 
-// The two rules a `check` block carrying `ci_repo` keeps, in the order CIRepoRule reads them.
+// The two rules a `check` block carrying `ci_repo` keeps, in the order ciRepoRule reads them.
 // `ci_repo` names the repository whose CI runs the check's `ci_check`, so it means nothing
 // without one, and it names one repository GitHub could hold.
 const (
@@ -38,7 +38,7 @@ const CheckWhenBeforeMerge = "before_merge"
 // negative control with the spaces around them trimmed, as the editor cannot show them, and a
 // blank `when` as the default, before_merge. The four rules of a check CI proves read `ci_check`,
 // run, `when` and negative control (CICheckRuleIn), and the two of `ci_repo` read `ci_repo` and
-// `ci_check` (CIRepoRule). Subject and Program are the check's marks, what it reads and the
+// `ci_check` (ciRepoRule). Subject and Program are the check's marks, what it reads and the
 // deployed program it reads, trimmed as `ci_check` is; no rule reads them, and the results write
 // path keeps them beside each result. A check block as the results read serves it (CheckBlockOf)
 // keeps its `ci_check`, `ci_repo`, run, negative control and marks as written.
@@ -113,14 +113,14 @@ func CICheckRule(check CheckAttributes) string {
 	return ""
 }
 
-// CIRepoRule is the first of the two rules of `ci_repo` check breaks, and "" where it carries no
+// ciRepoRule is the first of the two rules of `ci_repo` check breaks, and "" where it carries no
 // `ci_repo` (carriesCIRepo) or keeps both: it carries `ci_check` (CarriesCICheck), the run whose
 // repository `ci_repo` names, and its `ci_repo` is one repository as refs.SplitGitHubRepo reads
 // one, an owner and a name GitHub allows. It reads the attributes alone, so a write's refusal
 // (refuseCICheckText) and settlement's repair (reconcileCICheckBlocks) judge a block alike. A
 // check CI proves is one by its `ci_check` rules alone: this rule does not make a check CI's or
 // an ordinary one.
-func CIRepoRule(check CheckAttributes) string {
+func ciRepoRule(check CheckAttributes) string {
 	switch {
 	case !carriesCIRepo(check):
 		return ""
@@ -166,23 +166,19 @@ func ciCheckRecorded(ctx context.Context, q Queryer, artifactID, blockID string)
 }
 
 // ErrInvalidCICheck refuses a write that leaves a check block breaking one of the four rules of a
-// check carrying `ci_check` (CICheckRuleIn) or one of the two of `ci_repo` (CIRepoRule). It names
-// the block, the rule and the attribute whose rule the block breaks: CICheck, the block's
-// `ci_check`, for a rule of a check CI proves, or CIRepo, its `ci_repo`, for a rule of `ci_repo`,
-// the other left empty. A rule of `ci_repo` is broken only by a block carrying one, so CIRepo is
-// set exactly on such a refusal. It is the caller's to fix, never a schema refusal.
+// check carrying `ci_check` (CICheckRuleIn) or one of the two of `ci_repo` (ciRepoRule). It names
+// the block, the rule, and the attribute whose rule the block breaks with its value: `ci_check`
+// for a rule of a check CI proves, `ci_repo` for a rule of `ci_repo`. It is the caller's to fix,
+// never a schema refusal.
 type ErrInvalidCICheck struct {
-	BlockID string
-	CICheck string
-	CIRepo  string
-	Rule    string
+	BlockID   string
+	Attribute string
+	Value     string
+	Rule      string
 }
 
 func (e *ErrInvalidCICheck) Error() string {
-	if e.CIRepo != "" {
-		return fmt.Sprintf("check %s (ci_repo %q): %s", e.BlockID, e.CIRepo, e.Rule)
-	}
-	return fmt.Sprintf("check %s (ci_check %q): %s", e.BlockID, e.CICheck, e.Rule)
+	return fmt.Sprintf("check %s (%s %q): %s", e.BlockID, e.Attribute, e.Value, e.Rule)
 }
 
 // checkBlockNodes is every `check` block of tree in document order. A block repeating the id of a
@@ -276,7 +272,7 @@ func introducedCIChecks(tree, prior *pmdoc.Node) []introducedCICheck {
 // introduces carrying `ci_check` or `ci_repo`, over the tree before it) hold one that breaks a
 // rule that reads its attributes alone, naming the first such block in document order
 // (ErrInvalidCICheck). Each block is held to the three rules of a check CI proves where it carries
-// `ci_check` (CICheckRule), then to the two of `ci_repo` (CIRepoRule). It reads nothing but those
+// `ci_check` (CICheckRule), then to the two of `ci_repo` (ciRepoRule). It reads nothing but those
 // blocks, so every write runs it among its checks of the text alone, before any check that reads
 // the database: a new document's seed in seedRendering, which a markdown round trip asked for a
 // new document's refusals shares, and applyLive and a rebuild from markdown ahead of
@@ -286,11 +282,11 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
 		if CarriesCICheck(block.check) {
 			if rule := CICheckRule(block.check); rule != "" {
-				return &ErrInvalidCICheck{BlockID: block.blockID, CICheck: block.check.CICheck, Rule: rule}
+				return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: block.check.CICheck, Rule: rule}
 			}
 		}
-		if rule := CIRepoRule(block.check); rule != "" {
-			return &ErrInvalidCICheck{BlockID: block.blockID, CIRepo: block.check.CIRepo, Rule: rule}
+		if rule := ciRepoRule(block.check); rule != "" {
+			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_repo", Value: block.check.CIRepo, Rule: rule}
 		}
 	}
 	return nil
@@ -312,7 +308,7 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 			return err
 		}
 		if recorded {
-			return &ErrInvalidCICheck{BlockID: block.blockID, CICheck: block.check.CICheck, Rule: ciCheckRuleRecorded}
+			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: block.check.CICheck, Rule: ciCheckRuleRecorded}
 		}
 	}
 	return nil
@@ -350,7 +346,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 		}
 		repair := deleteJudgedCICheck
 		if rule == "" {
-			rule, repair = CIRepoRule(check), deleteJudgedCIRepo
+			rule, repair = ciRepoRule(check), deleteJudgedCIRepo
 		}
 		if rule == "" {
 			continue

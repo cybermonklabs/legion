@@ -331,8 +331,8 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	stopProcess(t, previous)
 
-	// The current build creates and answers the ask. SQL stores the reading as a version a build
-	// that writes reading blocks stores it, whichever build this head is.
+	// The current build creates and answers the ask. SQL stores the reading as a build that writes
+	// reading blocks stores it, so the case holds whether or not the build of this head can write one.
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)
 	readingAsk := ":::ask{#read-it urgency=\"med\" multiple=\"false\"}\nRead it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
