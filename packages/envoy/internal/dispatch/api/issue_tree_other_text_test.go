@@ -8,11 +8,11 @@ import (
 
 // TestAChildsSpecViewCarriesNoCommentOnABlockMovedUnderTheRequirementAbove holds the read of the
 // comments on the text of another issue's node (otherTextCommentsStatement) to that node's own
-// text (R8): a block a move of the node route placed under the node, and a finding moved there,
-// are no text of it. An issue born converted holds in its spec the requirement r1 and a paragraph,
-// and a trade-off lens on r1 holds a finding; alice moves the paragraph and the finding under r1
-// through PATCH /api/v1/issues/{key}/nodes/{id}, which places the paragraph refs.PlacementStored. A
-// child born converted holds a check that serves r1, so its ?view=spec carries r1 as context. Alice
+// text (R8): a block a move of the node route placed under the node (refs.PlacementStored), and a
+// finding moved there, which holds no placement value, are no text of it. An issue born converted
+// holds in its spec the requirement r1 and a paragraph, and a trade-off lens on r1 holds a finding;
+// alice moves both under r1 through PATCH /api/v1/issues/{key}/nodes/{id}. A child born converted
+// holds a check that serves r1, so its ?view=spec carries r1 as context. Alice
 // comments on r1's text, on the moved paragraph's text through its document anchor, and on the
 // moved finding's text through its node anchor, each on the issue above. The child's ?view=spec
 // answers r1 as context of the issue above and the comment on its text under it, and neither the
@@ -42,6 +42,9 @@ func TestAChildsSpecViewCarriesNoCommentOnABlockMovedUnderTheRequirementAbove(t 
 	}
 	if placement := moveValueOf(t, rig.database, refsKindOf(paragraph), storeIDOf(paragraph), refs.AttributePlacement); placement != refs.PlacementStored {
 		t.Fatalf("the paragraph %s holds the placement %q once moved, want %q: this case proves nothing", paragraph, placement, refs.PlacementStored)
+	}
+	if placement := moveValueOf(t, rig.database, refsKindOf(finding.ID), storeIDOf(finding.ID), refs.AttributePlacement); placement != "" {
+		t.Fatalf("the finding %s holds the placement %q once moved, want none: only the block index states a placement, of a block of a document's text", finding.ID, placement)
 	}
 
 	below := createDigestChild(t, rig.handler, rig.database, "OTEXT", "The child whose spec view carries the requirement above", commentsOnTextChildSpec+"\n", above.Key, false)

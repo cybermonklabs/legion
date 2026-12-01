@@ -27,13 +27,13 @@ import (
 // reads. The text of such a node is the node and each block under it that is its own text, at
 // most $8 links down (pmdoc.MaxTreeDepth), each placed under the one above by its current part_of
 // (texts) and, as typedOwnText reads a typed block's own text at the read's cut, no typed block -
-// its node row's supertag is a block's - placed by the text - its placement value at the cut
-// (waitingValue) is refs.PlacementText - and no finding (graphstore.FindingIDSQL). A block a move
-// of the node route placed under the node (refs.PlacementStored) and a finding moved there are no
-// text of it: a comment on one stands on it only where the answer returns it as a node of its own
-// (R8). A paragraph of a typed block's words, which a document anchor names, is no node the read
-// returns, and the read with no view lifts a comment on one of the issue's own to the typed block
-// (keep).
+// its node row's supertag is a block's - placed by the text: its placement value at the cut
+// (treeCutValue) is refs.PlacementText, which only the block index states, of a block of a
+// document's text. A block a move of the node route placed under the node (refs.PlacementStored)
+// and a finding moved there, which holds no placement, are no text of it: a comment on one stands
+// on it only where the answer returns it as a node of its own (R8). A paragraph of a typed block's
+// words, which a document anchor names, is no node the read returns, and the read with no view
+// lifts a comment on one of the issue's own to the typed block (keep).
 //
 // An address reaches a text, as refs.TreeMovedTo carries the address of a comment of the issue's
 // own to a node (resolveTextThreads), where it is one, and where it is the start of a walk of
@@ -66,7 +66,7 @@ var otherTextCommentsStatement = `
 		cross join lateral (
 			select distinct t.from_id from graph_tuples t
 			where t.to_kind = texts.kind and t.to_id = texts.id and t.kind = '` + graphstore.TuplePartOf + `'
-			  and t.from_kind = '` + refs.BlockNodeKind + `' and not ` + graphstore.FindingIDSQL(`t.from_id`) + ` and ` + treeCutSQL + `
+			  and t.from_kind = '` + refs.BlockNodeKind + `' and ` + treeCutSQL + `
 			offset 0
 		) below
 		cross join lateral (
@@ -78,7 +78,7 @@ var otherTextCommentsStatement = `
 			where parents.asserted
 			order by parents.seq desc limit 1
 		) placed
-		cross join lateral (` + waitingValue(refs.BlockNodeKind, `below.from_id`, refs.AttributePlacement, false) + `) placement
+		cross join lateral (` + treeCutValue(refs.BlockNodeKind, `below.from_id`, refs.AttributePlacement, false) + `) placement
 		left join graph_nodes typed on typed.kind = '` + refs.BlockNodeKind + `' and typed.id = below.from_id
 		where texts.kind = '` + refs.BlockNodeKind + `' and texts.depth < $8
 		  and placed.to_kind = texts.kind and placed.to_id = texts.id

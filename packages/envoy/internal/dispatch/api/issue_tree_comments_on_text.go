@@ -835,23 +835,6 @@ func (b *issueTreeBuilder) queueCommentAnchors(batch *pgx.Batch, comments []stri
 	batch.Queue(anchorContainersStatement, comments, pmdoc.MaxTreeDepth, seq, at, refs.VisibilityArg(b.who)).Query(b.anchorContainers)
 }
 
-// anchorContainerValue is a lateral's body reading, at the read's cut (treeCutSQL), the
-// value of attribute out of the block climb.id, as the walk of the tree reads a node's value at a
-// cut (refs.TreeCut): the newest tuple of that attribute by its time and then its seq, held where
-// it asserts and null where it retracts, its first line alone where opening says so.
-func anchorContainerValue(attribute string, opening bool) string {
-	held := `t.to_id`
-	if opening {
-		held = `split_part(t.to_id, chr(10), 1)`
-	}
-	return `select case when t.asserted then ` + held + ` end as held
-		from graph_tuples t
-		where t.from_kind = '` + refs.BlockNodeKind + `' and t.from_id = climb.id and t.kind = '` + attribute + `'
-		  and t.to_kind = '` + graphstore.KindValue + `' and ` + treeCutSQL + `
-		order by t.at desc, t.seq desc
-		limit 1`
-}
-
 // anchorContainersStatement climbs, at the read's cut (treeCutSQL), from the block that
 // the orphaned document anchor of each comment $1 names (graphstore.AnchorBlockAddressSQL) up that
 // block's part_of chain, as the walk of the tree reads a node's part_of at a cut (refs.TreeCut): of
@@ -891,8 +874,8 @@ var anchorContainersStatement = `
 	       state.held is not distinct from '` + graphstore.StateGone + `',
 	       coalesce(` + refs.VisibleKindRow(refs.BlockNodeKind, "node", "$5") + `, true)
 	from climb
-	left join lateral (` + anchorContainerValue(graphstore.AttributeText, true) + `) opening on true
-	left join lateral (` + anchorContainerValue(graphstore.AttributeState, false) + `) state on true
+	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, graphstore.AttributeText, true) + `) opening on true
+	left join lateral (` + treeCutValue(refs.BlockNodeKind, `climb.id`, graphstore.AttributeState, false) + `) state on true
 	left join graph_nodes node on node.kind = '` + refs.BlockNodeKind + `' and node.id = climb.id
 	order by climb.comment, climb.depth`
 
