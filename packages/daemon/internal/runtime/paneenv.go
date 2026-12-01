@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -213,4 +214,34 @@ func PaneVariableRefusal(name, value string) string {
 		return "its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"
 	}
 	return ""
+}
+
+// UnderPaneData is whether file stands below one of dirs, the directories a pane keeps its own
+// data in (PaneDataDirsNamer): the registration rule's one reading of "under" (supervise's
+// checkSessionNames) and the launch's own, which carries a recorded file that stands under none
+// of them rather than have the pane user look for it (tmux's launch, D16 of the plan of
+// dispatch://INFRA-3930).
+//
+// It is a prefix by path element and never by string, over paths this process does not resolve:
+// file and the directory must each be absolute and already clean, and the part of file below the
+// directory must lead nowhere above it (filepath.Rel and filepath.IsLocal, as cmd/legion reads a
+// recorded session's path against a sessions directory). So `/home/pane-user-2/x` stands under
+// none of `/home/pane-user`, and neither does `/home/pane-user/../legion/x`. A file equal to a
+// directory stands under it, which no session file is: a session is a file in a folder of one.
+// Nothing here reads the filesystem, so a symlink that leads out of a directory is not seen —
+// what the daemon then opens is held to its own rule, which follows no symlink at any step
+// (paneuser.OpenRegularNoFollow, tmux's theDaemonsOwnPaneSession).
+func UnderPaneData(file string, dirs []string) bool {
+	if !filepath.IsAbs(file) || file != filepath.Clean(file) {
+		return false
+	}
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if below, err := filepath.Rel(filepath.Clean(dir), file); err == nil && filepath.IsLocal(below) {
+			return true
+		}
+	}
+	return false
 }

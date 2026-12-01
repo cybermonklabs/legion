@@ -2652,6 +2652,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		PaneDataDirs:       paneDataDirs(rt, cfg),
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
@@ -3382,6 +3383,24 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // (api.Options.NoPluginInstall, api's staleClaim).
 func noPluginInstall(cfg config.Config, c supervise.Claim) bool {
 	return cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
+}
+
+// paneDataDirs is where a claim's own agent keeps the data of the harness it runs, as the
+// runtime that launched it names them (supervise.Deps.PaneDataDirs, runtime.PaneDataDirsNamer):
+// the tmux runtime's pane user's HOME and XDG_DATA_HOME, and a Claude Code claim's own Claude
+// Code directory. The backend is the daemon's configuration and nothing the claim records
+// (config.Config.BackendFor, as noPluginInstall reads it), so it is composed here, where both
+// are known. It is nil for a runtime that names no such directories — the Sandbox runtime, and
+// the tmux runtime of a deployment that runs its panes as the daemon's own user — and the
+// supervisor then refuses no registration by where its session file stands.
+func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) []string {
+	namer, names := rt.(runtime.PaneDataDirsNamer)
+	if !names {
+		return nil
+	}
+	return func(c supervise.Claim) []string {
+		return namer.PaneDataDirs(c.Token, cfg.BackendFor(c.Role))
+	}
 }
 
 // podStarts is the gate the machines of this daemon start their roles' processes through

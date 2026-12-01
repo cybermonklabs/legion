@@ -1410,6 +1410,21 @@ type Deps struct {
 	// topic (internal/daemon's openPodUpdate), and the replacement brings it up on a new image
 	// (internal/daemon's refreshStalePlugins).
 	NoPluginInstall func(c Claim) bool
+	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
+	// it runs, where the deployment runs its agents as a Unix user of their own: that user's
+	// HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code claim, that
+	// claim's own Claude Code directory and no other claim's. The daemon reads them from the
+	// runtime that launched the claim and the backend its role runs on
+	// (runtime.PaneDataDirsNamer, internal/daemon's paneDataDirs). A registration whose session
+	// file stands under none of them, and one that names no session file at all, is refused
+	// (checkSessionNames): the file a claim records is the path its own agent registered, and
+	// under such a user that agent is that user, so a file anywhere else is one the agent named
+	// and did not write (dispatch://INFRA-3930 R4, D16).
+	//
+	// It answers no directory, and nil asks nothing, where the deployment runs its agents as
+	// the daemon's own user or in pods of their own: nothing of a registration is refused here
+	// then, and a claim may record a session file wherever its harness wrote one.
+	PaneDataDirs func(c Claim) []string
 	// TaskConfirmed is told of each claim whose pending delivery a turn has just confirmed: the
 	// agent took the work the daemon gave it. The workflow decides what a root still owes its
 	// architect from that (admission's ReconcileAwaiting), so without it a root whose wait was

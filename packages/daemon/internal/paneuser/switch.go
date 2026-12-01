@@ -272,19 +272,30 @@ type SearchedDir struct {
 // FindSessionRequest is the find-session op: the session a launch resumes, named by the path the
 // claim recorded (Recorded) or, for a claim that recorded no path of it, by its id alone (ID),
 // and the sessions directories the launch searches, in the order searched (Dirs, which the
-// daemon resolved: the pane's own and, for an Oh My Pi pane, the one this daemon's panes used
-// before this release). A request names exactly one of Recorded and ID.
+// daemon resolved: the pane's own, and, for a deployment that names no pane user, the one this
+// daemon's panes used before this release). A request names exactly one of Recorded and ID.
+//
+// DirsOnly holds the search to Dirs: neither a recorded path nor its own sessions directory,
+// which the search adds itself, is read. The daemon sets it for a recorded path standing under
+// none of the directories the pane keeps its own data in (runtime.UnderPaneData), which the
+// claim recorded before the deployment named a pane user: that path's own sessions directory is
+// then one of the daemon's, and the daemon has already judged the file itself, carrying it over
+// where its own rule allows and refusing it where it does not. So the pane user searches only
+// its own directories, and a directory it may not read is never a search result (D16 of the
+// plan of dispatch://INFRA-3930).
 type FindSessionRequest struct {
 	Recorded string        `json:"recorded,omitempty"`
 	ID       string        `json:"id,omitempty"`
 	Dirs     []SearchedDir `json:"dirs,omitempty"`
+	DirsOnly bool          `json:"dirsOnly,omitempty"`
 }
 
 // FindSessionAnswer is the one line the find-session op answers: the file the search found (""
-// for none), every sessions directory it looked in — the request's, and, for a recorded path,
-// that path's own, which the search adds itself — and what it passed over because this user
-// could not read it, each with why. Error is a failure to look, never the session's absence: the
-// launch keeps the session and tries again, where a session found nowhere starts a fresh agent.
+// for none), every sessions directory it looked in — the request's, and, for a recorded path
+// the request did not hold to them (FindSessionRequest.DirsOnly), that path's own, which the
+// search adds itself — and what it passed over because this user could not read it, each with
+// why. Error is a failure to look, never the session's absence: the launch keeps the session and
+// tries again, where a session found nowhere starts a fresh agent.
 type FindSessionAnswer struct {
 	Found    string        `json:"found,omitempty"`
 	Searched []SearchedDir `json:"searched,omitempty"`

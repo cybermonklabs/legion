@@ -3,6 +3,7 @@ package claim
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -364,6 +365,48 @@ func SessionNameTooLong(what string, bytes int) Refusal {
 func SessionFileNotClean(file string) Refusal {
 	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
 		"the session file %q is not a clean path; a session file is the path of the file the agent writes, as filepath.Clean writes it: no `.` part, no `..` part but at the start of a relative path, and no doubled or trailing `/`", file)}
+}
+
+// SessionFileOutsideThePanesData refuses a registration whose session file stands under none of
+// dirs, the directories the pane's own harness keeps its data in, under a deployment whose panes
+// run as a Unix user of their own (`runtime.tmux.pane_user`): that user's HOME, the
+// XDG_DATA_HOME the pane is given, and, for a Claude Code claim, that claim's own Claude Code
+// directory and no other claim's (supervise's checkSessionNames, over the directories the
+// runtime that launched the claim names). A pane registers the path of the file its own agent
+// writes, and that file stands where that agent keeps its data; a path anywhere else is a file
+// of the daemon's own that the pane named — its legion.yaml, its ~/.pgpass, its NATS seed —
+// which the claim's next launch would otherwise carry into the pane user's own sessions
+// directory for it to read (dispatch://INFRA-3930 R4, D16). It is a 400: the request names a
+// file no agent of this pane wrote. Nothing of the registration is recorded, so the claim keeps
+// the session it records and the daemon's record of a file outside these directories stays what
+// it was, one from before the deployment named a pane user.
+func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
+	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
+		"the session file %q stands under none of the directories this pane keeps its own data in (%s); a pane registers the session file its own agent wrote",
+		file, namedDirs(dirs))}
+}
+
+// SessionFileUnnamed refuses a registration that names no session file at all, under a
+// deployment whose panes run as a Unix user of their own (SessionFileOutsideThePanesData names
+// the same directories). Every harness the daemon launches writes its session as a file and
+// registers that path, so a registration without one records a claim the daemon could later
+// resume only by searching for its session id — and under a pane user it is exactly a claim
+// recording an id and no file that the daemon takes for one recorded before the deployment
+// named that user, and searches its own older directories for (D16). It is a 400, as
+// SessionFileOutsideThePanesData is; the route refuses an empty `ompSessionFile` before this
+// (api's register, which requires the field), so this is the supervisor's own guarantee.
+func SessionFileUnnamed(dirs []string) Refusal {
+	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
+		"this registration names no session file; a pane registers the session file its own agent wrote, under %s", namedDirs(dirs))}
+}
+
+// namedDirs is how a refusal names the directories a pane keeps its own data in: each as it
+// stands, in the order given, the last joined with `or`.
+func namedDirs(dirs []string) string {
+	if len(dirs) < 2 {
+		return strings.Join(dirs, "")
+	}
+	return strings.Join(dirs[:len(dirs)-1], ", ") + " or " + dirs[len(dirs)-1]
 }
 
 // SessionNameUnheldRefusal refuses a claim that records a session name the daemon cannot hold: one

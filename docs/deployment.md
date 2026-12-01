@@ -1509,18 +1509,35 @@ dropped, since each names a resource of the daemon's user that the pane user can
 
 A pane's Oh My Pi sessions stand under that `HOME`, so a claim whose panes ran as the daemon's
 own user before the key was set records a session file the pane user cannot read.
+Under a pane user the daemon refuses a registration that names a session file standing under
+none of the directories the pane keeps its own data in — the pane user's `HOME`, the
+`XDG_DATA_HOME` the pane is given, and, for a Claude Code claim, that claim's own
+`<state_dir>/claude/<claim>` and no other claim's — and one that names no session file at all,
+with a 400 that names the file and those directories and records nothing.
+"Under" is a prefix by path element, so a home whose name merely begins with the pane's is
+outside it.
+A pane therefore cannot register a file of the daemon's at all, and a claim that records one, or
+that records a session id and no file, recorded it before the key was set.
 The next launch of such a claim carries that file into the pane user's own sessions directory,
 resumes the copy there and logs one warning naming both paths.
+The daemon carries before the pane user looks: it reads its own directories itself, and only
+where it carried nothing does the pane user search, of its own directories alone, so no search
+of a pane's ever reads a directory of the daemon's and no unreadable directory fails a launch.
+For a claim that records a session id and no file, the daemon looks for `<timestamp>_<id>.jsonl`
+in its own panes' sessions directories and carries what it finds there, before the same search.
 It carries one kind of file and no other: a regular file, owned by the daemon's user and reached
 through no symlink at any step of its path, standing one folder below a sessions directory this
 daemon's own panes kept their sessions in — `$HOME/.omp/agent/sessions` of the daemon's account,
 or the directory its panes used before this release, under `<state_dir>/home/.local/share` —
 and named for the session id the claim recorded (`<timestamp>_<session id>.jsonl`).
 The daemon opens nothing else a claim records, whatever the path: the recorded path is the one
-the claim's agent registered, and under a pane user that agent is the pane user, so a claim can
-name any file the daemon reads.
+the claim's agent registered, and under a pane user that agent is the pane user, so a claim
+recorded before the key was set can name any file the daemon reads.
 A recorded path the rule turns down is resumed from nowhere and the claim starts a fresh agent,
 as a claim whose session this host no longer holds does.
+The daemon searches none of its own directories by that claim's id.
+A Claude Code claim is carried at no point: its sessions stand under the state directory, which
+moved with neither user.
 
 Boot proves the rule works before it starts anything.
 It runs `legion worker-shim host self-test` through the switch, and refuses a run that fails
