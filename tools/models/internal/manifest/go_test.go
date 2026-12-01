@@ -103,26 +103,62 @@ func TestDerivedReadsIncludeReplacementSymlinkChain(t *testing.T) {
 	}
 }
 
-// A module under a linked directory, pk -> real, is read where the kernel
-// reads it: its go.mod and package there are validation inputs, beside the
-// link.
-func TestDerivedReadsIncludeModuleUnderLinkedDirectory(t *testing.T) {
-	f := newFixture(t)
-	test := f.addGo(f.model, "replay")
-	test["module"], test["package"] = "pk/mod", "checks"
-	f.write("real/mod/go.mod", "module example.com/app\ngo 1.23\n")
-	f.write("real/mod/checks/check_test.go", "package checks\n")
-	if err := os.Symlink("real", filepath.Join(f.root, "pk")); err != nil {
-		t.Fatal(err)
-	}
-	f.save()
-	got, err := DerivedReads(t.Context(), f.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"pk", "real/mod/go.mod", "real/mod/checks/**"} {
-		if !strings.Contains("\n"+got, "\n"+path+"\n") {
-			t.Errorf("%s missing from read inputs:\n%s", path, got)
-		}
+// A Go test whose workspace has a member under a symbolic link is refused by
+// validation, and by the reads and the walk that callers reach without it,
+// naming the member and the link: the test's own module under pk -> real, by
+// a relative or an absolute link, and a module the root go.work uses there.
+// The same modules under no link validate.
+func TestGoTestMemberUnderALinkIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, module, use string
+		absolute, linked  bool
+	}{
+		{"the test's module, by a relative link", "pk/mod", "", false, true},
+		{"the test's module, by an absolute link", "pk/mod", "", true, true},
+		{"a module the root go.work uses", "app", "./pk/mod", false, true},
+		{"control: the test's module under no link", "real/mod", "", false, false},
+		{"control: a used module under no link", "app", "./real/mod", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			test := f.addGo(f.model, "replay")
+			test["module"], test["package"] = tc.module, "checks"
+			addComparison(f.model, "goAgrees", "replay")
+			for _, dir := range []string{"real/mod", "app"} {
+				f.write(dir+"/go.mod", "module example.com/"+filepath.Base(dir)+"\ngo 1.23\n")
+				f.write(dir+"/checks/check_test.go", "package checks\n")
+			}
+			if tc.use != "" {
+				f.write("go.work", "go 1.23\n\nuse (\n\t./app\n\t"+tc.use+"\n)\n")
+			}
+			target := "real"
+			if tc.absolute {
+				root, err := filepath.EvalSymlinks(f.root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target = filepath.Join(root, "real")
+			}
+			if tc.linked {
+				if err := os.Symlink(target, filepath.Join(f.root, "pk")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.linked {
+				f.valid(1)
+				if _, err := DerivedReads(t.Context(), f.root); err != nil {
+					t.Fatalf("the reads of a workspace under no link: %v", err)
+				}
+				return
+			}
+			const reason = "Go module pk/mod is under the symbolic link pk: Go joins"
+			f.refused("go_tests[0].module", reason)
+			if _, err := DerivedReads(t.Context(), f.root); err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("the reads give %v, want the refusal %q", err, reason)
+			}
+			if _, err := Workspace(t.Context(), f.root, tc.module); err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("the walk gives %v, want the refusal %q", err, reason)
+			}
+		})
 	}
 }

@@ -400,6 +400,48 @@ func TestTreePointsAMembersAbsoluteReplacementsAtTheTree(t *testing.T) {
 	}
 }
 
+// Go joins a member's relative replacement path to the path its use line
+// names (makeMainModules in cmd/go/internal/modload): with pk -> deep/real and
+// ./pk/mod a member, ../../lib is lib, where from deep/real/mod, where the
+// link leads and a scratch tree names the member, it is deep/lib. So the walk
+// refuses the member by name. The same member named where it lies resolves
+// as the checkout does.
+func TestWorkspaceRefusesAMemberUnderALink(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(map[bool]string{true: "under a link", false: "control: under no link"}[linked], func(t *testing.T) {
+			root := t.TempDir()
+			use := "./deep/real/mod"
+			if linked {
+				use = "./pk/mod"
+				link(t, root, "pk", "deep/real")
+			}
+			put(t, root, "go.work", "go 1.23\n\nuse (\n\t./app\n\t"+use+"\n)\n")
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\n")
+			put(t, root, "app/app_test.go", libTest)
+			put(t, root, "deep/real/mod/go.mod", "module example.com/other\ngo 1.23\nreplace example.com/lib => ../../lib\n")
+			for dir, value := range map[string]string{"lib": "lib", "deep/lib": "deep/lib"} {
+				put(t, root, dir+"/go.mod", "module example.com/lib\ngo 1.23\n")
+				put(t, root, dir+"/lib.go", libSource(value))
+			}
+			if !linked {
+				resolvesAsCheckout(t, root, "value deep/lib")
+				return
+			}
+			if got := goTestValue(t, root, ""); got != "lib" {
+				t.Fatalf("control: the checkout builds with %q, want lib", got)
+			}
+			w, err := Workspace(t.Context(), root, "app")
+			if err == nil {
+				tree := treeOf(t, root, w)
+				t.Fatalf("a member under a link is not refused; the tree builds with %q where the checkout builds with lib", goTestValue(t, tree, filepath.Join(tree, "go.work")))
+			}
+			if want := "Go module pk/mod is under the symbolic link pk: Go joins"; !strings.Contains(err.Error(), want) {
+				t.Fatalf("a member under a link gives %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 // A used directory without a go.mod inside another module is refused, as Go
 // refuses it ("cannot load module sub listed in go.work file"), rather than
 // read as the enclosing module.

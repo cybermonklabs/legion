@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -95,19 +96,15 @@ func TestMiddleLinkBecomingDirectorySelectsModel(t *testing.T) {
 	}
 }
 
-// A module under a linked directory, pk -> real, is read where the kernel
-// reads it, so a change to its pins or its package there selects the model,
-// as the same change to an unlinked module does.
-func TestLinkedModuleSelectsOnThePathsTheKernelReads(t *testing.T) {
+// A module under a linked directory, pk -> real, is refused by the walk
+// (manifest validation refuses it first), so selection cannot read its
+// workspace and selects the model on any change it cannot place, saying why.
+func TestLinkedModuleSelectsWithTheRefusal(t *testing.T) {
 	root := t.TempDir()
 	for name, text := range map[string]string{
-		"real/mod/go.mod":                "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../../lib\n",
-		"real/mod/go.sum":                "",
-		"real/mod/README.md":             "",
-		"real/mod/checks/main_test.go":   "package checks\nimport(\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T){_ = lib.Value()}\n",
-		"real/mod/checks/testdata/value": "1",
-		"lib/go.mod":                     "module example.com/lib\ngo 1.23\n",
-		"lib/lib.go":                     "package lib\nfunc Value() int { return 1 }\n",
+		"real/mod/go.mod":              "module example.com/checks\ngo 1.23\n",
+		"real/mod/README.md":           "",
+		"real/mod/checks/main_test.go": "package checks\n",
 	} {
 		p := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -121,20 +118,9 @@ func TestLinkedModuleSelectsOnThePathsTheKernelReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{{Module: "pk/mod", Package: "checks"}}}}
-	for _, tc := range []struct {
-		path string
-		want int
-	}{
-		{"real/mod/checks/main_test.go", 1}, // compiled package control
-		{"real/mod/README.md", 0},           // read by nothing
-		{"real/mod/go.mod", 1},
-		{"real/mod/go.sum", 1},
-		{"real/mod/checks/testdata/value", 1},
-	} {
-		packages := &Packages{Root: root, Run: checker.Capture}
-		var stderr bytes.Buffer
-		if got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr); len(got) != tc.want || stderr.Len() != 0 {
-			t.Errorf("a change to %s selected %d models, want %d; stderr=%s", tc.path, len(got), tc.want, &stderr)
-		}
+	packages := &Packages{Root: root, Run: checker.Capture}
+	var stderr bytes.Buffer
+	if got := Changed(t.Context(), root, []Model{model}, []string{"real/mod/README.md"}, packages.List, &stderr); len(got) != 1 || !strings.Contains(stderr.String(), "Go module pk/mod is under the symbolic link pk") {
+		t.Errorf("a change under a linked module selected %d models, want 1 with the refusal; stderr=%s", len(got), &stderr)
 	}
 }

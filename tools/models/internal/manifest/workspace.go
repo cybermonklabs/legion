@@ -124,6 +124,86 @@ func outside(path string) error {
 	return fmt.Errorf("Go module %s is outside the repository", path)
 }
 
+// linkOn returns the first symbolic link, repository-relative, among the
+// components of path, an absolute path, or "" when it passes through none,
+// leaves root or names nothing there.
+func linkOn(root, path string) (string, error) {
+	local, err := filepath.Rel(root, filepath.Clean(path))
+	if err != nil || !filepath.IsLocal(local) {
+		return "", nil
+	}
+	current := root
+	for _, part := range components(local) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return filepath.Rel(root, current)
+		}
+	}
+	return "", nil
+}
+
+// memberUnderLink refuses a member of a Go test's workspace whose path, as
+// the manifest, the runner or the root go.work names it, passes through a
+// symbolic link. Go joins a member's relative replacement paths to that path,
+// while a scratch tree's go.work names the member where the link leads, so
+// the two could build different modules.
+func memberUnderLink(member, link string) error {
+	return fmt.Errorf("Go module %s is under the symbolic link %s: Go joins a workspace module's relative replacement paths to the path that names it, and a scratch tree names the module where the link leads, so the two could build different modules", member, link)
+}
+
+// linkedMember refuses a Go test whose workspace has a member under a
+// symbolic link (see memberUnderLink): its module, the tools module where the
+// repository has one, which the runner adds, and each module the root go.work
+// uses. uses reads the root go.work's use paths.
+func linkedMember(root, module string, uses func() ([]string, error)) error {
+	members := []string{module}
+	if RegularFile(filepath.Join(root, "tools", "go.mod")) {
+		members = append(members, "tools")
+	}
+	used, err := uses()
+	if err != nil {
+		return err
+	}
+	for _, member := range append(members, used...) {
+		full := member
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(root, full)
+		}
+		link, err := linkOn(root, full)
+		if err != nil {
+			return err
+		}
+		if link != "" {
+			name, _ := filepath.Rel(root, filepath.Clean(full))
+			return memberUnderLink(name, link)
+		}
+	}
+	return nil
+}
+
+// workUses reads the use paths of the go.work at root, if it has one.
+func workUses(ctx context.Context, root string) ([]string, error) {
+	if !RegularFile(filepath.Join(root, "go.work")) {
+		return nil, nil
+	}
+	var work struct{ Use []struct{ DiskPath string } }
+	if err := goJSON(ctx, root, []string{"work", "edit", "-json", filepath.Join(root, "go.work")}, &work); err != nil {
+		return nil, err
+	}
+	var uses []string
+	for _, use := range work.Use {
+		uses = append(uses, use.DiskPath)
+	}
+	return uses, nil
+}
+
 // materialise copies a path the tree does not hold from the checkout it was
 // copied from, and says whether it copied one. A tree copied before a fault's
 // patch holds no file of a module the patch names.
@@ -395,16 +475,28 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 	// replacements of its go.mod, which Go applies to the build. A module
 	// reached first as a target is followed when it is reached as a member.
 	// Go reads a replacement by a module version from the member's go.mod,
-	// which a tree copies, so the walk has nothing to read for one.
+	// which a tree copies, so the walk has nothing to read for one. A member
+	// under a symbolic link is refused (see memberUnderLink); the check comes
+	// after the lookup, which fills a fault's tree with what the patch names.
 	followed := map[string]bool{}
 	member := func(directory string) (string, error) {
 		full := directory
 		if !filepath.IsAbs(full) {
 			full = filepath.Join(root, full)
 		}
-		resolved, err := resolve(full)
+		lexical, err := relocate(full)
 		if err != nil {
 			return "", err
+		}
+		resolved, err := resolve(lexical)
+		if err != nil {
+			return "", err
+		}
+		if link, err := linkOn(root, lexical); err != nil {
+			return "", err
+		} else if link != "" {
+			name, _ := filepath.Rel(root, filepath.Clean(lexical))
+			return "", memberUnderLink(name, link)
 		}
 		local, err := module(resolved, false)
 		if err != nil || followed[local] {

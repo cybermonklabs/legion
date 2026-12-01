@@ -119,13 +119,12 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				// replacements apply, so a target Go never reads selects the
 				// model too: a selection too many, never one missed. Go reads
 				// no replacement in the go.mod of a module it reached through
-				// one, so a replacement there selects nothing. They are read
-				// where the kernel reads them, so a module under a linked
-				// directory selects the model there too, as its package does,
-				// and so does the target of a pin that is itself a link, with
-				// each link on the way, which Resolve adds to the inputs.
-				module := workspace.Directories[0]
-				pins := []string{filepath.Join(module, test.Package)}
+				// one, so a replacement there selects nothing. No module of
+				// the workspace is under a linked directory (the walk refuses
+				// one), but a pin may be a link, which Go reads at its target:
+				// that target selects the model too, with each link on the
+				// way, which Resolve adds to the inputs.
+				var pins []string
 				for _, directory := range workspace.Directories {
 					for _, name := range []string{"go.mod", "go.sum"} {
 						pin := filepath.Join(directory, name)
@@ -275,8 +274,7 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	if err != nil {
 		return nil, err
 	}
-	// go list runs where the kernel reads the module, as the walk resolves it.
-	module := filepath.Join(root, workspace.Directories[0])
+	module := filepath.Join(root, test.Module)
 	work, err := os.MkdirTemp("", "model-go-work-")
 	if err != nil {
 		return nil, err

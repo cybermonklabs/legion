@@ -50,6 +50,7 @@ func LeanTheoremName(line string) string {
 type validator struct {
 	prefix, root, git string
 	record            func(string)
+	workUses          func() ([]string, error) // the root go.work's use paths, read once per load
 }
 
 func (v validator) error(field, reason string) *Error {
@@ -337,7 +338,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	goNames, fuzz, err := v.goTests(m, kind)
+	goNames, fuzz, err := v.goTests(ctx, m, kind)
 	if err != nil {
 		return err
 	}
@@ -437,7 +438,7 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 	return c, defs, nil
 }
 
-func (v validator) goTests(m object, kind string) (set, int, error) {
+func (v validator) goTests(ctx context.Context, m object, kind string) (set, int, error) {
 	names := make(set)
 	fuzz := 0
 	tests, err := v.optionalArray(m, "go_tests", "go_tests")
@@ -461,6 +462,13 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 		v.recordPath(modFile)
 		if !fileKind(modFile, "file") {
 			return nil, 0, v.error(field+".module", "directory has no go.mod")
+		}
+		uses := v.workUses
+		if uses == nil {
+			uses = func() ([]string, error) { return workUses(ctx, v.root) }
+		}
+		if err := linkedMember(v.root, test.text("module"), uses); err != nil {
+			return nil, 0, v.error(field+".module", err.Error())
 		}
 		if _, err := v.path(test.get("package"), field+".package", module, "directory"); err != nil {
 			return nil, 0, err

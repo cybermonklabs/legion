@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf16"
 )
@@ -158,10 +159,11 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		return Manifest{}, err
 	}
 	ids := make(set)
+	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
 		v := modelValidator(i, model)
-		v.root, v.git, v.record = resolved, git, record
+		v.root, v.git, v.record, v.workUses = resolved, git, record, uses
 		if !ok {
 			return Manifest{}, v.error("model", "expected an object")
 		}

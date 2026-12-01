@@ -93,15 +93,20 @@ func TestReplacementFollowsLinkBeforeDotDot(t *testing.T) {
 	}
 }
 
-// A Go test module reached through a linked parent directory, pk -> real, runs
-// where the kernel reads it: in the copy, pk is the link, and real/mod holds
-// the module's pins, its packages and their test data, which the tree copies
-// through pk. The kernel and the walk both follow an absolute target inside
-// the repository, where os.Root refuses one, so the copy reads the walk's
-// resolved paths.
-func TestModuleUnderLinkedParentRunsWhereTheKernelReadsIt(t *testing.T) {
-	for _, absolute := range []bool{false, true} {
-		t.Run(map[bool]string{false: "relative link", true: "absolute link"}[absolute], func(t *testing.T) {
+// A Go test module reached through a linked parent directory, pk -> real, is
+// refused by the runner too, when it runs without manifest validation, by a
+// relative or an absolute link: Go joins the module's relative replacement
+// paths to pk/mod, which names it, and the scratch tree to real/mod, where the
+// link leads. The same module named where it lies passes.
+func TestRunnerRefusesAModuleUnderALinkedParent(t *testing.T) {
+	for _, tc := range []struct {
+		name, link, module string
+	}{
+		{"relative link", "real", "pk/mod"},
+		{"absolute link", "{root}/real", "pk/mod"},
+		{"control: no link", "", "real/mod"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			s, m := replacementFixture(t)
 			if err := os.MkdirAll(filepath.Join(s.Root, "real"), 0o755); err != nil {
 				t.Fatal(err)
@@ -109,43 +114,27 @@ func TestModuleUnderLinkedParentRunsWhereTheKernelReadsIt(t *testing.T) {
 			if err := os.Rename(filepath.Join(s.Root, "mod"), filepath.Join(s.Root, "real", "mod")); err != nil {
 				t.Fatal(err)
 			}
-			target := "real"
-			if absolute {
+			if tc.link != "" {
 				root, err := filepath.EvalSymlinks(s.Root)
 				if err != nil {
 					t.Fatal(err)
 				}
-				target = filepath.Join(root, "real")
-			}
-			if err := os.Symlink(target, filepath.Join(s.Root, "pk")); err != nil {
-				t.Fatal(err)
+				if err := os.Symlink(strings.ReplaceAll(tc.link, "{root}", root), filepath.Join(s.Root, "pk")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			file(t, s.Root, "real/mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../../lib\n")
-			file(t, s.Root, "real/mod/checks/testdata/value", "1")
-			file(t, s.Root, "real/mod/checks/main_test.go", `package checks
-import("os";"testing";"example.com/lib")
-func TestLib(t *testing.T) {
-	data, err := os.ReadFile("testdata/value")
-	if err != nil || string(data) != "1" || lib.Value() != 1 { t.Fatalf("replacement changed: %q %v %d", data, err, lib.Value()) }
-}
-`)
-			file(t, s.Root, "go.work", "go 1.27.3\nuse (\n ./pk/mod\n ./lib\n)\n")
-			m.GoTests[0].Module = "pk/mod"
-			env := checker.Environment()
-			env["GOWORK"] = "off"
-			source := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "test", "./checks"}, Dir: filepath.Join(s.Root, "pk/mod"), Env: env})
-			if source.Code != 0 || source.Incomplete() {
-				t.Fatalf("source control must pass: %+v", source)
+			file(t, s.Root, "go.work", "go 1.27.3\nuse (\n ./"+tc.module+"\n ./lib\n)\n")
+			m.GoTests[0].Module = tc.module
+			row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+			if tc.link == "" {
+				if err != nil || row.Verdict.Status != verdict.Pass {
+					t.Fatalf("a module under no link: %+v (%v), want PASS", row.Verdict, err)
+				}
+				return
 			}
-			baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
-			if err != nil || baseline.Verdict.Status != verdict.Pass {
-				t.Fatalf("baseline of a module under a linked parent: %+v (%v), want PASS as in the source", baseline.Verdict, err)
-			}
-			f := manifest.Fault{Name: "break", Patch: "patches/break.patch", Violates: "agrees"}
-			file(t, s.Root, f.Patch, "--- a/lib/lib.go\n+++ b/lib/lib.go\n@@ -1,2 +1,2 @@\n package lib\n-func Value() int { return 1 }\n+func Value() int { return 2 }\n")
-			rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
-			if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
-				t.Fatalf("a fault on lib for a module under a linked parent gives %+v, want it caught", rows)
+			if want := "Go module pk/mod is under the symbolic link pk: Go joins"; err != nil || row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, want) {
+				t.Fatalf("a module under a linked parent gives %+v (%v), want NORESULT naming %q", row.Verdict, err, want)
 			}
 		})
 	}
