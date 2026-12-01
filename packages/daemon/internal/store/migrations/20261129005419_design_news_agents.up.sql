@@ -31,7 +31,8 @@
 -- not run, a copy (carried, in the shape of carried_news) of the items and openings of it that
 -- counted on that record, each naming the fresh agent, bound to that delivery's confirmation
 -- (claim_token and confirmed_at). design_news_told_in counts the copy on the fresh agent's record
--- while that confirmation stands and its turn has not run; the claim store folds it into that record
+-- while that confirmation stands and its turn has not run, by the one rule of a standing credit that
+-- BaselineTold copies by too (design_news_standing); the claim store folds it into that record
 -- with the delivery's own credit when the turn's result makes the credit final (settleDesignNews);
 -- and a take-back, a second confirmation or the retirement of the delivery ends the copy with the
 -- credit. So a fresh agent's record follows the record it started from, that record's credits that
@@ -97,6 +98,7 @@
 -- insert into design_news_told (issue, audience, versions, opening_owed, opening_seq, told_at)
 --   select issue, audience, versions, opening_owed, opening_seq, told_at from design_news_told_back;
 -- drop function design_news_told_in(text);
+-- drop function design_news_standing();
 -- drop function design_news_credits(jsonb);
 -- drop function design_news_openings(jsonb);
 -- drop function design_news_folded(text, text, text, text, jsonb, timestamptz);
@@ -297,34 +299,44 @@ create function design_news_openings(carried jsonb)
   where not coalesce(opened.closed, false) and design_news_current(opened.issue, opened.generation, opened.tree_generation)
 $$;
 
+-- design_news_standing is each credit that stands, as its copy (carried, in the shape of
+-- carried_news) and the confirmation it is bound to (claim_token, confirmed_at): a confirmed
+-- delivery's own while its turn has not run, and each copy a fresh agent's record inherited of one
+-- while that confirmation stands and its turn has not run. It is the one rule of a standing credit:
+-- design_news_told_in counts each on the records its items name, and record.Postgres.BaselineTold
+-- copies onto a fresh agent's record each that counts on the record it starts from.
+create function design_news_standing()
+  returns table (claim_token text, confirmed_at timestamptz, carried jsonb) language sql stable as $$
+  select delivery.claim_token, delivery.confirmed_at, delivery.carried_news from pending_task_deliveries delivery
+  where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
+  union all
+  select inherited.claim_token, inherited.confirmed_at, inherited.carried from design_news_inherited inherited
+  join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
+    and delivery.confirmed_at = inherited.confirmed_at
+  where not delivery.carried_ran
+$$;
+
 -- design_news_told_in is 20261119203047's one read of what each audience took, record by record: a
 -- standing credit counts on the record its item names (design_news_recipient), so a confirmed
 -- delivery to one agent raises that agent's record and no other, and the opening it carried clears
 -- that record's alone. A copy a fresh agent's record inherited of such a credit counts as one on that
 -- record while the confirmation it is bound to stands and its turn has not run
--- (design_news_inherited). A record a standing credit names while it has no row is read as a row
+-- (design_news_standing). A record a standing credit names while it has no row is read as a row
 -- that knows only what the credits give and owes no opening.
 create function design_news_told_in(tree text)
   returns table (issue text, audience text, agent text, session text, versions jsonb, opening_owed boolean, opening_seq integer,
     told_at timestamptz)
   language sql stable as $$
   with member as (select owner.key from issues owner where owner.tree = $1),
-  standing as (
-    select delivery.carried_news from pending_task_deliveries delivery
-    where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
-    union all
-    select inherited.carried from design_news_inherited inherited
-    join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
-      and delivery.confirmed_at = inherited.confirmed_at
-    where not delivery.carried_ran and inherited.issue in (select member.key from member)),
+  standing as (select carried from design_news_standing()),
   credit as (
     select credited.issue, credited.audience, design_news_recipient(credited.issue, credited.audience, credited.agent) as agent,
       credited.link
-    from standing cross join design_news_credits(standing.carried_news) credited
+    from standing cross join design_news_credits(standing.carried) credited
     where credited.issue in (select member.key from member)),
   cleared as (
     select opened.issue, opened.audience, design_news_recipient(opened.issue, opened.audience, opened.agent) as agent, opened.seq
-    from standing cross join design_news_openings(standing.carried_news) opened
+    from standing cross join design_news_openings(standing.carried) opened
     where opened.issue in (select member.key from member)),
   pair as (
     select told.issue, told.audience, told.agent from design_news_told told where told.issue in (select member.key from member)

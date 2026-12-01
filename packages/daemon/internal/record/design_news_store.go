@@ -171,37 +171,24 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, au
 		issue, string(agent.Name), agent.Session, at, *source); err != nil {
 		return fmt.Errorf("write the record %s's fresh agent %s starts from %q's: %w", issue, agent.Name, *source, err)
 	}
-	// Each item and opening of the issue's holder audience that counts on the source record now, of
-	// a confirmed delivery whose turn has not run or of a copy the source record inherited that still
-	// stands, for the run the issue stands in, grouped by the confirmation it is bound to.
+	// Each item and opening of the issue's holder audience of a credit that stands
+	// (design_news_standing) and counts on the source record now, for the run the issue stands in,
+	// grouped by the confirmation it is bound to. Each item and opening of a copy the source record
+	// inherited names the source record, so the copy is among them.
 	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
-		select $1::text, 'holder', $2::text, lent.claim_token, lent.confirmed_at,
+		select $1::text, 'holder', $2::text, standing.claim_token, standing.confirmed_at,
 			jsonb_build_object(
-				'items', coalesce(jsonb_agg(lent.said || jsonb_build_object('agent', $2::text)) filter (where lent.kind = 'items'), '[]'::jsonb),
-				'openings', coalesce(jsonb_agg(lent.said || jsonb_build_object('agent', $2::text)) filter (where lent.kind = 'openings'), '[]'::jsonb))
-		from (
-			select delivery.claim_token, delivery.confirmed_at, said.kind, said.value as said
-			from pending_task_deliveries delivery
-			cross join lateral (
-				select 'items' as kind, each.value from jsonb_array_elements(coalesce(delivery.carried_news -> 'items', '[]'::jsonb)) each
-				union all
-				select 'openings', each.value from jsonb_array_elements(coalesce(delivery.carried_news -> 'openings', '[]'::jsonb)) each) said
-			where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
-				and said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
-				and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
+				'items', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'items'), '[]'::jsonb),
+				'openings', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'openings'), '[]'::jsonb))
+		from design_news_standing() standing
+		cross join lateral (
+			select 'items' as kind, each.value from jsonb_array_elements(coalesce(standing.carried -> 'items', '[]'::jsonb)) each
 			union all
-			select inherited.claim_token, inherited.confirmed_at, said.kind, said.value
-			from design_news_inherited inherited
-			join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
-				and delivery.confirmed_at = inherited.confirmed_at and not delivery.carried_ran
-			cross join lateral (
-				select 'items' as kind, each.value from jsonb_array_elements(inherited.carried -> 'items') each
-				union all
-				select 'openings', each.value from jsonb_array_elements(inherited.carried -> 'openings') each) said
-			where inherited.issue = $1::text and inherited.audience = 'holder' and inherited.agent = $3::text) lent
-		where lent.said ->> 'issue' = $1::text and lent.said ->> 'audience' = 'holder'
-			and design_news_current($1::text, (lent.said ->> 'generation')::bigint, (lent.said ->> 'tree_generation')::bigint)
-		group by lent.claim_token, lent.confirmed_at`,
+			select 'openings', each.value from jsonb_array_elements(coalesce(standing.carried -> 'openings', '[]'::jsonb)) each) said
+		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
+			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
+			and design_news_current($1::text, (said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint)
+		group by standing.claim_token, standing.confirmed_at`,
 		issue, string(agent.Name), *source); err != nil {
 		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
 	}
