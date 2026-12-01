@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The project timeline's recompute, the route's and the live `project-timeline` view's, reads each
+  pull request's attribution candidates through the attribution cache (`delivery_attribution`),
+  where it walked every pull request's candidates on each read: the recursive walk was the largest
+  statement of a recompute at ten times INFRA's rate. It stores the candidates it walks, so the
+  next recompute walks only the pull requests whose inputs moved. The deploy-run read and the
+  delivery freshness of the project's evals list read the same rows through the same check and
+  store none, since a read-only token may call both routes. The answers are the same to the last
+  byte.
+time: 2026-12-01T18:40:00.000000000Z
+custom:
+    Issue: INFRA-2918

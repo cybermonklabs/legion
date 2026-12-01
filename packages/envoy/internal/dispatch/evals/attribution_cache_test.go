@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -400,5 +401,172 @@ func TestTheAttributionCacheLeavesEveryPageAsTheWalkWould(t *testing.T) {
 	}
 	if held := cached.count(t, `select count(*) from delivery_attribution`); held == 0 {
 		t.Error("the cached database holds no attribution row, and the check would show nothing")
+	}
+}
+
+// attributionLines is the lines of a, sorted, one for each pull request's attribution list and one
+// for each owner key's readers, which two reads of one answer share line for line.
+func attributionLines(a Attribution) []string {
+	var lines []string
+	for member, list := range a.rule.lists {
+		lines = append(lines, "list "+member+" "+list.String())
+	}
+	for owner, readers := range a.readers {
+		lines = append(lines, fmt.Sprintf("readers %s %v", owner, readers))
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+// TestEveryReaderOfTheAttributionReadsTheCacheAndAnswersWhatTheWalkDoes (dispatch://INFRA-2918,
+// the architect's cut A, dispatch://INFRA-2918/comment/257da5b2-0e8c-48de-b2d7-38d5f4e8ab8b): the
+// three reads of the attribution, each with the arguments its caller gives it, answer with the
+// cache warm what they answer with the cache off (attributionCacheOff), line for line, and again
+// after one input moves, an issue's repository and then a link added; the stamp stands for every
+// input each takes from the walk. The project timeline's read (a window's pull requests, the
+// deploys that ship some of them and one that ships none, and the deploy sources) stores what it
+// walks; the deploy-run read's (one deploy and what it ships) and the evals freshness's (the
+// unfetchable pull requests) are the reads of routes a read-only credential may call, which store
+// nothing, so each leaves delivery_attribution as it found it. A control per reader: with every
+// stamp standing and every cached answer made to say otherwise, its answer is the cache's, so the
+// rows are read; and each move moves the walk's answer, or the check would show nothing. Red where
+// the stamp check of readCachedCandidates takes a stale row for a standing one.
+func TestEveryReaderOfTheAttributionReadsTheCacheAndAnswersWhatTheWalkDoes(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		fixture        deliveryseed.Fixture
+		window, sample []delivery.DeliveryPullRequest
+	}
+	ships := func(prs []delivery.DeliveryPullRequest) []*delivery.DeliveryPullRequest {
+		shipped := make([]*delivery.DeliveryPullRequest, len(prs))
+		for i := range prs {
+			shipped[i] = &prs[i]
+		}
+		return shipped
+	}
+	for _, reader := range []struct {
+		name   string
+		stores bool
+		read   func(ctx context.Context, r *refresherRig, in input) (Attribution, error)
+	}{
+		{"the project timeline's", true, func(ctx context.Context, r *refresherRig, in input) (Attribution, error) {
+			deploys := []AttributedDeploy{
+				{Repo: in.fixture.DeployRepo, Shipped: ships(in.sample[:3])},
+				{Repo: in.fixture.DeployRepo, Shipped: ships(in.sample[3:])},
+				{Repo: in.fixture.DeployRepo},
+			}
+			return r.registry.ReadAttributionStoring(ctx, in.window, deploys, []delivery.DeliverySettings{in.fixture.Settings})
+		}},
+		{"the deploy-run read's", false, func(ctx context.Context, r *refresherRig, in input) (Attribution, error) {
+			deploys := []AttributedDeploy{{Repo: in.fixture.DeployRepo, Shipped: ships(in.sample)}}
+			return r.registry.ReadAttribution(ctx, nil, deploys, []delivery.DeliverySettings{in.fixture.Settings})
+		}},
+		{"the evals freshness's", false, func(ctx context.Context, r *refresherRig, _ input) (Attribution, error) {
+			unfetchable, err := delivery.ListUnfetchablePullRequests(ctx, r.database.Pool)
+			if err != nil {
+				return Attribution{}, err
+			}
+			return r.registry.ReadAttribution(ctx, unfetchable, nil, nil)
+		}},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			r := newRefresherRig(t)
+			pool := r.database.Pool
+			fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{Days: 5})
+			window, err := delivery.ListPullRequestsInWindow(t.Context(), pool, fixture.From, fixture.To)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sample []delivery.DeliveryPullRequest
+			for _, pr := range window {
+				if pr.Attribution != nil && len(pr.Attribution.TitleKeys) > 0 && pr.URL != "" && len(sample) < 6 {
+					sample = append(sample, pr)
+				}
+			}
+			if len(sample) < 6 {
+				t.Fatalf("the seed holds %d pull requests that name an issue by title and have a URL, want 6", len(sample))
+			}
+			// A pull request marked unfetchable while partial keeps the inputs it was read with.
+			for _, pr := range sample {
+				r.exec(t, "mark a pull request unfetchable", `update delivery_pull_requests set unfetchable_at = now(), unfetchable_reason = 'gone' where repo = $1 and number = $2`, pr.Repo, pr.Number)
+			}
+			in := input{fixture: fixture, window: window, sample: sample}
+			held := func() int { return r.count(t, `select count(*) from delivery_attribution`) }
+			// attribute is the reader's read through the cache, or with it off.
+			attribute := func(what string, off bool) []string {
+				t.Helper()
+				before := held()
+				r.registry.attributionCacheOff = off
+				got, err := reader.read(t.Context(), r, in)
+				r.registry.attributionCacheOff = false
+				if err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+				if after := held(); !off && !reader.stores && after != before {
+					t.Errorf("%s: the read of a route a read-only credential may call stored %d rows of the attribution cache, want none", what, after-before)
+				}
+				return attributionLines(got)
+			}
+			same := func(what string) {
+				t.Helper()
+				if got, want := attribute(what, false), attribute(what, true); !slices.Equal(got, want) {
+					t.Errorf("%s: the read through the cache differs from the walk's: %s", what, differing(got, want, "through the cache", "in the walk"))
+				}
+			}
+			// warm is the project timeline's read of the whole window, which stores a row of each
+			// pull request, as the refresher's naming does.
+			warm := func() {
+				t.Helper()
+				if _, err := r.registry.ReadAttributionStoring(t.Context(), window, nil, nil); err != nil {
+					t.Fatalf("warm the cache: %v", err)
+				}
+				for _, pr := range sample {
+					if rows := r.count(t, `select count(*) from delivery_attribution where repo = $1 and number = $2`, pr.Repo, pr.Number); rows != 1 {
+						t.Fatalf("the warm cache holds %d rows of %s#%d, want one", rows, pr.Repo, pr.Number)
+					}
+				}
+			}
+
+			same("no row held")
+			if rows := held(); reader.stores != (rows > 0) {
+				t.Errorf("the read stores %t and the cache holds %d rows after its first read", reader.stores, rows)
+			}
+			warm()
+			same("every row held, every stamp standing")
+
+			r.exec(t, "make the cached answers say otherwise", `update delivery_attribution set candidates = '[{"Key":"CACHED-1"}]'::jsonb`)
+			if lied, walked := attribute("every stamp standing, the cached answers made to say otherwise", false), attribute("the same, the cache off", true); slices.Equal(lied, walked) {
+				t.Fatal("the read answers the walk's with every cached answer made to say otherwise, so it takes none from the cache, and the check would show nothing")
+			}
+			// A row whose stamp stands keeps the control's answer, so the rows are stored afresh.
+			r.exec(t, "drop the rows the control made say otherwise", `delete from delivery_attribution`)
+
+			target, issue := sample[0], sample[0].Attribution.TitleKeys[0]
+			other := fixture.Issues[fixture.SecondProject][0]
+			for _, move := range []struct {
+				what string
+				do   func()
+			}{
+				{"an issue's repository moved", func() {
+					r.exec(t, "move the repository of the issue the pull request's title names", `update issues set repo = 'acme/elsewhere' where key = $1`, issue)
+				}},
+				{"a link added", func() {
+					r.exec(t, "give an issue of the second project the pull request's repository", `update issues set repo = $2, parent_key = null where key = $1`, other, target.Repo)
+					r.exec(t, "link it to the pull request's URL", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, other, target.URL)
+				}},
+			} {
+				warm()
+				same("before " + move.what)
+				was := attribute("before "+move.what+", the cache off", true)
+				move.do()
+				want := attribute("after "+move.what+", the cache off", true)
+				if slices.Equal(was, want) {
+					t.Fatalf("%s moved none of the walk's answer, and the check would show nothing", move.what)
+				}
+				if got := attribute("after "+move.what, false); !slices.Equal(got, want) {
+					t.Errorf("after %s the read through the cache differs from the walk's: %s", move.what, differing(got, want, "through the cache", "in the walk"))
+				}
+			}
+		})
 	}
 }

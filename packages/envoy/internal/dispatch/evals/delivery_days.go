@@ -1060,7 +1060,33 @@ type AttributedDeploy struct {
 // source reads the repository, INFRA-978 R12), in place of the rule the refresher last recorded,
 // so a live read of a source the refresher has not reached yet counts its runs; where no source of
 // sources reads the repository the recorded readers stand.
+//
+// It reads each pull request's candidates through the attribution cache (attribution_cache.go),
+// where a stamp stands, and walks them where none does, and stores nothing: it is the read of a
+// route a read-only credential may call (the deploy-run read, the evals freshness), which writes
+// nothing of the cache. The answer is the walk's either way. ReadAttributionStoring is the read of
+// a route that writes.
 func (s *Store) ReadAttribution(ctx context.Context, prs []delivery.DeliveryPullRequest, deploys []AttributedDeploy, sources []delivery.DeliverySettings) (Attribution, error) {
+	if !s.attributionCacheOff {
+		ctx = withAttributionCacheReads(ctx)
+	}
+	return s.readAttributionOf(ctx, prs, deploys, sources)
+}
+
+// ReadAttributionStoring is ReadAttribution that stores what it walks in the attribution cache,
+// where a read left no answer whose stamp stands, so the reads of a read-only route and the next
+// of its own read what it stored: the read of a route that writes (the project timeline's, which
+// declares the upsert of delivery_attribution among its writes).
+func (s *Store) ReadAttributionStoring(ctx context.Context, prs []delivery.DeliveryPullRequest, deploys []AttributedDeploy, sources []delivery.DeliverySettings) (Attribution, error) {
+	if !s.attributionCacheOff {
+		ctx = withAttributionCache(ctx)
+	}
+	return s.readAttributionOf(ctx, prs, deploys, sources)
+}
+
+// readAttributionOf is ReadAttribution and ReadAttributionStoring, on a ctx that carries the
+// cache use of the one that called it.
+func (s *Store) readAttributionOf(ctx context.Context, prs []delivery.DeliveryPullRequest, deploys []AttributedDeploy, sources []delivery.DeliverySettings) (Attribution, error) {
 	named := slices.Clone(prs)
 	for _, deploy := range deploys {
 		for _, pr := range deploy.Shipped {

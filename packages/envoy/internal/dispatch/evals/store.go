@@ -29,9 +29,9 @@ type Store struct {
 	documents  docs.API
 	events     *events.Broker
 	attributor *delivery.Attributor
-	// attributionCacheOff turns the refresher's attribution cache off (attribution_cache.go), so
-	// its reads compute every attribution, as a test compares the two answers: false in every
-	// store New makes.
+	// attributionCacheOff turns the attribution cache off (attribution_cache.go) for every read
+	// that uses it, the refresher's and Store.ReadAttribution's, so they compute every
+	// attribution, as a test compares the two answers: false in every store New makes.
 	attributionCacheOff bool
 }
 

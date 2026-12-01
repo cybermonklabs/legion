@@ -19,8 +19,10 @@ import (
 // figures; the architect's conditions,
 // dispatch://INFRA-2918/comment/17575d24-37ac-440d-aede-e2674bb4df52): the walk of each pull
 // request's candidates (delivery.Attributor.ResolvedCandidates) is most of a page's naming, and a
-// page of job flips moves none of its inputs. So a page's reads of the delivery days keep each
-// pull request's answer in delivery_attribution (migration 20261130071500) with a stamp of
+// page of job flips moves none of its inputs; nor does a live view's recompute between two moves
+// of them. So the reads of the delivery days (the refresher's naming, and the attribution the
+// project timeline, the deploy-run read and the evals freshness read, Store.ReadAttribution) keep
+// each pull request's answer in delivery_attribution (migration 20261130071500) with a stamp of
 // everything the walk read, and reuse it where the stamp stands:
 //
 //   - the statement: its stamp (ResolvedStamp), which holds the rename pairs and the rules;
@@ -44,60 +46,90 @@ import (
 //
 // The published default repositories are not in the stamp: the candidates of every other source
 // are the answer alone, which a reader holds to the defaults it reads by when it reads them
-// (attributionListOf, counts).
+// (attributionListOf, counts). Every reader takes the candidates through attributionListOf alone
+// (readAttributionIn), so the stamp covers every input any of them takes from the walk.
 // The pull request and issue rows stay the truth: a row whose stamp differs, a pull request no row
-// holds, and a failed read of the table are computed again, and only the refresher's naming reads
-// the table (readDays turns it on for its reads; no other read's context carries it). The stamp
-// is read before the walk, so a write between the two leaves a stamp older than the answer, which
-// the next read finds moved and computes again; never the other way round. A write of the table
-// that fails is logged and costs the next page a walk. A row holds at most
+// holds, and a failed read of the table are computed again. No reader queries the table: every
+// read of it is resolvedCandidates', the one function that checks the stamp
+// (readCachedCandidates), for a context that turns the cache on (withAttributionCache,
+// withAttributionCacheReads). Only a read that may write stores what it computed: the refresher's
+// naming (readDays) and the project timeline's population (Store.ReadAttributionStoring, a GET
+// that writes). The deploy-run read and the evals freshness are reads a read-only credential may
+// call, which write nothing but the closed list of api/read_classes.go (Store.ReadAttribution),
+// so they read the rows the others stored and compute again where none stands. The stamp is read
+// before the walk, so a write between the two leaves a stamp older than the answer, which the
+// next read finds moved and computes again; never the other way round. A write of the table that
+// fails is logged and costs the next page a walk. A row holds at most
 // attributionCandidateBound candidates (delivery) and the issues its sources name and their
 // chains, about 1 KiB at INFRA's rate; there is one row per stored pull request at most, and a row
 // goes with its pull request (on delete cascade), so the table holds no more rows than
 // delivery_pull_requests.
 
-// attributionCacheKey marks a context whose delivery day reads use the cache (withAttributionCache).
+// attributionCacheKey marks a context whose delivery day reads use the cache; its value is how
+// (attributionCacheUse).
 type attributionCacheKey struct{}
 
-// withAttributionCache is ctx with the attribution cache on for the reads in it: the refresher's
-// reads of its delivery days alone (readDays).
+// attributionCacheUse is how a read uses the cache.
+type attributionCacheUse uint8
+
+const (
+	// attributionCacheUnused is a read that walks every pull request's candidates: the zero
+	// value, which a context that carries no use has.
+	attributionCacheUnused attributionCacheUse = iota
+	// attributionCacheReads is a read that takes each answer whose stamp stands, walks the rest
+	// and stores nothing.
+	attributionCacheReads
+	// attributionCacheStores is a read that takes each answer whose stamp stands, walks the rest
+	// and stores what it walked.
+	attributionCacheStores
+)
+
+// withAttributionCache is ctx with the attribution cache on for the reads in it, which store what
+// they walk: the refresher's reads of its delivery days (readDays) and the project timeline's
+// (Store.ReadAttributionStoring).
 func withAttributionCache(ctx context.Context) context.Context {
-	return context.WithValue(ctx, attributionCacheKey{}, true)
+	return context.WithValue(ctx, attributionCacheKey{}, attributionCacheStores)
 }
 
-// attributionCacheOn reports whether ctx's reads use the cache.
-func attributionCacheOn(ctx context.Context) bool {
-	on, _ := ctx.Value(attributionCacheKey{}).(bool)
-	return on
+// withAttributionCacheReads is ctx with the attribution cache on for the reads in it, which store
+// nothing: those of a route a read-only credential may call (Store.ReadAttribution).
+func withAttributionCacheReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, attributionCacheKey{}, attributionCacheReads)
+}
+
+// attributionCacheUseOf is how ctx's reads use the cache.
+func attributionCacheUseOf(ctx context.Context) attributionCacheUse {
+	use, _ := ctx.Value(attributionCacheKey{}).(attributionCacheUse)
+	return use
 }
 
 // resolvedCandidates is attributor's candidates of pulls read through q, from the cache where
-// ctx turns it on and q is a pool (attributionCacheOn), each stamp it found standing reused and
-// every other pull request walked, then stored with the stamp read before the walk; else walked.
+// ctx turns it on and q is a pool (attributionCacheUseOf), each stamp it found standing reused and
+// every other pull request walked, and then, where ctx's reads store (attributionCacheStores),
+// stored with the stamp read before the walk; else walked. It is the one reader of the table.
 func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *delivery.Attributor,
 	pulls []delivery.PullRequestKey) (map[delivery.PullRequestKey][]delivery.ResolvedCandidate, error) {
 	pool, isPool := q.(*store.Pool)
-	if !attributionCacheOn(ctx) || !isPool || len(pulls) == 0 {
+	use := attributionCacheUseOf(ctx)
+	if use == attributionCacheUnused || !isPool || len(pulls) == 0 {
 		return attributor.ResolvedCandidates(ctx, q, pulls)
 	}
 	statement := attributor.ResolvedStamp()
 	found, missed, err := readCachedCandidates(ctx, pool, attributor, pulls)
 	if err != nil {
-		slog.Warn("dispatch: the eval day-row refresher computes every attribution of a read, its cache unread", "error", err)
+		slog.Warn("dispatch: a read of the delivery days computes every attribution, its cache unread", "error", err)
 		found, missed = map[delivery.PullRequestKey][]delivery.ResolvedCandidate{}, pulls
 	}
 	if len(missed) == 0 {
 		return found, nil
 	}
+	if use == attributionCacheReads {
+		return walkedInto(ctx, pool, attributor, found, missed)
+	}
 	stamps, err := readAttributionStamps(ctx, pool, attributor, missed)
 	if err != nil {
-		slog.Warn("dispatch: the eval day-row refresher stores no attribution of a read", "error", err)
-		walked, err := attributor.ResolvedCandidates(ctx, pool, missed)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(found, walked)
-		return found, nil
+		slog.Warn("dispatch: a read of the delivery days stores no attribution", "error", err)
+		return walkedInto(ctx, pool, attributor, found, missed)
 	}
 	// A pull request no row holds has no candidates: the statement reads its row
 	// (delivery's resolvedCandidatesQuery joins delivery_pull_requests), so only the stamped ones,
@@ -117,8 +149,20 @@ func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *del
 	}
 	maps.Copy(found, walked)
 	if err := writeCachedCandidates(ctx, pool, statement, stamps, walked); err != nil {
-		slog.Warn("dispatch: the eval day-row refresher stores no attribution of a read", "error", err)
+		slog.Warn("dispatch: a read of the delivery days stores no attribution", "error", err)
 	}
+	return found, nil
+}
+
+// walkedInto is found with the candidates of missed, which the cache held no answer of, walked and
+// added to it.
+func walkedInto(ctx context.Context, pool *store.Pool, attributor *delivery.Attributor,
+	found map[delivery.PullRequestKey][]delivery.ResolvedCandidate, missed []delivery.PullRequestKey) (map[delivery.PullRequestKey][]delivery.ResolvedCandidate, error) {
+	walked, err := attributor.ResolvedCandidates(ctx, pool, missed)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(found, walked)
 	return found, nil
 }
 

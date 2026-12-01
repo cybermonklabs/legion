@@ -226,7 +226,8 @@ func (s *server) readProjectTimeline(ctx context.Context, project string, from, 
 // ships first, or, shipping none (a failed run among them), as the project whose deploy source
 // reads its repository. The runs started outside the window stay, since a pull request of the
 // window can ship with one; a run of the window that counts for other projects alone ships none of
-// project's first.
+// project's first. The attribution is read through the attribution cache, which the read stores
+// (evals.Store.ReadAttributionStoring): the route's upsert into delivery_attribution.
 func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.SourceRules, project string, from, to time.Time, query url.Values) (deliveryPopulation, error) {
 	pop, err := s.readDeliveryRows(ctx, rules, from, to, query, deliveryRowReads{waiting: true, deploys: true})
 	if err != nil {
@@ -242,7 +243,7 @@ func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.
 			deploys = append(deploys, evals.AttributedDeploy{Repo: run.Repo, Shipped: pop.windowShipped[run.RunID]})
 		}
 	}
-	attribution, err := s.registry().ReadAttribution(ctx, prs, deploys, rules.All())
+	attribution, err := s.registry().ReadAttributionStoring(ctx, prs, deploys, rules.All())
 	if err != nil {
 		return deliveryPopulation{}, fmt.Errorf("read the projects the timeline's rows count for: %w", err)
 	}

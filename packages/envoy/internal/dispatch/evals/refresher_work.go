@@ -1775,8 +1775,8 @@ func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[st
 	if err != nil {
 		return err
 	}
-	// The refresher's reads of its delivery days, the naming, are the one reader of the
-	// attribution cache (attribution_cache.go).
+	// The refresher's reads of its delivery days, the naming, read the attribution cache and store
+	// what they walk (attribution_cache.go).
 	if !r.store.attributionCacheOff {
 		ctx = withAttributionCache(ctx)
 	}
