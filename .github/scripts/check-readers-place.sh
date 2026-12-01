@@ -15,7 +15,7 @@
 #
 # Nothing in the type system says so. Each of these is one plain line, every browser offers it on
 # every element, and the two packages had seventy-nine of them between them, seventy-six with no
-# reason above them, at `main` bb1df612, the commit this branch stands on, counted there by the
+# reason above them, at `main` 562600c9, the commit this branch stands on, counted there by the
 # patterns below: each one read right on the page it was written for and wrongly on the other
 # surface.
 # Closing a class of defect in the tree does not keep it closed, so this check holds the tree to

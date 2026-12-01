@@ -232,6 +232,31 @@ test("effectOf reads a press as the binding it would run declares, and runs noth
   expect(keymap.pending()).toBe("t");
 });
 
+// `effectOf` passes over an input method's key as `handleKeyDown` does: an Escape that drops a
+// candidate in the row editor runs no binding, so a watch that reads the press by its binding
+// (`readers-scroll.ts`) must not read it as the row's `tree-leave-caret`, which moves the reader.
+test("effectOf reads an input method's key, marked composing or sent with keyCode 229, as no binding's", () => {
+  const { keymap } = harness();
+  const leave = binding("tree-leave-caret", "Escape", {
+    effect: "moves the reader",
+    inEditable: true,
+  });
+  keymap.register("global", [leave.definition]);
+  const field = document.createElement("textarea");
+  const effectOf = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", ...init });
+    Object.defineProperty(event, "target", { value: field });
+    return keymap.effectOf(event);
+  };
+
+  expect({
+    composing: effectOf({ isComposing: true }),
+    plain: effectOf({}),
+    safari: effectOf({ isComposing: false, keyCode: 229 }),
+  }).toEqual({ composing: undefined, plain: "moves the reader", safari: undefined });
+  expect(leave.fired()).toBe(0);
+});
+
 // A component that stays mounted may declare what its key does and what it is called by its own
 // state - the Inbox's `y` by whether it lists or reads - with the key and its id unchanged: the
 // press and `?` read the binding as the component's newest render declares it.
