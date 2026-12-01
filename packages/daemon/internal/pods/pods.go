@@ -224,7 +224,8 @@ type IdlePhase struct {
 //
 // It is the one statement of that rule, and its one reader embeds this text: the value each write
 // of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
-// record and the idle view read each running step of the issue instead (RunningColumn).
+// record and the idle view read no role of it: they read each running step of the issue
+// (RunningColumn).
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
@@ -283,28 +284,37 @@ func stepsColumn(key, generation, which string) string {
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
 }
 
-// DecodeRunning reads what RunningColumn answers: planned is false for NULL, a run with no plan
-// rows, and rows is the array otherwise, in its order.
+// DecodeRunning reads what RunningColumn and StoppedColumn answer: planned is false for NULL, a
+// run with no plan rows, and rows is the array otherwise, in its order.
 func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, false, fmt.Errorf("read the running steps %s: %w", raw, err)
+		return nil, false, fmt.Errorf("decode the plan rows %s: %w", raw, err)
 	}
 	return rows, true, nil
 }
 
+// StepStanding is where an issue stands for its steps as a read of its pod gives it (IdleView,
+// store.PodKeepOf): its phase, the phase its hold is from ("" where it is not held), and the read
+// of its running steps (RunningColumn), as the issue's own record reads them with the issue:
+// Planned says the issue's run has plan rows, and Running holds one row for each task of them
+// whose step runs. record.IssueStanding reads the issue from it, and record.RunningOf the steps,
+// the issue's open steps among them, whose roles at step no phase names.
+type StepStanding struct {
+	Phase    phase.Phase
+	HeldFrom phase.Phase
+	Planned  bool
+	Running  []RunningRow
+}
+
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
 // the pod, whether any queued outbox row is addressed to one of its roles, the issue's own place
-// in the workflow and its tree root's. Found is false for an issue the record does not hold under
-// the daemon's own project, which is no pod of the workflow's to release: a record another
-// project's daemon keeps of the issue on a shared database is not this daemon's
-// (store.readIdleView). HeldFrom is the phase the issue's hold is from, "" where it is not held.
-// Planned and Running are the read of the issue's running steps (RunningColumn), as the issue's own
-// record reads them with the issue: Planned says the issue's run has plan rows, and Running holds
-// one row for each task of them whose step runs. record.RunningOf reads the steps from them, the
-// issue's open steps among them, whose roles at step no phase names.
+// in the workflow (StepStanding) and its tree root's. Found is false for an issue the record does
+// not hold under the daemon's own project, which is no pod of the workflow's to release: a record
+// another project's daemon keeps of the issue on a shared database is not this daemon's
+// (store.readIdleView).
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
@@ -313,13 +323,10 @@ type IdleView struct {
 	Issue string
 	// Project is the project token the view was read under (claim.ProjectToken), which the claims
 	// of the pod are spelled with.
-	Project     string
-	Tree        string
-	Found       bool
-	Phase       phase.Phase
-	HeldFrom    phase.Phase
-	Planned     bool
-	Running     []RunningRow
+	Project string
+	Tree    string
+	Found   bool
+	StepStanding
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time

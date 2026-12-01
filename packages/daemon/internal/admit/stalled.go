@@ -879,14 +879,12 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // stalledTreeReason is what a stalled-tree notice tells the project's controller: the root, how
 // long the tree has been quiet, and, for each member of the tree (record.TreeMember), the phase
 // its record carries — `held` for a held issue — the role of each running step where that issue
-// stands (record.Issue.RunningAt over record.StandsAt, which is the phase a held issue was held
+// stands (record.Issue.RolesAt over record.StandsAt, which is the phase a held issue was held
 // from, and which at step is the role of the running step), whose turn its standing is, or that
 // the phase has no role, and the state of its pull request. It ends by telling the controller to
-// read the tree and decide. An issue standing at admitted is told as a phase no role works, as it
-// was before workflow.RoleFor named the architect there: that answer is for the readers that
-// start, resume or report the architect, and this notice keeps the words it had
-// (dispatch://INFRA-2614 R2). Accepting was the architect's before as well, so an issue standing
-// there names the architect, as it did. A stopped task's step is no running step, and a member held
+// read the tree and decide. An issue standing at admitted runs no step (record.RunningOf), so it
+// is told as a phase no role works, and an issue standing at accepting names the architect, whose
+// step the owner's acceptance is. A stopped task's step is no running step, and a member held
 // for its stopped task names the role of the step the stop ended all the same: stopped holds that
 // role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
 //
@@ -910,21 +908,12 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		root, measure.Quiet.Hours())
 	for _, member := range members {
 		fmt.Fprintf(&reason, "\n%s is in %s. ", member.Key, member.Phase)
-		// The architect works admitted, and this notice says what it said before that: no role
-		// works an issue standing there (dispatch://INFRA-2614 R2).
-		standsAt := record.StandsAt(member)
-		var roles []claim.Role
-		for _, step := range member.RunningAt(standsAt) {
-			if !slices.Contains(roles, step.Role) {
-				roles = append(roles, step.Role)
-			}
-		}
+		roles := member.RolesAt(record.StandsAt(member))
 		if role, ok := stopped[member.Key]; ok && len(roles) == 0 {
 			roles = append(roles, role)
 		}
-		if len(roles) == 0 || standsAt == phase.Admitted {
+		if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")
-			roles = nil
 		}
 		for _, role := range roles {
 			fmt.Fprintf(&reason, "The %s has the turn. ", role)

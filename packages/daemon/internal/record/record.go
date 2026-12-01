@@ -348,7 +348,8 @@ type Issue struct {
 	MembersOwed bool
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
-	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
+	// PutIssue writes nothing of it, and workflow's moveTask and retryPhase read it again on the
+	// issue each moves.
 	Running []RunningStep
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -822,9 +823,8 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // WorkingPhase is the phase the issue's worker works: the phase its hold left while it is held —
 // the one whose worker's claim failed — and the phase it stands in otherwise. It is the one rule:
 // the running steps at it (RunningAt: at step the steps of the roles the plan names) are the steps
-// whose failure holds the issue, the steps the stranded report names, and the steps the operator's
-// retry of a phase worker acts for (api's retryClaim), which read it here rather than each keeping
-// a copy to drift from.
+// whose failure holds the issue and the steps the operator's retry of a phase worker acts for
+// (api's worksPhase), which read it here rather than each keeping a copy to drift from.
 func (i Issue) WorkingPhase() phase.Phase {
 	if i.Hold != nil {
 		return i.Hold.From
@@ -845,8 +845,8 @@ func (i Issue) WorkingPhase() phase.Phase {
 // owner, whose claim is the tree's architect's and names no agent of the issue; at a retro the
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
-// as the role's own claim token names it (claim.Agent). Held says the step is held: its issue is
-// held, which holds each step the issue runs.
+// as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
+// hold (Issue.Hold), which holds each step the issue runs.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -857,7 +857,6 @@ type RunningStep struct {
 	Role  claim.Role
 	Phase phase.Phase
 	Agent claim.Agent
-	Held  bool
 }
 
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
@@ -866,29 +865,23 @@ type RunningStep struct {
 // keeps); where planned, one for each of rows, in their order, which is the tasks' id order; and
 // where the run has no plan rows, the one step of the task default it walks on today's line
 // (plan.DefaultTask, phase.Order), at the phase it works (WorkingPhase, the phase its hold is from
-// while it is held) and that phase's place on the line, with the role of that phase. Each is held
-// while the issue is held. It is the one reading of a running step: the issue's own read
-// (scanIssue), the read of the running steps alone (Postgres.RunningSteps), each read of an
-// issue's pod (IssueStanding) and the read of the step a stop of a run with no plan rows ended
-// (Postgres.StoppedStep) read through it.
+// while it is held) and that phase's place on the line (PlaceOn), with the role of that phase.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
 	if !standsAtStep(at) {
 		return nil
 	}
-	held := issue.Hold != nil
 	if !planned {
 		role := phase.RoleFor(at)
 		if role == "" {
 			return nil
 		}
-		return []RunningStep{{Task: plan.DefaultTask, Place: todaysPlace(at), Role: role, Phase: at, Agent: claim.Agent(role), Held: held}}
+		place, _ := PlaceOn(phase.Order, at)
+		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: claim.Agent(role)}}
 	}
 	var steps []RunningStep
 	for _, row := range rows {
-		step := stepOfRow(row)
-		step.Held = held
-		steps = append(steps, step)
+		steps = append(steps, stepOfRow(row))
 	}
 	return steps
 }
@@ -904,7 +897,7 @@ func standsAtStep(p phase.Phase) bool {
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
-// says, not held. It is the one reading of a row: the running steps (RunningOf) and the step a
+// says. It is the one reading of a row: the running steps (RunningOf) and the step a
 // stop ended (Postgres.StoppedStep) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
@@ -926,29 +919,16 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	return step
 }
 
-// todaysPlace is the place of p on today's line, phase.Order, as the walk of a run with no plan
-// rows reads it: each phase before the retro a step at its place from 1, and the retro and the
-// merge their own.
-func todaysPlace(p phase.Phase) TaskPlace {
-	switch p {
-	case phase.Retro:
-		return TaskPlace{Kind: PlaceRetro}
-	case phase.Merging:
-		return TaskPlace{Kind: PlaceMerge}
+// IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding):
+// standing where s says, with its running steps read from s's plan rows (pods.RunningColumn) as
+// the issue's own read reads them (RunningOf). It holds nothing else of the issue, which such a
+// read does not carry.
+func IssueStanding(key string, s pods.StepStanding) Issue {
+	issue := Issue{Key: key, Phase: s.Phase}
+	if s.HeldFrom != "" {
+		issue.Hold = &Hold{From: s.HeldFrom}
 	}
-	return TaskPlace{Kind: PlaceStep, Position: slices.Index(phase.Order, p) + 1}
-}
-
-// IssueStanding is the issue key as a read of its pod gives it (pods.IdleView, store.PodKeep):
-// standing in at, held from heldFrom where that is not "", with its running steps read from
-// planned and rows (pods.RunningColumn) as the issue's own read reads them (RunningOf). It holds
-// nothing else of the issue, which such a read does not carry.
-func IssueStanding(key string, at, heldFrom phase.Phase, planned bool, rows []pods.RunningRow) Issue {
-	issue := Issue{Key: key, Phase: at}
-	if heldFrom != "" {
-		issue.Hold = &Hold{From: heldFrom}
-	}
-	issue.Running = RunningOf(issue, planned, rows)
+	issue.Running = RunningOf(issue, s.Planned, s.Running)
 	return issue
 }
 
@@ -963,6 +943,42 @@ func (i Issue) RunningAt(p phase.Phase) []RunningStep {
 		}
 	}
 	return at
+}
+
+// RunsAt says whether a running step of role runs at p (RunningAt), with no slice built.
+func (i Issue) RunsAt(p phase.Phase, role claim.Role) bool {
+	for _, step := range i.Running {
+		if step.Phase == p && step.Role == role {
+			return true
+		}
+	}
+	return false
+}
+
+// RolesAt is the role of each running step of the issue at p (RunningAt), in task id order, each
+// role once: none where no step runs at p.
+func (i Issue) RolesAt(p phase.Phase) []claim.Role {
+	var roles []claim.Role
+	for _, step := range i.Running {
+		if step.Phase == p && !slices.Contains(roles, step.Role) {
+			roles = append(roles, step.Role)
+		}
+	}
+	return roles
+}
+
+// WorkerAt is the role that works the issue at p: the role of its first running step there
+// (RunningAt, in task id order), held or not, and phase.RoleFor's role of p where no step runs
+// there. Outside step that is phase.RoleFor's role of p either way, since a running step at any
+// other phase is that phase's role's (RunningStep.Role), and at step it is the role of the step
+// the plan names, or none.
+func (i Issue) WorkerAt(p phase.Phase) claim.Role {
+	for _, step := range i.Running {
+		if step.Phase == p {
+			return step.Role
+		}
+	}
+	return phase.RoleFor(p)
 }
 
 // StepOfAgent is the running step of agent, false where it runs none. No agent is named "", so

@@ -88,40 +88,13 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 	return stopped.Role, nil
 }
 
-// rolesAt is the role of each step that works issue at p: each running step there, held or not
-// (record.Issue.RunningAt), and, where issue is held at p for its stopped task, the step the stop
-// ended (record.Store.StoppedStep, the architect at accepting among them). A stopped task's step
-// is no running step, and its role still answers for the step the stop ended: a late report of
-// it, its claim's failure and an operator's retry of it each meet that stop rather than a phase
-// another role works.
-func rolesAt(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, p phase.Phase) ([]claim.Role, error) {
-	var roles []claim.Role
-	for _, step := range issue.RunningAt(p) {
-		roles = append(roles, step.Role)
-	}
-	if record.StandsAt(issue) != p {
-		return roles, nil
-	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
-	if err != nil || !ok {
-		return roles, err
-	}
-	return append(roles, stopped.Role), nil
-}
-
-// worksAt says whether role works a step of issue at p (rolesAt).
-func worksAt(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, p phase.Phase, role claim.Role) (bool, error) {
-	roles, err := rolesAt(ctx, s, tx, issue, p)
-	return slices.Contains(roles, role), err
-}
-
 // heldStepRole is the role of the step issue's hold keeps at its phase from: the first of the roles
-// that work issue there (rolesAt: its running step held there, or the step its stopped task's stop
-// ended), and where no step stands there, the role of that phase (RoleFor). It is the role a held
-// issue's notice names (HeldNotice) and a retry of its hold starts again (retryOrEscalate,
-// retryPhase).
+// that work issue there (record.WorkingRoles: its running step held there, or the step its stopped
+// task's stop ended), and where no step stands there, the role of that phase (RoleFor). It is the
+// role a held issue's notice names (HeldNotice) and a retry of its hold starts again
+// (retryOrEscalate, retryPhase).
 func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, from phase.Phase) (claim.Role, error) {
-	roles, err := rolesAt(ctx, s, tx, issue, from)
+	roles, err := record.WorkingRoles(ctx, s, tx, issue, from)
 	if err != nil || len(roles) == 0 {
 		return RoleFor(from), err
 	}
@@ -263,12 +236,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		return intake.Result{Refusal: refusal}, err
 	}
 	// The role of the step the stop ended, read on the issue as it stood before the stop: its running
-	// step where the issue stood (record.Issue.RunningAt), and where no step of it runs there, the
-	// role of that phase (RoleFor): the architect at admitted, before the task's first step.
-	notice := record.Notice{Kind: "task-stopped", Role: RoleFor(from), Phase: from, StoppedBy: fact.By, Reason: why + ", the architect " + string(fact.By)}
-	if ended := issue.RunningAt(from); len(ended) > 0 {
-		notice.Role = ended[0].Role
-	}
+	// step where the issue stood, and where no step of it runs there, the role of that phase
+	// (record.Issue.WorkerAt): the architect at admitted, before the task's first step.
+	notice := record.Notice{Kind: "task-stopped", Role: issue.WorkerAt(from), Phase: from, StoppedBy: fact.By,
+		Reason: why + ", the architect " + string(fact.By)}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
 }
 

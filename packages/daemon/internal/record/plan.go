@@ -319,16 +319,34 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	return phase.Admitted
 }
 
+// PlaceOn is where a task on line (Line) stands while its issue stands in p, PhaseAt read the
+// other way round: the step of the line that runs as p, at its place from 1, or the retro or the
+// merge at place 0. A phase the line does not hold has no place.
+func PlaceOn(line []phase.Phase, p phase.Phase) (TaskPlace, bool) {
+	switch p {
+	case phase.Retro:
+		return TaskPlace{Kind: PlaceRetro}, true
+	case phase.Merging:
+		return TaskPlace{Kind: PlaceMerge}, true
+	}
+	if at := slices.Index(LineSteps(line), p); at >= 0 {
+		return TaskPlace{Kind: PlaceStep, Position: at + 1}, true
+	}
+	return TaskPlace{}, false
+}
+
 // Running is each running task of p (TaskRunning) and where it stands, in the order of p's tasks,
 // which is the order of their ids; nil where no task runs. Each RunningStep holds the task, its
 // place and the role that works the phase its act runs as (PhaseAt on the task's Line,
-// phase.RoleFor), as an issue's own read of its running steps reads it (RunningOf):
-// register_plan's answer names those three, the agent an owner tells of a decision for the act
-// that runs now, since the task's text carries the decision to every later start of the task, and
-// the agent already at work reads no new start. A running task at no
-// act, which PhaseAt reads as admitted and so as the architect's, at a step its steps do not hold,
-// or at a step whose role runs as no phase is an error: no plan this release takes writes one, and
-// no answer names a running task with no role.
+// phase.RoleFor), as an issue's own read of its running steps reads it at each phase of Legion's
+// own line (RunningOf): register_plan's answer names those three, the agent an owner tells of a
+// decision for the act that runs now, since the task's text carries the decision to every later
+// start of the task, and the agent already at work reads no new start. A running task at no act,
+// which PhaseAt reads as admitted and so as the architect's, at a step its steps do not hold, or
+// at a step of a role the deployment defines, whose phase, step, phase.RoleFor names no role for,
+// is an error: no plan this release takes writes one, and no answer names a running task with no
+// role. At such a step the two readings part: an issue's own read keeps the step's own role
+// (stepOfRow).
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	for _, task := range p.Tasks {

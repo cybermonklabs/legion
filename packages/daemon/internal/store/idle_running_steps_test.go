@@ -102,7 +102,7 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 		}); err != nil || recorded == nil {
 			t.Fatalf("read %s as the record does: %v", key, err)
 		}
-		viewed := record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running).Running
+		viewed := record.IssueStanding(view.Issue, view.StepStanding).Running
 		if !view.Found || !reflect.DeepEqual(viewed, recorded.Running) || len(viewed) != count {
 			t.Errorf("%s: the idle view reads the running steps %+v and the issue's record %+v, want the same %d", key, viewed, recorded.Running, count)
 		}

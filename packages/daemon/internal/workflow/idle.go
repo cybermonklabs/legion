@@ -426,7 +426,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// not yet delivered owes its phase here too. No reminder comes to a claim that owes nothing,
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
-	open := idleOpenSteps(view)
+	open := IdleOpenSteps(view)
 	for _, c := range view.Claims {
 		if !c.Live() || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
@@ -825,14 +825,14 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 	return false
 }
 
-// idleOpenSteps is the steps of view's issue that take work (OpenStepsOf of the running steps the
-// view reads with the issue, pods.IdleView.Running, read as the issue's own record reads them,
+// IdleOpenSteps is the steps of view's issue that take work (OpenStepsOf of the running steps the
+// view reads with the issue, pods.StepStanding, read as the issue's own record reads them,
 // record.IssueStanding).
-func idleOpenSteps(view pods.IdleView) []record.RunningStep {
-	return OpenStepsOf(record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running))
+func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
+	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
 }
 
-// idlePhaseOpen is whether the claim is the worker of one of open (idleOpenSteps), serving the
+// idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. A retro after
 // a close arms the reminder too (api's owedBy owes "the retro after the close of

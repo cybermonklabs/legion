@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -39,18 +38,14 @@ func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPla
 }
 
 // oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
-// held by hold where it is held, its one task in state at place; the role the base's one-step
-// reading answers for that issue (open: workflow.OpenPhaseRole of its phase, and at step the role
-// of its running step, record.Issue.StepRole): the role of the step the issue works, and none
-// for the architect's phases and for a phase no role works; and the
-// running steps the issue reads (want), each held while the issue's hold holds it.
+// held by hold where it is held, its one task in state at place, and the running steps the issue
+// reads (want). Whether a step is held is the issue's hold, which the row sets.
 type oneTaskStanding struct {
 	name  string
 	phase phase.Phase
 	hold  *Hold
 	state TaskState
 	place TaskPlace
-	open  claim.Role
 	want  []RunningStep
 }
 
@@ -60,53 +55,54 @@ type oneTaskStanding struct {
 func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
-	running := func(place TaskPlace, role claim.Role, at phase.Phase, agent claim.Agent, held bool) []RunningStep {
-		return []RunningStep{{Task: "a", Place: place, Role: role, Phase: at, Agent: agent, Held: held}}
+	running := func(place TaskPlace, role claim.Role, at phase.Phase, agent claim.Agent) []RunningStep {
+		return []RunningStep{{Task: "a", Place: place, Role: role, Phase: at, Agent: agent}}
 	}
 	return []oneTaskStanding{
 		{name: "admitted", phase: phase.Admitted, state: TaskWaiting},
 		{name: "awaiting a person", phase: phase.AwaitingPerson, state: TaskRunning, place: step(1)},
 		{name: "awaiting its children", phase: phase.AwaitingChildren, state: TaskRunning, place: step(2)},
-		{name: "planning", phase: phase.Planning, state: TaskRunning, place: step(1), open: claim.RolePlanner,
-			want: running(step(1), claim.RolePlanner, phase.Planning, "planner", false)},
-		{name: "implementing", phase: phase.Implementing, state: TaskRunning, place: step(2), open: claim.RoleImplementer,
-			want: running(step(2), claim.RoleImplementer, phase.Implementing, "implementer", false)},
-		{name: "testing", phase: phase.Testing, state: TaskRunning, place: step(3), open: claim.RoleTester,
-			want: running(step(3), claim.RoleTester, phase.Testing, "tester", false)},
-		{name: "reviewing", phase: phase.Reviewing, state: TaskRunning, place: step(4), open: claim.RoleReviewer,
-			want: running(step(4), claim.RoleReviewer, phase.Reviewing, "reviewer", false)},
-		{name: "a step of the deployment", phase: phase.Step, state: TaskRunning, place: step(5), open: "checker",
-			want: running(step(5), "checker", phase.Step, "checker", false)},
+		{name: "planning", phase: phase.Planning, state: TaskRunning, place: step(1),
+			want: running(step(1), claim.RolePlanner, phase.Planning, "planner")},
+		{name: "implementing", phase: phase.Implementing, state: TaskRunning, place: step(2),
+			want: running(step(2), claim.RoleImplementer, phase.Implementing, "implementer")},
+		{name: "testing", phase: phase.Testing, state: TaskRunning, place: step(3),
+			want: running(step(3), claim.RoleTester, phase.Testing, "tester")},
+		{name: "reviewing", phase: phase.Reviewing, state: TaskRunning, place: step(4),
+			want: running(step(4), claim.RoleReviewer, phase.Reviewing, "reviewer")},
+		{name: "a step of the deployment", phase: phase.Step, state: TaskRunning, place: step(5),
+			want: running(step(5), "checker", phase.Step, "checker")},
 		{name: "accepting", phase: phase.Accepting, state: TaskRunning, place: step(6),
-			want: running(step(6), claim.RoleArchitect, phase.Accepting, "", false)},
-		{name: "retro", phase: phase.Retro, state: TaskRunning, place: retro, open: claim.RoleImplementer,
-			want: running(retro, claim.RoleImplementer, phase.Retro, "implementer", false)},
-		{name: "merging", phase: phase.Merging, state: TaskRunning, place: merge, open: claim.RoleMerger,
-			want: running(merge, claim.RoleMerger, phase.Merging, "merger", false)},
+			want: running(step(6), claim.RoleArchitect, phase.Accepting, "")},
+		{name: "retro", phase: phase.Retro, state: TaskRunning, place: retro,
+			want: running(retro, claim.RoleImplementer, phase.Retro, "implementer")},
+		{name: "merging", phase: phase.Merging, state: TaskRunning, place: merge,
+			want: running(merge, claim.RoleMerger, phase.Merging, "merger")},
 		{name: "done", phase: phase.Done, state: TaskDone, place: merge},
 		{name: "held by a failed claim", phase: phase.Held, hold: &Hold{From: phase.Implementing}, state: TaskRunning, place: step(2),
-			want: running(step(2), claim.RoleImplementer, phase.Implementing, "implementer", true)},
+			want: running(step(2), claim.RoleImplementer, phase.Implementing, "implementer")},
 		{name: "held for an escalation", phase: phase.Held, hold: &Hold{From: phase.Step, Reason: HoldEscalated}, state: TaskRunning, place: step(5),
-			want: running(step(5), "checker", phase.Step, "checker", true)},
+			want: running(step(5), "checker", phase.Step, "checker")},
 		{name: "held for its children", phase: phase.Held, hold: &Hold{From: phase.Retro, Reason: HoldForChildren}, state: TaskRunning, place: retro,
-			want: running(retro, claim.RoleImplementer, phase.Retro, "implementer", true)},
+			want: running(retro, claim.RoleImplementer, phase.Retro, "implementer")},
 		{name: "held for its stopped task", phase: phase.Held, hold: &Hold{From: phase.Testing, Reason: HoldTaskStopped}, state: TaskStopped, place: step(3)},
 	}
 }
 
 // The guard of every issue of one task: an issue whose plan holds one task, standing in each phase
 // of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
-// and the steps of it that take work (each not held and not the architect's, as
-// workflow.OpenStepsOf reads them) name the role the base's one-step reading answers: the role
-// of the step it works, read from its plan rows, and none at admitted and accepting, which are the
-// architect's, and while it is held. An issue that stands at no step (admitted, awaiting_person,
-// awaiting_children and done) reads none, whatever place its task keeps, and so does one its stopped
-// task holds, whose step is no running step. A held issue reads the step its hold keeps, held.
+// read from its plan rows: at step the step's role, a role the deployment defines, where the
+// base's one reading of an issue's role (workflow.OpenPhaseRole of its phase) answered none and no
+// issue of the base stood at step. An issue that stands at no step (admitted, awaiting_person,
+// awaiting_children and done) reads none, whatever place its task keeps, and so does one its
+// stopped task holds, whose step is no running step. A held issue reads the step its hold keeps.
+// Which of those steps take work is workflow.OpenStepsOf's to say, and internal/workflow's
+// TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameTheBasesOpenRole holds it to the base's answer.
 //
-// The fault it catches is a Running that reads the task's row and not the issue's own standing: a
-// held issue's step then takes work, and the rows of the holds fail; an issue awaiting a person
-// or its children then reads the step its task keeps, and those rows fail.
-func TestTheRunningStepOfAnIssueOfOneTaskIsTheBasesOpenRoleInEveryPhase(t *testing.T) {
+// The fault it catches is a Running that reads the task's row and not the issue's own standing:
+// an issue awaiting a person or its children then reads the step its task keeps, and those rows
+// fail.
+func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -145,19 +141,6 @@ func TestTheRunningStepOfAnIssueOfOneTaskIsTheBasesOpenRoleInEveryPhase(t *testi
 			}
 			if !reflect.DeepEqual(read.Running, standing.want) {
 				t.Errorf("%s, %s, reads the running steps %+v, want %+v", key, standing.name, read.Running, standing.want)
-			}
-			var open []claim.Role
-			for _, step := range read.Running {
-				if !step.Held && step.Role != claim.RoleArchitect {
-					open = append(open, step.Role)
-				}
-			}
-			var want []claim.Role
-			if standing.open != "" {
-				want = []claim.Role{standing.open}
-			}
-			if !slices.Equal(open, want) {
-				t.Errorf("%s, %s, has steps that take work of the roles %v, want %v: the role the base's one-step reading answers", key, standing.name, open, want)
 			}
 		}
 	})
@@ -199,7 +182,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // the implementer's step, b at the reviewer's, c stopped, d waiting and e done, the issue reads a
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing reads the same
-// two steps, each held, since the issue's hold holds each step it runs. RunningAt(implementing)
+// two steps, which its hold holds, as it holds each step the issue runs. RunningAt(implementing)
 // holds a alone, StepOfAgent("r") is b, and the agent of the stopped task c runs no step. An issue
 // with no plan rows holds one step of the task default, at the place of its phase on today's line,
 // with the role of that phase, and none while it stands at admitted, where its task stands at no
@@ -231,11 +214,9 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
 	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer"}
 	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r"}
-	heldA, heldB := a, b
-	heldA.Held, heldB.Held = true, true
 	want := map[string][]RunningStep{
 		planned.Key:  {a, b},
-		held.Key:     {heldA, heldB},
+		held.Key:     {a, b},
 		bare.Key:     {{Task: plan.DefaultTask, Place: step2, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer"}},
 		admitted.Key: nil,
 	}

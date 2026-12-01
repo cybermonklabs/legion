@@ -743,9 +743,12 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		recipients = append(recipients, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key})
 	}
-	var roles []claim.Role
-	for _, step := range issue.RunningAt(record.StandsAt(*issue)) {
-		roles = append(roles, step.Role)
+	// The roles that work the issue where it stands (record.WorkingRoles): each running step's, and
+	// for an issue held for its stopped task the role of the step the stop ended, which runs no
+	// longer and is told all the same.
+	roles, err := record.WorkingRoles(ctx, e.store, tx, *issue, record.StandsAt(*issue))
+	if err != nil {
+		return err
 	}
 	if !record.StandsIn(*issue, phase.Merging) {
 		roles = append(roles, claim.RoleImplementer)

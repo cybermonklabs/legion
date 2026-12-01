@@ -172,7 +172,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		steps := OpenStepsOf(issue)
+		steps := OpenRoleSteps(issue)
 		if len(steps) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
@@ -196,21 +196,16 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once.
+		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps).
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		seen := map[claim.Token]bool{}
 		for _, step := range steps {
 			token, err := claim.NewToken(project, issue.Key, step.Role)
 			if err != nil {
 				return phaseOwners{}, err
 			}
-			if seen[token] {
-				continue
-			}
-			seen[token] = true
 			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
 			if err != nil {
 				return phaseOwners{}, err

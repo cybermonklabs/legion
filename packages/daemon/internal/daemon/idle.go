@@ -820,13 +820,11 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 }
 
 // openRoleIn is the role of the first of the steps that take work of view's issue whose role is
-// among roles, in task id order, and "" where none is (workflow.OpenWorkers of the running steps
-// the view reads with the issue, record.IssueStanding).
+// among roles, in task id order, and "" where none is (workflow.IdleOpenSteps).
 func openRoleIn(view pods.IdleView, roles []claim.Role) claim.Role {
-	issue := record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running)
-	for _, role := range workflow.OpenWorkers(issue) {
-		if slices.Contains(roles, role) {
-			return role
+	for _, step := range workflow.IdleOpenSteps(view) {
+		if slices.Contains(roles, step.Role) {
+			return step.Role
 		}
 	}
 	return ""

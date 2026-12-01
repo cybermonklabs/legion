@@ -174,6 +174,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		current phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
+	stopped := map[string]stoppedStep{}
 	for _, c := range claims {
 		if c.State != supervise.StateSuspended && c.State != supervise.StateFailed && c.State != supervise.StateRetired {
 			continue
@@ -219,17 +220,20 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 		case c.Role != claim.RoleArchitect:
-			step, works, err := strandedStep(ctx, tx, s, issue, c.Role)
+			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
+				continue
+			}
+			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
 			if err != nil {
 				return nil, err
 			}
-			if !works || c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
+			if !works {
 				continue
 			}
 			// The start that would wake a worker of a running step names the phase its step runs
 			// as, and a held issue's start the phase it stands in, as for a stopped task's step.
 			current = issue.Phase
-			if !step.Held && step.Phase != "" {
+			if issue.Hold == nil && step.Phase != "" {
 				current = step.Phase
 			}
 		default:
@@ -263,19 +267,35 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	return stranded, nil
 }
 
+// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
+// record.Store.StoppedStep answers it.
+type stoppedStep struct {
+	step record.RunningStep
+	ok   bool
+}
+
 // strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
 // a running step of the role (record.Issue.Running), held or not, the first in task id order, and
 // where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
 // s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
-// such a step is held with its issue.
-func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role) (record.RunningStep, bool, error) {
-	if at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
-		return issue.Running[at], true, nil
+// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
+// made once whatever number of its claims asks it.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
+	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
+	if step, ok := openStepIn(issue.Running, role); ok {
+		return step, true, nil
 	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
-	if err != nil || !ok || stopped.Role != role {
-		return record.RunningStep{}, false, err
+	read, seen := stopped[issue.Key]
+	if !seen {
+		step, ok, err := s.StoppedStep(ctx, tx, issue)
+		if err != nil {
+			return record.RunningStep{}, false, err
+		}
+		read = stoppedStep{step: step, ok: ok}
+		stopped[issue.Key] = read
 	}
-	stopped.Held = true
-	return stopped, true, nil
+	if !read.ok || read.step.Role != role {
+		return record.RunningStep{}, false, nil
+	}
+	return read.step, true, nil
 }

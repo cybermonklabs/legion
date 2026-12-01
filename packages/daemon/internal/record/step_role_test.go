@@ -140,8 +140,8 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		if got := heldRead.RunningAt(phase.Held); len(got) != 0 {
 			t.Errorf("RunningAt(held) of %s = %+v, want none: no step runs at a hold", held.Key, got)
 		}
-		if got := heldRead.RunningAt(heldRead.Hold.From); len(got) != 1 || got[0].Role != "checker" || !got[0].Held {
-			t.Errorf("RunningAt(%s) of %s, held from it, = %+v, want the checker's step, held", heldRead.Hold.From, held.Key, got)
+		if got := heldRead.RunningAt(heldRead.Hold.From); len(got) != 1 || got[0].Role != "checker" {
+			t.Errorf("RunningAt(%s) of %s, held from it, = %+v, want the checker's step, which the issue's hold holds", heldRead.Hold.From, held.Key, got)
 		}
 		if !KeepsSlot(*heldRead) {
 			t.Errorf("an issue held from step keeps no slot, want it to keep the slot of step")

@@ -35,7 +35,7 @@ var (
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Tree: "LEGION-208", Found: true,
-		Phase: phase.Implementing, Status: "in_progress", Generation: 3,
+		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
 		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
 		Claims: []pods.IdleClaim{
 			{

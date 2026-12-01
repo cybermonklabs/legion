@@ -865,11 +865,15 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
-	rows, planned, err := pods.DecodeRunning(running)
-	if err != nil {
-		return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
+	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
+	// so its column is not decoded.
+	if standsAtStep(issue.WorkingPhase()) {
+		rows, planned, err := pods.DecodeRunning(running)
+		if err != nil {
+			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
+		}
+		issue.Running = RunningOf(issue, planned, rows)
 	}
-	issue.Running = RunningOf(issue, planned, rows)
 	return &issue, nil
 }
 
@@ -882,18 +886,29 @@ var (
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
-// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
-// moved (workflow's moveTask), before its write of the issue.
+// issue's own phase and hold (RunningOf): the read of an issue whose task or hold the caller has
+// just changed (workflow's moveTask and retryPhase), before its write of the issue.
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
-	var running []byte
-	if err := tx.QueryRow(ctx, runningStepsSQL, issue.Key, int64(issue.Generation)).Scan(&running); err != nil {
-		return nil, fmt.Errorf("read the running steps of %s at generation %d: %w", issue.Key, issue.Generation, err)
-	}
-	rows, planned, err := pods.DecodeRunning(running)
+	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the running steps of %s at generation %d: %w", issue.Key, issue.Generation, err)
+		return nil, err
 	}
 	return RunningOf(issue, planned, rows), nil
+}
+
+// readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
+// (runningStepsSQL, stoppedStepSQL), decoded as pods.DecodeRunning reads it; what names what the
+// read is of in its error.
+func readStepRows(ctx context.Context, tx pgx.Tx, query, what string, issue Issue) ([]pods.RunningRow, bool, error) {
+	var raw []byte
+	if err := tx.QueryRow(ctx, query, issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
+		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
+	}
+	rows, planned, err := pods.DecodeRunning(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
+	}
+	return rows, planned, nil
 }
 
 // StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
@@ -910,13 +925,9 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 	if !HeldFor(issue, HoldTaskStopped) {
 		return RunningStep{}, false, nil
 	}
-	var stopped []byte
-	if err := tx.QueryRow(ctx, stoppedStepSQL, issue.Key, int64(issue.Generation)).Scan(&stopped); err != nil {
-		return RunningStep{}, false, fmt.Errorf("read the stopped step of %s at generation %d: %w", issue.Key, issue.Generation, err)
-	}
-	rows, planned, err := pods.DecodeRunning(stopped)
+	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
 	if err != nil {
-		return RunningStep{}, false, fmt.Errorf("read the stopped step of %s at generation %d: %w", issue.Key, issue.Generation, err)
+		return RunningStep{}, false, err
 	}
 	if !planned {
 		standing := RunningOf(Issue{Key: issue.Key, Phase: issue.Hold.From}, false, nil)
@@ -931,6 +942,30 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 		}
 	}
 	return RunningStep{}, false, nil
+}
+
+// WorkingRoles is the role of each step that works issue at p: each running step there, held or
+// not (Issue.RolesAt), and, where issue is held at p for its stopped task, the step the stop
+// ended (Store.StoppedStep, read in tx on s; the architect at accepting among them). A stopped
+// task's step is no running step, and its role still answers for the step the stop ended: a late
+// report of it, its claim's failure, an operator's retry of it and a CI settlement each meet that
+// stop rather than a phase another role works.
+func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
+	roles := issue.RolesAt(p)
+	if StandsAt(issue) != p {
+		return roles, nil
+	}
+	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
+	if err != nil || !ok {
+		return roles, err
+	}
+	return append(roles, stopped.Role), nil
+}
+
+// WorksAt says whether role works a step of issue at p (WorkingRoles).
+func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase, role claim.Role) (bool, error) {
+	roles, err := WorkingRoles(ctx, s, tx, issue, p)
+	return slices.Contains(roles, role), err
 }
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
