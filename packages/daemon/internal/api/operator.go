@@ -78,7 +78,9 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 
 // spawn creates the claim — or finds it, when it exists — and posts the launch to its machine,
 // then the task, so a claim the machine will not launch is given no task either. While the project
-// is paused it creates and launches nothing (refusedWhilePaused).
+// is paused it creates and launches nothing (refusedWhilePaused). The claim of the request's issue
+// and role is the claim of the agent that works that role's step now (workerToken), a keyed agent
+// on a step of another role included.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -96,7 +98,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
 		return
 	}
-	token, err := claim.NewToken(s.project, req.Issue, req.Role)
+	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return

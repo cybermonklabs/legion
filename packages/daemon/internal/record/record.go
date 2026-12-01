@@ -4164,6 +4164,23 @@ func WorkerClaimOf(project, issue string, role claim.Role, entries map[PhaseRole
 	return WorkerClaim(project, issue, role, []PhaseRow{{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask}})
 }
 
+// PhaseReader reads an issue's phases rows (Store.Phases), what ReadWorkerClaim needs of a store.
+type PhaseReader interface {
+	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
+}
+
+// ReadWorkerClaim is WorkerClaim over issue's phases rows as tx reads them: the claim of the agent
+// that works role's step of issue now, read in the caller's transaction. It is the reader of that
+// claim for a caller that holds no rows of its own (internal/api's workerToken), so it reads the
+// rows and the rule as every other reader does.
+func ReadWorkerClaim(ctx context.Context, phases PhaseReader, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+	rows, err := phases.Phases(ctx, tx, issue)
+	if err != nil {
+		return "", fmt.Errorf("read the phases rows of %s: %w", issue, err)
+	}
+	return WorkerClaim(project, issue, role, rows)
+}
+
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
 // claimServes reads), and rowEntry, the one its role's phases row stands on
 // (PhaseRow.Entry), are both set and differ. Either one 0 is nothing to compare, for the reasons

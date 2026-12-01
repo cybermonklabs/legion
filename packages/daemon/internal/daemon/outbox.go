@@ -4721,8 +4721,9 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
 // open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
-// is the idle release's own (outbox.backstop), the workers of the open steps are the workflow's
-// rule (workflow.OpenWorkers, pausedCancel), read in the cancel's transaction, and whether such a
+// is the idle release's own (outbox.backstop), the workers of the open steps are claims, each the
+// claim the record gives the step of a role the workflow's rule names (workflow.OpenWorkers,
+// record.WorkerClaim, pausedCancel), read in the cancel's transaction, and whether such a
 // worker gets a backstop is the rule a release's
 // backstop reads (outbox.getsBackstop, getsBackstop, its one statement): a worker that owes its
 // phase nothing gets none, but for the two kinds of claim that rule keeps. A wake that a role took
@@ -4779,20 +4780,37 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the workers of the workflow's open steps
-// (workflow.OpenWorkers), the
-// rule of who gets a backstop, and the workflow's words for the task of a wake the cancel keeps.
-// Both build it here alone, so neither can leave a rule out.
+// by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
+// open steps (the role of each, workflow.OpenWorkers, and the claim the record gives its step,
+// record.WorkerClaim over the issue's phases rows), the rule of who gets a backstop, and the
+// workflow's words for the task of a wake the cancel keeps. Both build it here alone, so neither
+// can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 	return store.ReleaseCancelPause{
 		At:       r.now(),
 		Backstop: r.backstop,
-		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Role, error) {
+		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Token, error) {
 			issue, err := r.records.Issue(ctx, tx, key)
 			if err != nil || issue == nil {
 				return nil, err
 			}
-			return workflow.OpenWorkers(*issue), nil
+			roles := workflow.OpenWorkers(*issue)
+			if len(roles) == 0 {
+				return nil, nil
+			}
+			rows, err := r.records.Phases(ctx, tx, key)
+			if err != nil {
+				return nil, err
+			}
+			workers := make([]claim.Token, 0, len(roles))
+			for _, role := range roles {
+				worker, err := record.WorkerClaim(r.project, key, role, rows)
+				if err != nil {
+					return nil, err
+				}
+				workers = append(workers, worker)
+			}
+			return workers, nil
 		},
 		GetsBackstop:      r.getsBackstop,
 		WakeTask:          workflow.PausedWakeTask,

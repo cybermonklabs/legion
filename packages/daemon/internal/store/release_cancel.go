@@ -385,9 +385,11 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
 // issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
-// where the deployment releases no pod), the role of the worker of each of an issue's steps that
-// take work, read in the cancel's transaction (OpenWorkers, the workflow's workflow.OpenWorkers),
-// and whether such a worker gets a backstop (GetsBackstop), neither of which the store restates.
+// where the deployment releases no pod), the claim of the worker of each of an issue's steps that
+// take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
+// workflow's workflow.OpenWorkers, and the claim the record gives that role's step,
+// record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop), neither of which
+// the store restates.
 // At is required of every cancel, since whether the project is paused is read inside the cancel's
 // own transaction; a cancel made while the project runs reads nothing else of it. For the same
 // reason a cancel whose Backstop is above zero needs both rules, OpenWorkers and GetsBackstop, and
@@ -422,7 +424,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 type ReleaseCancelPause struct {
 	At                time.Time
 	Backstop          time.Duration
-	OpenWorkers       func(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Role, error)
+	OpenWorkers       func(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 	GetsBackstop      func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error)
 	WakeTask          func(kind, detail, task string) string
 	TakenOverWakeTask func(kind, detail, task string) string
@@ -437,7 +439,7 @@ func (p ReleaseCancelPause) checkBackstopRules() error {
 	}
 	var missing []string
 	if p.OpenWorkers == nil {
-		missing = append(missing, "ReleaseCancelPause.OpenWorkers, the workflow's rule of which roles work an issue's open steps")
+		missing = append(missing, "ReleaseCancelPause.OpenWorkers, the workflow's rule of which claims work an issue's open steps")
 	}
 	if p.GetsBackstop == nil {
 		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether that worker gets a backstop")
@@ -478,13 +480,15 @@ type ReleaseCancelled struct {
 // not carry), its backstop, which the record arms only where the stop owes no launch. A paused
 // cancel with a backstop always carries both rules, OpenWorkers and GetsBackstop: the cancel
 // refused one that lacks either before its transaction (checkBackstopRules). Those workers are
-// roles (ReleaseCancelPause.OpenWorkers), read once for the cancel. A wake taken since is
-// left open: it is the launch the role is owed, and its start row runs at the resume. The caller
-// holds the issue's lock and held's row for share.
+// claims (ReleaseCancelPause.OpenWorkers), read once for the cancel, and a released claim is one
+// of them by its token: two claims of one issue can hold one role, the agent of a key on a step
+// of another role beside that role's own claim, and only one of them works the step. A wake taken
+// since is left open: it is the launch the role is owed, and its start row runs at the resume.
+// The caller holds the issue's lock and held's row for share.
 func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, roles []releasedRole,
 	standing issueStanding, paused ReleaseCancelPause) error {
 	at := paused.At.UTC()
-	var workers []claim.Role
+	var workers []claim.Token
 	if paused.Backstop > 0 {
 		var err error
 		if workers, err = paused.OpenWorkers(ctx, tx, issue); err != nil {
@@ -498,7 +502,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 		}
 		rec := PauseStopRecord{Pause: held, Stop: PauseStopClaim{Claim: r.token, Tree: r.tree, Issue: issue,
 			Role: r.role, Generation: r.generation}, At: at, LaunchOwed: owed, HoldPod: true}
-		if !owed && slices.Contains(workers, r.role) {
+		if !owed && slices.Contains(workers, r.token) {
 			c, err := ClaimTx(ctx, tx, r.token)
 			if err != nil {
 				return err
