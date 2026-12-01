@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +64,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	// row tells from the bus's five-second connect timeout (above).
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, connectCallbacks{}, nil)
+	conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
@@ -91,7 +92,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			time.Sleep(time.Duration(i) * 500 * time.Millisecond)
-			conn, err := connectWithContext(context.Background(), slog.Default(), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, connectCallbacks{}, nil)
+			conn, err := connectWithContext(context.Background(), slog.Default(), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 			if conn != nil {
 				conn.Close()
 			}

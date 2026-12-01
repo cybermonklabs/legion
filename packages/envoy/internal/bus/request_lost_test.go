@@ -194,6 +194,25 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	requireLostAtTheReconnect(t, "a consumer info", answers, reconnected)
 }
 
+// lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
+// JetStream context a start is given on it, opened with the MaxWait the listener and Dispatch open
+// theirs with (RequestTimeout). A row of this file times a request lost with its connection against
+// that wait, which its controls answer at, so neither the client nor the context runs on a test's
+// clock (relayedJetStream's rows do).
+func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	client, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream through the relay: %v", err)
+	}
+	return client.Conn, js
+}
+
 // A KV read waited for through BoundedOn, the read a relay restart makes of the session's interest
 // row (store.Registry.RefreshAt), fails with ErrRequestLostWithConnection at the reconnect when
 // its connection is cut under it. nats.go sends the read on its shared response subscription and
@@ -207,7 +226,7 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 		key    = "ses_read_lost"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
-	conn, js := relayedJetStream(t, relay)
+	conn, js := lostRelayedJetStream(t, relay)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
