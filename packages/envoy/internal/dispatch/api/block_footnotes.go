@@ -217,7 +217,7 @@ func (d *footnoteDocuments) warnUnread(route string) {
 // id it holds each block under, are the ones the text's entry holds (drawnText): the batched
 // reference read takes them from refs.BlockTexts, which reads them from the block index
 // (document_blocks) with the block's text, and the reference graph's read from the node it draws
-// the text for (graphDocumentBlock). Its latest markdown is read through TextWithToken: the block
+// the text for (refs.GraphDocumentBlock). Its latest markdown is read through TextWithToken: the block
 // index cut each stored text from the markdown the document's latest version stored, and
 // TextWithToken answers that markdown itself, without rendering the document, where that version
 // is still the document's state and a room of this process holds it, and from the read cache by

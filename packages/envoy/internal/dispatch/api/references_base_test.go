@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +32,34 @@ var referencesAtBase = filepath.Join("testdata", "references-at-8d354c25")
 // instant and before any time a clock reads where the test runs, so a time past it is one that no
 // write fixed.
 var (
-	referencesBaseEpoch      = time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
-	referencesBaseUnstamped  = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	referencesBaseAnswerTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
-	referencesBaseUUID       = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	referencesBaseEpoch     = time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	referencesBaseUnstamped = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 )
+
+// reserveForItsAuthor marks the comment the store holds as reserved for its author, as a later
+// release's author-private write marks a node (graphstore.Write with the visibility
+// graphstoretest.VisibilityFor answers for author).
+func reserveForItsAuthor(t *testing.T, database *store.Store, comment string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, comment)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errors.New("the store holds no node of the comment")
+		}
+		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
+		if err != nil {
+			return err
+		}
+		node.Visibility = visibility
+		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+	}); err != nil {
+		t.Fatalf("reserve the comment %s for its author: %v", comment, err)
+	}
+}
 
 // seedWriteTimes is each time column that the four routes read off the rows the seed
 // writes: an issue's made_at and its child_of edge (issues), its changed_at, the time of its
@@ -125,21 +147,12 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	// (pmdoc.SetBlockIDGenerator).
 	const rewrite = "go -C packages/envoy test -count=1 -run '^TestReferencesWithoutTheNewRouteAnswerAsTheBase$' ./internal/dispatch/api -update"
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	ctx := t.Context()
 	writes := 0
 	write := func(what string, seed func()) {
 		t.Helper()
 		seed()
 		writes++
 		stampSeedWrite(t, database, what, referencesBaseEpoch.Add(time.Duration(writes)*time.Minute))
-	}
-	issue := func(fields map[string]any) string {
-		t.Helper()
-		response := createIssueRequest(t, handler, fields)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %v: status=%d body=%s", fields, response.Code, response.Body.String())
-		}
-		return decodeBody[model.Issue](t, response).Key
 	}
 	// document writes a project document whose blocks are numbered <slug>-1, <slug>-2, … in the
 	// order its write mints them.
@@ -161,12 +174,16 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 
 	createReferenceAPIProject(t, handler, "ACME")
 	var target, blocked string
-	write("the issue", func() { target = issue(map[string]any{"project": "ACME", "title": "The issue every link points at"}) })
+	write("the issue", func() {
+		target = createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
+	})
 	reference := "dispatch://" + target
 	var child string
-	write("its child", func() { child = issue(map[string]any{"project": "ACME", "title": "Child work", "parent": target}) })
+	write("its child", func() {
+		child = createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
+	})
 	write("the issue it blocks", func() {
-		blocked = issue(map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}})
+		blocked = createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
 	})
 	var design model.Artifact
 	write("the design notes", func() {
@@ -189,34 +206,14 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	write("the reserved comment", func() {
 		private = createReferenceAPIComment(t, handler, blocked, "Alice keeps "+reference+" and "+designRef+" to herself.")
 		unindexed("the reserved comment", "comment_block_refs", "comment_id", private.ID)
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, private.ID)
-			if err != nil {
-				return err
-			}
-			if !found {
-				return errors.New("the store holds no node of the comment")
-			}
-			visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
-			if err != nil {
-				return err
-			}
-			node.Visibility = visibility
-			return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
-		}); err != nil {
-			t.Fatalf("reserve the comment %s for its author: %v", private.ID, err)
-		}
+		reserveForItsAuthor(t, database, private.ID)
 	})
 	write("the ask", func() { createReferenceAPIAsk(t, handler, child, "Should "+reference+" land first?") })
 	write("the unindexed ask", func() {
 		unindexed("the ask", "ask_block_refs", "ask_id", createReferenceAPIAsk(t, handler, child, "Does "+reference+" need a review?").ID)
 	})
 	write("the message", func() {
-		if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+blocked+"/messages", map[string]any{
-			"body": "Decided in " + reference + ", see " + designRef + ".", "actor": sessionActor(),
-		}); response.Code != http.StatusCreated {
-			t.Fatalf("create the message: status=%d body=%s", response.Code, response.Body.String())
-		}
+		createSessionIssueMessage(t, handler, blocked, "Decided in "+reference+", see "+designRef+".")
 	})
 
 	type read struct {
@@ -255,12 +252,12 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if shown := bytes.Contains(body, []byte(private.ID)); shown != (read.login == "alice") {
 			t.Errorf("%s: GET %s as %s shows the comment reserved for alice: %v, want %v", read.name, read.target, read.login, shown, read.login == "alice")
 		}
-		for _, stamp := range referencesBaseAnswerTime.FindAll(body, -1) {
+		for _, stamp := range keywordTime.FindAll(body, -1) {
 			if at, err := time.Parse(time.RFC3339Nano, string(stamp)); err != nil || at.After(referencesBaseUnstamped) {
 				t.Errorf("%s answers the time %s, which no seed write fixed: add the column it is read from to seedWriteTimes", read.name, stamp)
 			}
 		}
-		got := referencesBaseUUID.ReplaceAllFunc(body, func(id []byte) []byte {
+		got := keywordUUID.ReplaceAllFunc(body, func(id []byte) []byte {
 			placeholder, ok := uuids[string(id)]
 			if !ok {
 				placeholder = fmt.Sprintf("<uuid-%d>", len(uuids)+1)

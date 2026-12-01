@@ -61,6 +61,25 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); err != nil || stored[document] != excerpt {
 		t.Fatalf("stored = %#v, %v; want %#v", stored, err, excerpt)
 	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{document}); err != nil || stored[document] != excerpt || len(stored) != 1 {
+		t.Fatalf("stored of document = %#v, %v; want %#v alone", stored, err, excerpt)
+	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{"00000000-0000-4000-8000-000000000099"}); err != nil || len(stored) != 0 {
+		t.Fatalf("stored of another document = %#v, %v; want none", stored, err)
+	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", nil); err != nil || len(stored) != 0 {
+		t.Fatalf("stored of no documents = %#v, %v; want none", stored, err)
+	}
+	edges := []model.GraphEdge{
+		{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}},
+		{Kind: "attached_to", Node: model.GraphNode{Kind: "artifact", ID: document}},
+	}
+	if err := SetDocumentMentionExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", edges); err != nil {
+		t.Fatalf("set document mention excerpts: %v", err)
+	}
+	if edges[0].Excerpt == nil || *edges[0].Excerpt != excerpt || edges[1].Excerpt != nil {
+		t.Fatalf("edges excerpts = (%#v, %#v); want (%#v, nil)", edges[0].Excerpt, edges[1].Excerpt, excerpt)
+	}
 	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-2"); len(stored) != 0 {
 		t.Fatalf("a mention in no block stored %#v; want none", stored)
 	}

@@ -9,9 +9,13 @@
 -- block_refs links thousands of targets once or twice each, that is one row through either index,
 -- and it reads the shallower B-tree, block_refs_to_source. A preview holding a copy of production's
 -- largest issue read each of its count's 3,158 probes through it, each reading the issue's 1,578
--- block links to keep one: 802 ms of the count's 851 ms. No statistic changes that estimate, an
--- average over every target that the probe's one target does not move, and a unique key over the
--- five columns prices one row as well.
+-- block links to keep one: 802 ms of the count's 851 ms. Functional-dependency statistics on the
+-- five probe columns (`create statistics ... (dependencies)`, then `analyze`) moved that preview's
+-- plan to block_refs_node_link (count 63 ms on the largest issue), but on a seed whose targets are
+-- all issues they changed nothing, since they remove only the estimate's factor for the target's
+-- kind; a plan they choose moves with what `analyze` samples and no test can hold it, whereas the
+-- expression holds on every data set. A unique key over the five columns still priced one row
+-- through block_refs_to_source (892 ms).
 --
 -- The probe now tests to_id as `projected.to_id || '' = edge.to_id`, an expression no index of
 -- block_refs keys. block_refs_to_source can then key the probe by to_kind alone, every block link

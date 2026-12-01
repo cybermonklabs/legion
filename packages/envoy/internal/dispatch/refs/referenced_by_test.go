@@ -26,10 +26,12 @@ import (
 
 // The cases below hold the paged Referenced by list (referenced_by.go) to today's whole read of
 // an issue's links, refs.Edges for Query{Direction: "in", Kind: "issue"}, as the web draws it:
-// the edges listedEdges keeps (web/src/features/refs/ReferencedBy.tsx:100-128) and the sources
-// groupBySource makes of them (:220-246), each source in the place of its newest row and its
-// rows in today's order. referencedByOracle below is that reading written out on its own, from
-// the web's code, apart from the code under test.
+// the edges listedEdges keeps (packages/dispatch/web/src/features/refs/ReferencedBy.tsx;
+// drawsEdge, referenced-by-kinds.ts; citesFromIssueConversation, referenced-by-sources.ts) and
+// the sources groupBySource makes of them (ReferencedBy.tsx; edgesBySource and sourceKey,
+// referenced-by-sources.ts), each source in the place of its newest row and its rows in today's
+// order. referencedByOracle below is that reading written out on its own, from the web's code,
+// apart from the code under test.
 
 // referencedByOrigins are the server's origins every read of the cases is made under.
 var referencedByOrigins = text.NewOrigins("https://dispatch.example")
@@ -51,8 +53,9 @@ var referencedByReaders = []struct {
 }
 
 // referencedByDrawnEdgeKinds and referencedByDrawnNodeKinds are the kinds drawsEdge draws
-// (ReferencedBy.tsx:32-105): every structural kind, the kinds the block schema's block[]
-// attributes make, and the node kinds NODE_LABELS names.
+// (packages/dispatch/web/src/features/refs/referenced-by-kinds.ts: RENDERED_EDGE_KINDS,
+// MANIFEST_EDGE_KINDS and the keys of NODE_LABELS): every structural kind, the kinds the block
+// schema's block[] attributes make, and the node kinds NODE_LABELS names.
 var (
 	referencedByDrawnEdgeKinds = append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
 	referencedByDrawnNodeKinds = []string{"artifact", "ask", "block", "comment", "component", "issue", "message", "page", "person", "role", "session"}
@@ -112,11 +115,11 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 	ctx := context.Background()
 	seed := beginReferencedBySeed(t, database)
 	at := seed.at(10)
-	seed.project("ACME")
+	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
 	seed.issue("ACME-2", new("ACME-1"), at)
 	seed.issue("ACME-3", nil, seed.at(1))
-	seed.exec("block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-3', 'blocked_by', 'ACME-1', $1)`, at)
+	execFixture(t, seed.tx, "block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-3', 'blocked_by', 'ACME-1', $1)`, at)
 	seed.issue("ACME-4", nil, seed.at(2))
 	comment := seed.comment("ACME-4", nil, seed.at(3))
 	seed.itemBlockLink(ItemComment, comment, "b1", 0, "ACME-1", at)
@@ -298,10 +301,11 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 }
 
 // The source key of each shape of link production's read of an issue answered
-// (testdata/referenced-by-source-shapes.json), read from the resolved node by groupBySource's rule,
-// and the key the candidate read gives a link from its ids, name the same grouping: two shapes
-// share a resolved key exactly where they share a candidate key. The resolved key is the oracle's
-// groupBySource key. The document attached to the issue and its block are one source by both.
+// (testdata/referenced-by-source-shapes.json), read from the resolved node by sourceKey's rule
+// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts), matches the fixture's
+// recorded web key (`key`) and the oracle's key, and the key the candidate read gives a link from
+// its ids names the same grouping: two shapes share a resolved key exactly where they share a
+// candidate key. The document attached to the issue and its block are one source by both.
 func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/referenced-by-source-shapes.json")
@@ -316,6 +320,7 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 		Shapes []struct {
 			Shape string      `json:"shape"`
 			To    string      `json:"to"`
+			Key   string      `json:"key"`
 			Edge  fixtureEdge `json:"edge"`
 		} `json:"shapes"`
 		SameSource struct {
@@ -355,7 +360,14 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 	}
 	var all []keyed
 	for _, shape := range fixture.Shapes {
-		all = append(all, keyOf(shape.Shape, shape.Edge))
+		if shape.Key == "" {
+			t.Fatalf("%s: fixture entry has no key", shape.Shape)
+		}
+		got := keyOf(shape.Shape, shape.Edge)
+		if got.resolved != shape.Key {
+			t.Errorf("%s: referencedBySourceKey = %q, want fixture key %q", shape.Shape, got.resolved, shape.Key)
+		}
+		all = append(all, got)
 	}
 	attached, block := keyOf("the attached document", fixture.SameSource.AttachedTo), keyOf("its block", fixture.SameSource.Block)
 	all = append(all, attached, block)
@@ -514,10 +526,10 @@ func referencedByOracle(t *testing.T, q Queryer, who model.Actor, query Referenc
 	return list
 }
 
-// oracleSourceKey is groupBySource's key of a row's node (ReferencedBy.tsx:223-227): its
-// document, else the reference of the ask, comment or message a block of one belongs to, else its
-// own reference, else its kind and id. An empty field is one the JSON leaves out, which `??` reads
-// past.
+// oracleSourceKey is sourceKey's key of a row's node
+// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): its document, else the
+// reference of the ask, comment or message a block of one belongs to, else its own reference,
+// else its kind and id. An empty field is one the JSON leaves out, which `??` reads past.
 func oracleSourceKey(node model.GraphNode) string {
 	switch item := oracleBlockItem(node); {
 	case node.Document != "":
@@ -530,8 +542,9 @@ func oracleSourceKey(node model.GraphNode) string {
 	return node.Kind + ":" + node.ID
 }
 
-// oracleBlockItem is blockItem (ReferencedBy.tsx:161-165): the parent of a block node that names
-// no document and whose parent is an ask, a comment or a message, else nil.
+// oracleBlockItem is blockItem
+// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): the parent of a block node
+// that names no document and whose parent is an ask, a comment or a message, else nil.
 func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 	if node.Kind == "block" && node.Document == "" && node.Parent != nil &&
 		(node.Parent.Kind == "ask" || node.Parent.Kind == "comment" || node.Parent.Kind == "message") {
@@ -543,7 +556,7 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 // oracleFootnoteDocuments is the documents today's whole read of issue gives footnotes to, for
 // who, at a bound of max: in the order of refs.Edges' answer, each document's own mention given
 // the excerpt the route stores on it (api's documentMentionExcerpts, StoredExcerpts), the
-// documents of the edges whose excerpt is cut from a document's block (api's graphDocumentBlock)
+// documents of the edges whose excerpt is cut from a document's block (GraphDocumentBlock)
 // and calls a footnote, each once, the first max of them (api's readGraphFootnotes and
 // calledFootnotes).
 func oracleFootnoteDocuments(t *testing.T, q Queryer, who model.Actor, issue string, max int) []string {
@@ -630,14 +643,14 @@ func newReferencedByFixture(t *testing.T) referencedByFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	seed := beginReferencedBySeed(t, database)
-	seed.project("ACME")
+	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
 	seed.issue("ACME-2", nil, seed.at(1))
 	seed.issue("ACME-5", nil, seed.at(2))
 
 	seed.issue("ACME-3", new("ACME-1"), seed.at(130))
 	seed.issue("ACME-4", nil, seed.at(3))
-	seed.exec("block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-4', 'blocked_by', 'ACME-1', $1)`, seed.at(128))
+	execFixture(t, seed.tx, "block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-4', 'blocked_by', 'ACME-1', $1)`, seed.at(128))
 	plan, _ := seed.document("ACME-1", "plan-md", seed.at(126))
 	seed.indexedBlockLinks(plan, 1, seed.at(60), "The plan of dispatch://ACME-1.\n")
 
@@ -646,7 +659,7 @@ func newReferencedByFixture(t *testing.T) referencedByFixture {
 		seed.oldBlockLink(wide, wideRefKey, "w"+strconv.Itoa(block), "A wide block.", "ACME-1", seed.at(120-4*block))
 	}
 	gone, goneRefKey := seed.document("", "gone-md", seed.at(5))
-	seed.exec("cite from a block no version holds", `
+	execFixture(t, seed.tx, "cite from a block no version holds", `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
 		values ($1::uuid, 'b1', $2, 'issue', 'ACME-1', 'mentions', 1, $3)`, gone, goneRefKey+"#b1", seed.at(115))
 	seed.mention("future", "x#y", "ACME-1", seed.at(114))
@@ -691,7 +704,7 @@ func newReferencedByFixture(t *testing.T) referencedByFixture {
 		seed.mention("artifact", document, "ACME-1", at)
 	}
 	mentioning, _ := seed.document("", "mentioning-md", seed.at(50))
-	seed.exec("cite ACME-1 in the mentioning document's text", `
+	execFixture(t, seed.tx, "cite ACME-1 in the mentioning document's text", `
 		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, excerpt_text, excerpt_version)
 		values ('artifact', $1, 'issue', 'ACME-1', 'mentions', $2, 'b1', 'Its own note[^2] cites dispatch://ACME-1.', 1)`, mentioning, seed.at(50))
 
@@ -727,11 +740,11 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	seed := beginReferencedBySeed(t, database)
-	seed.project("ACME")
+	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
 	seed.issue("ACME-2", new("ACME-1"), seed.at(1))
 	seed.issue("ACME-3", nil, seed.at(2))
-	seed.exec("block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-3', 'blocked_by', 'ACME-1', $1)`, seed.at(3))
+	execFixture(t, seed.tx, "block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-3', 'blocked_by', 'ACME-1', $1)`, seed.at(3))
 	attached, _ := seed.document("ACME-1", "attached-md", seed.at(4))
 	mentioning := seed.comment("ACME-3", nil, seed.at(5))
 	seed.mention("comment", mentioning, "ACME-1", seed.at(5))
@@ -812,7 +825,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	seed := beginReferencedBySeed(t, database)
-	seed.project("ACME")
+	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
 	seed.issue("ACME-2", nil, seed.at(1))
 	minute := 100
@@ -832,7 +845,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	}
 
 	for _, person := range []struct{ id, state string }{{"carol", graphstore.StateLive}, {"dave", graphstore.StateGone}} {
-		seed.exec("write the person "+person.id, `
+		execFixture(t, seed.tx, "write the person "+person.id, `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			values ($1, $2, $1, $3, $4, $5, '{"kind":"user","id":"alice"}', 0)`,
 			graphstore.KindPerson, person.id, graphstore.VisibilityProject, person.state, seed.at(2))
@@ -854,7 +867,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 		dropped = append(dropped, inEdgeKey{"mentions", kind.BlockKind(), removed})
 	}
 
-	direct := seed.scan("send a direct message", `
+	direct := scanFixture(t, seed.tx, "send a direct message", `
 		insert into messages (author, body, target, created_at)
 		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:s1', $1) returning id::text`, seed.at(4))
 	seed.itemBlockLink(ItemMessage, direct, "b1", 0, "ACME-1", next())
@@ -863,19 +876,19 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	gone := seed.comment("ACME-2", nil, seed.at(5))
 	goneAt := next()
 	seed.itemBlockLink(ItemComment, gone, "b1", 0, "ACME-1", goneAt)
-	seed.exec("delete a comment", `
+	execFixture(t, seed.tx, "delete a comment", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, gone, goneAt)
-	seed.exec("take the deleted comment's block out of it", `
+	execFixture(t, seed.tx, "take the deleted comment's block out of it", `
 		update comment_blocks set position = null, removed_at = $2 where comment_id = $1::uuid`, gone, goneAt)
 	withdrawn := seed.comment("ACME-2", nil, seed.at(6))
 	withdrawnAt := next()
 	seed.mention("comment", withdrawn, "ACME-1", withdrawnAt)
-	seed.exec("delete a comment whose mention stands", `
+	execFixture(t, seed.tx, "delete a comment whose mention stands", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, withdrawn, withdrawnAt)
 	unsent := seed.message("ACME-2", seed.at(7))
 	unsentAt := next()
 	seed.itemBlockLink(ItemMessage, unsent, "b1", 0, "ACME-1", unsentAt)
-	seed.exec("delete a message whose block's link stands", `
+	execFixture(t, seed.tx, "delete a message whose block's link stands", `
 		update messages set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, unsent, unsentAt)
 
 	ownComment := seed.comment("ACME-1", nil, seed.at(8))
@@ -893,7 +906,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	otherMessage := seed.message("ACME-2", seed.at(13))
 	seed.mention("message", otherMessage, "ACME-1", next())
 	project, _ := seed.document("", "project-md", seed.at(14))
-	unowned := seed.scan("comment on a project document", `
+	unowned := scanFixture(t, seed.tx, "comment on a project document", `
 		insert into comments (artifact_id, author, body, created_at)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'A comment.', $2) returning id::text`, project, seed.at(15))
 	seed.mention("comment", unowned, "ACME-1", next())
@@ -923,22 +936,6 @@ func (s *referencedBySeed) at(minute int) time.Time {
 	return referencedByEpoch.Add(time.Duration(minute) * time.Minute)
 }
 
-func (s *referencedBySeed) exec(what, statement string, args ...any) {
-	s.t.Helper()
-	if _, err := s.tx.Exec(s.ctx, statement, args...); err != nil {
-		s.t.Fatalf("%s: %v", what, err)
-	}
-}
-
-func (s *referencedBySeed) scan(what, statement string, args ...any) string {
-	s.t.Helper()
-	var id string
-	if err := s.tx.QueryRow(s.ctx, statement, args...).Scan(&id); err != nil {
-		s.t.Fatalf("%s: %v", what, err)
-	}
-	return id
-}
-
 func (s *referencedBySeed) commit() {
 	s.t.Helper()
 	if err := s.tx.Commit(s.ctx); err != nil {
@@ -946,17 +943,12 @@ func (s *referencedBySeed) commit() {
 	}
 }
 
-func (s *referencedBySeed) project(key string) {
-	s.t.Helper()
-	s.exec("create project "+key, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, key)
-}
-
 // issue writes issue key of project ACME, under parent when it names one, made at at, which is
 // when its child_of edge stands.
 func (s *referencedBySeed) issue(key string, parent *string, at time.Time) {
 	s.t.Helper()
 	number, _ := strconv.Atoi(strings.TrimPrefix(key, "ACME-"))
-	s.exec("create "+key, `
+	execFixture(s.t, s.tx, "create "+key, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
 		values ($1, 'ACME', $2, 'Issue '||$1, $3, '{"kind":"user","id":"alice"}', 'U', $4, $4)`, key, number, parent, at)
 }
@@ -1002,11 +994,11 @@ func (s *referencedBySeed) indexedBlockLinks(document string, version int, at ti
 // block_refs arm answers.
 func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issue string, at time.Time) {
 	s.t.Helper()
-	s.exec("index block "+blockID+" of "+refKey, `
+	execFixture(s.t, s.tx, "index block "+blockID+" of "+refKey, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
 		values ($1::uuid, $2, $3, 'paragraph', 'sha', $4, 1, $5, $5)
 		on conflict do nothing`, document, blockID, refKey+"#"+blockID, excerpt, at)
-	s.exec("cite "+issue+" from block "+blockID+" of "+refKey, `
+	execFixture(s.t, s.tx, "cite "+issue+" from block "+blockID+" of "+refKey, `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
 }
@@ -1014,28 +1006,28 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 // mention writes a mention of issue in the text of the node fromKind fromID, at at.
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
-	s.exec("cite "+issue+" from "+fromKind+" "+fromID, `
+	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `
 		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ($1, $2, 'issue', $3, 'mentions', $4)`,
 		fromKind, fromID, issue, at)
 }
 
 func (s *referencedBySeed) comment(issue string, artifact *string, at time.Time) string {
 	s.t.Helper()
-	return s.scan("create a comment of "+issue, `
+	return scanFixture(s.t, s.tx, "create a comment of "+issue, `
 		insert into comments (issue_key, artifact_id, author, body, created_at)
 		values ($1, $2::uuid, '{"kind":"user","id":"alice"}', 'A comment.', $3) returning id::text`, issue, artifact, at)
 }
 
 func (s *referencedBySeed) message(issue string, at time.Time) string {
 	s.t.Helper()
-	return s.scan("create a message of "+issue, `
+	return scanFixture(s.t, s.tx, "create a message of "+issue, `
 		insert into messages (issue_key, author, body, created_at)
 		values ($1, '{"kind":"user","id":"alice"}', 'A message.', $2) returning id::text`, issue, at)
 }
 
 func (s *referencedBySeed) ask(issue string, at time.Time) string {
 	s.t.Helper()
-	return s.scan("create an ask of "+issue, `
+	return scanFixture(s.t, s.tx, "create an ask of "+issue, `
 		insert into asks (issue_key, author, question, created_at)
 		values ($1, '{"kind":"user","id":"alice"}', 'Which?', $2) returning id::text`, issue, at)
 }
@@ -1046,7 +1038,7 @@ func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, po
 	s.t.Helper()
 	tables, _ := kind.tables()
 	node := s.itemBlock(kind, item, blockID, &position, at)
-	s.exec("cite "+issue+" from "+node, `
+	execFixture(s.t, s.tx, "cite "+issue+" from "+node, `
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at)
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', $5)`, item, blockID, node, issue, at)
 }
@@ -1063,11 +1055,11 @@ func (s *referencedBySeed) itemBlock(kind ItemKind, item, blockID string, positi
 	}
 	switch kind {
 	case ItemMessage:
-		s.exec("index block "+node, `
+		execFixture(s.t, s.tx, "index block "+node, `
 			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
 			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, $5, $6)`, item, blockID, node, position, at, removed)
 	default:
-		s.exec("index block "+node, `
+		execFixture(s.t, s.tx, "index block "+node, `
 			insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, removed_at)
 			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, 1, $5, $6)`, item, blockID, node, position, at, removed)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -46,9 +47,7 @@ func miscTourSteps() []tourStep {
 				"to": {"dispatch://" + tour.issue(t).Key}, "surface": {surface},
 				"kind": {"mentions,attached_to"}, "node_kind": {"artifact,block"},
 			}
-			for key, values := range page {
-				query[key] = values
-			}
+			maps.Copy(query, page)
 			return tourRequest{Query: query, As: alice}
 		}
 	}

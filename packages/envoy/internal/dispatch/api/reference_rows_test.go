@@ -3,8 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,26 +13,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The cases below hold GET /api/v2/reference-rows and GET /api/v2/reference-row-count
 // (reference_rows.go) to today's whole read, GET /api/v1/references?to=<the issue> with
-// Dispatch-Trees: 1, as the web draws an issue's Referenced by list of it
-// (web/src/features/refs/ReferencedBy.tsx): the edges drawsEdge draws for the page's kinds, on the
-// new page none of the issue's own conversation (listedEdges), grouped by source (groupBySource),
-// each source in the place of its newest row and its rows in the whole read's order.
-// referenceRowsOracle is that reading written out on its own, over the whole read's answer.
-
+// Dispatch-Trees: 1, as the web draws an issue's Referenced by list of it: the edges drawsEdge
+// draws for the page's kinds (packages/dispatch/web/src/features/refs/referenced-by-kinds.ts), on
+// the new page none of the issue's own conversation (listedEdges, ReferencedBy.tsx;
+// citesFromIssueConversation, referenced-by-sources.ts), grouped by source (groupBySource,
+// ReferencedBy.tsx; edgesBySource and sourceKey, referenced-by-sources.ts), each source in the
+// place of its newest row and its rows in the whole read's order. referenceRowsOracle is that
+// reading written out on its own, over the whole read's answer.
+//
 // referenceRowsEdgeKinds and referenceRowsNodeKinds are the kinds the page draws
-// (ReferencedBy.tsx: RENDERED_EDGE_KINDS, the block schema's block[] attributes and the keys of
-// NODE_LABELS), which each page and count read names.
+// (referenced-by-kinds.ts: RENDERED_EDGE_KINDS, the block schema's block[] attributes and the
+// keys of NODE_LABELS), which each page and count read names.
 func referenceRowsEdgeKinds() []string {
 	return append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
 }
@@ -59,12 +56,7 @@ type referenceRowsReader struct {
 func referenceRowsPerson(handler http.Handler) referenceRowsReader {
 	return referenceRowsReader{name: "alice", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set("Dispatch-Trees", "1")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
+		return listRead(t, handler, target, listReadOptions{trees: true})
 	}}
 }
 
@@ -122,8 +114,9 @@ func (edge referenceRowsEdge) name() string {
 	return edge.Kind + " " + edge.Node.Kind + "/" + edge.Node.ID
 }
 
-// blockItem is blockItem (ReferencedBy.tsx): the parent of a block node that names no document and
-// whose parent is an ask, a comment or a message, else nil.
+// blockItem is blockItem (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): the
+// parent of a block node that names no document and whose parent is an ask, a comment or a
+// message, else nil.
 func (edge referenceRowsEdge) blockItem() (kind, ref string, ok bool) {
 	parent := edge.Node.Parent
 	if edge.Node.Kind == "block" && edge.Node.Document == "" && parent != nil &&
@@ -133,8 +126,9 @@ func (edge referenceRowsEdge) blockItem() (kind, ref string, ok bool) {
 	return "", "", false
 }
 
-// source is groupBySource's key of the edge's node: its document, else the reference of the ask,
-// comment or message a block of one belongs to, else its own reference, else its kind and id.
+// source is sourceKey (packages/dispatch/web/src/features/refs/referenced-by-sources.ts) of the
+// edge's node: its document, else the reference of the ask, comment or message a block of one
+// belongs to, else its own reference, else its kind and id.
 func (edge referenceRowsEdge) source() string {
 	if edge.Node.Document != "" {
 		return edge.Node.Document
@@ -237,10 +231,7 @@ func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, prefix str
 	}
 	var pages []referenceRowsPage
 	for offset := 0; ; offset += size {
-		paged := url.Values{}
-		for key, values := range query {
-			paged[key] = values
-		}
+		paged := maps.Clone(query)
 		paged.Set("offset", fmt.Sprint(offset))
 		if limit != 0 {
 			paged.Set("limit", fmt.Sprint(limit))
@@ -311,52 +302,6 @@ func requireReferenceRowsPages(t *testing.T, pages []referenceRowsPage, node jso
 	return joined
 }
 
-// reserveForItsAuthor marks the comment the store holds as reserved for its author, as a later
-// release's author-private write marks a node (graphstore.Write with the visibility
-// graphstoretest.VisibilityFor answers for author).
-func reserveForItsAuthor(t *testing.T, database *store.Store, comment string) {
-	t.Helper()
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, comment)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return errors.New("the store holds no node of the comment")
-		}
-		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
-		if err != nil {
-			return err
-		}
-		node.Visibility = visibility
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
-	}); err != nil {
-		t.Fatalf("reserve the comment %s for its author: %v", comment, err)
-	}
-}
-
-// createReferenceRowsIssue creates an issue of fields as alice and answers its key.
-func createReferenceRowsIssue(t *testing.T, handler http.Handler, fields map[string]any) string {
-	t.Helper()
-	response := createIssueRequest(t, handler, fields)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create %v: status=%d body=%s", fields, response.Code, response.Body.String())
-	}
-	return decodeBody[model.Issue](t, response).Key
-}
-
-// createReferenceRowsMessage writes body as a message of the issue, from the session
-// sessionActor names.
-func createReferenceRowsMessage(t *testing.T, handler http.Handler, issue, body string) {
-	t.Helper()
-	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
-		"body": body, "actor": sessionActor(),
-	}); response.Code != http.StatusCreated {
-		t.Fatalf("create a message of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-	}
-}
-
 // The two routes, read over HTTP as a person and as a session the broker proved, with the page's
 // kinds, at offsets 0, 20, 40 and on to the end of each surface's list, join to the surface's
 // rows of GET /api/v1/references' answer with Dispatch-Trees: 1, every byte of each row, its
@@ -376,9 +321,9 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour})
 	handler := rig.handler
 	createReferenceAPIProject(t, handler, "ACME")
-	issue := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"})
+	issue := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"}, "alice").Key
 	reference := "dispatch://" + issue
-	other := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"})
+	other := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
 
 	paragraphs := func(name string, count int) string {
 		var markdown strings.Builder
@@ -401,15 +346,15 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		}
 	}
 	for index := range 3 {
-		createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue})
+		createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
 	}
-	createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}})
+	createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
 	createReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
 	createReferenceAPIComment(t, handler, issue, "And "+reference+" holds the risk.")
 	createReferenceAPIAsk(t, handler, issue, "Should "+reference+" land first?")
-	createReferenceRowsMessage(t, handler, issue, "Decided in "+reference+".")
-	createReferenceRowsMessage(t, handler, other, "Blocked on "+reference+".")
-	createReferenceRowsMessage(t, handler, other, "Still blocked on "+reference+".")
+	createSessionIssueMessage(t, handler, issue, "Decided in "+reference+".")
+	createSessionIssueMessage(t, handler, other, "Blocked on "+reference+".")
+	createSessionIssueMessage(t, handler, other, "Still blocked on "+reference+".")
 	createReferenceAPIAsk(t, handler, other, "Does "+reference+" need a review?")
 	private := createReferenceAPIComment(t, handler, other, "Alice keeps "+reference+" to herself.")
 	seedExec(t, rig.database, "leave the reserved comment's blocks unindexed", `delete from comment_block_refs where comment_id = $1::uuid`, private.ID)
@@ -483,9 +428,9 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "ACME")
-	issue := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"})
+	issue := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
 	reference := "dispatch://" + issue
-	other := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"})
+	other := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
 	const documents = 20
 	var refs []string
 	for index := range documents {
@@ -494,7 +439,7 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 		refs = append(refs, "dispatch://ACME/artifact/"+createProjectDocument(t, handler, "ACME", name, markdown).Slug)
 		createReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index, reference))
 		if index%3 == 2 {
-			createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue})
+			createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
 		}
 	}
 	reader := referenceRowsPerson(handler)

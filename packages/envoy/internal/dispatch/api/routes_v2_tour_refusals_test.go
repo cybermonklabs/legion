@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -328,8 +329,12 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 // gave it: a key that takes one value is refused when it is given twice.
 func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
-		request.Query = withQueryValue(request.Query, name, value)
-		request.Query[name] = []string{value}
+		query := maps.Clone(request.Query)
+		if query == nil {
+			query = url.Values{}
+		}
+		query.Set(name, value)
+		request.Query = query
 		return request
 	}
 }

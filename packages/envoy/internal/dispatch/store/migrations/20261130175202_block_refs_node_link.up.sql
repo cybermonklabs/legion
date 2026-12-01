@@ -7,10 +7,12 @@
 -- (node_kind, node_address), once for each block link. On production on 2026-11-30 that was 3,096
 -- probes of 3,116 index entries each for the issue with the most links, 1,526 ms of a read of its
 -- Referenced by list that took 2,664.5 ms at the median, and it grows with the square of a node's
--- block links. Keyed by all five columns, each probe reads the one row it asks for
--- (refs.TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex). refs.BacklinkCounts' tuple
--- arm tests the same row as a semi-join keyed on the block's node alone (blockRefCarries), which
--- reads the node's few rows through block_refs_node_address as before.
+-- block links. Migration 20261201004700 writes the tuple arm's probe so that block_refs_node_link
+-- serves it keyed by node_kind, node_address, kind and to_kind, testing to_id on the block's few
+-- rows (refs.TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex and
+-- refs.TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany). refs.BacklinkCounts'
+-- tuple arm tests the same row as a semi-join keyed on the block's node alone (blockRefCarries),
+-- which reads the node's few rows through block_refs_node_address as before.
 --
 -- Its widest key stays under the about 2,704 bytes a btree entry holds: a row that names its node
 -- holds a node_address and a to_id of at most graphstore.MaxAddressBytes (1,024) each, since the
@@ -25,7 +27,8 @@
 -- A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and
 -- the census exempts it from its table size limit on that ground. A failed build leaves an INVALID
 -- index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the
--- next attempt. It is a performance index: it changes no answer, and no constraint and no later
--- migration depends on it.
+-- next attempt. It is a performance index: it changes no answer, and no constraint or DDL depends
+-- on it, though 20261201004700's graph_edges view relies on this index for its tuple arm probe's
+-- plan.
 create index concurrently if not exists block_refs_node_link
     on block_refs (node_kind, node_address, kind, to_kind, to_id);

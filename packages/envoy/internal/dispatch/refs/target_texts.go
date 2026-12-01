@@ -3,16 +3,44 @@ package refs
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // DocumentBlock is where a document's block stands, as document_blocks records it: the id of its
 // document and its own block id.
 type DocumentBlock struct {
 	ArtifactID, BlockID string
+}
+
+// GraphDocumentBlock is where the document's block stands that a read of the reference graph
+// draws a text of for node: node itself where it is a document's block, whose parent is its
+// document (loadBlockNodes, RemovedBlockNode), and the block blockID of node where node is a
+// document and blockID names the block holding its mention that an excerpt was cut from
+// (StoredExcerpts). Every other node answers false, a block of an ask, a comment or a message
+// among them, whose parent is its item.
+func GraphDocumentBlock(node model.GraphNode, blockID string) (DocumentBlock, bool) {
+	switch {
+	case node.Kind == BlockNodeKind && node.Parent != nil && node.Parent.Kind == "artifact":
+		return DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
+	case node.Kind == "artifact" && blockID != "":
+		return DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
+	}
+	return DocumentBlock{}, false
+}
+
+// FootnotedDocumentBlock is the document's block edge's excerpt is cut from (GraphDocumentBlock),
+// where that excerpt calls a footnote (`[^`): a text whose document holds the footnote definitions
+// its tree needs.
+func FootnotedDocumentBlock(edge model.GraphEdge) (DocumentBlock, bool) {
+	if edge.Excerpt == nil || !strings.Contains(edge.Excerpt.Text, "[^") {
+		return DocumentBlock{}, false
+	}
+	return GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
 }
 
 // BlockTexts is the whole current text of each block targets names, by target: a document's

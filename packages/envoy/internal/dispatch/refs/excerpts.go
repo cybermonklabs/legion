@@ -231,14 +231,34 @@ func excerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // shows the document's name as it does for a mention with no excerpt. The citing document is
 // read by its uuid through artifacts' primary key, since the store keys it by ref_key.
 func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+	return readStoredExcerpts(ctx, q, who, toKind, toID, nil)
+}
+
+// StoredExcerptsOf is StoredExcerpts restricted to the citing documents whose uuids documents
+// names, read through refs' primary key (from_kind, from_id, to_kind, to_id) instead of every
+// document mentioning (toKind, toID). An empty documents slice reads nothing.
+func StoredExcerptsOf(ctx context.Context, q Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	if len(documents) == 0 {
+		return map[string]model.GraphExcerpt{}, nil
+	}
+	return readStoredExcerpts(ctx, q, who, toKind, toID, documents)
+}
+
+func readStoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	filter := ""
+	args := []any{toKind, toID, VisibilityArg(who)}
+	if len(documents) > 0 {
+		filter = "\n\t\t  and r.from_id = any($4)"
+		args = append(args, documents)
+	}
 	rows, err := q.Query(ctx, `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = $1 and r.to_id = $2 and r.from_kind = 'artifact'
+		where r.to_kind = $1 and r.to_id = $2 and r.from_kind = 'artifact'`+filter+`
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
 		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
@@ -256,6 +276,45 @@ func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toI
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+func isDocumentMention(edge model.GraphEdge) bool {
+	return edge.Kind == "mentions" && edge.Node.Kind == "artifact"
+}
+
+// ApplyStoredExcerpts replaces the excerpt of every document's own mention in edges with the
+// stored excerpt stored holds for that document's uuid.
+func ApplyStoredExcerpts(edges []model.GraphEdge, stored map[string]model.GraphExcerpt) {
+	for index := range edges {
+		edge := &edges[index]
+		if !isDocumentMention(*edge) {
+			continue
+		}
+		if excerpt, found := stored[edge.Node.ID]; found {
+			edge.Excerpt = &excerpt
+		}
+	}
+}
+
+// SetDocumentMentionExcerpts reads the stored excerpts of the documents whose own mentions edges
+// holds (StoredExcerptsOf) for who and replaces each mention's excerpt with its stored one
+// (ApplyStoredExcerpts). Where edges holds no document's own mention, it reads nothing.
+func SetDocumentMentionExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string, edges []model.GraphEdge) error {
+	var documents []string
+	for _, edge := range edges {
+		if isDocumentMention(edge) && !slices.Contains(documents, edge.Node.ID) {
+			documents = append(documents, edge.Node.ID)
+		}
+	}
+	if len(documents) == 0 {
+		return nil
+	}
+	stored, err := StoredExcerptsOf(ctx, q, who, toKind, toID, documents)
+	if err != nil {
+		return err
+	}
+	ApplyStoredExcerpts(edges, stored)
+	return nil
 }
 
 // ExcerptDrift is a document some of whose mentions are owed an excerpt, with its latest version's

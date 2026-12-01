@@ -456,6 +456,16 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		_, err := StoredExcerpts(ctx, recorder, who, "issue", "CORE-1")
 		return err
 	})
+	record("StoredExcerptsOf", "StoredExcerptsOf of CORE-1", func() error {
+		_, err := StoredExcerptsOf(ctx, recorder, who, "issue", "CORE-1", []string{"00000000-0000-4000-8000-000000000001"})
+		return err
+	})
+	record("SetDocumentMentionExcerpts", "SetDocumentMentionExcerpts of CORE-1", func() error {
+		return SetDocumentMentionExcerpts(ctx, recorder, who, "issue", "CORE-1", []model.GraphEdge{{
+			Kind: "mentions",
+			Node: model.GraphNode{Kind: "artifact", ID: "00000000-0000-4000-8000-000000000001"},
+		}})
+	})
 	for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 		record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
 			_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})

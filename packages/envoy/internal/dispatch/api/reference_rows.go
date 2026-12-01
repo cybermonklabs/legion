@@ -75,13 +75,12 @@ type referencedByCountV2 struct {
 
 // listReferenceRowsV2 answers GET /api/v2/reference-rows (and its /api/v1 path): the page
 // refs.ReferencedByRows reads, shaped as readReferences shapes the whole read. Each document's own
-// mention carries the excerpt its index stored (documentMentionExcerpts), and for a caller that
-// sent Dispatch-Trees: 1 each excerpt carries its tree with the footnotes the whole read gives it
-// (pageFootnoteEdges) and the node its own (readGraphPrefixes, graphNodeRead.shape), so each row is
-// the bytes the same edge is in the whole read's answer. documentMentionExcerpts reads the stored
-// excerpt of every document that mentions the issue, 63 ms of the whole read of the issue with the
-// most links on production, and sets one only on a document's own mention, so a page that holds
-// none does not read them.
+// mention carries the excerpt its index stored (refs.SetDocumentMentionExcerpts), and for a caller
+// that sent Dispatch-Trees: 1 each excerpt carries its tree with the footnotes the whole read
+// gives it (pageFootnoteEdges) and the node its own (readGraphPrefixes, graphNodeRead.shape), so
+// each row is the bytes the same edge is in the whole read's answer. SetDocumentMentionExcerpts
+// reads the stored excerpts of only the documents whose own mentions the page holds
+// (refs.StoredExcerptsOf), and reads nothing when the page holds none.
 func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -100,12 +99,9 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if slices.ContainsFunc(page.Edges, func(edge model.GraphEdge) bool { return edge.Kind == "mentions" && edge.Node.Kind == "artifact" }) {
-		edgeQuery := refs.Query{Origins: s.deps.Origins, Direction: "in", Kind: "issue", ID: listing.Issue}
-		if err := s.documentMentionExcerpts(ctx, who, edgeQuery, page.Edges); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := refs.SetDocumentMentionExcerpts(ctx, s.deps.Store.Pool, who, "issue", listing.Issue, page.Edges); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	trees := wantsDisplayTrees(r)
 	prefixes, err := s.readGraphPrefixes(ctx, node, trees)
@@ -234,7 +230,7 @@ func listedKinds(values []string) []string {
 // the whole read draws them. edges itself is left as it is: each row still answers its excerpt. A
 // page none of whose excerpts calls a footnote, and a caller given no trees, reads no document.
 func (s *server) pageFootnoteEdges(ctx context.Context, who model.Actor, listing refs.ReferencedByQuery, edges []model.GraphEdge, trees bool) ([]model.GraphEdge, error) {
-	if !trees || !slices.ContainsFunc(edges, func(edge model.GraphEdge) bool { _, calls := footnotedBlock(edge); return calls }) {
+	if !trees || !slices.ContainsFunc(edges, func(edge model.GraphEdge) bool { _, calls := refs.FootnotedDocumentBlock(edge); return calls }) {
 		return edges, nil
 	}
 	documents, err := refs.ReferencedByFootnoteDocuments(ctx, s.deps.Store.Pool, who, listing, footnoteDocumentsMax)
@@ -243,18 +239,9 @@ func (s *server) pageFootnoteEdges(ctx context.Context, who model.Actor, listing
 	}
 	held := slices.Clone(edges)
 	for index := range held {
-		if block, calls := footnotedBlock(held[index]); calls && !slices.Contains(documents, block.ArtifactID) {
+		if block, calls := refs.FootnotedDocumentBlock(held[index]); calls && !slices.Contains(documents, block.ArtifactID) {
 			held[index].Excerpt = nil
 		}
 	}
 	return held, nil
-}
-
-// footnotedBlock is the document's block edge's excerpt is cut from (graphDocumentBlock), where
-// that excerpt calls a footnote: a text readGraphFootnotes reads its document for.
-func footnotedBlock(edge model.GraphEdge) (refs.DocumentBlock, bool) {
-	if edge.Excerpt == nil || !strings.Contains(edge.Excerpt.Text, "[^") {
-		return refs.DocumentBlock{}, false
-	}
-	return graphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
 }

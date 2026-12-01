@@ -17,10 +17,12 @@ import (
 //
 // Today's whole read of an issue's links is refs.Edges for Query{Direction: "in", Kind: "issue"},
 // newest first (readEdgeRows' order: created_at desc, then kind, the source's kind and its id).
-// The web draws a surface's list of it (web/src/features/refs/ReferencedBy.tsx): the edges
-// drawsEdge draws and, on the new issue page, none of the issue's own conversation (listedEdges),
-// grouped by source (groupBySource), each source in the place of its newest listed row and its rows
-// in today's order. A page is offset and limit over that flattened sequence.
+// The web draws a surface's list of it: the edges drawsEdge draws (packages/dispatch/web/src/
+// features/refs/referenced-by-kinds.ts) and, on the new issue page, none of the issue's own
+// conversation (listedEdges, ReferencedBy.tsx), grouped by source (groupBySource, ReferencedBy.tsx;
+// edgesBySource and sourceKey, referenced-by-sources.ts), each source in the place of its newest
+// listed row and its rows in today's order. A page is offset and limit over that flattened
+// sequence.
 //
 // A page reads the issue's candidate links first, in one statement over the tables of every arm of
 // graph_edges that can point at an issue, each read through its own index of targets, with none
@@ -66,9 +68,10 @@ type ReferencedByQuery struct {
 	NodeKinds []string
 }
 
-// ReferencedBySource is a source a page holds rows of: its key, by groupBySource's rule
-// (ReferencedBy.tsx:223-227, referencedBySourceKey), and how many distinct citing nodes (kind and
-// id) all of its listed rows name, the page's and the rest.
+// ReferencedBySource is a source a page holds rows of: its key, by sourceKey's rule
+// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts, referencedBySourceKey), and
+// how many distinct citing nodes (kind and id) all of its listed rows name, the page's and the
+// rest.
 type ReferencedBySource struct {
 	Key   string
 	Nodes int
@@ -150,11 +153,11 @@ func ReferencedByCount(ctx context.Context, q Queryer, who model.Actor, query Re
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
 // the edges of the issue's whole read (refs.Edges for Query{Direction: "in", Kind: "issue", ID:
 // query.Issue}: every kind, whatever the surface and the kinds the page draws) whose excerpt is
-// cut from a document's block and calls a footnote (`[^`): a block node whose parent is a
-// document, and a document's own mention whose stored excerpt (StoredExcerpts, which the route's
-// documentMentionExcerpts sets on it) names a block. These are the documents today's whole read
-// gives footnotes to (api's readGraphFootnotes and footnoteDocumentsMax), each counted at the
-// first such edge of it. It reads only the candidates whose stored excerpt calls a footnote
+// cut from a document's block and calls a footnote (`[^`, FootnotedDocumentBlock): a block node
+// whose parent is a document, and a document's own mention whose stored excerpt (StoredExcerptsOf,
+// via SetDocumentMentionExcerpts) names a block. These are the documents today's whole read gives
+// footnotes to (api's readGraphFootnotes and footnoteDocumentsMax), each counted at the first such
+// edge of it. It reads only the candidates whose stored excerpt calls a footnote
 // (footnoteCandidatesStatement), checks them as a page's rows are checked, and stops at max
 // documents.
 func ReferencedByFootnoteDocuments(ctx context.Context, q Queryer, who model.Actor, query ReferencedByQuery, max int) ([]string, error) {
@@ -169,7 +172,6 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q Queryer, who model.Act
 	if err != nil {
 		return nil, err
 	}
-	var stored map[string]model.GraphExcerpt
 	batch := referencedByFirstChecks
 	for start := 0; start < len(candidates) && len(documents) < max; {
 		end := min(start+batch, len(candidates))
@@ -178,45 +180,20 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q Queryer, who model.Act
 			only = append(only, candidate.key)
 		}
 		start, batch = end, min(2*batch, referencedByMostChecks)
-		edges, err := resolveEdges(ctx, q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, onlyEdges: only})
+		edges, err := Edges(ctx, q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, onlyEdges: only})
 		if err != nil {
 			return nil, err
 		}
+		if err := SetDocumentMentionExcerpts(ctx, q, who, "issue", query.Issue, edges); err != nil {
+			return nil, err
+		}
 		for _, edge := range edges {
-			excerpt := edge.Excerpt
-			if edge.Kind == "mentions" && edge.Node.Kind == "artifact" {
-				if stored == nil {
-					if stored, err = StoredExcerpts(ctx, q, who, "issue", query.Issue); err != nil {
-						return nil, err
-					}
-				}
-				if found, ok := stored[edge.Node.ID]; ok {
-					excerpt = &found
-				}
-			}
-			document, ok := footnoteDocument(edge.GraphEdge, excerpt)
-			if ok && !slices.Contains(documents, document) && len(documents) < max {
-				documents = append(documents, document)
+			if block, ok := FootnotedDocumentBlock(edge); ok && !slices.Contains(documents, block.ArtifactID) && len(documents) < max {
+				documents = append(documents, block.ArtifactID)
 			}
 		}
 	}
 	return documents, nil
-}
-
-// footnoteDocument is the document whose block edge's excerpt is cut from, where that excerpt
-// calls a footnote: the parent of a block of a document, or the document of its own mention whose
-// excerpt names a block (api's graphDocumentBlock).
-func footnoteDocument(edge model.GraphEdge, excerpt *model.GraphExcerpt) (string, bool) {
-	if excerpt == nil || !strings.Contains(excerpt.Text, "[^") {
-		return "", false
-	}
-	switch node := edge.Node; {
-	case node.Kind == "block" && node.Parent != nil && node.Parent.Kind == "artifact":
-		return node.Parent.ID, true
-	case node.Kind == "artifact" && excerpt.BlockID != "":
-		return node.ID, true
-	}
-	return "", false
 }
 
 // referencedByFirstChecks is how many candidates the walk's first batch checks at the least, and
@@ -393,10 +370,11 @@ func referencedByCandidateKey(fromKind, fromID, refKey string) string {
 	return fromKind + ":" + fromID
 }
 
-// referencedBySourceKey is groupBySource's key of a row's citing node (ReferencedBy.tsx:223-227):
-// its document, else the reference of the ask, comment or message a block of one belongs to
-// (referencedByBlockItem), else its own reference, else its kind and id. An empty field is one
-// the node's JSON leaves out, which the web's `??` reads past.
+// referencedBySourceKey is sourceKey's key of a row's citing node
+// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): its document, else the
+// reference of the ask, comment or message a block of one belongs to (referencedByBlockItem), else
+// its own reference, else its kind and id. An empty field is one the node's JSON leaves out, which
+// the web's `??` reads past.
 func referencedBySourceKey(node model.GraphNode) string {
 	if node.Document != "" {
 		return node.Document
@@ -410,8 +388,9 @@ func referencedBySourceKey(node model.GraphNode) string {
 	return node.Kind + ":" + node.ID
 }
 
-// referencedByBlockItem is blockItem (ReferencedBy.tsx:161-165): the ask, comment or message a
-// block node that names no document belongs to, its parent, else nil.
+// referencedByBlockItem is blockItem
+// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): the ask, comment or message
+// a block node that names no document belongs to, its parent, else nil.
 func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 	if node.Kind == BlockNodeKind && node.Document == "" && node.Parent != nil && slices.Contains(itemKinds, ItemKind(node.Parent.Kind)) {
 		return node.Parent
@@ -420,9 +399,10 @@ func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 }
 
 // lists is whether the surface's list draws edge: drawsEdge for the page's kinds
-// (ReferencedBy.tsx:100-105), and on the new page listedEdges' rule that a row whose citing item,
-// the node or the ask, comment or message a block of one belongs to, is an ask, a comment or a
-// message of the issue itself is none (:113-128).
+// (packages/dispatch/web/src/features/refs/referenced-by-kinds.ts), and on the new page
+// listedEdges' rule (ReferencedBy.tsx; citesFromIssueConversation, referenced-by-sources.ts) that
+// a row whose citing item, the node or the ask, comment or message a block of one belongs to, is
+// an ask, a comment or a message of the issue itself is none.
 func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
 	if !slices.Contains(query.EdgeKinds, edge.Kind) || !slices.Contains(query.NodeKinds, edge.Node.Kind) {
 		return false
@@ -626,14 +606,28 @@ func newReferencedByWalk(ctx context.Context, q Queryer, who model.Actor, query 
 		rows:           make([][]referencedByRow, len(candidates)),
 		ofSource:       map[string][]int{},
 	}
+	edgeKinds := make(map[string]bool, len(query.EdgeKinds))
+	for _, kind := range query.EdgeKinds {
+		edgeKinds[kind] = true
+	}
+	drawnNodeKinds := make(map[string]bool, len(query.NodeKinds))
+	for _, kind := range query.NodeKinds {
+		drawnNodeKinds[kind] = true
+	}
+	drawnSourceKinds := make(map[string]bool, len(nodeKinds))
+	for _, kind := range nodeKinds {
+		if drawnNodeKinds[resolvedNodeKind(kind)] {
+			drawnSourceKinds[kind] = true
+		}
+	}
 	for at, candidate := range candidates {
-		walk.ofCandidateKey[candidate.source] = append(walk.ofCandidateKey[candidate.source], at)
 		// A candidate of a kind the page does not draw, or of a source kind this build resolves
 		// no node of, is no row: it is checked as it stands, with no read.
-		if !slices.Contains(query.EdgeKinds, candidate.key.kind) || !slices.Contains(nodeKinds, candidate.key.fromKind) ||
-			!slices.Contains(query.NodeKinds, resolvedNodeKind(candidate.key.fromKind)) {
+		if !edgeKinds[candidate.key.kind] || !drawnSourceKinds[candidate.key.fromKind] {
 			walk.checked[at] = true
+			continue
 		}
+		walk.ofCandidateKey[candidate.source] = append(walk.ofCandidateKey[candidate.source], at)
 	}
 	return walk, nil
 }

@@ -164,22 +164,27 @@ func (p nodeLinkProbe) require(t *testing.T, plan json.RawMessage, subject strin
 // numbered form of it.
 var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)?$`)
 
-// writeNodeLinkSeed writes issue and nodeLinkIssueLinks blocks that link it, ten to a document,
-// and nodeLinkOutsideBlocks more blocks that do not, each block holding nodeLinkBlockLinks links,
-// as the block index writes a link whose block names its node: the block's node, its
-// document_blocks row and its block_refs rows naming that node, and each mention as the store's
-// tuple. It commits and analyzes every table the two statements read.
-func writeNodeLinkSeed(t *testing.T, pool *store.Pool, issue string) {
+// nodeLinkSeed describes a block-link seed written by seedNodeLinkBlocks: the issue count,
+// document count, blocks per document, document slug suffix, SQL expression for block id, and the
+// block_refs insert statement and arguments.
+type nodeLinkSeed struct {
+	issues, documents, perDocument int
+	slugSuffix, blockIDSQL         string
+	blockRefsSQL                   string
+	blockRefsArgs                  []any
+}
+
+// seedNodeLinkBlocks writes the project, issues, documents, block nodes, document_blocks,
+// block_refs, and graph_tuples for seed, commits, and analyzes every table the plan tests read.
+func seedNodeLinkBlocks(t *testing.T, pool *store.Pool, seed nodeLinkSeed) {
 	t.Helper()
 	ctx := context.Background()
-	const perDocument = 10
-	documents := (nodeLinkIssueLinks + nodeLinkOutsideBlocks) / perDocument
-	subjectDocuments := nodeLinkIssueLinks / perDocument
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	blockID := seed.blockIDSQL
 	for _, step := range []struct {
 		what, statement string
 		args            []any
@@ -188,29 +193,21 @@ func writeNodeLinkSeed(t *testing.T, pool *store.Pool, issue string) {
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U'
-			from generate_series(1, 101) n`, nil},
+			from generate_series(1, $1::int) n`, []any{seed.issues}},
 		{"create the documents", `
 			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'CORE', 'doc-' || n, 'doc-' || n, 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, $1::int) n`, []any{documents}},
+			select 'CORE', 'doc-' || n || $2, 'doc-' || n, 'doc', '{"kind":"user","id":"alice"}'
+			from generate_series(1, $1::int) n`, []any{seed.documents, seed.slugSuffix}},
 		{"write the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', a.ref_key || '#b' || b, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{perDocument}},
+			select 'block', a.ref_key || '#' || ` + blockID + `, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{seed.perDocument}},
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
-			select a.id, 'b' || b, a.ref_key || '#b' || b, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', a.ref_key || '#b' || b
-			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{perDocument}},
-		// Link k of block b of document n: the issue for the first link of each block of a
-		// subject document, else one of CORE-2 to CORE-101, a different one for each k.
-		{"write the block links", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			select a.id, 'b' || b, a.ref_key || '#b' || b, 'issue',
-			       case when k = 0 and substr(a.slug, 5)::int <= $2::int then $3
-			            else 'CORE-' || (2 + ((substr(a.slug, 5)::int * $1::int + b) * $4::int + k) % 100) end,
-			       'mentions', 1, 'block', a.ref_key || '#b' || b
-			from artifacts a cross join generate_series(1, $1::int) b cross join generate_series(0, $4::int - 1) k
-			where a.project_key = 'CORE'`, []any{perDocument, subjectDocuments, issue, nodeLinkBlockLinks}},
+			select a.id, ` + blockID + `, a.ref_key || '#' || ` + blockID + `, 'paragraph', 'sha', 'excerpt', 1, now(),
+			       'block', a.ref_key || '#' || ` + blockID + `
+			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{seed.perDocument}},
+		{"write the block links", seed.blockRefsSQL, seed.blockRefsArgs},
 		{"state the block links as tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, now(), '{"kind":"user","id":"alice"}', 0
@@ -226,6 +223,36 @@ func writeNodeLinkSeed(t *testing.T, pool *store.Pool, issue string) {
 	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, block_refs, graph_tuples"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
+}
+
+// writeNodeLinkSeed writes issue and nodeLinkIssueLinks blocks that link it, ten to a document,
+// and nodeLinkOutsideBlocks more blocks that do not, each block holding nodeLinkBlockLinks links,
+// as the block index writes a link whose block names its node: the block's node, its
+// document_blocks row and its block_refs rows naming that node, and each mention as the store's
+// tuple. It commits and analyzes every table the two statements read.
+func writeNodeLinkSeed(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	ctx := context.Background()
+	const perDocument = 10
+	documents := (nodeLinkIssueLinks + nodeLinkOutsideBlocks) / perDocument
+	subjectDocuments := nodeLinkIssueLinks / perDocument
+	// Link k of block b of document n: the issue for the first link of each block of a
+	// subject document, else one of CORE-2 to CORE-101, a different one for each k.
+	seedNodeLinkBlocks(t, pool, nodeLinkSeed{
+		issues:      101,
+		documents:   documents,
+		perDocument: perDocument,
+		blockIDSQL:  `'b' || b`,
+		blockRefsSQL: `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+			select a.id, 'b' || b, a.ref_key || '#b' || b, 'issue',
+			       case when k = 0 and substr(a.slug, 5)::int <= $2::int then $3
+			            else 'CORE-' || (2 + ((substr(a.slug, 5)::int * $1::int + b) * $4::int + k) % 100) end,
+			       'mentions', 1, 'block', a.ref_key || '#b' || b
+			from artifacts a cross join generate_series(1, $1::int) b cross join generate_series(0, $4::int - 1) k
+			where a.project_key = 'CORE'`,
+		blockRefsArgs: []any{perDocument, subjectDocuments, issue, nodeLinkBlockLinks},
+	})
 	var links int
 	if err := pool.QueryRow(ctx, `select count(*) from graph_edges where to_kind = 'issue' and to_id = $1`, issue).Scan(&links); err != nil {
 		t.Fatalf("count the links into %s: %v", issue, err)
@@ -321,37 +348,16 @@ func writeManyTargetsSeed(t *testing.T, pool *store.Pool, issue string) {
 	otherLinks := manyTargetsOtherIssues + manyTargetsOtherIssues/5
 	blocks := manyTargetsIssueLinks + (otherLinks-manyTargetsIssueLinks*(perBlock-1))/perBlock
 	documents := blocks / perDocument
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	for _, step := range []struct {
-		what, statement string
-		args            []any
-	}{
-		{"create the project", `insert into projects (key, name, default_assignee) values ('CORE', 'CORE project', 'alice')`, nil},
-		{"create the issues", `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U'
-			from generate_series(1, 1 + $1::int) n`, []any{manyTargetsOtherIssues}},
-		{"create the documents", `
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'CORE', 'doc-' || n || '-verification-md', 'doc-' || n, 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, $1::int) n`, []any{documents}},
-		{"write the blocks' nodes", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', a.ref_key || '#' || ` + manyTargetsBlockID + `, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{perDocument}},
-		{"index the blocks", `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
-			select a.id, ` + manyTargetsBlockID + `, a.ref_key || '#' || ` + manyTargetsBlockID + `, 'paragraph', 'sha', 'excerpt', 1, now(),
-			       'block', a.ref_key || '#' || ` + manyTargetsBlockID + `
-			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{perDocument}},
-		// Link k of block g, the blocks counted in document order: the issue for the first link
-		// of each of the first $2 blocks; else the j-th link to another issue, CORE-(2 + j) for
-		// the first $4 of them and every fifth of those again after.
-		{"write the block links", `
+	// Link k of block g, the blocks counted in document order: the issue for the first link
+	// of each of the first $2 blocks; else the j-th link to another issue, CORE-(2 + j) for
+	// the first $4 of them and every fifth of those again after.
+	seedNodeLinkBlocks(t, pool, nodeLinkSeed{
+		issues:      1 + manyTargetsOtherIssues,
+		documents:   documents,
+		perDocument: perDocument,
+		slugSuffix:  "-verification-md",
+		blockIDSQL:  manyTargetsBlockID,
+		blockRefsSQL: `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select a.id, ` + manyTargetsBlockID + `, a.ref_key || '#' || ` + manyTargetsBlockID + `, 'issue',
 			       case when g <= $2::int and k = 0 then $3
@@ -361,22 +367,9 @@ func writeManyTargetsSeed(t *testing.T, pool *store.Pool, issue string) {
 			cross join lateral (select (split_part(a.slug, '-', 2)::int - 1) * $1::int + b as g) block
 			cross join lateral (select case when g <= $2::int then (g - 1) * ($5::int - 1) + k - 1
 			                                else $2::int * ($5::int - 1) + (g - $2::int - 1) * $5::int + k end as j) link
-			where a.project_key = 'CORE'`, []any{perDocument, manyTargetsIssueLinks, issue, manyTargetsOtherIssues, perBlock}},
-		{"state the block links as tuples", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, now(), '{"kind":"user","id":"alice"}', 0
-			from block_refs r`, nil},
-	} {
-		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
-			t.Fatalf("%s: %v", step.what, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
-	}
-	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, block_refs, graph_tuples"); err != nil {
-		t.Fatalf("analyze the seed: %v", err)
-	}
+			where a.project_key = 'CORE'`,
+		blockRefsArgs: []any{perDocument, manyTargetsIssueLinks, issue, manyTargetsOtherIssues, perBlock},
+	})
 	var links, targets, rows int
 	if err := pool.QueryRow(ctx, `
 		select (select count(*) from graph_edges where to_kind = 'issue' and to_id = $1),
