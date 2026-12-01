@@ -62,6 +62,17 @@ export function useHoldDraw(waiting: boolean): void {
   useLayoutEffect(() => (waiting && holds !== null ? holds.draw() : undefined), [holds, waiting]);
 }
 
+/** Whether the section around lies where the plan would draw its charts at once were nothing to
+ *  hold its drawing back (`useHoldDraw`): any part of it in the viewport, every section above it
+ *  settled. A part that holds the drawing for its code (`LaterSection`, EvalsTab.tsx) asks for
+ *  that code at once where this is so, and not before the page's first paint otherwise. */
+const InFirstScreen = createContext(false);
+
+/** Whether the section around lies in the first screen (`InFirstScreen`). */
+export function useInFirstScreen(): boolean {
+  return useContext(InFirstScreen);
+}
+
 /** One section of the plan: its element, where it stands, and what draws it. */
 interface PlannedSection {
   element: HTMLElement;
@@ -75,10 +86,17 @@ interface PlannedSection {
   /** Whether it shows its box, has not drawn its charts yet, and nothing holds its drawing back
    *  (`useHoldDraw`). */
   waiting: boolean;
+  /** Whether it shows its box, has not drawn its charts yet, and something holds its drawing back
+   *  (`useHoldDraw`): its code, while it has not loaded. */
+  held: boolean;
   /** Whether it has drawn its charts. */
   drawn: boolean;
   /** Draws its charts. */
   readonly draw: () => void;
+  /** Tells the section that it lies in the first screen (`InFirstScreen`). */
+  readonly reach: () => void;
+  /** Whether it has told that. */
+  reached: boolean;
 }
 
 /** The plan of the tab's sections' drawing, which each section tells where it stands. A stopped
@@ -137,6 +155,9 @@ function whenIdle(run: () => void): () => void {
  * (`firstScreenDrawn`), once every section it plans shows its box, each in the viewport drawn
  * unless its drawing is held (`useHoldDraw`), or once it waits for that no more; and that every
  * section it plans has drawn (`everySectionDrawn`).
+ * A section whose drawing is held back (`useHoldDraw`) that lies where the plan would draw it at
+ * once, any part of it in the viewport and every section above it settled, is told so, once
+ * (`reach`), so that what holds it, its code, is asked for at once.
  */
 function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => void): DrawPlan {
   const sections = new Set<PlannedSection>();
@@ -227,6 +248,12 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
       // A section's layout effect plans, so a draw here renders before the browser paints.
       if (section.waiting && above && inViewport(section.element))
         drawNow(section, (draw) => draw());
+      // A section held back that lies where the plan would draw it now is told so, once: its code
+      // is asked for with the first paint's, not after it (`useInFirstScreen`).
+      if (section.held && !section.reached && above && inViewport(section.element)) {
+        section.reached = true;
+        section.reach();
+      }
       if (section.waiting) watch()?.observe(section.element);
       above &&= section.settled;
     }
@@ -335,15 +362,18 @@ export function SectionDrawing({
   return <SectionDrawPlan.Provider value={plan}>{children}</SectionDrawPlan.Provider>;
 }
 
-/** What `useSectionDraw` gives a section: whether it draws its charts, and the holds its parts
- *  take on its box and on its drawing (`SectionCharts`). */
+/** What `useSectionDraw` gives a section: whether it draws its charts, whether it lies in the
+ *  first screen (`InFirstScreen`), and the holds its parts take on its box and on its drawing
+ *  (`SectionCharts`). */
 interface SectionDraw {
   readonly drawn: boolean;
+  readonly inFirstScreen: boolean;
   readonly holds: { readonly box: Hold; readonly draw: Hold };
 }
 
-/** What a section's parts read of it: whether its charts draw (`useChartsDrawn`), and the holds
- *  they take on its box (`useHoldBox`) and on its drawing (`useHoldDraw`). */
+/** What a section's parts read of it: whether its charts draw (`useChartsDrawn`), whether it lies
+ *  in the first screen (`useInFirstScreen`), and the holds they take on its box (`useHoldBox`)
+ *  and on its drawing (`useHoldDraw`). */
 export function SectionCharts({
   children,
   draw,
@@ -353,7 +383,9 @@ export function SectionCharts({
 }): ReactNode {
   return (
     <SectionHolds.Provider value={draw.holds}>
-      <ChartsDrawn.Provider value={draw.drawn}>{children}</ChartsDrawn.Provider>
+      <ChartsDrawn.Provider value={draw.drawn}>
+        <InFirstScreen.Provider value={draw.inFirstScreen}>{children}</InFirstScreen.Provider>
+      </ChartsDrawn.Provider>
     </SectionHolds.Provider>
   );
 }
@@ -385,6 +417,7 @@ export function useSectionDraw(
   const boxHolds = useRef(0);
   const drawHolds = useRef(0);
   const [, setReleased] = useState(0);
+  const [reached, setReached] = useState(false);
   const [holds] = useState(() => {
     const holding =
       (count: { current: number }): Hold =>
@@ -415,10 +448,16 @@ export function useSectionDraw(
       if (entry !== null) plan.remove(entry);
       return;
     }
-    const now = { settled, shown, waiting: shown && !drawn && drawHolds.current === 0 };
+    const now = {
+      held: shown && !drawn && drawHolds.current > 0,
+      settled,
+      shown,
+      waiting: shown && !drawn && drawHolds.current === 0,
+    };
     if (
       entry !== null &&
       entry.element === node &&
+      entry.held === now.held &&
       entry.settled === now.settled &&
       entry.shown === now.shown &&
       entry.waiting === now.waiting
@@ -428,7 +467,14 @@ export function useSectionDraw(
     // has drawn it.
     const section =
       entry === null
-        ? { ...now, draw: () => setDrawn(true), drawn: leads ? shown : drawn, element: node }
+        ? {
+            ...now,
+            draw: () => setDrawn(true),
+            drawn: leads ? shown : drawn,
+            element: node,
+            reach: () => setReached(true),
+            reached: false,
+          }
         : Object.assign(entry, now, { drawn: entry.drawn || (leads && shown), element: node });
     planned.current = section;
     plan.update(section);
@@ -443,5 +489,5 @@ export function useSectionDraw(
     },
     [boxMark, plan]
   );
-  return { drawn, holds };
+  return { drawn, holds, inFirstScreen: reached };
 }

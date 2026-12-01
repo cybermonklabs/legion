@@ -89,14 +89,16 @@ export function recordRecent(login: string | undefined, item: RecentItem): void 
 
 /**
  * Records the issue or project document the page is on, for the bar to list back. Mounted once in
- * the shell, so every way into an item - a link, the bar itself, a reload, the address bar -
- * records it.
+ * the shell, as one of its later parts that draw nothing (`useLaterShellParts`), so every way into
+ * an item - a link, the bar itself, a reload, the address bar - records it. It records with the
+ * shell's first commit, except on an address whose route holds the shell's later work (the Evals
+ * tab's, which is no item's): there it records once that route's first screen has painted.
  *
  * Both reads here are the page's own: the issue page and the document page ask for the same
  * query keys, so this adds no request, and the title or name is written into the row as soon as
  * either answers.
  */
-export function useRecordRecents(): void {
+export function RecordRecents(): null {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
@@ -133,4 +135,5 @@ export function useRecordRecents(): void {
       });
     }
   }, [documentName, documentProject, documentSlug, issueKey, issueTitle, login]);
+  return null;
 }

@@ -3,8 +3,10 @@
 // an address whose route holds the boot work as the page starts (the Evals tab's, `main.tsx`), it
 // waits until that route's first screen has painted (dispatch://INFRA-2918): the margin's code,
 // the code of the parts that load apart from the entry (`later-parts.tsx`), the reference hover
-// card's listeners, the foot inset's measures and the navigation's reads would all run on the
-// main thread before the tab's first render, and none of them draws on its first screen.
+// card's listeners, the recorder of the person's recent items (`features/search/recents.ts`), the
+// foot inset's measures, the navigation's reads and the code of the Evals tab's later sections
+// that lie below its first screen (`LaterSection`) would all run on the main thread before the
+// tab's first render, and none of them draws on its first screen.
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -84,11 +86,11 @@ export function useLaterShellWorkGone(): boolean {
 /**
  * Whether the shell draws its later parts: the ones that show nothing until the reader opens
  * them or moves to a page that has them (the search bar, the Inbox drawer, the keyboard help, the
- * margin, the reference hover card's host and the live views it keeps mounted). From the moment
- * no route holds the shell's later work (`useLaterShellWorkGone`). Once drawn they stay, whatever
- * holds later: each keeps what the reader left in it. As they draw, the shell asks for the code
- * of those that load apart from the entry (`preloadLaterParts`), so it is in before the reader
- * opens one.
+ * margin, the reference hover card's host, the recorder of recent items and the live views it
+ * keeps mounted). From the moment no route holds the shell's later work
+ * (`useLaterShellWorkGone`). Once drawn they stay, whatever holds later: each keeps what the
+ * reader left in it. As they draw, the shell asks for the code of those that load apart from the
+ * entry (`preloadLaterParts`), so it is in before the reader opens one.
  */
 export function useLaterShellParts(): boolean {
   const drawn = useLaterShellWorkGone();

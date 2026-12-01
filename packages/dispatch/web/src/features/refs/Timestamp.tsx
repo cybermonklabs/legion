@@ -2,7 +2,9 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
 
-const relativeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+/** Made on the first age a page words, not as the module loads: the module is in the page's entry,
+ *  and the first screen of the Evals tab draws no timestamp. */
+let relativeFormatter: Intl.RelativeTimeFormat | undefined;
 
 const RELATIVE_UNITS: Array<{ ms: number; unit: Intl.RelativeTimeFormatUnit }> = [
   { ms: 365 * 24 * 60 * 60 * 1000, unit: "year" },
@@ -62,6 +64,7 @@ export function relativeTimeLabel(at: Date, now: number): string | undefined {
   }
   for (const { ms, unit } of RELATIVE_UNITS) {
     if (Math.abs(deltaMs) >= ms) {
+      relativeFormatter ??= new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
       return relativeFormatter.format(Math.round(deltaMs / ms), unit);
     }
   }

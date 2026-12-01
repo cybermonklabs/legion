@@ -47,7 +47,12 @@ import type {
 } from "../../api/types";
 import { applyRevs } from "../delivery/lib/applyDelta";
 import * as timeline from "../delivery/Timeline";
-import { deferBootWork } from "../shell/boot-work";
+import {
+  deferBootWork,
+  firstScreenPainted,
+  holdBootWork,
+  releaseBootWork,
+} from "../shell/boot-work";
 import { primarySeries } from "./chart-model";
 import bandReadings from "./charts/__fixtures__/band-readings.json";
 import xyReadings from "./charts/__fixtures__/xy-readings.json";
@@ -55,6 +60,7 @@ import * as sections from "./EvalsSection";
 import { EvalsTab } from "./EvalsTab";
 import { bootWorkMayRun, holdBootWorkForTab, holdTabFrames } from "./firstPaint";
 import { layoutItemOf } from "./layout";
+import * as laterSections from "./loadLaterSections";
 
 // The state table of a section (dispatch://INFRA-2918/artifact/plan-md, "The state table of a
 // section"): each row a test driven by a fake live socket that sends the frames in the order the
@@ -1928,4 +1934,119 @@ test("the page's boot work, held for the tab, runs once every section has drawn,
   idle.run();
   expect(region("Logged")).toHaveAttribute("data-drawn", "true");
   await waitFor(() => expect(ran).toEqual(["boot"]));
+});
+
+/** Where the sections lie, by the top of each: the Legion measures inside the viewport, and every
+ *  other section but the cards below it. */
+const LEGION_IN_VIEW = {
+  cards: 0,
+  ci: 1000,
+  deploys: 1400,
+  legion: 400,
+  logged: 2200,
+  timeline: 1800,
+};
+/** Where they lie with every section but the cards below the viewport. */
+const ALL_BELOW_VIEW = {
+  cards: 0,
+  ci: 1400,
+  deploys: 1800,
+  legion: 1000,
+  logged: 2600,
+  timeline: 2200,
+};
+
+/** The state a row about when the tab asks for its later sections' code starts from: the sections
+ *  lie at `tops`, the page has not loaded that code, and `loads` counts the tab's asks for it. */
+function startWithoutLaterCode(tops: Readonly<Record<string, number>>): {
+  idle: { held: () => number; run: () => void };
+  loads: { mock: { calls: unknown[] } };
+} {
+  placeSections(tops);
+  spies.push({ mockRestore: installTextLayout(COLUMN_WIDTH, { column: false }) });
+  const idle = holdIdleCallbacks();
+  laterSections.forgetLaterSections();
+  const loads = spyOn(laterSections, "loadLaterSections");
+  spies.push(loads);
+  return { idle, loads };
+}
+
+test("held as the page starts, a section below the viewport asks for its code only once the shell's later work goes, and draws once it is in", async () => {
+  const { idle, loads } = startWithoutLaterCode(ALL_BELOW_VIEW);
+  bootWorkMayRun();
+  // A holder of the shell's later work that the tab's own first screen does not let go of.
+  holdBootWork("test");
+  renderTab();
+  try {
+    const socket = await openSocket();
+    await answerCharted(socket, ["delivery", "legion", "ci", "experiment"]);
+    await answerJobLists(socket);
+    await waitFor(() => expect(marked("dispatch:evals-section-box:ci")).toBe(1));
+    // Every section shows its box, and none has asked for its code.
+    expect(loads.mock.calls).toHaveLength(0);
+    expect(region("Legion measures")).toHaveAttribute("data-drawn", "false");
+
+    act(() => firstScreenPainted("test"));
+    await waitFor(() => expect(loads.mock.calls.length).toBeGreaterThan(0));
+    // Once its code is in, the page's idle time draws it into its box.
+    await waitFor(() => expect(idle.held()).toBe(1));
+    idle.run();
+    expect(region("Legion measures")).toHaveAttribute("data-drawn", "true");
+    expect(charts(region("Legion measures"))).toBe("drawn");
+  } finally {
+    act(() => releaseBootWork("test"));
+  }
+});
+
+test("held as the page starts, a section in the viewport asks for its code as it shows its box, and the sections below it wait for the shell's later work", async () => {
+  const { loads } = startWithoutLaterCode(LEGION_IN_VIEW);
+  bootWorkMayRun();
+  holdBootWork("test");
+  renderTab();
+  try {
+    const socket = await openSocket();
+    await answerCharted(socket, ["delivery", "legion", "ci", "experiment"]);
+    await answerJobLists(socket);
+    await waitFor(() => expect(marked("dispatch:evals-section-box:ci")).toBe(1));
+    // The Legion measures lie in the viewport: its charts draw in the first paint, so only its
+    // section has asked for its code, though the shell's later work is held.
+    expect(loads.mock.calls).toHaveLength(1);
+    await waitFor(() => expect(region("Legion measures")).toHaveAttribute("data-drawn", "true"));
+    expect(charts(region("Legion measures"))).toBe("drawn");
+    expect(region("CI health")).toHaveAttribute("data-drawn", "false");
+    expect(loads.mock.calls).toHaveLength(1);
+
+    // The shell's later work goes: the sections below the viewport ask for theirs.
+    act(() => firstScreenPainted("test"));
+    await waitFor(() => expect(loads.mock.calls).toHaveLength(4));
+  } finally {
+    act(() => releaseBootWork("test"));
+  }
+});
+
+test("held for the tab as the page starts, the tab's sections draw once its first screen has painted", async () => {
+  const { loads } = startWithoutLaterCode(LEGION_IN_VIEW);
+  bootWorkMayRun();
+  holdBootWorkForTab();
+  renderTab();
+  try {
+    const socket = await openSocket();
+    await answerCharted(socket, ["delivery", "legion", "ci", "experiment"]);
+    await answerJobLists(socket);
+    await waitFor(() => expect(region("Legion measures")).toHaveAttribute("data-drawn", "true"));
+    expect(loads.mock.calls.length).toBeGreaterThan(0);
+  } finally {
+    act(() => bootWorkMayRun());
+  }
+});
+
+test("with no hold the tab asks for its later sections' code as its sections first mount", async () => {
+  const { loads } = startWithoutLaterCode(LEGION_IN_VIEW);
+  bootWorkMayRun();
+  renderTab();
+  const socket = await openSocket();
+  await answerCharted(socket, ["delivery", "legion", "ci", "experiment"]);
+  await answerJobLists(socket);
+  await waitFor(() => expect(loads.mock.calls.length).toBeGreaterThan(0));
+  await waitFor(() => expect(region("Legion measures")).toHaveAttribute("data-drawn", "true"));
 });

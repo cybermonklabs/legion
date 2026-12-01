@@ -12,18 +12,19 @@ import {
 import type { EvalLayoutResponse, EvalListResponse } from "../../api/types";
 import { linkText, textMutedOnCanvas } from "../../theme/classes";
 import { buildProjectPath } from "../refs/routes";
+import { useLaterShellWorkGone } from "../shell/later-work";
 import { type BoxView, cardViewsOf } from "./boxViews";
 import { EvalPanelHost } from "./EvalPanel";
 import { EvalsHeader } from "./EvalsHeader";
 import { EvalsSection } from "./EvalsSection";
 import { type EvalsUrlState, useEvalsUrlState } from "./evals-url";
 import { bootWorkMayRun, firstScreenDrawn, releaseFirstPaint, releaseJobLists } from "./firstPaint";
-import type * as Later from "./laterSections";
 import { LAYOUT_KINDS } from "./layoutViews";
+import { loadedLaterSections, loadLaterSections } from "./loadLaterSections";
 import { keepLogged } from "./logged";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
-import { SectionDrawing, useChartsDrawn, useHoldDraw } from "./sectionDraw";
+import { SectionDrawing, useChartsDrawn, useHoldDraw, useInFirstScreen } from "./sectionDraw";
 import { SectionColumn } from "./sectionLayout";
 import { TargetCards } from "./TargetCards";
 import { TimelineSection } from "./TimelineSection";
@@ -201,32 +202,13 @@ function LiveHeader({
   );
 }
 
-/** The code of every section but the target cards (`laterSections.tsx`). */
-type LaterSections = typeof Later;
-let loadingLaterSections: Promise<LaterSections> | undefined;
-/** That code, once it has loaded, so a section mounted after draws from it at once. */
-let loadedLaterSections: LaterSections | undefined;
-
-/** Loads the code of every section but the target cards, once: a load that fails is tried again
- *  by the next section that asks. */
-function loadLaterSections(): Promise<LaterSections> {
-  loadingLaterSections ??= import("./laterSections").then(
-    (loaded) => {
-      loadedLaterSections = loaded;
-      return loaded;
-    },
-    (error: unknown) => {
-      loadingLaterSections = undefined;
-      throw error;
-    }
-  );
-  return loadingLaterSections;
-}
-
 /**
  * What a section but the target cards draws of its views: its box (`SectionBox`), from the tab's
- * own code, until both its code, which the tab loads only once it has committed its first render,
- * the target cards' among it, and the plan have drawn it; then what that code draws
+ * own code, until both its code, which the tab loads at once where the section lies in the first
+ * screen (`useInFirstScreen`: its charts draw in the first paint, once its code is in), and
+ * otherwise once the shell's later work goes (as the tab commits, or, where the page held that
+ * work for the tab, once its first screen has painted), the target cards' among it, and the plan
+ * have drawn it; then what that code draws
  * (`LaterSectionContent`), into the box at its size (dispatch://INFRA-2918). So each such
  * section shows its header and its box as soon as its views answer, whether its code has loaded
  * or not, and draws its charts, and runs that code, only when the plan draws it: the plan draws
@@ -250,11 +232,16 @@ function LaterSection({
   views: readonly EvalsViewState[];
 }): ReactNode {
   const [code, setCode] = useState(loadedLaterSections);
+  // A section in the first screen draws its charts in the first paint once its code is in, so its
+  // code does not wait for the shell's later work, which the page holds for the tab.
+  const shellWorkGone = useLaterShellWorkGone();
+  const inFirstScreen = useInFirstScreen();
+  const loadNow = shellWorkGone || inFirstScreen;
   const [failure, setFailure] = useState<{ error: unknown }>();
   const drawn = useChartsDrawn();
   useHoldDraw(code === undefined || views.some((view) => view.status === "subscribed"));
   useEffect(() => {
-    if (code !== undefined) return;
+    if (code !== undefined || !loadNow) return;
     let mounted = true;
     void loadLaterSections().then(
       (loaded) => {
@@ -267,7 +254,7 @@ function LaterSection({
     return () => {
       mounted = false;
     };
-  }, [code]);
+  }, [code, loadNow]);
   if (failure !== undefined) throw failure.error;
   return code !== undefined && drawn ? (
     <code.LaterSectionContent id={id} project={project} scope={scope} views={views} />
@@ -329,8 +316,11 @@ function drawSection(
  * page, draw their charts with their box, and any other section in the first screen draws its
  * charts in the first paint; each other one draws its header and a box of its drawn size, and
  * its charts after (INFRA-979's ruling (A) on where the first paint ends). Each section but the
- * target cards shows that box from the tab's own code (`SectionBox`); its own code loads once the
- * tab has committed its first render, and draws it when the plan does (`LaterSection`).
+ * target cards shows that box from the tab's own code (`SectionBox`); its own code loads at once
+ * where the section lies in the first screen (`useInFirstScreen`), and otherwise once the shell's
+ * later work goes: as the tab commits, or, where the page held that work for the tab, once its
+ * first screen has painted (`useLaterShellWorkGone`); and it draws it when the plan does
+ * (`LaterSection`).
  *
  * The compare range a preset's default names moves at each UTC midnight the tab stays open past,
  * with the window the server moves (`useEvalsScope`).

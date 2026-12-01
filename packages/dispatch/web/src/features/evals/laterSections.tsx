@@ -1,8 +1,9 @@
 // What the Evals tab's sections but the target cards draw of their views, in a module of its own:
-// the tab loads it only once it has committed its first render (`LaterSection`, EvalsTab.tsx), so
-// the code the route loads and runs before the target cards draw is the cards', the tab's frame
-// and each other section's box (`sectionBoxes.tsx`), which this module's sections draw into at
-// the same size (dispatch://INFRA-2918).
+// the tab loads it once the shell's later work goes (`LaterSection`, EvalsTab.tsx), on the tab's
+// own address once its first screen has painted, and at once for a section that lies in that
+// first screen, so the code the route loads and runs before the target cards draw is the cards',
+// the tab's frame and each other section's box (`sectionBoxes.tsx`), which this module's
+// sections draw into at the same size (dispatch://INFRA-2918).
 import type { ReactNode } from "react";
 
 import { CiHealth } from "./CiHealth";
