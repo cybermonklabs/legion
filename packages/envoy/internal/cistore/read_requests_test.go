@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -320,34 +319,15 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 }
 
 // asTheOlderListenerReads is h's record in the bucket as a listener of the release before #6376
-// reads it: its JSON with the webhook field and every suite's no_pull_request taken out, since that
-// listener's State and Suite have neither.
+// reads it: with no webhook mark and no no_pull_request on any suite, since that listener's State
+// and Suite have neither field, and neither decode of this release reads them for another field.
 func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
-	if err != nil {
-		t.Fatalf("read the record of %s: %v", h.key(), err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(entry.Value()))
-	decoder.UseNumber()
-	var record map[string]any
-	if err := decoder.Decode(&record); err != nil {
-		t.Fatalf("the record of %s is not a JSON object: %v", h.key(), err)
-	}
-	delete(record, "webhook")
-	suites, _ := record["suites"].(map[string]any)
-	for _, suite := range suites {
-		if fields, ok := suite.(map[string]any); ok {
-			delete(fields, "no_pull_request")
-		}
-	}
-	stripped, err := json.Marshal(record)
-	if err != nil {
-		t.Fatalf("encode the record of %s: %v", h.key(), err)
-	}
-	var st State
-	if err := json.Unmarshal(stripped, &st); err != nil {
-		t.Fatalf("decode the record of %s as the older listener reads it: %v", h.key(), err)
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	st.Webhook = false
+	for id, suite := range st.Suites {
+		suite.NoPullRequest = false
+		st.Suites[id] = suite
 	}
 	return st
 }

@@ -67,10 +67,15 @@ const (
 	// listener of #6376's release or later writes the mark at every webhook write, and the pass
 	// takes up each head an event moved, so beside one it reads a marked record within the grace
 	// of each push to a pull request; a listener of the release before writes no mark and drops
-	// it at its writes. A pass that has read no marked record for an hour runs beside the older
-	// listener: after a restart, until it reads one, after an hour in which it took up no head a
-	// webhook marked, and for an hour after the listener is rolled back below #6376.
-	MarkWindow = time.Hour
+	// it at its writes. Beside a listener that marks records, a marked head is stamped at once, so
+	// the marked records a pass reads are those of the heads pushed since the pass before; six
+	// hours with no such push is far past what the deployment sees, where a shorter window would
+	// turn a quiet night into the older listener's round of every unmarked head, at that round's
+	// cost. A pass that has read no marked record for six hours runs beside the older listener:
+	// after a restart, until it reads one, after six hours in which it took up no head a webhook
+	// marked, and, after the listener is rolled back below #6376, from six hours after the last
+	// marked record it read.
+	MarkWindow = 6 * time.Hour
 )
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -588,7 +589,13 @@ func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 	h := newHarness(t, reviewerAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
-	h.putUnmarkedRecord(1, "failure")
+	h.putOlderListenerRecord(cistore.State{
+		Checks: map[string]cistore.Check{
+			"test": {Name: "test", CheckRunID: 1, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-05T03:01:00Z"},
+		},
+		Suites:      map[string]cistore.Suite{},
+		LastEventAt: time.Now().UnixMilli(),
+	})
 	rerun := checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, rerun)
 

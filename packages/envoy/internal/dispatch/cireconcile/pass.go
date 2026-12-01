@@ -227,15 +227,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	number := strconv.Itoa(head.number)
-	carried, marked, err := writer.CarriesHead(owner, name, number, head.sha)
-	if err != nil {
-		c.failed++
-		r.headFailed(head, r.clock())
-		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	carried, ok := r.carriesHead(writer, owner, name, number, head, c)
+	if !ok {
 		return nil
-	}
-	if marked {
-		r.markedAt = r.clock()
 	}
 	if carried {
 		c.recorded++
@@ -306,15 +300,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// the record decides and keeps across a restart. A head whose record no webhook has marked, or
 	// that holds no check run at all, is left unread for the pass to read again (waits.go): nothing
 	// else reads it again.
-	carried, marked, err = writer.CarriesHead(pull.owner, pull.repo, number, head.sha)
-	if err != nil {
-		c.failed++
-		r.headFailed(head, r.clock())
-		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	carried, ok = r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
+	if !ok {
 		return nil
-	}
-	if marked {
-		r.markedAt = r.clock()
 	}
 	if !carried {
 		c.waiting++
@@ -326,6 +314,26 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	r.stampRead(ctx, head)
 	return nil
+}
+
+// carriesHead asks the CI bucket whether head's record, keyed by owner, repo and number, carries
+// the head on by itself (cistore's CarriesHead), and answers it with ok. A record holding the
+// webhook mark moves markedAt to now, whatever it carries: the mark is what a listener of #6376's
+// release or later writes and one of the release before does not, so it is what keeps the pass
+// beside a listener that marks records (besideMarks). A read that fails is counted failed, left
+// unread for the verify loop's wait and named at WARN, and answers ok false.
+func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried, ok bool) {
+	carried, marked, err := writer.CarriesHead(owner, repo, number, head.sha)
+	if err != nil {
+		c.failed++
+		r.headFailed(head, r.clock())
+		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return false, false
+	}
+	if marked {
+		r.markedAt = r.clock()
+	}
+	return carried, true
 }
 
 // githubName is the name GitHub gives the repository a row names, as a head's read last answered

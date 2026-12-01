@@ -1660,11 +1660,10 @@ func settlementReady(st State) bool {
 // conclusion as the suite's), and that run is in the record and counts as failing (classify), so
 // such a head settles red rather than waiting.
 func suiteHolds(suite Suite) bool {
-	actions := suite.AppID == "" || suite.AppID == githubActionsAppID
 	if suite.Status == "completed" {
-		return actions && suite.Conclusion == "action_required" && suite.NoPullRequest
+		return awaitsApproval(suite)
 	}
-	return actions
+	return suite.AppID == "" || suite.AppID == githubActionsAppID
 }
 
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none
