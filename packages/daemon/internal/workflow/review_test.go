@@ -2372,7 +2372,6 @@ const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
 // session of the claim on the step as the reviewer's.
 func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
-	const setAside = "workflow: a review decides nothing: the review App submitted it from a session that is not the reviewer's"
 	for _, tc := range []struct {
 		name     string
 		session  string
@@ -2409,8 +2408,11 @@ func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *t
 			if got.ReviewedHead != tc.reviewed {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got.ReviewedHead, tc.reviewed)
 			}
-			if !tc.decides && (!strings.Contains(logs.String(), setAside) || !strings.Contains(logs.String(), "reviewer_session=ses-key-a")) {
-				t.Fatalf("logs = %s, want the set-aside line naming ses-key-a as the reviewer's session", logs.String())
+			// A review set aside names, in the fields of its line, the session it was judged by and
+			// the claim that session is read for: the claim on the reviewer's step.
+			if !tc.decides && (!strings.Contains(logs.String(), "reviewer_session=ses-key-a") ||
+				!strings.Contains(logs.String(), "reviewer_claim="+string(keyedReviewClaim))) {
+				t.Fatalf("logs = %s, want the set-aside review's line to name ses-key-a and %s as the reviewer's session and claim", logs.String(), keyedReviewClaim)
 			}
 		})
 	}

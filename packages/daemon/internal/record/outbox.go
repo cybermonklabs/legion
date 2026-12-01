@@ -1365,7 +1365,14 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	Task string      `json:"task,omitempty"`
+	// Claim is the claim the request stands for where its producer names one: a row of a walk over
+	// every claim of an issue names each stored claim it reaches (workflow's claimTargets), and a
+	// row that names none stands for the claim of the worker on Role's step. The executor of this
+	// release reads Role alone, and acts on that role's own token. A release before this field
+	// refuses a row that carries it (DisallowUnknownFields), so a rollback takes the key off every
+	// supervise row first (docs/kubernetes.md, under 20261128145833_plan_step_agent).
+	Claim claim.Token `json:"claim,omitempty"`
+	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
@@ -3455,6 +3462,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
+		if err := namedClaim(value.Claim); err != nil {
+			return err
+		}
 		if value.Op == "start" && value.Tree == "" {
 			return fmt.Errorf("supervise start requires tree")
 		}
@@ -4127,6 +4137,18 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	default:
 		return false
 	}
+}
+
+// namedClaim refuses a claim a row names that is no agent's claim token on an issue
+// (claim.Token.Cut), so such a row is never written. A row that names none passes.
+func namedClaim(named claim.Token) error {
+	if named == "" {
+		return nil
+	}
+	if _, _, ok := named.Cut(); !ok {
+		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
+	}
+	return nil
 }
 
 func validSuperviseOp(op SuperviseOp) bool {

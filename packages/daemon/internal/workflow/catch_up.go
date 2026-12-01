@@ -71,21 +71,32 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact); err != nil {
-		return intake.Result{}, err
-	}
-	if fact.Role != claim.RoleArchitect {
-		token, err := e.workerClaim(ctx, tx, *issue, fact.Role)
+	if fact.Role == claim.RoleArchitect {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, ""); err != nil {
+			return intake.Result{}, err
+		}
+	} else {
+		// The ready is of the claim of the worker on its role's step (record.WorkerClaim), read
+		// from one read of the issue's phases rows, which the conflict notice, the ask, the hold
+		// and the task each take from here, so a ready reads the rows once under the fact lock.
+		workers, err := e.workersOf(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact, token); err != nil {
+		token, err := workers.of(fact.Role)
+		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, token); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact, token)
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact, token, &workers); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role, &workers); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact, token, workers)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -240,8 +251,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
 // work is this claim's (readyStep) - token, the claim of the worker on the role the ready names
-// (record.WorkerClaim), which claimReady reads - its tree does not linger, and its phase's own
-// terminating fact has not arrived (PhaseFinished) —
+// (record.WorkerClaim), and workers, the issue's phases rows, which claimReady read once for the
+// ready - its tree does not linger, and its phase's own terminating fact has not arrived
+// (PhaseFinished) —
 // a merged root stands in merging for as long as the rest of its tree runs, and its merger must
 // not be handed merging again at every launch. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
@@ -276,9 +288,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // place (supervise's queue).
 //
 // What such a claim is sent is decided by the entry its role's phases row names
-// (record.PhaseRow.Entry), read here as admission reads it for the same decision (admit's
-// owedEntryRoles): the whole row, below the skips above, so a ready this function passes over
-// costs no query and the row the rule is weighed against is the row whose work is sent. A claim
+// (record.PhaseRow.Entry), as admission reads it for the same decision (admit's
+// owedEntryRoles): the whole row, from the ready's one read of the issue's rows (workers), so the
+// row the rule is weighed against is the row whose work is sent. A claim
 // behind that entry — the entry it was given is under the row's and no queued start carries that
 // entry (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry, unmarked as
 // SendOwedEntry sends it; claimReady holds the worker itself), which is the
@@ -303,7 +315,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
 // label" in docs/site/src/content/docs/legion/concepts.md.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token) error {
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
@@ -341,10 +353,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if queuedRowCovers(run, *root, issue.Phase) {
 		return nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, role)
-	if err != nil {
-		return err
-	}
+	row := workers.row(role)
 	if OwedEntry(run, *root, row.Entry) {
 		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
 			return err

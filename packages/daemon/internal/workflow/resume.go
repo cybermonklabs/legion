@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -199,16 +200,22 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
 		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
 		// of the issue's phases rows), so a suspended agent on a step of another role is found
-		// under its own claim.
-		project, rows, err := e.workerRows(ctx, tx, issue)
+		// under its own claim, and one claim that works the steps of two roles is answered once,
+		// for the first.
+		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
+		var answered []claim.Token
 		for _, step := range steps {
-			token, err := record.WorkerClaim(project, issue.Key, step.Role, rows)
+			token, err := workers.of(step.Role)
 			if err != nil {
 				return phaseOwners{}, err
 			}
+			if slices.Contains(answered, token) {
+				continue
+			}
+			answered = append(answered, token)
 			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
 			if err != nil {
 				return phaseOwners{}, err

@@ -194,7 +194,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		twoRunningTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration)
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
-		var woke []claim.Role
+		var woke []claim.Token
 		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
@@ -202,8 +202,13 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
 		}
-		if !slices.Equal(woke, reached) {
-			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, reached)
+		// Each running step's worker is its role's own claim here: no row names another.
+		var wantWoken []claim.Token
+		for _, role := range reached {
+			wantWoken = append(wantWoken, wakeToken(t, role))
+		}
+		if !slices.Equal(woke, wantWoken) {
+			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, wantWoken)
 		}
 		var started []claim.Role
 		for _, start := range wakeStarts(t, rig.pool) {

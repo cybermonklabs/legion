@@ -150,7 +150,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 				return err
 			}
 		}
-		return e.holdStartedWorker(ctx, tx, issue, pr)
+		return e.holdStartedWorker(ctx, tx, issue, pr, nil)
 	}
 	if classify.ConflictRound(*pr) && (open || record.StandsIn(issue, phase.Merging)) {
 		if why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil); why != "" {
@@ -243,8 +243,8 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 // the merger's launch whose ready came while the issue stood outside merging is told at the move
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody.
-func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token) error {
-	pr, err := askAgain(ctx, e.store, tx, issue, fact.Role, token, fact.Launch, e.now())
+func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token, workers *stepWorkers) error {
+	pr, err := askAgain(ctx, e.store, tx, issue, fact.Role, token, fact.Launch, e.now(), workers)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -300,7 +300,11 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // outside merging, this send at the move back. So a launch can be told twice, never zero times, as
 // with every row of a merge-forward ask (the daemon's deliverHeld).
 func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	token, err := e.workerClaim(ctx, tx, issue, claim.RoleMerger)
+	workers, err := e.workersOf(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	token, err := workers.of(claim.RoleMerger)
 	if err != nil {
 		return err
 	}
@@ -312,7 +316,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.I
 	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, claim.RoleMerger, token, launch, e.now())
+	pr, err := askAgain(ctx, e.store, tx, issue, claim.RoleMerger, token, launch, e.now(), &workers)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -336,8 +340,9 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.I
 // earlier hold reached, and a worker a move starts, which the move's hold (mergeForwardOnEntry) and
 // its launch's ready each hold once, both reaching the launch's one session. The asked role is
 // never held (heldWorker), and a pull request that is not open holds nobody
-// (record.OpenMergeForward).
-func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
+// (record.OpenMergeForward). workers is the issue's phases rows where the caller read them (the
+// ready's, claimReady), nil for none, which the hold then reads where it needs them.
+func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) error {
 	if !record.InWorkflow(issue) {
 		return nil
 	}
@@ -350,7 +355,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return err
 	}
-	return e.holdStartedWorker(ctx, tx, issue, pr)
+	return e.holdStartedWorker(ctx, tx, issue, pr, workers)
 }
 
 // askAgain sends the record's ask of issue's pull request again at launch, a launch of the claim
@@ -368,12 +373,13 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // 0 is no launch: a claim that failed or retired, or one the daemon holds none of, is asked at the
 // ready of its next launch. A pull request that is not open and a tree that lingers tell nobody.
 // Its callers are a launch's ready (askAgainAtLaunch) and the move into merging
-// (askMergerAtEntry), each with the claim of the worker on role's step (record.WorkerClaim), and
-// the end of a row of the ask (MergeForwardAskEnded), with the row's role and the claim the row
-// reached, which the daemon's executor makes without an engine, so it writes the row through
-// store (queuedRow).
+// (askMergerAtEntry), each with the claim of the worker on role's step (record.WorkerClaim) and
+// the issue's phases rows that claim was read from (workers), and the end of a row of the ask
+// (MergeForwardAskEnded), with the row's role and the claim the executor's row reached and no
+// rows, which askAgain then reads where it needs them; the executor makes that end without an
+// engine, so askAgain writes the row through store (queuedRow).
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token, launch uint64,
-	now time.Time) (*record.PullRequest, error) {
+	now time.Time, workers *stepWorkers) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
 	}
@@ -386,7 +392,14 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		return nil, nil
 	}
 	if asked.Asked() != role {
-		if owner, err := workerClaimOf(ctx, store, tx, issue, asked.Asked()); err != nil || owner != token {
+		if workers == nil {
+			read, err := readStepWorkers(ctx, store, tx, issue)
+			if err != nil {
+				return nil, err
+			}
+			workers = &read
+		}
+		if owner, err := workers.of(asked.Asked()); err != nil || owner != token {
 			return nil, err
 		}
 	}
@@ -411,12 +424,13 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // MergeForwardAskEnded settles the end of ask, a row of the merge-forward ask of its head to its
 // role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
 // (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
-// role's claim among them (askAgainAtLaunch). token is the claim the row reached, the worker on
-// its role's step as the executor read it. delivered says whether the row was delivered; told is
-// the launch of that claim the delivery reached, which the executor reads before the publish, and
-// 0 for a row that ends undelivered; launch is the claim's launch as the executor reads it in tx,
-// 0 where the claim has failed or retired or the daemon holds none. It answers whether it sent the
-// ask again.
+// role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
+// executor of this release builds it from the row's role, that role's own token (the daemon's
+// roleToken), whatever claim works the role's step. delivered says whether the row was delivered;
+// told is the launch of that claim the delivery reached, which the executor reads before the
+// publish, and 0 for a row that ends undelivered; launch is the claim's launch as the executor
+// reads it in tx, 0 where the claim has failed or retired or the daemon holds none. It answers
+// whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
@@ -447,7 +461,7 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err := recordAskEnd(ctx, store, tx, key, ask, delivered, told); err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, *issue, ask.Role, token, launch, now)
+	pr, err := askAgain(ctx, store, tx, *issue, ask.Role, token, launch, now, nil)
 	return pr != nil, err
 }
 
@@ -489,7 +503,9 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // (claimFailed): the merge of the head, owed to role, which is asked again at the ready of role's
 // next launch (askAgainAtLaunch), and the worker held for it, which stays held, since the head
 // still conflicts and the merge is still owed; "" where no merge is owed to role. So the
-// architect, who can start the role again, is told once, in that notice.
+// architect, who can start the role again, is told once, in that notice. Where the claim of the
+// worker held is role's own, one agent on both steps (oneAgent), nobody is held
+// (holdStartedWorker), and the clause says the merge is that agent's own to make.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (string, error) {
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
@@ -502,7 +518,19 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issu
 	clause := fmt.Sprintf(". The merge of %s forward onto head %s is owed to the %s, and its ask is sent again when the %s starts again",
 		asked.Base, asked.Head, role, role)
 	if worker, held := heldWorker(issue, *pr); held {
-		clause += fmt.Sprintf("; the %s is held for it", worker)
+		workers, err := e.workersOf(ctx, tx, issue)
+		if err != nil {
+			return "", err
+		}
+		one, err := oneAgent(workers, worker, role)
+		if err != nil {
+			return "", err
+		}
+		if one {
+			clause += fmt.Sprintf("; the %s's step is that agent's too, so the merge is its own to make and no worker is held for it", worker)
+		} else {
+			clause += fmt.Sprintf("; the %s is held for it", worker)
+		}
 	}
 	return clause, nil
 }
@@ -539,8 +567,13 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // (record.MergeForwardHold) names the phase the issue stands at and has the worker stop writing
 // the workspace, merge nothing where it is the merger, and wait for the landed message, which
 // mergeForwardLanded sends it as the worker of that phase. The record's ask is left as it is. A
-// tree that lingers tells nobody.
-func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+// tree that lingers tells nobody. Nor is a worker held whose claim is the asked role's, one agent
+// on both steps (oneAgent): the ask covers the hold, which would tell that agent to wait for a
+// merge that is its own to make, as mergeForward names that claim once, with the ask
+// (addressRoles), and the ready of each launch of that claim asks it again (askAgainAtLaunch).
+// workers is the issue's phases rows where the caller read them, nil for none, which the hold
+// then reads only where it would hold a worker.
+func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, workers *stepWorkers) error {
 	if pr == nil {
 		return nil
 	}
@@ -552,12 +585,36 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 		return err
 	}
 	asked := pr.MergeForward
+	if workers == nil {
+		read, err := e.workersOf(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		workers = &read
+	}
+	if one, err := oneAgent(*workers, worker, asked.Asked()); err != nil || one {
+		return err
+	}
 	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, asked.Why); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a worker waits for a merge forward another role was asked", "issue", issue.Key, "tree", issue.Tree,
 		"role", worker, "phase", record.StandsAt(issue), "pullRequest", pr.Number, "head", asked.Head, "asked", asked.Asked(), "askedIn", asked.Phase)
 	return nil
+}
+
+// oneAgent says whether one agent works the steps of the roles a and b of an issue now: the claim
+// of the worker on each one's step (record.WorkerClaim, over workers, one read of the issue's
+// phases rows) is one claim. It is the claim rule every reader of a merge forward's hold decides
+// by, as the ask does (askAgain): the hold (holdStartedWorker), the notice of the asked role's
+// failure (owedAskClause) and the completion's fence (mergedForwardRefusalOf).
+func oneAgent(workers stepWorkers, a, b claim.Role) (bool, error) {
+	first, err := workers.of(a)
+	if err != nil {
+		return false, err
+	}
+	second, err := workers.of(b)
+	return err == nil && first == second, err
 }
 
 // clearMergeForward drops the merge forward the record holds for issue's pull request
@@ -820,6 +877,33 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 	return fence, true
 }
 
+// mergedForwardRefusalOf is mergedForwardRefusal as the completion route judges it (handoff), with
+// the issue's phases rows read in tx: where the fence tells role to wait for the open merge of the
+// head the pull request stands at (mergedForwardFence.Wait), and the claim of role's worker is the
+// claim of the worker on the asked role's step, one agent on both steps (oneAgent), that merge is
+// the completing agent's own to make, and no hold told it to wait (holdStartedWorker holds no such
+// worker): the fence tells it to make the merge (mergedForwardFence.Own) in place of the wait.
+func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reported phase.Phase, commit string,
+	pr *record.PullRequest) (mergedForwardFence, bool, error) {
+	fence, fenced := mergedForwardRefusal(issue, role, reported, commit, pr)
+	if !fenced || !fence.Wait {
+		return fence, fenced, nil
+	}
+	workers, err := e.workersOf(ctx, tx, issue)
+	if err != nil {
+		return mergedForwardFence{}, false, err
+	}
+	asked := pr.MergeForward.Asked()
+	one, err := oneAgent(workers, role, asked)
+	if err != nil {
+		return mergedForwardFence{}, false, err
+	}
+	if one {
+		fence.Wait, fence.Own = false, asked
+	}
+	return fence, true, nil
+}
+
 // mergedForwardFence is a refusal of mergedForwardRefusal as the values its sentence is composed
 // of (Message), so what the refusal tells its role is a value, not a reading of its words: the role
 // whose completion is refused, which the refusal answers; the phase it reported; the pull request
@@ -828,8 +912,10 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 // left, or the newest one that landed for a completion naming none, whose merge the role can read;
 // and the instruction. Wait is the instruction to wait for the daemon's message that the open
 // merge of Base onto Head landed and then do the phase's work at the new head that message names,
-// told only to the role the ask's hold told to wait (heldWorker); otherwise the role is told to do
-// the phase's work at Head now.
+// told only to the role the ask's hold told to wait (heldWorker). Own is the role that open merge
+// was asked of where the completing agent works that role's step too (mergedForwardRefusalOf),
+// "" otherwise: that agent is told to make the merge itself and push it, and do the phase's work
+// at the head it leaves. Otherwise the role is told to do the phase's work at Head now.
 type mergedForwardFence struct {
 	Issue    string
 	Role     claim.Role
@@ -840,10 +926,11 @@ type mergedForwardFence struct {
 	Replaced string
 	Landed   string
 	Wait     bool
+	Own      claim.Role
 }
 
 // Message is the refusal's sentence: what the completion reports, the merge forward that replaced
-// that head or the newest that landed, and the instruction Wait names. A phase that ends with a
+// that head or the newest that landed, and the instruction Wait or Own names. A phase that ends with a
 // handoff record is told to write it again, its `head` set to the head it completes at.
 func (f mergedForwardFence) Message() string {
 	var clause string
@@ -859,10 +946,14 @@ func (f mergedForwardFence) Message() string {
 			f.Issue, word)
 	}
 	var next string
-	if f.Wait {
+	switch {
+	case f.Wait:
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked and has not landed. Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Base, f.Head, again)
-	} else {
+	case f.Own != "":
+		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
+			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again)
+	default:
 		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Landed, f.Head, again)
 	}

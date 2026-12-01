@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -83,8 +84,9 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
 				t.Fatalf("read the notice: %v", err)
 			}
-			if want := "envoy_publish to `notifications.role." + tc.topic + "`"; !strings.Contains(reason, want) {
-				t.Fatalf("the notice says %q, want it naming %q", reason, want)
+			// The topic is the one the notice names in backticks, whatever words it says around it.
+			if want := "`" + notify.RoleTopicPrefix + tc.topic + "`"; !strings.Contains(reason, want) {
+				t.Fatalf("the notice names no topic %q: %q", want, reason)
 			}
 		})
 	}

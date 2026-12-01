@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // While the reviewer's step runs, the reviewer's phases row names the claim that works it, here
@@ -208,45 +209,155 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 	})
 }
 
-// A request for every claim of an issue but some leaves out each role whose step's worker is one
-// of the claims left out (everyClaim), read from the issue's phases rows: the claim a role's row
-// names while it runs a step, and the role's own token otherwise. Here the tester's row names
-// `…-checker` on its step. Leaving that claim out spares the tester's role; leaving out the
-// tester's own claim, which works no step, spares nothing, as it spares the tester's role where
-// the tester's row runs no step. A request that leaves nothing out reaches every role.
+// A settlement wakes the claim of the worker on each released step's role and tells the rest of
+// its recipients, each resolved to its claim first (tellChecks): a claim the settlement woke is told
+// nothing, whichever recipient role it works. Here the implementer's claim, released, works the
+// tester's step too, so the settlement wakes it once, as the tester's worker, and the implementer,
+// a recipient of every settlement outside merging, is that same claim and is told nothing; the
+// architect alone gets the role message. The control is the tester's own claim, which holds no
+// claim the wake could bring back: the architect, the tester and the released implementer are each
+// told once.
+func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
+	t.Parallel()
+	implementer := wakeToken(t, claim.RoleImplementer)
+	for _, tc := range []struct {
+		name string
+		one  bool
+		want []string
+	}{
+		{name: "the implementer's claim on the tester's step", one: true, want: []string{string(wakeToken(t, claim.RoleArchitect))}},
+		{name: "the tester's own claim", want: []string{string(wakeToken(t, claim.RoleArchitect)), string(wakeToken(t, claim.RoleTester)), string(implementer)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			setWakeIssuePhase(t, rig.pool, phase.Testing)
+			if tc.one {
+				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1})
+			}
+			rig.apply("settled", settlement("head1", "build"))
+			if got := roleMessageTokens(t, rig.pool); !slices.Equal(got, tc.want) {
+				t.Fatalf("the settlement told %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The stored idle view gives each claim the run it serves by its own row, joined by token: here two
+// claims of the reviewer's role, the old `…-reviewer`, which served an earlier run, and `…-tester`,
+// which the reviewer's phases row names on its step and which serves the issue's run. Sorted by
+// token the old claim comes first, and a join by role would give the step's worker the earlier run,
+// so its phase reminder would hold no pod (idlePhaseOpen). Read through the store, the worker
+// serves its own run and its reminder holds, and the old claim's holds nothing.
+func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newWakeRig(t)
+	setWakeIssuePhase(t, rig.pool, phase.Reviewing)
+	old, worker := wakeToken(t, claim.RoleReviewer), wakeToken(t, claim.RoleTester)
+	for _, c := range []struct {
+		token   claim.Token
+		serving int64
+	}{{old, wakeIssueGeneration - 1}, {worker, wakeIssueGeneration}} {
+		if _, err := rig.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, $2, 'LEGION-208', 'LEGION-208', 'reviewer', 1, '', '', 'idle', $3, 0, 0, 0, 0)`,
+			string(c.token), wakeProjectToken(t), c.serving); err != nil {
+			t.Fatalf("seed the claim %s: %v", c.token, err)
+		}
+	}
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: worker, StepTask: "a", StepPlace: 3, Entry: 1})
+	st, err := store.Open(ctx, rig.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store over the test pool: %v", err)
+	}
+	t.Cleanup(st.Close)
+	var view pods.IdleView
+	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
+		view = read
+		return store.IdleReleaseMark{}, nil
+	}); err != nil {
+		t.Fatalf("read the idle view: %v", err)
+	}
+	read := 0
+	for _, c := range view.Claims {
+		if c.Token != old && c.Token != worker {
+			continue
+		}
+		read++
+		want := c.Token == worker
+		if serves := c.ServingGeneration == wakeIssueGeneration; serves != want {
+			t.Errorf("the claim %s serves run %d, want the issue's run %t", c.Token, c.ServingGeneration, want)
+		}
+		if holds := idlePhaseOpen(view, IdleOpenSteps(view), c); holds != want {
+			t.Errorf("the claim %s holds the pod on its phase reminder %t, want %t", c.Token, holds, want)
+		}
+	}
+	if read != 2 {
+		t.Fatalf("the idle view holds %d of the two claims of the reviewer's role: %+v", read, view.Claims)
+	}
+}
+
+// everyClaimRow is one supervise row a request for every claim of an issue wrote: the role it
+// names and the claim it names, "" for none.
+type everyClaimRow struct {
+	role  claim.Role
+	claim claim.Token
+}
+
+// A request for every claim of an issue but some (everyClaim) writes one row for each stored claim
+// it reaches, naming it, and one by role for each role whose step's worker is none of those and
+// none of the claims left out. Here the tester's row names `…-checker`, a stored claim of the
+// tester's role, on its step. Leaving that claim out leaves out its row and the tester's by role;
+// leaving out the tester's own claim, which is no stored claim here, still stops `…-checker` by its
+// own row and writes no row by the tester's role, which the executor would resolve to the tester's
+// own token, the claim left out. Where the tester's row runs no step, the tester's own claim is its
+// worker, so leaving it out leaves out the row by role and `…-checker` still gets its own.
 func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	t.Parallel()
 	const keyed = claim.Token("legion-legion-legion-208-checker")
 	own := wakeToken(t, claim.RoleTester)
-	butTester := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger}
+	byRole := func(roles ...claim.Role) []everyClaimRow {
+		var rows []everyClaimRow
+		for _, role := range roles {
+			rows = append(rows, everyClaimRow{role: role})
+		}
+		return rows
+	}
+	butTester := byRole(claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger)
+	withKeyed := append([]everyClaimRow{{role: claim.RoleTester, claim: keyed}}, butTester...)
 	onStep := record.PhaseRow{Claim: keyed, StepTask: "a", StepPlace: 2}
 	for _, tc := range []struct {
 		name   string
 		row    record.PhaseRow
 		except []claim.Token
-		want   []claim.Role
+		want   []everyClaimRow
 	}{
 		{"the claim the tester's row names on its step", onStep, []claim.Token{keyed}, butTester},
-		{"the tester's own claim, which works no step", onStep, []claim.Token{own}, claim.Roles},
-		{"the tester's own claim where its row runs no step", record.PhaseRow{Claim: keyed}, []claim.Token{own}, butTester},
-		{"no claim", onStep, nil, claim.Roles},
+		{"the tester's own claim, which works no step", onStep, []claim.Token{own}, withKeyed},
+		{"the tester's own claim where its row runs no step", record.PhaseRow{Claim: keyed}, []claim.Token{own}, withKeyed},
+		{"no claim", onStep, nil, withKeyed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			root := stepRoot(t, pool, phase.Testing)
+			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, 'legion', $2, $2, 'tester', 1, '', '', 'idle', 0, 0, 0, 0)`, string(keyed), root.Key); err != nil {
+				t.Fatalf("store the claim %s: %v", keyed, err)
+			}
 			row := tc.row
 			row.Issue, row.Role, row.Entry = root.Key, claim.RoleTester, 1
 			seedPhase(t, pool, row)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				return engine.everyClaim(ctx, tx, root, "suspend", "a test", tc.except...)
 			})
-			var got []claim.Role
+			var got []everyClaimRow
 			for _, request := range superviseRowsOf(t, pool, root.Key, "suspend") {
-				got = append(got, request.Role)
+				got = append(got, everyClaimRow{role: request.Role, claim: request.Claim})
 			}
 			if !slices.Equal(got, tc.want) {
-				t.Fatalf("the request left out %v and reached %v, want %v", tc.except, got, tc.want)
+				t.Fatalf("the request left out %v and wrote %+v, want %+v", tc.except, got, tc.want)
 			}
 		})
 	}

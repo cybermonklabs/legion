@@ -130,7 +130,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	role := e.retroAgentRole(issue)
-	agent, err := stepClaim(issue, issue.Key, role)
+	// The retro's agent is the claim of the worker on its role's step (record.WorkerClaim), the
+	// claim the close spares and the retro's row records, as retroHoldsRole reads it.
+	agent, err := e.workerClaim(ctx, tx, issue, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
