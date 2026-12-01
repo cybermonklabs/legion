@@ -43,8 +43,9 @@ func gitHubAppFieldRefused(why string) error {
 // GitHubAppFieldAnsweredMessage is logged, at INFO, for each request and each release that
 // answered a github_app field, followed by at=<request or release>, name=<the stored secret the
 // client asked for>, profile=<the profile it was served as>, request= or grant=, state= for a
-// request, enrollment=, kind=, person=, service=, owner=, repositories= and read_only=: the count
-// of the clients that still send the field, read before BROKER_GITHUB_APP_FIELD is set to off.
+// request, enrollment=, kind=, person=, service=, claimed_service=, owner=, repositories= and
+// read_only=: the count of the clients that still send the field, read before
+// BROKER_GITHUB_APP_FIELD is set to off.
 const GitHubAppFieldAnsweredMessage = "broker: answered the github_app field of an earlier agent-secrets"
 
 // GitHubAppNarrowing is a github_app field as a released client sends it: the one account whose
@@ -357,10 +358,15 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 }
 
 // logGitHubAppAnswer writes GitHubAppFieldAnsweredMessage for one answer at at, "request" or
-// "release", of name served as profile to enr, with ids, the request's or the grant's fields.
-func logGitHubAppAnswer(ctx context.Context, at, name, profile string, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
+// "release", of name served as profile to enr, with ids, the request's or the grant's fields. It
+// names two services, as the grant log does (store.GrantLogEvent's Service and ClaimedService):
+// service, the one enr asks as and the policy decided under (serviceOf), and claimed_service, the
+// one its launcher credential claims. They differ for a pod a login enrolled under a
+// BROKER_SERVICE_ENROLLERS pair, and service is empty where the account proves no service.
+func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
 	attrs := append([]any{"at", at, "name", name, "profile", profile}, ids...)
-	attrs = append(attrs, "enrollment", enr.ID, "kind", enr.Kind, "person", deref(enr.Operator), "service", deref(enr.Service),
+	attrs = append(attrs, "enrollment", enr.ID, "kind", enr.Kind, "person", deref(enr.Operator),
+		"service", m.serviceOf(enr), "claimed_service", deref(enr.Service),
 		"owner", narrowing.Owner, "repositories", narrowing.Repositories, "read_only", narrowing.ReadOnly)
 	answer.FromContext(ctx).NoteSecrets(name)
 	slog.Info(GitHubAppFieldAnsweredMessage, attrs...)

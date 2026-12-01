@@ -920,7 +920,7 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 // settings Legion's worker split leaves: BROKER_SERVICES binds the workers' account to
 // legion-worker and no account to legion-daemon, the service the daemon's login logs in as. With
 // the setting unset, or empty, the daemon's login enrols no worker pod (ErrPodNotLaunched): a
-// login launches only the pods of its own service, as before. With legion-daemon=legion-worker
+// login launches only the pods of its own service. With legion-daemon=legion-worker
 // it enrols one, and the enrollment records the account the pod's token proved. It is still
 // refused a pod of legion-cache, a service BROKER_SERVICES binds that the setting does not list
 // for legion-daemon, and a pod of an account no setting binds, so the setting admits the pairs it

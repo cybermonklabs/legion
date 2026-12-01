@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `BROKER_SERVICE_ENROLLERS` lets a service's login enrol and end the pods of another service:
+  `BROKER_SERVICE_ENROLLERS` lets a service's login enrol the pods of another service:
   whitespace-separated `<enroller service>=<pod service>` entries, such as
   `legion-daemon=legion-worker`, so the Legion daemon's login enrols worker pods whose account
   `BROKER_SERVICES` binds to `legion-worker`, and such a pod asks for secrets as `legion-worker`,

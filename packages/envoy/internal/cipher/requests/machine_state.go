@@ -49,6 +49,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -340,12 +341,12 @@ type Machine struct {
 	// ServicesByAccount are the registered services' accounts (BROKER_SERVICES): for each account,
 	// the service a pod whose projected token proved it runs as that account proves, when its
 	// launcher's service is that one, or a service whose ServiceEnrollers entry lists that one
-	// (requester).
+	// (serviceOf).
 	ServicesByAccount map[string]string
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a launcher logs in as, answering
 	// the services whose pods it enrols beside its own. A pod whose launcher's service is E asks
 	// as the service S that ServicesByAccount binds its account to where S is E or this lists E=S
-	// (requester), and never as E when S is another service. It is read on every call, as
+	// (serviceOf), and never as E when S is another service. It is read on every call, as
 	// ServicesByAccount is, so a pod whose pair leaves the setting loses S's secrets at its next one.
 	ServiceEnrollers map[string][]string
 	// PodOperators is BROKER_POD_OPERATORS: each Kubernetes ServiceAccount subject that the
@@ -360,7 +361,7 @@ type Machine struct {
 	PodOperators map[string]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service a machine whose Google identity token the exchange took proves, when its launcher
-	// credential's service is that one (requester). It is read on every call, so an account
+	// credential's service is that one (serviceOf). It is read on every call, so an account
 	// dropped from the setting stops its machines' service secrets at their next one.
 	VMServicesByAccount map[string]string
 	// VMPersonsByAccount is each fleet's person, keyed by its Google service account's email
@@ -571,21 +572,12 @@ type enrollmentRow struct {
 }
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
-// for a machine's own session), its service, and the names that person withheld from it
-// (RevokeByApprover's withhold). A pod's service is the one `BROKER_SERVICES` binds the verified
-// service account the enrollment recorded to, and only while that service is its launcher
-// credential's, or one `BROKER_SERVICE_ENROLLERS` (ServiceEnrollers) lists for its launcher
-// credential's service: a pod a legion-daemon login enrolled under legion-daemon=legion-worker
-// asks as legion-worker, never as legion-daemon. A machine's session's service is its launcher
-// credential's only while `BROKER_VM_SERVICES` binds the Google account its credential subject
-// names (exchange.ReadSubject) to that service. A machine login's service name is the machine's
-// own claim, which anyone signed in to Dispatch may approve, so the account is what proves the
-// service. Any other session has none, and neither does a pod whose account is bound to no
-// service, or to one that is neither its launcher credential's nor listed for it.
+// for a machine's own session), its service (serviceOf), and the names that person withheld from
+// it (RevokeByApprover's withhold).
 // A pod acts for its enrollment's operator only while `BROKER_POD_OPERATORS` (PodOperators)
 // still maps the account the enrollment recorded to that same person (unmappedPersonPod).
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
-// above. A pod whose login carried no person acts for no person.
+// serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
 // was made for, which the approval record, the grant log and the grant list's selection read;
 // mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
@@ -616,22 +608,39 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	var service string
-	if e.Subject != nil && e.Service != nil {
-		switch e.Kind {
-		case "pod":
-			if bound, ok := m.ServicesByAccount[*e.Subject]; ok && (bound == *e.Service || slices.Contains(m.ServiceEnrollers[*e.Service], bound)) {
-				service = bound
-			}
-		case "session":
-			if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
-				if bound, ok := m.VMServicesByAccount[read.Account]; ok && bound == *e.Service {
-					service = *e.Service
-				}
+	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+}
+
+// serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
+// and the answer line of a github_app field names (logGitHubAppAnswer).
+// A pod's service is the one `BROKER_SERVICES` binds the verified service account the enrollment
+// recorded to, and only while that service is its launcher credential's, or one
+// `BROKER_SERVICE_ENROLLERS` (ServiceEnrollers) lists for its launcher credential's service
+// (enroll.PodService, the rule that decides which pods a login launches): a pod a legion-daemon
+// login enrolled under legion-daemon=legion-worker asks as legion-worker, never as
+// legion-daemon. A machine's session's service is its launcher credential's only while
+// `BROKER_VM_SERVICES` binds the Google account its credential subject names
+// (exchange.ReadSubject) to that service. A machine login's service name is the machine's own
+// claim, which anyone signed in to Dispatch may approve, so the account is what proves the
+// service. Any other session has none, and neither does a pod whose account is bound to no
+// service, or to one that is neither its launcher credential's nor listed for it, nor an
+// enrollment with no recorded subject or no launcher service.
+func (m *Machine) serviceOf(e enrollmentRow) string {
+	if e.Subject == nil || e.Service == nil {
+		return ""
+	}
+	switch e.Kind {
+	case "pod":
+		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
+		return service
+	case "session":
+		if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
+			if bound, ok := m.VMServicesByAccount[read.Account]; ok && bound == *e.Service {
+				return *e.Service
 			}
 		}
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: service, Withheld: withheld, Restricted: e.Restricted}), nil
+	return ""
 }
 
 // restrictedOperator reports whether Dispatch calls the person e was made for (its operator, the
@@ -829,7 +838,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 		if len(req.Secrets) > 0 {
 			profile = req.Secrets[0].Name
 		}
-		logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
+		m.logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
 	}
 	return req, err
 }
