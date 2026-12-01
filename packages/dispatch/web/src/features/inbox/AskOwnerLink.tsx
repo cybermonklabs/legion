@@ -22,7 +22,8 @@ import { threadOwner } from "./list-row";
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
  *  one line with the item's mark and four 44 px controls: the issue's title gives up its width
  *  first, down to nothing, and then the key ends in an ellipsis, so no part of the link is drawn
- *  under the mark; the strip keeps the title room for that ellipsis before the mark gives way
+ *  under the mark; the strip keeps the title a minimum (`ReadingViewTitle`), about one letter of
+ *  the key, before the mark gives way
  *  (dispatch://INFRA-6757/comment/d30eb92c-bc8b-4839-9173-00cb6c0b2766). There the link carries
  *  its whole text as a native title, as INFRA-6757's architect decided
  *  (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a touch press opens no
