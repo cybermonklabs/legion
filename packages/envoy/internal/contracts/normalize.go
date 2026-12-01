@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -158,6 +159,18 @@ type CIVerifyRequest struct {
 	Stream   int64
 }
 
+// CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
+// check run or a suite that has not finished, quiet long enough that the webhook of its end may be
+// lost, which it asks Dispatch's CI verify loop to read from GitHub whole; and the KV revision of
+// the request as the loop read it, which the loop deletes it at once it has answered
+// (cistore.Writer.DoneReading), and when the bucket stored it, which tells a head a pull request
+// moved on from after the listener asked from one its row has not learned yet.
+type CIReadRequest struct {
+	Head     CIHead
+	Revision uint64
+	Created  time.Time
+}
+
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
 // aggregator.
 type CIObservation struct {
@@ -169,9 +182,15 @@ type CIObservation struct {
 	CheckName  string
 	CheckRunID uint64
 	SuiteID    string
-	URL        string
-	Status     string
-	Conclusion string
+	// SuiteListsNoPullRequest says GitHub's check suite object carried a pull_requests list and it
+	// was empty: GitHub names no pull request on a fork's suite, and names its pull request on the
+	// suite of a head in the pull request's own repository. A suite object with no such list, and
+	// every check run, leave it false. The CI store holds a workflow run waiting for approval only
+	// on such a suite (cistore's suiteHolds).
+	SuiteListsNoPullRequest bool
+	URL                     string
+	Status                  string
+	Conclusion              string
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
@@ -300,6 +319,9 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		}
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
+		if listed, ok := object["pull_requests"].([]any); ok {
+			obs.SuiteListsNoPullRequest = len(listed) == 0
+		}
 		obs.ObservedAt = text("updated_at")
 		if obs.SuiteID == "" {
 			return CIObservation{}, false
@@ -643,6 +665,7 @@ var githubEventKinds = map[string]string{
 	"issue_comment":               "comment",
 	"pull_request_review":         "review",
 	"pull_request_review_comment": "comment",
+	"merge_group":                 "merge_group",
 }
 
 // githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
@@ -1092,7 +1115,12 @@ func githubPayload(event string, body map[string]any) string {
 			// a state in the action: a label, an edit, a lock and every other action can come after
 			// a close, so Dispatch stores the state from this field (delivery's
 			// recordPullRequestHead).
-			"state":            nestedString(body, "pull_request", "state"),
+			"state": nestedString(body, "pull_request", "state"),
+			// draft is GitHub's draft flag, and stack_read says this listener read the pull request's
+			// stack (below): Dispatch's merge window takes a payload without them for an older
+			// listener's, which leaves the draft unknown and the stack as it was.
+			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
+			"stack_read":       "true",
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
 			// merged_at is when GitHub merged the pull request, null and so absent until it has:
@@ -1103,6 +1131,29 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at": nestedString(body, "pull_request", "updated_at"),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"))
+		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
+		// request is in no stack, which stack_read above lets a reader tell from an older listener.
+		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
+			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
+			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
+			data["stack_position"] = nestedNumberString(body, "pull_request", "stack", "position")
+			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
+		}
+	case "merge_group":
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window; its other
+		// actions are published nowhere.
+		if action != "checks_requested" && action != "destroyed" {
+			return ""
+		}
+		data = map[string]string{
+			"kind":     "merge_group",
+			"action":   action,
+			"repo":     repo,
+			"head_sha": nestedString(body, "merge_group", "head_sha"),
+			"head_ref": nestedString(body, "merge_group", "head_ref"),
+			"base_sha": nestedString(body, "merge_group", "base_sha"),
+			"base_ref": nestedString(body, "merge_group", "base_ref"),
+		}
 	case "issues":
 		issueBody := nestedString(body, "issue", "body")
 		data = map[string]string{

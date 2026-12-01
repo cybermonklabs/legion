@@ -169,10 +169,11 @@ func (issuePod) claimToken(project, issue string, role claim.Role) (claim.Token,
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
-// the workspace's place on the issue's disk (WorkspaceDir). It runs at every launch and
-// expects nothing of that disk. The pod's own disk is created with the pod and deleted with it
-// (INFRA-80). A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on it
-// what the pods before it left. Only a new or replacement pod provisions its workspace
+// the workspace's place on the issue's disk (WorkspaceDir), and the reviewer's own clone of the
+// issue beside it (workspace.ReviewLocation), which the reviewer works in. It runs at every launch
+// and expects nothing of that disk. The pod's own disk is created with the pod and deleted with
+// it (INFRA-80). A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on
+// it what the pods before it left. Only a new or replacement pod provisions its workspace
 // (provision, which relaunch runs only when it replaces the pod), and a role launched into the
 // live pod finds the workspace the roles before it left. docs/kubernetes.md, "The disk dies with
 // its pod", states which launch is which.
@@ -185,7 +186,12 @@ func (issuePod) prepare(l *launch) error {
 	if err != nil {
 		return err
 	}
-	l.workspace = dir
+	l.workspace, l.roleWorkspace = dir, dir
+	if spec.Role == claim.RoleReviewer {
+		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -445,13 +451,22 @@ func roleHomesVolumes() []corev1.Volume {
 	return []corev1.Volume{{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 }
 
-// agentEnv tells each agent its tree, issue and workspace, the issue key it stamps into its
-// commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
-// stamps none), where its gh reads its credentials, and uv's directories on the issue's volume.
+// agentEnv tells each agent its tree, issue and workspace (roleWorkspace: the reviewer's own clone
+// for the reviewer, with the head the daemon gives it, which its role-init checks that clone out
+// at, where the spec names one, and the default branch it checks it out at where the daemon gives
+// no head and origin no longer holds the issue's branch), the issue key it stamps into its commits
+// where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that stamps
+// none), where its gh reads its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer []corev1.EnvVar
+	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
+	}
+	if l.spec.Role == claim.RoleReviewer {
+		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}}
+		if l.spec.ReviewHead != "" {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead})
+		}
 	}
 	return slices.Concat(
 		[]corev1.EnvVar{
@@ -459,7 +474,8 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
 		trailer,
-		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
+		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.roleWorkspace}},
+		review,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{
 			{Name: "UV_PYTHON_INSTALL_DIR", Value: uvPythonDir(l.spec.Issue)},

@@ -407,9 +407,8 @@ func declaredRoute(name string) (routeDecl, bool) {
 // names anything for, so a GET route added later is served to no read-only credential and
 // answers no as_of until someone has read its handler and classed it.
 //
-// A route file's class is a field of its own declaration, so it cannot name a route that is not
-// there. A routeRow's class is an entry of v2ReadClasses, keyed by the row's /api/v2 pattern, and an
-// entry that classes no GET routeRow the table mounts is named too (v2ReadClassesUnmounted).
+// A route's class is a field of its own declaration - a route file's routeDecl.Read, or a GET
+// routeRow's Read in its row file - so it cannot name a route that is not there.
 func readClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -446,7 +445,6 @@ func readClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
 		}
 	}
-	refused = append(refused, v2ReadClassesUnmounted(routes)...)
 	sort.Strings(refused)
 	return refused
 }
@@ -502,14 +500,14 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
-// goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. Both counts
-// in it are read from what this build holds - the specs contracts carries, and the tools the
-// catalogue names a row of - rather than written as words: a number written as prose has no
-// test and no merge conflict to protect it, and this one was falsified twice, once by this
-// change's own four specs and once by a merge that added a tool (INFRA-1523).
+// goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
+// count of the tool specs: the description is committed in the OpenAPI documents, where a count
+// would change with every tool spec added. The answer's own rows are the count. The tools it
+// leaves out, and why, are read from goingToolsLeftOut, so a tool added there changes this text
+// and no prose copy of the list is left behind.
 func goingCatalogueDescription() string {
-	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: %d of the %d tool specs agents operate Dispatch with, every one that writes but dispatch_review and dispatch_project_update, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves the two out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
-		len(goingToolRoutes), len(contracts.DispatchTools))
+	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
+		goingToolsLeftOutNames(), goingToolsLeftOutReasons())
 }
 
 // replyQuoteDescription is what each of the six rows that write a reply to a block says of the
@@ -563,12 +561,11 @@ func (s *server) routes() []apiRoute {
 	for _, row := range s.routeRows() {
 		routes = append(routes, mountRow(row)...)
 	}
-	stampV2ReadClasses(routes)
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
 	// as_of gate reads.
 	// A route whose query the decoder reads (apiRoute.decoded)
 	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
-	// nothing of as_of. It is written here, once each route's class is stamped, so the route
+	// nothing of as_of. It is written here, once each route carries its class, so the route
 	// index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {

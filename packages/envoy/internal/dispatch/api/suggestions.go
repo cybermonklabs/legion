@@ -375,9 +375,9 @@ type relatedPick struct {
 // request's header asked for decides it, on this path as on every read of the same answer, and
 // the caller resolves its own reader once this returns.
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Suggestions {
-	started := time.Now()
+	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
-	record.totalMS = int(time.Since(started).Milliseconds())
+	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
@@ -454,7 +454,8 @@ func (s *server) runRelatedCheck(
 	}
 	exclusion := relatedExclusion{issueKey: cmp.Or(input.source.issueKey, input.excludeIssue), artifactID: input.source.artifactID}
 	excluded := input.excluded()
-	stagesStarted := time.Now()
+	clk := s.clock()
+	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
@@ -470,7 +471,7 @@ func (s *server) runRelatedCheck(
 		default:
 			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
 		}
-		stage.took = time.Since(stagesStarted)
+		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
 	})
 
@@ -489,7 +490,7 @@ func (s *server) runRelatedCheck(
 	case s.deps.Embedder == nil:
 		reason = relatedReasonNoEmbedder
 	default:
-		meaningCtx, endMeaning = context.WithDeadline(bounded, started.Add(meaningAllowance))
+		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
 		meaningRead, err := store.ForConcurrentRead(meaningCtx)
 		if err != nil {
@@ -529,7 +530,7 @@ func (s *server) runRelatedCheck(
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded, input.trees != nil)
-			stage.took = time.Since(stagesStarted)
+			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
 	}
@@ -569,7 +570,7 @@ func (s *server) runRelatedCheck(
 			case stage = <-meaning:
 				got = true
 			default:
-				record.meaningMS = milliseconds(time.Since(stagesStarted))
+				record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 				reason = relatedReasonMeaningTimeout
 			}
 		}
@@ -587,7 +588,7 @@ func (s *server) runRelatedCheck(
 	// meaning stage, that wait with it (D7).
 	if answered && answer.cross != nil {
 		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
-		record.meaningMS = milliseconds(time.Since(stagesStarted))
+		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
 	// The check needs nothing more of the meaning context: what still runs on it is a
 	// cross-project leg the grace left behind, or the leg of a stage that did not answer, which
@@ -759,7 +760,7 @@ func crossProjectDropReason(ctx context.Context, err error) string {
 // them at random; an answer that is already there when the grace ends is taken, as
 // runRelatedCheck takes the stage's own.
 func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []model.SearchResult) []model.SearchResult {
-	grace, endGrace := context.WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
+	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
 	case results := <-cross:
@@ -1110,7 +1111,7 @@ const relatedCheckInsert = `
 // (retryRecord). Each row's id is chosen here and the insert does nothing where it exists, since
 // the first attempt's statement may still land after its context gave up on it.
 func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
 	defer cancel()
 	var inserts [][]any
 	for _, row := range rows {
@@ -1169,7 +1170,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.goDetached(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := context.WithTimeout(s.lifetime, relatedRecordRetryTimeout)
+		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			slog.Warn(message, logged(err)...)

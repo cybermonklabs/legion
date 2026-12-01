@@ -56,11 +56,12 @@ export type DispatchWritingBox =
  * What a box's write makes:
  *
  * - `comment`: a comment on an issue or on a document, a reply to one included. The comment
- *   route is the one route that resolves a mention and delivers it.
+ *   route resolves a mention and delivers it, and so does the answer route (`ask-answer`).
  * - `comment-edit`: a new body for a comment already posted; its save carries no mention.
  * - `suggestion`: a comment that offers replacement text for the document it is anchored to.
  * - `ask`: a new ask, with its options.
- * - `ask-answer`: an answer to an ask, which reaches whoever asked it.
+ * - `ask-answer`: an answer to an ask, which reaches whoever asked it and each agent and role
+ *   its text names.
  * - `ask-back`: a question back at the asker, which is a comment on the ask.
  * - `ask-decline`: a person's note on declining to answer an ask, which closes it with no
  *   answer; the note is stored on the ask's resolution and read by whoever asked.
@@ -123,10 +124,12 @@ export interface DispatchWritingBoxRow {
    *  own (the document body, the agent live conversation). A box with no picker says why in
    *  `reason`. */
   readonly covered: boolean;
-  /** Whether Dispatch tells an agent or a role that this write names it. Only a comment does: a
-   *  message reaches the session it is addressed to and tells nobody it names, and an ask, an
-   *  answer, a spec, a reason and a setting tell nobody they name. A person is never told, and a
-   *  person's reference is their name with no link until a person has a page (R5). */
+  /** Whether Dispatch tells an agent or a role that this write names it. A comment does, and so
+   *  does an answer to an ask, which goes to each agent and role its text names beside whoever
+   *  asked (`answerPartiesOf` in the Go API's ask_transitions.go). A message reaches the session
+   *  it is addressed to and tells nobody it names, and an ask, a spec, a reason and a setting tell
+   *  nobody they name. A person is never told, and a person's reference is their name with no
+   *  link until a person has a page (R5). */
   readonly delivers: boolean;
   /** Why the box is not covered. Only a row whose `covered` is false carries one. */
   readonly reason?: string;
@@ -418,11 +421,12 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     write: "ask",
   },
   // The ask body's one box, which the Inbox and a document's decision block both draw (through
-  // the ask card): an answer goes to whoever asked, and a question back is a comment on the ask.
+  // the ask card): an answer goes to whoever asked and to each agent and role it names, and a
+  // question back is a comment on the ask.
   {
     box: "ask-answer",
     covered: true,
-    delivers: false,
+    delivers: true,
     files: ["packages/dispatch/web/src/features/ask-body/AskBody.tsx"],
     reach: "[data-ask-answer]",
     write: "ask-answer",
@@ -438,8 +442,8 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   // The note on declining to answer, which the ask card's own Decline to answer opens and
   // which is the person's to leave empty. It is written onto the ask's resolution, where the
   // asking agent reads it beside the sentences Dispatch writes there; the decline route
-  // resolves no party out of it, as only the comment route does, so a party picked here is a
-  // reference for a reader and nobody is told.
+  // resolves no party out of it, which only the comment route and the answer route do, so a
+  // party picked here is a reference for a reader and nobody is told.
   {
     box: "ask-decline-note",
     covered: true,
