@@ -245,3 +245,36 @@ test("the editor tells the page no admission while the issue is closed", async (
     staged.view.unmount();
   }
 });
+
+// A row's editor draws typed blocks in the new issue page's sentence-case words (`BLOCK_NAMES`
+// through `ask-block.ts`'s `nameTypedBlocks`), as the opened document does.
+test("a row's editor installs named typed-block views in the page's words", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+    const editor = fake.editors.at(-1);
+    const nodeViews = editor?.viewProps.nodeViews as
+      | Readonly<Record<string, (node: unknown) => { dom: HTMLElement }>>
+      | undefined;
+    expect(nodeViews?.plan_task, "no named plan_task node view installed").toBeFunction();
+    const rendered = nodeViews?.plan_task({
+      attrs: {
+        blockId: "b-t1",
+        needs: ["dispatch://CORE-1/artifact/plan-md#b-t0"],
+        serves: ["dispatch://CORE-1/spec#b-r1"],
+      },
+      type: { name: "plan_task" },
+    });
+    expect(rendered?.dom.getAttribute("data-proof-block-type")).toBe("plan_task");
+    expect(rendered?.dom.querySelector("[data-proof-block-name]")?.textContent).toBe("Task");
+    expect(
+      Array.from(rendered?.dom.querySelectorAll("dl[data-proof-block-attributes] > dt") ?? []).map(
+        (dt) => dt.textContent
+      )
+    ).toEqual(["Needs", "Serves"]);
+  } finally {
+    staged.view.unmount();
+  }
+});

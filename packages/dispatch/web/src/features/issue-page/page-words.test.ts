@@ -59,6 +59,9 @@ import {
   RESULT_VERDICT_WORDS,
   SPEC_WORDS,
   STATE_LINES,
+  TYPED_BLOCK_WORDS,
+  typedBlockAttributeWord,
+  typedBlockTypeWord,
   UNASKED_SOURCES,
   VERIFICATION_WORDS,
   wordsIn,
@@ -550,6 +553,36 @@ test("every block attribute the schema declares has a label, and one it does not
   }
   expect(Object.keys(BLOCK_ATTRIBUTE_LABELS)).not.toContain("owner_of_record");
   expect(blockAttributeLabel("owner_of_record")).toBe("owner of record");
+});
+test("every typed block kind and attribute the schema declares has a sentence-case word", () => {
+  for (const type of schema.types) {
+    expect(Object.keys(TYPED_BLOCK_WORDS.types)).toContain(type.name);
+    const word = typedBlockTypeWord(type.name);
+    expect(word, `TYPED_BLOCK_WORDS.types.${type.name} is not sentence case`).toMatch(
+      /^[A-Z][^_]*$/
+    );
+    for (const attribute of Object.keys(type.attributes)) {
+      expect(Object.keys(TYPED_BLOCK_WORDS.attributes)).toContain(attribute);
+      const label = typedBlockAttributeWord(attribute);
+      expect(label, `TYPED_BLOCK_WORDS.attributes.${attribute} is not sentence case`).toMatch(
+        /^[A-Z][^_]*$/
+      );
+      const base = BLOCK_ATTRIBUTE_LABELS[attribute as keyof typeof BLOCK_ATTRIBUTE_LABELS];
+      expect(label, `TYPED_BLOCK_WORDS.attributes.${attribute}`).toBe(
+        `${base[0]?.toUpperCase()}${base.slice(1)}`
+      );
+    }
+  }
+
+  expect(typedBlockTypeWord("plan_task")).toBe("Task");
+  expect(typedBlockTypeWord("ask")).toBe("Question");
+  expect(typedBlockTypeWord("callout")).toBe("Note");
+  expect(typedBlockTypeWord("check")).toBe("Check");
+  expect(typedBlockTypeWord("requirement")).toBe("Statement");
+  expect(typedBlockAttributeWord("serves")).toBe("Serves");
+  expect(typedBlockAttributeWord("needs")).toBe("Needs");
+  expect(typedBlockTypeWord("gantt_chart")).toBe("Gantt chart");
+  expect(typedBlockAttributeWord("owner_of_record")).toBe("Owner of record");
 });
 
 test("every fact a node's body draws has a plain label, and a block attribute keeps its own", () => {
