@@ -53,6 +53,11 @@ import { useIssueFieldWrite } from "./useIssueFieldWrite";
 // the page's write store as it is made, on its issue's line, and the pick's write - not the
 // picker - keeps it on screen over every answer until Dispatch has stored it.
 
+/** The refused pick the picker still shows, identified by the key it sent. */
+function claimedPick(key: string | undefined) {
+  return expect.objectContaining({ claimed: true, key, status: "refused" });
+}
+
 const summary: IssueSummary = {
   advances: [],
   advances_revision: 0,
@@ -70,6 +75,8 @@ const summary: IssueSummary = {
   parent: null,
   primary_artifact_id: "artifact-1",
   priority: issue.priority,
+  priority_from: null,
+  resolved_priority: null,
   progress: { tasks: null, children: null },
   rank: "U",
   repo: null,
@@ -102,6 +109,8 @@ const inboxRow: InboxRow = {
   opened_event_id: 1,
   options: [],
   priority: issue.priority,
+  priority_from: null,
+  resolved_priority: null,
   question: "Which layout?",
   snoozed_until: null,
   state: "open",
@@ -147,7 +156,7 @@ interface Reads {
 function dispatchReads(): Reads {
   let stored: Stored = {
     assignee: issue.assignee,
-    priority: issuePriority(issue.priority),
+    priority: issuePriority({ priority: issue.priority }).own,
     updated_at: issue.updated_at,
   };
   let gate: Promise<void> | undefined;
@@ -194,9 +203,7 @@ function CachedPriority({ reads }: { reads: Reads }): ReactNode {
     staleTime: Number.POSITIVE_INFINITY,
   });
   if (cached.data === undefined) return null;
-  return (
-    <PriorityControl issueKey={cached.data.key} priority={issuePriority(cached.data.priority)} />
-  );
+  return <PriorityControl issueKey={cached.data.key} priority={issuePriority(cached.data)} />;
 }
 
 /** The three surfaces a priority shows on beside its picker: the issue, a project list's row and
@@ -1220,14 +1227,14 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
 
     // P2 is out when the reader retries the kept P3: it joins the line again, behind P2.
     await user.click(pendingRow("CORE-1 set to P3").getByRole("button", { name: "Retry" }));
-    expect(
-      writesOf(after)
-        .rows()
-        .map((row) => [row.label, row.status])
-    ).toEqual([
-      ["CORE-1 set to P3", "queued"],
-      ["CORE-1 set to P2", "sending"],
+    expect(writesOf(after).rows()).toEqual([
+      expect.objectContaining({ label: "CORE-1 set to P3", status: "queued" }),
+      claimedPick(patchIssue.mock.calls[1]?.[2].key),
+      expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
     ]);
+    expect(
+      within(screen.getByTestId("pending-writes")).queryByText("CORE-1 set to P0", { exact: false })
+    ).not.toBeInTheDocument();
     expect(select().value).toBe("3");
     await act(async () => {
       newer.reject(closed());
@@ -1273,7 +1280,8 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
   const writes = writesOf(client);
   act(() => writes.signedIn("alice"));
   const picker = renderHook(
-    () => useIssueFieldWrite(issue.key, "priority", issuePriority(issue.priority)),
+    () =>
+      useIssueFieldWrite(issue.key, "priority", issuePriority({ priority: issue.priority }).own),
     {
       wrapper: ({ children }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -1310,7 +1318,9 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
       save.reject(closed());
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writes.rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writes.rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     expect(picker.result.current.retry).toBeDefined();
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
@@ -1557,7 +1567,9 @@ test("a read sent before a pick landed that answers after it is older than the l
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
     await act(async () => answerReads());
@@ -1616,7 +1628,9 @@ test("a read sent before a pick landed that answers after a later pick's refusal
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the reads answer");
     await act(async () => {
       answerEarlyReads();
@@ -1836,7 +1850,11 @@ for (const [older, newer] of [
         save.reject(closed());
         await save.promise.catch(() => undefined);
       });
-      await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+      await waitFor(() =>
+        expect(writesOf(client).rows()).toEqual([
+          claimedPick(patchIssue.mock.calls.at(-1)?.[2].key),
+        ])
+      );
       expect(shownPriorities(), "P0 refused, before the re-read answers").toEqual({
         detail: "P1",
         inbox: "P1",
@@ -1910,7 +1928,9 @@ test("a read sent while no pick is live is as new as its request: a refusal afte
       second.reject(closed());
       await second.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P2 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -1994,7 +2014,9 @@ test("a refused pick puts back the priority the reads a retried save's landing s
       save.reject(closed());
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2078,7 +2100,9 @@ test("a pick refused after a read older than the cached issue answered puts back
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before a newer read answers");
     await act(async () => answerLaterReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2177,7 +2201,9 @@ test("a refused pick puts back the priority a save of the issue's title answered
       save.reject(closed());
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read sent after the title save answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2251,7 +2277,9 @@ test("a refused priority pick puts back the priority an assignee pick that lande
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read sent after the landing answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2365,7 +2393,9 @@ test("a refused pick puts back the priority a pick that landed answered, not the
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P2 refused, before any read sent after the release's answer answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2457,7 +2487,9 @@ test("a refused assignee pick puts back the person an Inbox row waited on in Dis
       );
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("carol refused, before the re-read answers");
     await act(async () => held.resolve());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2763,10 +2795,10 @@ test("a board move to another priority lane made over a live pick is the priorit
 /** The priority Dispatch stores for CORE-1 once it has applied every save sent so far, in the
  *  order they were sent. */
 function storedPriority(patchIssue: { mock: { calls: unknown[][] } }): IssuePriority | null {
-  let stored = issuePriority(issue.priority);
+  let stored = issuePriority({ priority: issue.priority }).own;
   for (const [key, input] of patchIssue.mock.calls) {
     const { priority } = input as UpdateIssueInput;
-    if (key === issue.key && priority !== undefined) stored = issuePriority(priority);
+    if (key === issue.key && priority !== undefined) stored = issuePriority({ priority }).own;
   }
   return stored;
 }
@@ -2785,8 +2817,8 @@ function BoardCard({ commits }: { commits?: Commits<IssuePriority | null> }): Re
     <>
       <p data-testid="board-priority">P{card?.priority}</p>
       {commits !== undefined && card !== undefined ? (
-        <commits.Recorded host={issuePriority(card.priority)}>
-          <PriorityControl issueKey={card.key} priority={issuePriority(card.priority)} />
+        <commits.Recorded host={issuePriority(card).own}>
+          <PriorityControl issueKey={card.key} priority={issuePriority(card)} />
         </commits.Recorded>
       ) : null}
     </>
@@ -3084,7 +3116,9 @@ test("a pick made behind a live drag of its card and refused after the drag puts
       again.reject(closed());
       await again.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P1 refused, before the reads answer");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3143,7 +3177,9 @@ test("a pick made on a card while its drag is out and refused after the drag nev
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P2 refused, before the reads answer");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3214,11 +3250,10 @@ test("a pick refused while a later drag of its card still waits behind another c
       await other.promise;
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
-    expect(
-      writesOf(client)
-        .rows()
-        .map((row) => row.label)
-    ).toEqual(["CORE-1 moved on the board"]);
+    expect(writesOf(client).rows()).toEqual([
+      claimedPick(patchIssue.mock.calls[0]?.[2].key),
+      expect.objectContaining({ label: "CORE-1 moved on the board" }),
+    ]);
     expect(screen.getByRole("alert")).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(board.shown()).toBe("P3");
 
@@ -3451,7 +3486,9 @@ test("a refused pick puts back the priority of the newest read across the caches
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3512,7 +3549,9 @@ test("a drag saved while no pick is live is the priority a later refused pick pu
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3569,7 +3608,9 @@ test("a drag that landed with no answer while no pick is live is the priority a 
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3667,7 +3708,9 @@ test("a refused pick puts back the priority the reads a drag's landing with no a
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3741,7 +3784,9 @@ test("a refused pick puts back the priority a read of the board that waited for 
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3844,7 +3889,9 @@ test("a refused pick puts back the priority a read's retry answered, not the old
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3980,7 +4027,9 @@ test("a refused pick puts back the priority a retried read of the open issues an
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P1 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -4052,8 +4101,11 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     expect(select().value).toBe("2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    // The stopped pick has left the line, and P2 is out.
-    expect(line()).toEqual([["CORE-1 set to P2", "sending"]]);
+    // The picker holds the stopped pick while P2 is out.
+    expect(writesOf(client).rows()).toEqual([
+      claimedPick(patchIssue.mock.calls[0]?.[2].key),
+      expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
+    ]);
     expect(bodies(patchIssue).at(-1)).toEqual({ priority: 2 });
 
     reads.store(2);

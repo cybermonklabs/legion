@@ -23,14 +23,18 @@ func NotificationStreamConfig(replicas int, maxBytes int64) nats.StreamConfig {
 // start's own rules (ensureStreamWithConfig): subjects only added, limits only raised, copies
 // raised, its StreamIDMetadataKey kept, and a stream a newer build stamped left as it is. It
 // returns the subjects the stream carries afterwards. It reads whether conn's server caps a stream
-// with no consumer cap first, as a start does (connectedDefaultsAnUnsetCap). It is the operator's
-// make and raise of the stream (envoy-infra streams update), the one writer of it beside the auth
-// service; every other program there only reads it (readOperatorMadeStream). Its lines go where the
-// client that owns conn writes, or where slog.Default() points when none does (loggerOwning).
+// with no consumer cap first, as a start does (connectedDefaultsAnUnsetCap), through the read of
+// the client that owns conn, natsversion.ConnectedVersion when none does (versionRead). It is the
+// operator's make and raise of the stream (envoy-infra streams update), the one writer of it beside
+// the auth service; every other program there only reads it (readOperatorMadeStream). Its lines go
+// where the client that owns conn writes, or where slog.Default() points when none does
+// (loggerOwning), and its waits on the cluster run on that client's clock, the real one when none
+// does (withWaitClock, ownClock), the client looked up once (clientOwning).
 func EnsureNotificationStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, cfg nats.StreamConfig) ([]string, error) {
-	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, conn)
+	owner := clientOwning(conn)
+	defaultsAnUnsetCap, err := owner.connectedDefaultsAnUnsetCap(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
-	return ensureStreamWithConfig(ctx, loggerOwning(conn), readsRefusals(conn, js), &cfg, defaultsAnUnsetCap, atStart)
+	return ensureStreamWithConfig(withWaitClock(ctx, owner.ownClock()), owner.log(), readsRefusals(conn, js), &cfg, defaultsAnUnsetCap, atStart)
 }

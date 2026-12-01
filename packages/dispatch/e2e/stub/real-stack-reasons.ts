@@ -328,6 +328,8 @@ export const realStackReasons: Record<string, string> = {
   "signins.e2e.ts": "the broker's machine list and a Revoke decided there",
   "smoke.e2e.ts":
     "the reader nobody signed in, where the stubbed layer's page is always signed in because its recording answers /auth/whoami",
+  "spec-form.e2e.ts":
+    "the server's refusal of an approval for the form of The Spec is the assertion, read through the real `dispatch` command and the page",
   "spec-suggestion-decoration.e2e.ts": "reads the decoration's DOM inside the live editor",
   "steps.e2e.ts":
     "the attempt is the server's count of the daemon's writes, and a start written twice keeps the server's first",
@@ -352,7 +354,7 @@ export const realStackReasons: Record<string, string> = {
   "writes.e2e.ts":
     "a failed pin's retry, one comment from a double Submit, and a pin removed from Pinned",
   "writing-surfaces.e2e.ts":
-    "it walks every covered writing box, the document's live editor and the agent live conversation among them, and each delivering box's row is read back from the write the server stored and the frame the fake Envoy listener took",
+    "it walks every covered writing box, the document's live editor and the agent live conversation among them, but the ones whose answer goes by the bus (`BUS_BOXES`), which answer-parties.bus.e2e.ts walks, and each delivering box's row is read back from the write the server stored and the frame the fake Envoy listener took",
 };
 
 /** The directories under `e2e/` that hold no spec file: `node_modules`, as Playwright's own

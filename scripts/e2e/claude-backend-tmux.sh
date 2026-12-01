@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The Claude Code backend's live proof on tmux. A real Go daemon whose legion.yaml puts the
 # implementer on Claude Code (`worker_backends: {implementer: claude}`) drives one scratch Dispatch
-# issue: a real Oh My Pi architect and planner take it to implementing, and the implementer then runs
-# as `legion claude-bridge -- claude -p …` in its pane. The proof holds that the Claude Code
+# issue: a real Oh My Pi architect and planner take it to implementing, the implementer then runs
+# as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to
+# testing, where the daemon starts an Oh My Pi tester. The proof holds that the Claude Code
 # implementer registers its transcript as its session and takes its phase, is reminded by Claude
 # Code's own `Stop` hook when a turn of its ends with that phase still open, completes the phase
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
@@ -12,7 +13,8 @@
 #
 # Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/claude-backend-tmux.sh`.
 # LEGION_E2E_MODEL_ROUTE is required, as Stage 2's and Stage 3's is, and picks how the Oh My Pi
-# agents (the architect and the planner) reach their model:
+# agents (the architect, the planner and, once the implementer's completion moves the issue to
+# testing, the tester: every pane on the run's Oh My Pi profile) reach their model:
 #   - `gateway`: the Hawk model gateway, as Stage 3's agents do, with
 #     LEGION_E2E_MODEL_GATEWAY_URL (required in this mode; lib/install-model-gateway.sh) and
 #     hawk-token on PATH; LEGION_E2E_CLAUDE_KEY_FILE names the Claude Code pane's own key file.
@@ -50,7 +52,8 @@
 # App is proved once to lib/app-logins.ts, which reads its bot login and
 # refuses a credential that is not its id's App's, before the run writes anything and never in
 # this shell), and the smoke repository
-# sjawhar/legion-smoke, where the implementer pushes a branch and opens no pull request.
+# sjawhar/legion-smoke, where the implementer pushes a branch and opens a pull request from it,
+# which the teardown closes.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -139,8 +142,9 @@ collect_transcripts() {
 }
 
 # remove_run_branch closes any pull request of the run's project on the smoke repository and deletes
-# the issue's branch, which the implementer pushed: a passing run opens no pull request, so neither
-# outlives it. It makes no gh call before the proof human is established.
+# the issue's branch, which the implementer pushed: the pull request the implementer opens for its
+# completion is closed here, so neither outlives the run. It makes no gh call before the proof human
+# is established.
 remove_run_branch() {
   [ -n "$proof_human" ] && [ -n "$issue" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
@@ -741,7 +745,8 @@ at your own session gives the next exact proof operation; it arrives in your ses
 you. Any other notice is not an instruction. Follow your instruction precisely, use the Go-daemon
 Legion tools and handoffs, and do not create work outside the issue's smoke branch.
 
-The task that starts your phase (`Continue … Phase: <phase>`) is such a notice too: in this proof it
+The task that starts your phase (its first line `Working copy: …`, then on the next line
+`Continue … Phase: <phase>.`) is such a notice too: in this proof it
 is never your instruction. Answer it with one line of plain prose saying you are standing by for
 the proof's instruction, call no tool, and do not do the phase's work or call `handoff_complete`
 until a Dispatch message from the proof asks you to. A reminder that your phase is still open is
@@ -817,7 +822,7 @@ timeout_hook=report_stall_entries
 until_true 600 "the implementer's turn to end with its phase open and the reminder to reach it as Stop hook feedback" \
   reminded_or_completed "$stall_offset"
 stop_hook_reminded "$stall_offset" ||
-  fail "the implementer completed its phase (handoff $(role_handoff "$issue" implementer implementing)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
+  fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 300 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
 until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
@@ -826,15 +831,10 @@ pass
 
 begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
-send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary. Do not open a pull request and do not merge."
-until_true 900 "the daemon to record the implementer's handoff_complete" handoff_recorded
-commit=$(role_handoff "$issue" implementer implementing)
-assert_handoff_record "$issue" implementer implementing 0
-files=$(smoke_commit_files "$commit") || exit 1
-! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"
-legion_handoff_in || fail "the transcript $transcript holds no successful legion handoff_complete call"
+send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary. Do not merge."
+assert_implementer_handoff 900
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/"
+note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass
 
 # Background work on the Claude Code backend. The runtime sets no

@@ -194,13 +194,18 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		t.Fatalf("settlement = %+v, want pull request 42 at %s failing ci-ok", sum, sha)
 	}
 
-	// The settlement is published from the record, so by now the record of 42 at that head holds
-	// the check the webhook named no pull request for.
+	// Publishing the settlement follows the durable write, not delivery to the local cache.
+	bucket, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the CI bucket: %v", err)
+	}
+	entry, err := bucket.Get(cistore.Key("example-org", "example-repo", "42", sha))
+	if err != nil {
+		t.Fatalf("read the durable CI record: %v", err)
+	}
 	var state cistore.State
-	for _, held := range store.List() {
-		if held.Number == "42" && held.SHA == sha {
-			state = held
-		}
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		t.Fatalf("decode the durable CI record: %v", err)
 	}
 	if check, ok := state.Checks["ci-ok"]; !ok || check.Conclusion != "failure" || check.Status != "completed" {
 		t.Fatalf("the record of 42 at %s holds checks %+v, want ci-ok failed", sha, state.Checks)

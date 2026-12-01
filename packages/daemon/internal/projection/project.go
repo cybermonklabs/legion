@@ -262,6 +262,20 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			resolved := api.PriorityView(issue.Resolved.Priority)
 			view.ResolvedPriority, view.PriorityFrom = &resolved, issue.Resolved.From
 		}
+		// The correction of the issue's repository and a change still to be made: what tells a
+		// reader of a record that names one repository that the issue worked another before, or
+		// that Dispatch has named a third the daemon has not applied, and why. Each is one value
+		// of the record, served as the wire's two flat keys of it.
+		if corrected := issue.RepoCorrection; corrected != nil {
+			at := corrected.At
+			view.RepoBefore, view.RepoCorrectedAt = corrected.Before, &at
+		}
+		if change := issue.RepoChange; change != nil {
+			view.RepoChangePending, view.RepoChangeReason = change.Pending, change.Reason
+		}
+		// Why the newest claim release that judged the issue's Dispatch holder left that claim,
+		// absent where the record holds none (api.Issue.ClaimLeft).
+		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
 		// The phase, the tree, the slot, the claims, and what the root waits on from a person,
 		// which is present only while it is in awaiting_person.
 		entry.putListed(&view, claimViews)
@@ -1005,9 +1019,8 @@ func checkView(check record.ProductionCheck) *api.CheckView {
 // for a round that waits on nothing there. The rule is classify.RoundWaitsOnMergeState, the one
 // the engine reads to decide whether this round waits on a read of GitHub (workflow's
 // reviewRound), so the view carries the object for exactly the rounds the daemon is reading for.
-// The daemon also reads the merge state where no round waits - a head moved, or a base pushed
-// under an issue past implementing (classify.MergeStateReadOwed) - to find a conflict with the
-// base, and those reads put no wait on the view. The rule holds only for an open pull request, so
+// The daemon also reads on a head move or a base push for an active pull request, to find a
+// conflict. Those reads put no wait on the view. The rule holds only for an open pull request, so
 // a record of a closed or merged one carries no wait here, and not for a head the record holds in
 // a confirmed conflict with its base, whose approval ends the round whatever the state. It never
 // holds for a nil one, so the reads below always have a pull request.

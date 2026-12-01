@@ -29,7 +29,8 @@
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
 #
-# In order: `bun install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
+# In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored); `bun
+# install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
 # LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so
 # the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
 # unless the variable of the rig's own is set; the capture of a real plans read at the label
@@ -38,19 +39,42 @@
 # case's batch; then the rows, the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
-# Without it, the gateway, on the family's block of a provider file the Job writes: `gateway`
-# (anthropic-messages, at the gateway's root) for claude, `gateway-openai` (openai-responses, at the
-# root's /v1) for gpt, each reading its key with the key command. Its inputs, refused unset:
-# SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID (the model the
-# family's runs take), and SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which
-# the runner's --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too
-# (rig.sh's header).
+# Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
+# the Job writes: `anthropic` (anthropic-messages, at the gateway's root) for claude, `openai`
+# (openai-responses, at the root's /v1) for gpt, each reading its key with the key command. Its
+# inputs, refused unset: SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID
+# (the model the family's runs take, a bare gateway model id with no `<provider>/` before it, such
+# as claude-opus-5-5 or gpt-6.1-sol, which is what that provider sends), and
+# SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which the runner's
+# --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
+# header).
+#
+# A model Oh My Pi's catalog holds gets its metadata from there, which is every Claude id the
+# gateway serves. The three the catalog gets wrong or lacks are written out in the jq program
+# below, as the deployment's own provider block gives them: gpt-6.1-sol, whose window the gateway
+# caps below the catalog's, and gpt-6.2-sol and gpt-6.2-astra, which the catalog does not hold at
+# all. Any other id is written alone, so a model the catalog lacks and that table does not name
+# would run on Oh My Pi's defaults: add it to the table when the gateway serves a new one.
 #
 # The reach lines record a run's reach and stop none: the reach is a measurement and no guard. Only a
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
 # through a variable, an encoding or a file is not listed.
 #
-# The Job keeps no run after the pod: it prints each run's row in its log, and stores none.
+# The store. With RT_STORE, the runner's helper (legion-remote-test.sh --store-key, which names the
+# Job's key; one key is one Job's), the Job keeps each run after the pod: as each run ends, rig.sh
+# stores its pack, runs/<run>.tar.gz, of the run's regular files and directories but the files its
+# credentials can be in, and then its row, runs/<run>.row.json, which names the pack's sha256. The
+# helper prints each object's sha256 in the Job's log. A pod a restart of the same Job made fetches
+# each run whose row is stored, and the pack that row names, which it checks and unpacks (rig.sh
+# restore-stored), so each cell skips the run, counts it among its scored runs and its launches,
+# and numbers its next run after it. A run the store does not hold is not counted, so a Job that
+# restarts can launch more than three times a cell's count in all. A restore that fails ends the
+# Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
+# compares each object with the sha256 the logs and its row name: a run whose object differs, is
+# missing, or holds a member that is no regular file or directory is a rig error naming the
+# object, an entry of the download that is no run's object is named, and a cell short of the count
+# the Job's own cell line names for that case reads UNKNOWN; each exits 1. Without RT_STORE, the Job prints each run's row in its
+# log and keeps no run after the pod.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
@@ -130,6 +154,9 @@ export SKILL_SCENARIOS_WORK=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/scored-job}
 if [ -z "${SKILL_SCENARIOS_POSTGRES_URL:-}${SKILL_SCENARIOS_NATS_URL:-}" ] && [ -n "${LEGION_TEST_PG_DSN:-}" ] && [ -n "${LEGION_TEST_NATS_URL:-}" ]; then
   export SKILL_SCENARIOS_POSTGRES_URL=$LEGION_TEST_PG_DSN SKILL_SCENARIOS_NATS_URL=$LEGION_TEST_NATS_URL
 fi
+# The rig holds SKILL_SCENARIOS_OMP to the build .omp-pin names by its archive's digest (rig.sh's
+# rig_omp), so LEGION_TEST_OMP must be that build, the archive .github/actions/install-omp
+# installs, and not an image's own omp of an older build of the same release.
 if [ -z "${SKILL_SCENARIOS_OMP:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ]; then export SKILL_SCENARIOS_OMP=$LEGION_TEST_OMP; fi
 mkdir -p "$SKILL_SCENARIOS_WORK"
 
@@ -140,12 +167,31 @@ else
   [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || refuse "SKILL_SCENARIOS_MODEL is '$SKILL_SCENARIOS_MODEL': it is standin, or unset for the gateway"
   [ -n "${SKILL_SCENARIOS_GATEWAY_URL:-}" ] || refuse "SKILL_SCENARIOS_GATEWAY_URL is unset: name the model gateway's root, or set SKILL_SCENARIOS_MODEL=standin"
   [ -n "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "SKILL_SCENARIOS_MODEL_ID is unset: name the model of the $family family's runs"
-  provider=gateway api=anthropic-messages base=${SKILL_SCENARIOS_GATEWAY_URL%/}
-  [ "$family" = claude ] || provider=gateway-openai api=openai-responses base=$base/v1
-  jq -n --arg provider "$provider" --arg api "$api" --arg base "$base" --arg model "$SKILL_SCENARIOS_MODEL_ID" \
-    --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" \
-    '{providers: {($provider): {baseUrl: $base, api: $api, apiKey: $key, authHeader: true, models: [{id: $model}]}}}' \
-    >"$SKILL_SCENARIOS_WORK/providers.yml"
+  provider=anthropic base=${SKILL_SCENARIOS_GATEWAY_URL%/} example=claude-opus-5-5
+  level='{"api": "anthropic-messages"}' own='{}'
+  if [ "$family" != claude ]; then
+    provider=openai base=$base/v1 example=gpt-6.1-sol
+    level='{}' own=$(jq -cn --arg base "$base" '{api: "openai-responses", baseUrl: $base}')
+  fi
+  [[ $SKILL_SCENARIOS_MODEL_ID != */* ]] ||
+    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it ($example, say)"
+  # The block replaces a built-in provider, and its key reaches every model of that provider's
+  # catalog. Its baseUrl reaches every model only while nothing narrows it: a listed model that
+  # takes the block's baseUrl narrows it to that model's api, its own or the provider's (Oh My
+  # Pi's model-registry.ts, `baseUrlApis`), and every model of another api keeps the vendor's host
+  # with the gateway key. So each openai model it lists names its api and a baseUrl of its own,
+  # and the provider names no api, since OpenAI's catalog speaks more than one; the anthropic models
+  # take the block's baseUrl and its anthropic-messages, the api of every model of that catalog.
+  # $gateway: the gateway's own limits of the three models Oh My Pi's catalog gets wrong or lacks
+  # (the header says where they come from). Every other id is written with no limits of its own,
+  # and the catalog fills what it holds.
+  jq -n --arg provider "$provider" --argjson level "$level" --argjson own "$own" --arg base "$base" \
+    --arg model "$SKILL_SCENARIOS_MODEL_ID" --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
+    {"gpt-6.1-sol": {contextWindow: 922000},
+     "gpt-6.2-sol": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000},
+     "gpt-6.2-astra": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000}} as $gateway
+    | {providers: {($provider): ({baseUrl: $base} + $level + {apiKey: $key, authHeader: true,
+      models: [{id: $model} + ($gateway[$model] // {}) + $own]})}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
   export LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER=$provider LEGION_E2E_MODEL_PROVIDER_MODEL=$SKILL_SCENARIOS_MODEL_ID
   export LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
   say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
@@ -154,6 +200,9 @@ fi
 checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
 commit=$(git -C "$checkout" rev-parse HEAD)
 say "$scenario, label group $group, cases ${selected[*]}, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
+if [ -n "${RT_STORE:-}" ]; then
+  bash "$rig" restore-stored "$scenario"
+fi
 say "bun install --frozen-lockfile"
 (cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
   refuse "bun install --frozen-lockfile failed; see $SKILL_SCENARIOS_WORK/bun-install.log"

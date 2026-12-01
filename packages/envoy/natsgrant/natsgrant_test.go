@@ -58,10 +58,22 @@ func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) 
 	require.Equal(t, want.Subscribe, got.Subscribe, "%s subscribe", name)
 }
 
-// knownSessionPurge is the one entry every set built on listenerGrant has gained since the merge
-// base the fixture records: the known-session store's purge of its replaced chunks' markers
-// (internal/kvchunk, session.KnownSessions.purgeChunkMarkers), right after the interest bucket's
-// purge.
+// withStateBuckets is want with the listener state bucket's subjects for machineID
+// (natsgrant.ListenerState) and the last-seen bucket's (natsgrant.LastSeen) where listenerGrant
+// puts them, just before the interest bucket's purge. The fixture was written before those
+// buckets joined the grant, and is never regenerated.
+func withStateBuckets(t *testing.T, want set, machineID string) set {
+	t.Helper()
+	at := slices.Index(want.Publish, interestPurge)
+	require.NotEqual(t, -1, at, "the fixture's publish list holds no %s", interestPurge)
+	want.Publish = slices.Concat(want.Publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), want.Publish[at:])
+	return want
+}
+
+// knownSessionPurge is the other entry every set built on listenerGrant has gained since the merge
+// base the fixture records, beside the state buckets' subjects (withStateBuckets): the
+// known-session store's purge of its replaced chunks' markers (internal/kvchunk,
+// session.KnownSessions.purgeChunkMarkers), right after the interest bucket's purge.
 const (
 	interestPurge     = "$JS.API.STREAM.PURGE.KV_envoy_interests"
 	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
@@ -80,8 +92,11 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 }
 
 // Every set this package builds is, element for element and in order, the set infra/core built at
-// the merge base, so moving them here rewrites no hub's rendered authorization, with the entries
-// added since (sinceMergeBase) and the one grant Dispatch gained since (withLegionStateDurable).
+// the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
+// are the listener state and last-seen buckets' subjects (withStateBuckets) and the
+// known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
+// and the one grant Dispatch gained (withLegionStateDurable), added to the Dispatch set alone, so
+// every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -91,10 +106,10 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			want set
 			got  natsgrant.Permissions
 		}{
-			"Listener":     {base.Listener[id], natsgrant.Listener(id)},
-			"ListenerHost": {base.ListenerHost[id], natsgrant.ListenerHost(id)},
-			"Dispatch":     {withLegionStateDurable(t, base.Dispatch[id]), natsgrant.Dispatch(id)},
-			"Host":         {base.Host[id], natsgrant.Host(id)},
+			"Listener":     {withStateBuckets(t, base.Listener[id], id), natsgrant.Listener(id)},
+			"ListenerHost": {withStateBuckets(t, base.ListenerHost[id], id), natsgrant.ListenerHost(id)},
+			"Dispatch":     {withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)), natsgrant.Dispatch(id)},
+			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
 			requireSet(t, sinceMergeBase(t, pair.want, name), pair.got, name)
@@ -109,7 +124,9 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
 // Dispatch gained after the merge base: the Legion state intake's durable legion-state-events
 // (dispatch://INFRA-3931), which DispatchDurables names after the two the fixture holds, so its
-// four calls follow delivery-jobs' in the publish list. Nothing else of any set has moved.
+// four calls follow delivery-jobs' in the publish list. Nothing else of the set moves here: the
+// listener state and last-seen buckets' subjects and the known-session purge are
+// withStateBuckets's and sinceMergeBase's.
 func withLegionStateDurable(t *testing.T, dispatch set) set {
 	t.Helper()
 	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>")
@@ -125,20 +142,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// Measure is the measurement user's grant as the deployment renders it once its stream calls and
-// envoy-measure.> are removed and its cutover inbox is added, which is not yet deployed: eight
-// JetStream reads and its own cutover inbox, under the job's inbox before the move. To it this test
-// adds the transitional entries of the job's inbox under the reply root, the subscribe and the
-// cutover inbox there, which the deployment repository's copy adds in its own change while the
-// job's inbox moves (TestMeasureSubscribesItsInboxUnderBothRoots). The copy there goes when the job
-// moves to the auth service, and this test with it.
+// Measure() is the grant of the static user envoy-measure (the fixture, as the deployment
+// repository's clustered hub renders it at the commit its source names) with one publish entry
+// more: _INBOX_envoy._measure.cutover.>, the cutover inbox under the reply root, on which the job's
+// probe publishes once its inbox moves there (TestMeasureSubscribesItsInboxUnderBothRoots). The
+// static user lacks that entry because its probe publishes under the legacy inbox alone (the hub's
+// hubMeasureProbeSubject). The static user goes when the job moves to the auth service, and this
+// test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
+	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set
 	readJSON(t, "testdata/deployment-measure-grant.json", &deployed)
-	require.Equal(t, []string{"_INBOX_envoy_measure.>"}, deployed.Subscribe,
-		"the fixture is the list before the move, to which this test adds the moved inbox")
-	deployed.Subscribe = append(deployed.Subscribe, "_INBOX_envoy._measure.>")
-	deployed.Publish = append(deployed.Publish, "_INBOX_envoy._measure.cutover.>")
+	require.NotContains(t, deployed.Publish, movedCutover,
+		"the deployed list publishes %s now: drop the difference this test adds", movedCutover)
+	deployed.Publish = append(deployed.Publish, movedCutover)
 	requireSet(t, deployed, natsgrant.Measure(), "Measure()")
 }
 
@@ -161,14 +178,20 @@ func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool 
 	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
 }
 
+// admits reports whether an entry of entries, a grant's allow list, covers subject
+// (bus.SubjectContains).
+func admits(entries []string, subject string) bool {
+	return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(entry, subject) })
+}
+
 // While the measurement job's inbox moves under the reply root, its grant admits it under both:
 // the deployed job sets nats.js's inboxPrefix to _INBOX_envoy_measure, and the moved one to
 // MeasureInbox. Each row is the subscription nats.js 2.29.3 makes for its requests, the prefix, a
 // nuid and *, whose answers come on the prefix, the nuid and a token (protocol.js, the mux's
 // SubscriptionImpl; muxsubscription.js, init). The grant admits no other client's replies:
 // nats.go's _INBOX., another prefix under the root, or another token directly under it. The
-// control is the grant before this change, which refuses the moved inbox, and a deny entry over the
-// moved inbox, which the helper must read as a refusal.
+// controls are a grant of the legacy inbox alone, _INBOX_envoy_measure.>, which refuses the moved
+// inbox, and a deny entry over the moved inbox, which the helper must read as a refusal.
 func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 	rows := []struct {
 		name, subscription string
@@ -186,16 +209,100 @@ func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 				"Measure() admits a subscription to %q", row.subscription)
 		})
 	}
-	t.Run("control: the grant before this change refuses the moved inbox", func(t *testing.T) {
-		before := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
-		require.True(t, subscribes(t, before, "_INBOX_envoy_measure.Fq3kZ.*"))
-		require.False(t, subscribes(t, before, "_INBOX_envoy._measure.Fq3kZ.*"))
+	t.Run("control: a grant of the legacy inbox alone refuses the moved inbox", func(t *testing.T) {
+		legacyOnly := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
+		require.True(t, subscribes(t, legacyOnly, "_INBOX_envoy_measure.Fq3kZ.*"))
+		require.False(t, subscribes(t, legacyOnly, "_INBOX_envoy._measure.Fq3kZ.*"))
 	})
 	t.Run("control: a deny entry over the moved inbox refuses it", func(t *testing.T) {
 		denied := natsgrant.Measure()
 		denied.SubscribeDeny = []string{"_INBOX_envoy._measure.*.*"}
 		require.False(t, subscribes(t, denied, "_INBOX_envoy._measure.Fq3kZ.*"))
 		require.True(t, subscribes(t, denied, "_INBOX_envoy_measure.Fq3kZ.*"))
+	})
+}
+
+// JSRead is the JetStream reader's grant as the deployment repository renders its static user
+// legion-jsread today (envoy-cluster/hub.go, hubJSReadPublish and hubJSReadSubscribe), copied into
+// the fixture entry for entry, in order, at the commit its source names. So a reader the auth
+// service admits holds exactly the lists that static user holds, and a subject added to either
+// list, or dropped from it, fails here naming it.
+func TestJSReadMatchesTheDeployedList(t *testing.T) {
+	var deployed set
+	readJSON(t, "testdata/deployment-jsread-grant.json", &deployed)
+	require.NotEmpty(t, deployed.Subscribe, "the fixture holds no subscribe list for JSRead()")
+	requireSet(t, deployed, natsgrant.JSRead(), "JSRead()")
+}
+
+// The JetStream reader sets its inbox prefix to JSReadInbox (nats.CustomInboxPrefix), and its grant
+// admits replies under that prefix alone. Each row is a subscription a client makes: the reader's
+// request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), is admitted; nats.go's
+// default inbox, where other clients' replies arrive, a token under the reply root, the measurement
+// job's inbox before its move, and a session's delivery channel are refused. The control is
+// Daemon(), which subscribes nats.go's default inbox, so the helper admits that row for it.
+func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
+	require.Equal(t, "_INBOX_legion_jsread", natsgrant.JSReadInbox)
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the reader's own inbox", "_INBOX_legion_jsread.Fq3kZ.*", true},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"a token under the reply root", "_INBOX_envoy.x.*", false},
+		{"the measurement job's inbox before its move", "_INBOX_envoy_measure.x.*", false},
+		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.JSRead(), row.subscription),
+				"JSRead() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
+		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
+	})
+}
+
+// The JetStream reader's grant reads JetStream's state and nothing past it: no publish entry of it
+// collides, by nats-server's own rule for two subjects one literal subject could both match
+// (SubjectsCollide), with a read of a stored message (a direct get, a stream message get), a
+// consumer's create, durable or not, which would deliver a stream's messages to a subject of the
+// creator's choosing, a stream's create, update, delete or purge, or any notification subject. The
+// control is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
+	forbidden := []string{
+		"$JS.API.DIRECT.GET.>",
+		"$JS.API.STREAM.MSG.GET.*",
+		"$JS.API.CONSUMER.CREATE.>",
+		"$JS.API.CONSUMER.DURABLE.CREATE.>",
+		"$JS.API.STREAM.CREATE.*",
+		"$JS.API.STREAM.UPDATE.*",
+		"$JS.API.STREAM.DELETE.*",
+		"$JS.API.STREAM.PURGE.*",
+		"notifications.>",
+	}
+	// collisions is each publish entry of grant that collides with a forbidden subject, with it.
+	collisions := func(grant natsgrant.Permissions) []string {
+		var found []string
+		for _, entry := range grant.Publish {
+			for _, subject := range forbidden {
+				if natsserver.SubjectsCollide(entry, subject) {
+					found = append(found, entry+" collides with "+subject)
+				}
+			}
+		}
+		return found
+	}
+	require.NotEmpty(t, natsgrant.JSRead().Publish, "JSRead() publishes nothing, so no entry can collide")
+	require.Empty(t, collisions(natsgrant.JSRead()), "JSRead() publishes a subject that reads a message or changes JetStream")
+	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
+		var want []string
+		for _, subject := range forbidden {
+			if strings.HasPrefix(subject, "$JS.API.") {
+				want = append(want, "$JS.API.> collides with "+subject)
+			}
+		}
+		require.Equal(t, want, collisions(natsgrant.Permissions{Publish: []string{"$JS.API.>"}}))
 	})
 }
 
@@ -207,12 +314,13 @@ func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 // (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
-// the edge listener's own machine's prefix (#4807), and the measurement job's prefix before its
-// move. For each row, every reply inbox of the grant is under the root or one the row names; each
-// one the row names is one the grant subscribes and one the root's export does not reach; and a
-// prefix under the root is reached by the root's export and admitted by the grant. So a kind that
-// subscribes any other inbox outside the root fails, naming it. The control is the edge row's grant
-// checked without its listing, which names the edge's prefix.
+// the edge listener's own machine's prefix, the measurement job's prefix before its move,
+// and the JetStream reader's prefix (JSReadInbox). For each row, every reply inbox of the grant is
+// under the root or one the row names; each one the row names is one the grant subscribes and one
+// the root's export does not reach; and a prefix under the root is reached by the root's export and
+// admitted by the grant. So a kind that subscribes any other inbox outside the root fails, naming
+// it. The control is the edge row's grant checked without its listing, which names the edge's
+// prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
@@ -236,6 +344,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// The measurement job's prefix before its move shares the root's characters but not its
 		// token, so the root's export does not reach it; it goes when no job sets it.
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
+		// The JetStream reader's prefix is the one the deployment's static user names, outside the
+		// root. The reader only sends requests, and a request's reply comes back through the
+		// service import's response mapping, which needs no export (ReplyRoot).
+		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -322,22 +434,24 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
 // project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
 // lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
-// create or update of the stream or of any bucket's stream, and no direct get of any bucket. In
-// subscribe: its own machine's inbox prefix in place of every
-// reply inbox, every session's relay subject and its own machine's relay receipts, and neither
-// role-lane queue group. Its publish deny is Listener's. So a change to Listener reaches Edge, and
-// the golden above says that it did.
+// create or update of the stream or of any bucket's stream, no direct get of any bucket, and none
+// of the calls of the listener state bucket (ListenerState) or of the last-seen bucket
+// (LastSeen), which the edge's grant never holds. In subscribe: its own machine's inbox prefix in
+// place of every reply inbox, every session's relay subject and its own machine's relay receipts,
+// and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
+// reaches Edge, and the golden above says that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
 		require.Equal(t, "notifications.envoy.relayreply."+id, natsgrant.EdgeRelayReplyPrefix(id), "EdgeRelayReplyPrefix(%q)", id)
 		for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
 			listener, edge := natsgrant.Listener(id), edge(t, id, projects...)
+			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.")
+				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets()), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, and each bucket's direct get", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")
@@ -385,9 +499,6 @@ func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
 		a, b := edge(t, pair[0], "PRIV"), edge(t, pair[1], "PRIV")
 		inboxOfB := natsgrant.EdgeInboxPrefix(pair[1]) + ".nuid"
 		receiptOfB := natsgrant.EdgeRelayReplyPrefix(pair[1]) + ".nuid"
-		admits := func(entries []string, subject string) bool {
-			return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(entry, subject) })
-		}
 		require.True(t, admits(b.Subscribe, inboxOfB), "%s does not subscribe its own inbox %s", pair[1], inboxOfB)
 		require.False(t, admits(a.Subscribe, inboxOfB), "%s subscribes %s's inbox %s", pair[0], pair[1], inboxOfB)
 		require.True(t, admits(b.Subscribe, receiptOfB), "%s does not subscribe its own receipt %s", pair[1], receiptOfB)
@@ -430,9 +541,6 @@ func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 // find one.
 func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
-	admits := func(entries []string, subject string) bool {
-		return slices.ContainsFunc(entries, func(pattern string) bool { return bus.SubjectContains(pattern, subject) })
-	}
 	for _, subject := range []string{
 		"notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
 		"notifications.github.acme.pub.pr.1.opened",
@@ -452,6 +560,14 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.k",
 		"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.$KV.envoy_dpop_proofs.k",
+		"$JS.API.STREAM.INFO.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m",
+		"$KV.envoy_listener.lease.listener-m",
+		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+		"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
+		"$KV.envoy_last_seen.seen.ses_a",
 	} {
 		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
 		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
@@ -475,6 +591,43 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	}
 	for _, entry := range edge.Publish {
 		require.False(t, strings.HasPrefix(entry, "_INBOX"), "Edge publishes to the reply inboxes %q", entry)
+	}
+}
+
+// Every session's last-seen record is in a bucket of its own, and every set built on
+// listenerGrant holds the same rights on it: its stream's info, create and update, and a direct
+// get and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It
+// holds no other call of that bucket, and no `seen.` key of the listener state bucket, whose calls
+// (ListenerState) are the machine's own lease, hand-back marks and ledger alone.
+func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
+	require.Len(t, natsgrant.LastSeen(), 5)
+	for _, id := range []string{"m", "example-hub"} {
+		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+		} {
+			for _, subject := range []string{
+				"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+				"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
+				"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
+				"$KV.envoy_last_seen.seen.ses_a",
+				"$KV.envoy_last_seen.seen.=0123456789abcdef0123456789abcdef",
+			} {
+				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
+			}
+			for _, subject := range []string{
+				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
+				"$KV.envoy_listener.seen.ses_a",
+				"$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
+				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
+				"$JS.API.STREAM.MSG.GET.KV_envoy_last_seen",
+				"$JS.API.CONSUMER.CREATE.KV_envoy_last_seen.watch",
+				"$JS.API.STREAM.PURGE.KV_envoy_last_seen",
+			} {
+				require.False(t, admits(grant.Publish, subject), "%s(%q) publishes %s", name, id, subject)
+			}
+		}
 	}
 }
 
@@ -510,6 +663,23 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)
 	}
 	require.True(t, natsgrant.SessionToken("ses_a"))
+}
+
+// A BROKER_NATS_SERVICES entry's machine id is one MachineIDToken takes, a dotted one among them,
+// that holds neither delimiter of the entry's own form, '/' and '=', and is not "-", the entry's
+// spelling of no machine id: ServiceMachineID takes those and refuses a space, a wildcard, either
+// delimiter, "-", the empty id and a control character. MachineIDToken itself still takes the
+// three ids only the entry's form refuses, so the difference is ServiceMachineID's own.
+func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
+	for _, id := range []string{"envoy-hub", "envoy.hub"} {
+		require.True(t, natsgrant.ServiceMachineID(id), "ServiceMachineID(%q)", id)
+	}
+	for _, id := range []string{"a b", "a*", "a>", "a/b", "a=b", "-", "", "a\x00b"} {
+		require.False(t, natsgrant.ServiceMachineID(id), "ServiceMachineID(%q)", id)
+	}
+	for _, id := range []string{"a/b", "a=b", "-"} {
+		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+	}
 }
 
 // The read-only bucket grant reads a bucket and watches it, and writes nothing: no key, no stream
@@ -582,6 +752,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Session(ses_a)":     session,
 		"Daemon()":           natsgrant.Daemon(),
 		"Measure()":          natsgrant.Measure(),
+		"JSRead()":           natsgrant.JSRead(),
 		"HoldProbe()":        natsgrant.HoldProbe(),
 		"Operator(released)": natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),

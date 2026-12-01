@@ -21,7 +21,7 @@
 # matches is the install. --force throws the stamps away and fetches again.
 #
 # Every fetch is a download with a checksum, which is this repository's one toolchain pattern
-# (.github/actions/install-elan/action.yml, packages/daemon/docker/worker.Dockerfile): the bytes
+# (.github/actions/install-elan/install.sh, packages/daemon/docker/worker.Dockerfile): the bytes
 # are written to a temporary name, their SHA-256 is compared with the digest pinned below, and
 # only then are they unpacked or installed. A digest that does not match leaves nothing behind
 # and ends the run.

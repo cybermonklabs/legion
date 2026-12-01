@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // noticeSummary is the one-line message a notice is published with, "<kind> on <issue>": the
@@ -44,9 +45,59 @@ var errNoticeWaits = wait.New("the notice waits for its architect")
 // no dead-letter path, so the row finishes undelivered with one log line.
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
-// errNoticeRowGone is a notice row deleted while the runner held its lease: a catch-up a newer
-// ready dropped (record.Store.DropCatchUps).
+// errNoticeRowGone is a notice row, or a controller notice row, deleted while the runner held its
+// claim: a catch-up naming no kept decisions that a newer ready dropped
+// (record.Store.DropCatchUps; a catch-up carrying kept decisions is kept while a row of its
+// telling holds a claim), or a changes request, or its relay to the controller, the person's
+// approval followed that a clear of its generation dropped (record.Store.DropQueuedChanges).
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
+
+// changesSuperseded is a changes request the person's approval followed: the gates stillOwed read
+// record an approval of the document reviewed, at the version the request reviewed or a later
+// one, given after the review (workflow.NoticeSuperseded). approved is the version approved,
+// which the line that finishes the row names. Only an approval replaces a changes request, so
+// the predicate's answer for one always names it (workflow.Supersession.By).
+type changesSuperseded struct{ approved int }
+
+func (s changesSuperseded) Error() string {
+	return fmt.Sprintf("the person approved version %d of the document after the changes request", s.approved)
+}
+
+// stillOwed reads in tx, the caller's repeatable-read snapshot, whether row's publish is still
+// owed: the row is still in the outbox under its lease (errNoticeRowGone when it is not), and,
+// when its payload, a notice or a controller notice, holds a person's changes request
+// (record.ChangesRequest), that request is still the person's word (changesSuperseded when it is
+// not), asked of the gates of row's issue as tx holds them (workflow.NoticeSuperseded). The two
+// are read in one snapshot because a clear of the row's generation asks each changes request
+// queued on the issues it clears while their gates stand, deletes each row the person's approval
+// followed, and then deletes the gates, those of a request it found standing included, whose row
+// it keeps (workflow.Engine.ClearGeneration). A snapshot taken before the clear finds the row and
+// the approval both; one taken after it finds a row the approval followed gone, and asks a row
+// still there of the gates as they stand then. Read apart, the row could be read before the clear
+// and the gates after it, and a request the approval followed would read as the person's word. It
+// is the one read the delivery of a notice (readNoticeTree) and the publish of a relay to the
+// controller (controllerNotice) make before they publish.
+func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.OutboxPayload) error {
+	leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if !leased {
+		return errNoticeRowGone
+	}
+	request, asks := record.ChangesRequest(payload)
+	if !asks {
+		return nil
+	}
+	gates, err := r.records.GatesOf(ctx, tx, row.Issue)
+	if err != nil {
+		return err
+	}
+	if superseded := workflow.NoticeSuperseded(gates, r.gatedSteps, row.Issue, request, record.DecisionDesignChangesRequested); superseded != nil {
+		return changesSuperseded{approved: superseded.By.Version}
+	}
+	return nil
+}
 
 // noticeRoute is what routes a notice of a tree: the tree's project token, its root, and every
 // issue of the tree whose key makes a claim token, by key. An issue whose key makes no claim token
@@ -66,29 +117,83 @@ type treeSnapshot struct {
 	earlier []record.OutboxRow
 }
 
-// readNoticeTree reads row's tree in one repeatable-read transaction: that the row is still in the
-// outbox under its lease, row's issue and the tree's route (readNoticeRoute), then the fence. A row
-// deleted under its lease is errNoticeRowGone, and a notice it cannot route is errNoticeUnroutable.
-func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow) (record.Issue, treeSnapshot, error) {
+// recomposedCatchUp is what the delivery's own read states of a catch-up in place of what the row
+// was written with: the record half (workflow.TreeCatchUp), the notice's reason, and Decided.
+// withheld is whether that Decided leaves out the kept approval the row claims because the told
+// standing alone withholds it (workflow.KeptApprovalWithheld), which the row's payload does not
+// carry and the delivery marks under the row's key before it publishes that Decided
+// (withheldKept).
+type recomposedCatchUp struct {
+	tree     record.CatchUpTree
+	reason   string
+	decided  string
+	withheld bool
+}
+
+// readNoticeTree reads row's tree in one repeatable-read transaction: whether the row's publish is
+// still owed (stillOwed: the row is still in the outbox under its lease, and a changes request is
+// still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
+// row deleted under its lease is errNoticeRowGone, a changes request the person's approval
+// followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
+// For a catch-up (payload.CatchUp) the same transaction composes again what the architect of
+// row's issue owns (workflow.TreeCatchUp, a pure read, for the issue the row is queued on, as
+// workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
+// under it, so a child's architect is never told the whole tree), and what the architect is told
+// is the record at this read, the one the owner walk and the fence see, rather than at the moment
+// the row was queued: a gate registered between the two reached the architect at its old version
+// (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
+// Decided stays empty. The reason it composes keeps the sentence of what the architect's last
+// process ended that the row was queued with (record.CatchUp.Relaunch,
+// workflow.CatchUpReason): that sentence is of what ended before the launch, which this read does
+// not restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
+// gates this read holds (workflow.ReadKeptGates, workflow.KeptDecisionsTask), so a kept decision
+// that stopped being the person's word while the row waited (workflow.SupersedingApproval) drops
+// from the text. It deletes nothing: the row's queueing claimed those decisions, and its settling
+// stays keyed to the whole of Kept, so the publish forgets a dropped decision with the rest, but
+// for one row. A kept approval that the told standing alone withholds from the text
+// (workflow.KeptApprovalWithheld) has a row that nothing has ended, and the settling keeps it
+// (settleTold). Whether Decided withheld it so is answered here, of the gates Decided is written
+// from and in the same snapshot, so the answer is this attempt's text's own, and the delivery
+// marks it before that text is published (withheldKept, which says why the mark cannot wait for
+// the answer). A catch-up an earlier release queued with Decided and no Kept is told as its row
+// holds it. It is nil for every other notice. The transaction stays read-only.
+func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot
+	var recomposed *recomposedCatchUp
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-		if err != nil {
+		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
 		}
-		if !leased {
-			return errNoticeRowGone
-		}
+		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
-		tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID)
-		return err
+		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
+			return err
+		}
+		if payload.CatchUp == nil {
+			return nil
+		}
+		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		if err != nil {
+			return err
+		}
+		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
+			decided: payload.CatchUp.Decided}
+		if kept := payload.CatchUp.Kept; kept != nil {
+			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
+			if err != nil {
+				return err
+			}
+			recomposed.decided, _ = workflow.KeptDecisionsTask(gates, r.gatedSteps, tree.root.Key, *kept)
+			recomposed.withheld = workflow.KeptApprovalWithheld(gates, r.gatedSteps, tree.root.Key, kept.KeptApproval)
+		}
+		return nil
 	}); err != nil {
-		return record.Issue{}, treeSnapshot{}, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
+		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
-	return issue, tree, nil
+	return issue, tree, recomposed, nil
 }
 
 // readNoticeRoute reads in tx the tree of the issue key names, and returns the issue as the tree's
@@ -179,14 +284,17 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // will not hold its role again or, for a child's catch-up, once the child is out of the workflow
 // by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
 // suspended rather than ended. A root's catch-up gets no such check: besides the endings every
-// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. Every other notice
+// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
+// the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
+// whether its claim runs or not, since the acceptance is that owner's and no architect above it
+// is told it: it waits for that claim, as a catch-up does. Every other notice
 // goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
 // parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
 // all ask this, so each finds a notice the same architect. project is the tree's claim project
 // token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.CatchUp != nil {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
@@ -221,9 +329,15 @@ func claimEnded(state supervise.ClaimState) bool {
 // supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
 // "", when it does not supervise it. It is the machine's View, which never waits on a decision in
 // flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods.
+// minutes while the runtime waits out its pods. It finds the machine without the supervisor's lock
+// (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
+// lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
+// the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
+// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
+// (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
+// write.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
-	machine, ok := r.supervisor.Machine(token)
+	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return supervise.ClaimView{}
 	}

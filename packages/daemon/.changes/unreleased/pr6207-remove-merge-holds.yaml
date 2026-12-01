@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The daemon no longer reads a project's merge holds document or tells a role of its changes:
+  the `merge-holds-changed` notice, the `merge_holds_changed` outbox kind and the Dispatch
+  consumer's filter on that document go. A store migration deletes the queued rows of both and
+  writes `outbox_kind_check` without the kind. Before you roll back to an earlier release, stop
+  every daemon of the database and run the steps of `docs/kubernetes.md`, "Rolling back the
+  release that removes the project merge holds".

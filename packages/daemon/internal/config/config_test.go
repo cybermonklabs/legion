@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -289,12 +291,13 @@ func TestLoadAllowsStage2ConfigWithoutWorkflowKeys(t *testing.T) {
 
 // A `project` the contract takes for no Dispatch project key is refused when the settings load,
 // naming the key: eleven capitals, one past the ten the contract's PROJECT_KEY_PATTERN takes
-// (claim.ProjectKeyPattern), and a key in lower case. The refusal is the loader's, so it comes
-// before the boot opens or migrates its store or mints any credential: the file's postgres_dsn
-// points at a port nothing serves and its implement App's key is read by a command that leaves a
-// mark when it runs, and the load answers with the key's refusal and leaves no mark.
+// (claim.ProjectKeyPattern), and a key in lower case. The value is named only where it has a key's
+// shape, as the lower-case key has and the capitals have not. The refusal is the loader's, so it
+// comes before the boot opens or migrates its store or mints any credential: the file's
+// postgres_dsn points at a port nothing serves and its implement App's key is read by a command
+// that leaves a mark when it runs, and the load answers with the key's refusal and leaves no mark.
 func TestLoadRefusesAProjectKeyTheContractRefusesBeforeTheStoreOrAnyCredential(t *testing.T) {
-	for _, key := range []string{"INFRASTRUCT", "demo"} {
+	for key, named := range map[string]string{"INFRASTRUCT": "project", "demo": `project "demo"`} {
 		t.Run(key, func(t *testing.T) {
 			mark := filepath.Join(t.TempDir(), "minted")
 			body := strings.Replace(minimalFile, "project: DEMO\n", "project: "+key+"\n", 1)
@@ -306,7 +309,7 @@ func TestLoadRefusesAProjectKeyTheContractRefusesBeforeTheStoreOrAnyCredential(t
 
 			_, err := Load(writeConfigFile(t, body), noEnv)
 
-			want := fmt.Sprintf("project %q is no Dispatch project key: it must match ^[A-Z][A-Z0-9]{1,9}$, a capital letter and then one to nine capital letters or digits", key)
+			want := named + " is no Dispatch project key: it must match ^[A-Z][A-Z0-9]{1,9}$, a capital letter and then one to nine capital letters or digits"
 			if err == nil || err.Error() != want {
 				t.Fatalf("Load = %v, want %q", err, want)
 			}
@@ -684,7 +687,10 @@ func TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker(t *testing.T
 
 // A channel belongs to one project: the loader refuses a channel named twice, in one project or in
 // two, and an id that is not a Slack channel's, which would make a subject no mention is published
-// under.
+// under. Such an id is named as written only where it has a key's shape, and by its number
+// otherwise. A channel named twice is named as written only where it holds no token's run in any
+// case, and by the two entries otherwise: a channel id is capitals and digits, and an id such as
+// C00000000 holds a run of hex digits.
 func TestLoadRefusesProjectSlackChannels(t *testing.T) {
 	for _, tc := range []struct{ name, projects, want string }{
 		{
@@ -699,24 +705,35 @@ func TestLoadRefusesProjectSlackChannels(t *testing.T) {
 		},
 		{
 			name:     "a direct message",
-			projects: "projects:\n  DEMO: { slack_channels: [D00000000] }\n",
-			want:     `projects.DEMO.slack_channels entry "D00000000" is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
+			projects: "projects:\n  DEMO: { slack_channels: [C00000000, D00000000] }\n",
+			want:     `projects.DEMO.slack_channels entry 2 is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
 		},
 		{
 			name:     "a subject wildcard",
 			projects: "projects:\n  DEMO: { slack_channels: ['C*'] }\n",
-			want:     `projects.DEMO.slack_channels entry "C*" is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
+			want:     `projects.DEMO.slack_channels entry 1 is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
 		},
 		{
 			name:     "twice in one project",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000000, C00000000] }\n",
-			want:     `projects.DEMO.slack_channels names "C00000000" twice`,
+			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ, C0ABCXYZ] }\n",
+			want:     `projects.DEMO.slack_channels names "C0ABCXYZ" twice`,
 		},
 		{
 			name: "in two projects",
+			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ] }\n" +
+				"  OTHER: { slack_channels: [C00000001, C0ABCXYZ] }\n",
+			want: `projects.OTHER.slack_channels names "C0ABCXYZ", which projects.DEMO.slack_channels already names: a channel's mentions reach one project's controller`,
+		},
+		{
+			name:     "twice in one project, holding a token's run",
+			projects: "projects:\n  DEMO: { slack_channels: [C00000001, C00000000, C00000000] }\n",
+			want:     `projects.DEMO.slack_channels entry 3 names the channel entry 2 names: a channel is named once`,
+		},
+		{
+			name: "in two projects, holding a token's run",
 			projects: "projects:\n  DEMO: { slack_channels: [C00000000] }\n" +
 				"  OTHER: { slack_channels: [C00000001, C00000000] }\n",
-			want: `projects.OTHER.slack_channels names "C00000000", which projects.DEMO.slack_channels already names: a channel's mentions reach one project's controller`,
+			want: `projects.OTHER.slack_channels entry 2 names the channel projects.DEMO.slack_channels entry 1 names: a channel's mentions reach one project's controller`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -825,6 +842,8 @@ func TestLoadReadsProjectCommitIssueTrailerRepos(t *testing.T) {
 // twice, a repeat differing only in case — GitHub compares a name without case — and a repeat a
 // configured repository_renames pair makes one repository, which readCommitIssueTrailerRepos
 // cannot see because a project is read before the renames settle (checkCommitIssueTrailerRenames).
+// A repository that holds a token's run in any case, as a real name can (`Python3Utilities`), is
+// named by its entry's place alone.
 func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 	for _, tc := range []struct{ name, repos, renames, want string }{
 		{
@@ -843,11 +862,23 @@ func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 			want:  "projects.DEMO.commit_issue_trailer_repos names Acme/Widgets twice",
 		},
 		{
+			name:  "one repository twice, holding a token's run in any case",
+			repos: "[acme/Python3Utilities, acme/python3utilities]",
+			want:  "projects.DEMO.commit_issue_trailer_repos[1] names the repository projects.DEMO.commit_issue_trailer_repos[0] names: one repository is named once, compared without case",
+		},
+		{
 			name:    "the two names of a configured rename",
 			repos:   "[acme/widgets, Acme/Gadgets]",
 			renames: "repository_renames: [{from: acme/widgets, to: acme/gadgets}]\n",
 			want: "projects.DEMO.commit_issue_trailer_repos[0] (acme/widgets) and projects.DEMO.commit_issue_trailer_repos[1] (Acme/Gadgets) name one repository: " +
 				"repository_renames makes acme/widgets and Acme/Gadgets one repository, so the list names it twice; name it once",
+		},
+		{
+			name:    "the two names of a configured rename, one holding a token's run in any case",
+			repos:   "[acme/Python3Utilities, acme/gadgets]",
+			renames: "repository_renames: [{from: acme/Python3Utilities, to: acme/gadgets}]\n",
+			want: "projects.DEMO.commit_issue_trailer_repos[0] and projects.DEMO.commit_issue_trailer_repos[1] (acme/gadgets) name one repository: " +
+				"repository_renames makes projects.DEMO.commit_issue_trailer_repos[0] and acme/gadgets one repository, so the list names it twice; name it once",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -858,6 +889,217 @@ func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 			_, err := Load(writeConfigFile(t, body+tc.renames), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("Load error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// watchedWorkflowsFile is minimalFile with DEMO's watched_workflows set to entries, each a YAML
+// value written as one item of a block list: an entry's events are comma-separated, and a flow
+// list would read the comma as the end of the entry.
+func watchedWorkflowsFile(t *testing.T, entries ...string) string {
+	t.Helper()
+	var list strings.Builder
+	for _, entry := range entries {
+		list.WriteString("      - " + entry + "\n")
+	}
+	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows:\n"+list.String(), 1)
+	if body == minimalFile {
+		t.Fatal("the fixture's projects block was not replaced")
+	}
+	return body
+}
+
+// A project's watched_workflows are the workflows whose completed runs on their repository's
+// default branch reach its controller, each read into its repository, its file and the trigger
+// events it names, in the file's order, of the entries and of each entry's events alike; an entry
+// that names no event watches schedule runs alone. The owner and the repository keep the file's
+// spelling, which the documentation asks to be GitHub's: Envoy's topics are case-sensitive. A
+// project that names none, or names an empty list, has none.
+func TestLoadReadsProjectWatchedWorkflows(t *testing.T) {
+	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
+		"  DEMO:\n    watched_workflows:\n"+
+		"      - acme/widgets/x.yaml@schedule,push\n"+
+		"      - acme/widgets/y.yml\n"+
+		"      - Acme/Gadgets/nightly-e2e.yaml@workflow_dispatch,schedule\n"+
+		"  OTHER: {}\n"+
+		"  EMPTY: { watched_workflows: [] }\n", 1)
+	cfg, err := Load(writeConfigFile(t, body), noEnv)
+	if err != nil {
+		t.Fatalf("Load project watched_workflows: %v", err)
+	}
+	want := []WatchedWorkflow{
+		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
+		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
+		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly-e2e.yaml", Events: []string{"workflow_dispatch", "schedule"}},
+	}
+	if got := cfg.Projects["DEMO"].WatchedWorkflows; !reflect.DeepEqual(got, want) {
+		t.Errorf("DEMO watched_workflows = %#v, want %#v", got, want)
+	}
+	for _, key := range []string{"OTHER", "EMPTY"} {
+		if got := cfg.Projects[key].WatchedWorkflows; got != nil {
+			t.Errorf("%s watched_workflows = %#v, want nil", key, got)
+		}
+	}
+}
+
+// The loader refuses a watched_workflows entry no topic could be named for, or that names one
+// workflow the list already names, and every refusal names the key and the entry's place in the
+// list, and the entry where it has an entry's shape: a repository GitHub serves no repository
+// under; a file that is no file name of .github/workflows; an entry of another shape, a string or
+// not; an "@" with no event or an empty one; a name that is not one of GitHub's trigger events,
+// compared with case, as a workflow's `on:` writes it; one event twice; and one workflow in two
+// entries, the owner and the repository compared without case, as GitHub compares them, and the
+// file with case, as a repository's files are named. Two files that differ in case alone are two
+// workflows, and both load. An entry of no entry's shape is named by its place, with its
+// repository where that has a repository's shape and an event where that has a key's shape; a
+// value that is no string is named by its kind.
+func TestLoadRefusesProjectWatchedWorkflows(t *testing.T) {
+	const form = `"<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
+	const fileRule = `the workflow file is not a file name of .github/workflows: letters, digits, ".", "_" and "-", ending in ".yml" or ".yaml"`
+	const emptyEvent = `"@" must be followed by trigger events, comma-separated, none of them empty; an entry with no "@" watches schedule runs alone`
+	const triggerEvents = `one of GitHub's trigger events, which a workflow's "on:" names in lower case (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)`
+	const notAnEvent = `is not ` + triggerEvents
+	const repositoryRule = `the repository must be "owner/name": an owner of at most 39 ASCII letters, digits, "-" and "_", beginning with a letter or digit, ` +
+		`and a name of at most 100 ASCII letters, digits, "-", "_" and ".", other than "." and "..", not ending in ".git"`
+	long := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name    string
+		entries []string
+		want    string
+	}{
+		{"an owner past 39 characters", []string{long + "/widgets/x.yaml"},
+			`projects.DEMO.watched_workflows[0]: ` + repositoryRule},
+		{"an owner with a dot", []string{"acme/widgets/x.yaml", "ac.me/widgets/x.yaml"},
+			`projects.DEMO.watched_workflows[1]: ` + repositoryRule},
+		{"a repository with a slash", []string{"acme/wid/gets/x.yaml"},
+			`projects.DEMO.watched_workflows[0] is not ` + form},
+		{"a repository ending in .git", []string{"acme/widgets.git/x.yaml"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets.git/x.yaml": the repository "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
+		{"a repository ending in .git, in an entry of no entry's shape", []string{"acme/widgets.git/x.yaml@Push"},
+			`projects.DEMO.watched_workflows[0]: the repository "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
+		{"a file with a space", []string{"acme/widgets/x y.yaml"},
+			`projects.DEMO.watched_workflows[0]: ` + fileRule},
+		{"a file with a dollar sign", []string{"acme/widgets/x$.yaml"},
+			`projects.DEMO.watched_workflows[0]: ` + fileRule},
+		{"a JSON file", []string{"acme/widgets/x.json"},
+			`projects.DEMO.watched_workflows[0]: ` + fileRule},
+		{"a file that does not end in its .yaml", []string{"acme/widgets/x.yaml.txt"},
+			`projects.DEMO.watched_workflows[0]: ` + fileRule},
+		{"a file with a slash", []string{"acme/widgets/.github/workflows/x.yaml"},
+			`projects.DEMO.watched_workflows[0] is not ` + form},
+		{"a repository and no file", []string{"acme/widgets"},
+			`projects.DEMO.watched_workflows[0] is not ` + form},
+		{"a file under a directory", []string{"acme/widgets/sub/x.yaml"},
+			`projects.DEMO.watched_workflows[0] is not ` + form},
+		{"an empty string", []string{`""`},
+			`projects.DEMO.watched_workflows[0] is not ` + form},
+		{"a number", []string{"acme/widgets/x.yaml", "42"},
+			`projects.DEMO.watched_workflows[1] is a number, not a string: an entry is ` + form},
+		{"a mapping", []string{"{repo: acme/widgets, file: x.yaml}"},
+			`projects.DEMO.watched_workflows[0] is a mapping, not a string: an entry is ` + form},
+		{"an @ with no event", []string{"acme/widgets/x.yaml@"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@": ` + emptyEvent},
+		{"an empty event after a comma", []string{"acme/widgets/x.yaml@schedule,"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@schedule,": ` + emptyEvent},
+		{"no such event", []string{"acme/widgets/x.yaml@nosuchevent"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@nosuchevent": "nosuchevent" ` + notAnEvent},
+		{"dynamic, an event a run can name that no workflow triggers on", []string{"acme/widgets/x.yaml@schedule,dynamic"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@schedule,dynamic": "dynamic" ` + notAnEvent},
+		{"an event in another case", []string{"acme/widgets/x.yaml@Schedule"},
+			`projects.DEMO.watched_workflows[0] event 1 has no key's shape (` + keyShapeWords + `): it must be ` + triggerEvents},
+		{"an event of a key's shape beside one of none", []string{"acme/widgets/x.yaml@pussh,Push"},
+			`projects.DEMO.watched_workflows[0]: "pussh" ` + notAnEvent},
+		{"one event twice", []string{"acme/widgets/x.yaml@push,push"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@push,push" names the event "push" twice`},
+		{"one workflow twice, the owner and the repository in another case", []string{"acme/widgets/x.yaml", "Acme/Widgets/x.yaml@push"},
+			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml" and projects.DEMO.watched_workflows[1] "Acme/Widgets/x.yaml@push" name one workflow: ` +
+				`GitHub compares an owner and a repository without case, and a file with it; name the workflow once, with every event it watches`},
+		{"two files that differ in case alone", []string{"acme/widgets/x.yaml", "acme/widgets/X.yaml"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, watchedWorkflowsFile(t, tc.entries...)), noEnv)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("Load: %v, want both workflows taken", err)
+				}
+				if got := cfg.Projects["DEMO"].WatchedWorkflows; len(got) != len(tc.entries) {
+					t.Fatalf("DEMO watched_workflows = %#v, want one workflow for each of %q", got, tc.entries)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Load error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A watched_workflows that is no list is refused, naming the key and the value it read where that
+// has an entry's shape, and the value's kind otherwise.
+func TestLoadRefusesProjectWatchedWorkflowsThatAreNoList(t *testing.T) {
+	const each = `, not a list of entries, each "<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
+	for value, want := range map[string]string{
+		"acme/widgets/x.yaml": `projects.DEMO.watched_workflows is "acme/widgets/x.yaml"` + each,
+		"acme/widgets":        `projects.DEMO.watched_workflows is a string` + each,
+		"{x: y}":              `projects.DEMO.watched_workflows is a mapping` + each,
+	} {
+		body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+value+"\n", 1)
+		if _, err := Load(writeConfigFile(t, body), noEnv); err == nil || err.Error() != want {
+			t.Errorf("Load of watched_workflows: %s, error = %v, want %q", value, err, want)
+		}
+	}
+}
+
+// An entry takes every event GitHub triggers a workflow on, each as the workflow's `on:` writes
+// it: the events of
+// https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
+// as read on 2026-11-27. Some never start a run on the repository's own default branch (the pull
+// request events, merge_group, workflow_call, and release and create for a tag); the loader takes
+// them, and such an entry hears nothing, as running-legion.md says.
+func TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent(t *testing.T) {
+	for _, event := range []string{
+		"branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment",
+		"deployment_status", "discussion", "discussion_comment", "fork", "gollum", "image_version",
+		"issue_comment", "issues", "label", "merge_group", "milestone", "page_build", "public",
+		"pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_target",
+		"push", "registry_package", "release", "repository_dispatch", "schedule", "status", "watch",
+		"workflow_call", "workflow_dispatch", "workflow_run",
+	} {
+		t.Run(event, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, watchedWorkflowsFile(t, "acme/widgets/x.yaml@"+event)), noEnv)
+			if err != nil {
+				t.Fatalf("Load acme/widgets/x.yaml@%s: %v", event, err)
+			}
+			want := []WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{event}}}
+			if got := cfg.Projects["DEMO"].WatchedWorkflows; !reflect.DeepEqual(got, want) {
+				t.Errorf("DEMO watched_workflows = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+// Unlike slack_channels (TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker), a
+// project's watched_workflows needs no `controller` setting, no runtime and no secrets broker: the
+// list loads for the operator's controller under the kubernetes runtime with no broker, and under
+// the tmux runtime for either controller.
+func TestWatchedWorkflowsNeedNoControllerSetting(t *testing.T) {
+	const list = "    watched_workflows:\n      - acme/widgets/x.yaml@schedule,push\n"
+	tmux := strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO:\n"+list, 1)
+	for _, tc := range []struct{ name, body, project string }{
+		{"controller: operator under the kubernetes runtime, with no secrets broker",
+			"controller: operator\n" + kubernetesWith("  LEGSMOKE: {}\n", "  LEGSMOKE:\n"+list), "LEGSMOKE"},
+		{"the tmux runtime, with no controller key", tmux, "DEMO"},
+		{"controller: daemon under the tmux runtime", "controller: daemon\n" + tmux, "DEMO"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v, want it to load", err)
+			}
+			want := []WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}}}
+			if got := cfg.Projects[tc.project].WatchedWorkflows; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s watched_workflows = %#v, want %#v", tc.project, got, want)
 			}
 		})
 	}
@@ -915,11 +1157,12 @@ func TestLoadRefusesAPrivateKeyCommandASignalEndedNamingTheSignal(t *testing.T) 
 	}
 }
 
-// A private_key_command's stderr is quoted by providerkeys.go's rule: a word of the command of 10
-// characters or more (here a made-up secretsd key name, which can be the key itself pasted in its
-// place) stands as `[a word of the command]`, and a stderr that still holds part of one, or a PEM
-// block's first line, is not quoted at all; the live lines it writes to the daemon's stderr keep the
-// same rule a line at a time.
+// A private_key_command's stderr is quoted by keyCommandShown (stage3.go): a word of the command
+// of 10 characters or more (here a made-up secretsd key name, which can be the key itself pasted
+// in its place) stands as `[a word of the command]`, and a stderr that still holds part of one, or
+// a PEM block's first line, is not quoted at all; then every token's run left in the text,
+// wherever it stands and in any case, stands as `[a token's run]`. The live lines it writes to the
+// daemon's stderr keep the same rule a line at a time.
 func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	const name = "madeUp_App_Key_Name_0123456789"
 	for _, tc := range []struct{ name, command, want string }{
@@ -968,6 +1211,65 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	_, _ = pastedLines.Write([]byte("sh: 1: " + pasted + ": not found\n"))
 	if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
 		t.Fatalf("the live line = %q, want %q", live.String(), want)
+	}
+	// A token's run is found in the text, never in the command's words: one the command wrote
+	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
+	// case that the command never wrote whole, a run of 16 letters that holds no digit, which only
+	// the rule's run of 16 finds, and a key of fewer than 10 characters pasted in the command's
+	// place, which holds no run of 10 for the rule above to find, are each in neither the refusal
+	// nor the live line, in any case. A URL the program prints keeps its password out of both too,
+	// whether its user holds a run, is a word of the command, or neither: the URL rule
+	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
+	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
+	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
+	// from short pieces, so no word of the command holds it whole.
+	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
+	// The run of 16 letters is joined at run time, as the command prints it, so no line holds it.
+	letters := "Qwerty" + "Asdfgh" + "Zxcv"
+	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
+	scheme := "https:" + "//"
+	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
+		{name: "a run inside app/<run>, printed alone", command: `x=app/` + strings.ToUpper(hex) + `; echo "error: key ${x#app/} not found" >&2; exit 3`,
+			stderr: "error: key " + strings.ToUpper(hex) + " not found", want: "error: key [a token's run] not found", run: hex},
+		{name: "a run inside --name=<run>, printed alone", command: `x=--name=` + hex + `; echo "no secret ${x#--name=}" >&2; exit 3`,
+			stderr: "no secret " + hex, want: "no secret [a token's run]", run: hex},
+		{name: "a run in mixed case the command never wrote whole", command: `echo "token $(printf %s Kq7Zm2 Xw9R) refused" >&2; exit 3`,
+			stderr: "token " + alphanumeric + " refused", want: "token [a token's run] refused", run: alphanumeric},
+		{name: "a run of 16 letters with no digit the command never wrote whole", command: `echo "token $(printf %s Qwerty Asdfgh Zxcv) refused" >&2; exit 3`,
+			stderr: "token " + letters + " refused", want: "token [a token's run] refused", run: letters},
+		{name: "a short key pasted in the command's place", command: hex,
+			stderr: "sh: 1: " + hex + ": not found", want: "sh: 1: [a token's run]: not found", run: hex},
+		{name: "a URL whose user holds a run, its password after it", command: `printf 'fetch ` + scheme + `%s%s:%s%s@vault.%s%s/v1 refused\n' dead beef hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + hex + ":" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", run: hex, password: password},
+		{name: "a URL with a password and no run, on the live line too", command: `printf 'fetch ` + scheme + `%s:%s%s@vault.%s%s/v1 refused\n' reader hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + "reader:" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", password: password},
+		{name: "a URL whose user is a word of the command, its password after it", command: `printf 'fetch ` + scheme + `%s:%s%s@vault.%s%s/v1 refused\n' ` + name + ` hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + name + ":" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", run: name[:10], password: password},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", tc.command), 1)
+			_, err := Load(writeConfigFile(t, body), noEnv)
+			if err == nil {
+				t.Fatalf("Load took a command that failed, want it refused")
+			}
+			if !strings.HasSuffix(err.Error(), "): "+tc.want) {
+				t.Errorf("Load error = %v, want the refusal to end %q", err, "): "+tc.want)
+			}
+			var live bytes.Buffer
+			lines := &keyCommandLines{out: &live, field: "github_apps.implement.private_key_command", words: keyCommandWords(tc.command)}
+			_, _ = lines.Write([]byte(tc.stderr + "\n"))
+			if live.String() != tc.want+"\n" {
+				t.Errorf("the live line = %q, want %q", live.String(), tc.want+"\n")
+			}
+			for _, text := range []string{err.Error(), live.String()} {
+				if tc.run != "" && strings.Contains(strings.ToLower(text), strings.ToLower(tc.run)) {
+					t.Errorf("%q holds the token's run %q", text, tc.run)
+				}
+				if tc.password != "" && strings.Contains(text, tc.password) {
+					t.Errorf("%q holds the URL's password %q", text, tc.password)
+				}
+			}
+		})
 	}
 }
 
@@ -1145,7 +1447,7 @@ case "$3" in
 esac
 `, calls, status, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "="))
 	secretsPath := filepath.Join(dir, "secrets")
-	if err := os.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1171,7 +1473,7 @@ esac
 func TestResolveGitHubAppsRefusesAgentTierPrivateKey(t *testing.T) {
 	dir := t.TempDir()
 	script := "#!/bin/sh\nprintf '%s' '{\"key\":\"AGENT_APP_KEY\",\"tier\":\"agent\"}'\n"
-	if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1204,7 +1506,7 @@ func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.script != "" {
-				if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
+				if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
 					t.Fatalf("write fake secrets: %v", err)
 				}
 			}
@@ -1952,8 +2254,8 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			// PI_CONFIG_FILES separates its overlays with `:`, so it could not name this path.
 			name: "runtime.tmux.pi_config_files naming a path holding the separator",
-			body: minimalFile + "runtime: {tmux: {pi_config_files: [/etc/legion:operator/overlay.yml]}}\n",
-			want: "runtime.tmux.pi_config_files entry \"/etc/legion:operator/overlay.yml\" holds `:`, which separates the overlays PI_CONFIG_FILES names",
+			body: minimalFile + "runtime: {tmux: {pi_config_files: [/etc/legion/a.yml, /etc/legion:operator/overlay.yml]}}\n",
+			want: "runtime.tmux.pi_config_files entry 2 holds `:`, which separates the overlays PI_CONFIG_FILES names",
 		},
 		{
 			name: "hooks that is not a list",
@@ -1985,6 +2287,19 @@ func TestLoadRefuses(t *testing.T) {
 			body: aHook("{name: stuck, on: work_back, every: 1, roles: [tester], prompt: Words.}, " +
 				"{name: stuck, on: work_back, every: 2, roles: [reviewer], prompt: More words.}"),
 			want: `hooks[1].name is "stuck", which hooks[0] already carries: a hook is named once, and its name is what every prompt it publishes carries`,
+		},
+		{
+			// A name of the role grammar has a name's shape too (nameShape), so it is named.
+			name: "two hooks of one name of the role grammar",
+			body: aHook("{name: work-back, on: work_back, every: 1, roles: [tester], prompt: Words.}, " +
+				"{name: work-back, on: work_back, every: 2, roles: [reviewer], prompt: More words.}"),
+			want: `hooks[1].name is "work-back", which hooks[0] already carries: a hook is named once, and its name is what every prompt it publishes carries`,
+		},
+		{
+			name: "two hooks of one name of no name's shape",
+			body: aHook("{name: Work Back, on: work_back, every: 1, roles: [tester], prompt: Words.}, " +
+				"{name: Work Back, on: work_back, every: 2, roles: [reviewer], prompt: More words.}"),
+			want: `hooks[1].name is the name hooks[0] already carries: a hook is named once, and its name is what every prompt it publishes carries`,
 		},
 		{
 			name: "a hook that stands on no event",
@@ -2063,8 +2378,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves names "testing-testing", which is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2105,6 +2420,21 @@ func TestLoadRefuses(t *testing.T) {
 				t.Errorf("Load error = %q, want %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// A hook may not name the architect among its roles, beside a role it may name. The refusal is a
+// hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
+// the architect, read as values rather than as the words of its sentence.
+func TestLoadRefusesAHookNamingTheArchitect(t *testing.T) {
+	t.Parallel()
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, roles: [tester, architect], prompt: Words.}")), noEnv)
+	var refused *hookRoleRefusal
+	if !errors.As(err, &refused) {
+		t.Fatalf("Load error = %v, want a hookRoleRefusal", err)
+	}
+	if refused.field != "hooks[0].roles" || refused.role != claim.RoleArchitect {
+		t.Errorf("Load refused field %q and role %q, want hooks[0].roles and %s", refused.field, refused.role, claim.RoleArchitect)
 	}
 }
 
@@ -2240,10 +2570,10 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 }
 
 // Every top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
-// #1494) plus the new postgres_dsn, the wake pacing's two keys and the daemon's Dispatch broker's
-// two, and the class it is in. No shipped key may fall through to the typo refusal, and none is
-// accepted without being modelled, but for a warned key, which is accepted, read for nothing, and
-// answered with a warning rather than a refusal.
+// #1494) plus the new postgres_dsn, the wake pacing's two keys, the daemon's Dispatch broker's
+// two and nats_daemon_service_token_file, and the class it is in. No shipped key may fall through
+// to the typo refusal, and none is accepted without being modelled, but for a warned key, which is
+// accepted, read for nothing, and answered with a warning rather than a refusal.
 func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	const (
 		modelled  = "modelled"
@@ -2287,6 +2617,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "envoy_token_file", line: "envoy_token_file: /var/run/legion/ENVOY_TOKEN", class: modelled},
 		{key: "nats_nkey_seed_file", line: "nats_nkey_seed_file: /var/run/legion/NATS_NKEY_SEED", class: modelled},
 		{key: "nats_daemon_nkey_seed_file", line: "nats_daemon_nkey_seed_file: /var/run/legion/NATS_DAEMON_NKEY_SEED", class: modelled},
+		{key: "nats_daemon_service_token_file", line: "nats_daemon_service_token_file: /var/run/secrets/legion/nats-token", class: modelled},
 		{key: "nats_urls", line: "nats_urls: [nats://127.0.0.1:4222]", class: modelled},
 		{key: "operator_token_file", line: "operator_token_file: /var/run/legion/OPERATOR_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
@@ -2309,7 +2640,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{
 			key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned,
-			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml, where review_round_cap is the one cap left that blocks a pull request (dispatch://INFRA-956 R4)",
+			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 		},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
@@ -2551,10 +2882,11 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 }
 
 // An unknown key whose name has no key's shape (keyShape: the configuration's grammar, with no run
-// of 8 hex digits and no run of 10 letters and digits that holds a digit) is named by its line
-// alone, wherever it stands, so a credential pasted where a key goes prints nowhere: at the root,
-// under a described mapping, under a project, under capabilities.decided, in a controller
-// configuration, as a project's key, and as an entry of the lists keyed by a role, a pod or an
+// of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and
+// digits) is named by its line alone, wherever it stands, so a credential pasted where a key goes
+// prints nowhere: at the root, under a described mapping, under a project, under
+// capabilities.decided, in a controller configuration, as a project's key, and as an entry of the
+// lists keyed by a role, a pod or an
 // experiment. The keys are made-up tokens in four shapes: one holding "-", longer than the 32
 // characters an experiment's name takes, one holding upper-case letters, a lower-case hex token of
 // 40 digits, and a lower-case base36 token of 34 characters with no run of hex digits; the last

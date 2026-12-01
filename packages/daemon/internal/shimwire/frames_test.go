@@ -54,10 +54,10 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{
 			// Oh My Pi's refusal of a prompt sent while a turn streams: its error response carries
 			// `code` at the top level, right after `error`, and the member survives the round
-			// trip (Response.Code).
+			// trip (Response.Code). The code is what the daemon decides on (CodeSessionBusy).
 			"busy refusal response",
 			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"` + agentBusyMessage + `","code":"session_busy"}`,
-			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: "session_busy"},
+			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: CodeSessionBusy},
 		},
 		{
 			"get_state response",
@@ -134,11 +134,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{
 			// The prompt_result of a prompt Oh My Pi refused because the agent was busy: its
 			// error carries Oh My Pi's class of the failure, which survives the round trip
-			// (PromptError.Code).
+			// (PromptError.Code) and is what the daemon decides on (CodeSessionBusy).
 			"prompt_result of a prompt refused because the agent was busy",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,` +
 				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
+			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: CodeSessionBusy}},
 		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
@@ -155,6 +155,21 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			"failed adopt-working-copy-result",
 			`{"type":"adopt-working-copy-result","id":"r4","ok":false,"error":"no workspace"}`,
 			AdoptWorkingCopyResult{ID: "r4", OK: false, Error: "no workspace"},
+		},
+		{
+			"start-at-branch",
+			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
+			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40), TimeoutMs: 120_000},
+		},
+		{
+			"start-at-branch-result",
+			`{"type":"start-at-branch-result","id":"s1","ok":true,"moved":true,"from":"` + strings.Repeat("a", 40) + `","at":"` + strings.Repeat("b", 40) + `","behindBase":true}`,
+			StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true},
+		},
+		{
+			"failed start-at-branch-result",
+			`{"type":"start-at-branch-result","id":"s1","ok":false,"error":"Bookmark legion/ACME-1 is conflicted.","moved":false,"behindBase":false}`,
+			StartAtBranchResult{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
 		},
 		{
 			"rpc_chunk",
@@ -576,6 +591,56 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}{
 		{"no trimmer", LauncherVolumeReport{Episode: 1, RaisedBy: VolumeEpisodeFirst}},
 		{"an episode below the first", LauncherVolumeReport{Trimmer: report.Trimmer, RaisedBy: VolumeEpisodeFirst}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+}
+
+// The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
+// so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
+// daemon reads each as a commit id and nothing else (runtime.StartedAt).
+func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	for _, good := range []StartAtBranch{
+		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		frame StartAtBranch
+	}{
+		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
+		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
+		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+	for _, good := range []StartAtBranchResult{
+		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
+		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		frame StartAtBranchResult
+	}{
+		{"no id", StartAtBranchResult{OK: true, From: commit, At: commit}},
+		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
+		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
+		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)

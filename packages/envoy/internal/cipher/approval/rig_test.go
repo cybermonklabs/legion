@@ -33,14 +33,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
+// clientID is the broker's own client at the test's provider, and domain the Workspace domain
+// a person must belong to (BROKER_SIGNIN_DOMAIN).
 const (
 	// clientID is the broker's own client at the test's provider, and domain the Workspace domain
 	// a person must belong to (BROKER_SIGNIN_DOMAIN).
@@ -87,13 +91,21 @@ type rig struct {
 // and the hold gate (withHold). A rig holding a client serves a secret tagged with a project, as
 // cmd/cipherd's does (Loader.ProjectChecks).
 type rigSetup struct {
-	secrets  []secrets.LocalSecret
+	secrets  []memory.Secret
 	projects projectaccess.Access
 	profiles string
 	groups   record.Directory
 	// hold builds, on the rig's own store, the hold gate the broker's approval page and its routes
 	// ask; nil is a broker with no gate, which holds nobody.
 	hold func(*store.Store) *hold.Gate
+	// signInClock is what the page's sign-in spaces its failed discovery reads on; nil is the
+	// wall clock.
+	signInClock clock.Clock
+}
+
+// withSignInClock has the page's sign-in space its failed discovery reads on c.
+func withSignInClock(c clock.Clock) func(*rigSetup) {
+	return func(s *rigSetup) { s.signInClock = c }
 }
 
 // withHold gives the broker the hold gate build makes on the rig's store, as cmd/cipherd gives one
@@ -115,7 +127,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	if setup.hold != nil {
 		gate = setup.hold(st)
 	}
-	local := secrets.NewLocal(append([]secrets.LocalSecret{
+	local := memory.New(append([]memory.Secret{
 		policytest.Secret("TEST_SECRET", ada, policy.TierHuman, "test-v1"),
 		policytest.Secret("SECOND_SECRET", ada, policy.TierHuman, "second-v1"),
 		policytest.Secret("THIRD_SECRET", ada, policy.TierHuman, "third-v1"),
@@ -150,7 +162,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	enr := &enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	reqMachine := &requests.Machine{
-		Store: st, Policy: current, Secrets: policytest.Store(local), PendingTTL: 12 * time.Hour,
+		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, Skew: time.Minute, Replay: enr.Replay, Projects: setup.projects,
 		Groups: setup.groups,
 	}
@@ -164,7 +176,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 	}
-	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate))
+	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate), ciphertest.WithApprovalClock(setup.signInClock))
 	api.Register(mux, api.Deps{
 		PublicURL:     srv.URL,
 		APIAccounts:   map[string]api.Account{dispatchAccount: ciphertest.Caller(t, "dispatch")},
@@ -172,7 +184,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		Policy: current, SecretsStore: secrets.StoreAWS, SecretsPrefix: policytest.Prefix, SecretsKMSKey: policytest.KeyARN,
+		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
 		Approval: page,
 		Hold:     gate,
 	})
@@ -181,7 +193,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return &rig{
 		url: srv.URL, srv: srv, st: st, issuer: issuer, machine: reqMachine, page: page, enrollments: enr,
-		sweeper:      &requests.Sweeper{Enrollments: enr, Machine: reqMachine, MachineLogins: mach, OAuth: oauthstore.New(st.Pool), Interval: time.Hour},
+		sweeper:      &requests.Sweeper{Enrollments: enr, Machine: reqMachine, MachineLogins: mach, OAuth: oauthstore.New(st.Pool)},
 		accountToken: issuer.Mint(t, key, claims),
 	}
 }
@@ -191,9 +203,9 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 // retag puts changed into the rig's secret store, replacing each secret of the same name, and
 // reloads the policy, as the broker's next refresh does after someone edits a secret in Secrets
 // Manager. It is how a test moves the policy under a request that is already pending.
-func (r *rig) retag(t *testing.T, changed ...secrets.LocalSecret) {
+func (r *rig) retag(t *testing.T, changed ...memory.Secret) {
 	t.Helper()
-	local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+	local := r.machine.Secrets.(*memory.Store)
 	for _, s := range changed {
 		local.Put(s)
 	}

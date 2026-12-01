@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -49,8 +50,10 @@ const (
 	ghVolume        = "gh"
 	roleHomesVolume = "role-homes"
 	roleProbeVolume = "role-probe"
-	// testPGVolume is the disk emptyDir an issue pod keeps its own test PostgreSQL's cluster on
-	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres.
+	// testPGVolume is the volume an issue pod keeps its own test PostgreSQL's cluster on
+	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres: a disk emptyDir, or
+	// a generic ephemeral volume of its own where runtime.kubernetes.test_postgres_disk sizes one
+	// (issuePod.mainVolumes).
 	testPGVolume = "testpg"
 	// workloadIdentityTokenVolume is the projected ServiceAccount token a microVM pod's launcher,
 	// an issue pod's or the controller's, exchanges for a Google one to serve the pod's metadata
@@ -121,10 +124,11 @@ const podUser = 1000
 // (Runtime.specOwned), and CheckPod refuses a runtime-owned one, or an exchange or broker one where
 // the deployment names the audience or sets the broker, in the operator's pod — a composed one is
 // the operator's to set, since composing is what the runtime does with it. The image probe's
-// container sets none of its own. The two CLAUDE_* names and claudelaunch.SessionVariable are told
-// a Claude role alone, as the controller's Slack channels are the controller's, and owned in every
-// pod: an operator that could place a Claude Code worker's configuration directory, let the clock
-// prompt it or name another session for its launcher to keep would be undoing the launch
+// container sets one variable of its own, which no worker carries, so it is in probeOwned and not
+// here. The two CLAUDE_* names and claudelaunch.SessionVariable are told a Claude role alone, as
+// the controller's Slack channels are the controller's, and owned in every pod: an operator that
+// could place a Claude Code worker's configuration directory, let the clock prompt it or name
+// another session for its launcher to keep would be undoing the launch
 // (claudelaunch.Environment). CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, CLAUDE_CODE_USE_FOUNDRY and
 // the rest of Claude Code's own variables are not here, and stay the operator's to set.
 // runtime.SessionExclusiveVariable is told a launch that resumes a recorded Oh My Pi session alone,
@@ -152,10 +156,14 @@ var runtimeOwned = func() map[string]bool {
 		// What holds a resumed Oh My Pi to the session it resumes (mainEnvironment).
 		runtime.SessionExclusiveVariable: true,
 	}
-	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> GitConfigEnv sets.
-	for _, entry := range GitConfigEnv() {
+	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> GitConfigEnv sets, and the
+	// reviewer's (gitConfigEnvFor): its two pairs more, no global or system configuration, and the
+	// head and the default branch its role-init checks its own clone out at (agentEnv).
+	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(claim.RoleReviewer)) {
 		owned[entry.Name] = true
 	}
+	owned["LEGION_DEFAULT_BRANCH"] = true
+	owned[workspace.ReviewHeadEnv] = true
 	return owned
 }()
 
@@ -389,9 +397,14 @@ type launch struct {
 	// of the kind its labels name (podKindOf).
 	roles []claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
-	// which workspace-init provisions on the issue's volume (workspace.Location under TreeRoot), or
-	// the root of the controller's own volume, TreeRoot.
+	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
+	// the controller's own volume, TreeRoot.
 	workspace string
+	// roleWorkspace is the workspace the launch's role is told it works in (LEGION_WORKSPACE): the
+	// issue's workspace, and for the reviewer the reviewer's own clone of the issue on the same
+	// volume (workspace.ReviewLocation under TreeRoot), which its role-init makes. Empty for the
+	// controller, whose pod has no workspace.
+	roleWorkspace string
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
 	// Secret's own (Options.ProvidersSecrets, which the runtime points at the providers mount
@@ -404,8 +417,8 @@ type launch struct {
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
 	// (systemPromptPath says where the launcher writes it and who can read it).
 	prompt string
-	// cacheURL is the address of the issue's repository's cache (cacheURL, set by
-	// issuePod.provision), which workspace-init is told.
+	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
+	// pod but the controller's), which workspace-init is told.
 	cacheURL string
 	// gitHubDirs are the directories of the pod's gh bundle, sorted, whose files each role's gh
 	// volume projects — a GitHub owner, or one of its repositories as `<owner>/<repo>` — and
@@ -486,8 +499,9 @@ type keptPod struct {
 // install is made once, at its own image's pin, so a pod kept after the deployment moved its pin
 // and its digest together holds the install of the old pin, whose digest is the old one. A role
 // started in such a pod is told the digest its pod was built under (keptPod.checker), so its shim
-// starts against the install its pod holds, and it can push its work and answer the update round
-// that replaces the pod (leakCheckDrift), where told the digest now it would start no agent at all.
+// starts against the install its pod holds and every push stays checked, until a release of the
+// pod builds the next one under the setting (leakCheckDrift, which drains); told the digest now it
+// would start no agent at all.
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
 
 // leakChecker is the manifest digest this launch's generation is told (leakguard.CheckerVar): the
@@ -577,10 +591,11 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // variant's overlays for every role of it (keptPod.variantFiles).
 //
 // A pod built before an arm's mount was added holds none of that arm's files, so a unit recorded
-// in it starts its role without them — in neither arm, until the update round replaces the pod —
-// since Oh My Pi refuses to start on an entry that is not there and a role that never starts
-// never answers that round (INFRA-484). Each such drop is logged once, at the launch that makes
-// it, naming the issue, the role, the experiment and the arm.
+// in it starts its role without them — in neither arm, until the pod's idle release, since the
+// overlays and the mounts that carry them drain and open no round — since Oh My Pi refuses to
+// start on an entry that is not there, and a role that never starts does no work at all
+// (INFRA-484). Each such drop is logged once, at the launch that makes it, naming the issue, the
+// role, the experiment and the arm.
 //
 // carried are the arms the launch runs in: each arm of l.spec.Variants, in its order, of which
 // the launch names every overlay — every arm for a launch that builds its pod, and for one that
@@ -602,7 +617,7 @@ func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant)
 		}
 		variants = append(variants, held...)
 		if len(dropped) > 0 {
-			r.log.Warn("sandbox runtime: the pod this launch keeps was built before this variant's overlays were mounted; its role starts without them, in neither arm, until the update round replaces the pod",
+			r.log.Warn("sandbox runtime: the pod this launch keeps was built before this variant's overlays were mounted; its role starts without them, in neither arm, until the pod's idle release",
 				"issue", l.spec.Issue, "role", l.spec.Role, "experiment", variant.Experiment, "variant", variant.Name,
 				"dropped", dropped)
 			continue
@@ -1031,7 +1046,9 @@ func (r *Runtime) diskSpec(l launch) corev1.PersistentVolumeClaimSpec {
 // microVM issue pod's (MicroVM.StorageClass), and on storageClass
 // (runtime.kubernetes.storage_class) for every other pod, the controller's in either sandbox
 // included. Whatever declares a pod's disk takes its class from here: a launch (diskSpec) and the
-// boot census, which runs before any runtime is built (IssueDisks.templates).
+// boot census, which runs before any runtime is built (IssueDisks.templates). An issue pod's test
+// database disk is claimed here too, at its own size (issuePod.mainVolumes), so the test database's
+// disk is always on the class of the issue's own.
 func claimSpec(storageClass string, size resource.Quantity, kind podKind, microVM *MicroVM) corev1.PersistentVolumeClaimSpec {
 	if class := microVMDiskClass(kind, microVM); class != "" {
 		storageClass = class
@@ -1101,9 +1118,10 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // carries, beside the two stop-eviction annotations, the configuration the pod is built from
 // (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). A microVM pod's labels carry
-// labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets carry
-// exactly the labels a gVisor pod's do.
+// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
+// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
+// (floorDrift). A microVM pod's labels carry labelSandbox beside its kind's, on the template
+// alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1140,6 +1158,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	annotations := map[string]string{
 		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
 		podShapeAnnotation: r.podShapes[l.shapeKey()],
+		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1240,7 +1259,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(l), []corev1.Volume{config}, roleVolumes,
-		l.kind.mainVolumes(r), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
 // agentSecretsVolumes are, for a pod the runtime enrolls with the secrets broker
@@ -1443,14 +1462,14 @@ func (r *Runtime) mountsProviders() bool {
 
 // providersEntries name the settings whose keys of the providers Secret every pod mounts, sorted:
 // what the image probe names when the kubelet cannot mount one. A provider key is named by its
-// variable (provider_keys.<VAR>) and the session database's URL by its setting, never by the key
-// of the Secret that holds it: a provider_keys value can be the provider's key itself, pasted
-// where its name goes, and this refusal is printed as it is. A providers secret is a launch
-// secret's fixed name.
+// variable (providerEntry: provider_keys.<VAR>, or the words for one that holds a token's run) and
+// the session database's URL by its setting, never by the key of the Secret that holds it: a
+// provider_keys value can be the provider's key itself, pasted where its name goes, and this
+// refusal is printed as it is. A providers secret is a launch secret's fixed name.
 func (r *Runtime) providersEntries() []string {
 	entries := slices.Concat(slices.Collect(maps.Keys(r.providerKeys)), r.providersSecrets)
 	for i, entry := range entries[:len(r.providerKeys)] {
-		entries[i] = "provider_keys." + entry
+		entries[i] = providerEntry(entry)
 	}
 	if r.sessionStore.DSNSecretKey() != "" {
 		entries = append(entries, "runtime.kubernetes.session_dsn_secret")
@@ -1466,7 +1485,7 @@ func (r *Runtime) providersEntryOf(key string) string {
 	var entries []string
 	for variable, secretKey := range r.providerKeys {
 		if secretKey == key {
-			entries = append(entries, "provider_keys."+variable)
+			entries = append(entries, providerEntry(variable))
 		}
 	}
 	if slices.Contains(r.providersSecrets, key) {
@@ -1477,6 +1496,17 @@ func (r *Runtime) providersEntryOf(key string) string {
 	}
 	slices.Sort(entries)
 	return strings.Join(entries, " and ")
+}
+
+// providerEntry is variable, a provider_keys variable, as providersEntries and providersEntryOf name
+// its setting: `provider_keys.<VAR>`, or `a provider_keys variable that holds a token's run` where
+// variable holds one (redact.TokenShaped). providerVarName takes capitals, so an upper-case token
+// pasted where the variable goes, such as an access key's id, passes the loader.
+func providerEntry(variable string) string {
+	if redact.TokenShaped(variable) {
+		return "a provider_keys variable that holds a token's run"
+	}
+	return "provider_keys." + variable
 }
 
 // sessionDSNPointer is OMP_SESSION_SQL_DSN_FILE naming the mounted session database URL, none
@@ -1784,10 +1814,10 @@ const (
 )
 
 // initEnvironment is workspace-init provision's contract: the image's PATH, its in-memory TMPDIR,
-// the mounted provisioning token, the repository cache URL and bearer-token file, and the XDG
-// configuration home. Its PATH names no directory on the issue's disk, so the git and jj it
-// resolves are never ones an agent put there; it carries no tool-path variables. A pod's own
-// ephemeral disk is created with the pod and empty, so its provision is the first. A kept volume
+// the mounted provisioning token, the repository cache URL and bearer-token file, and the four XDG
+// base directories (xdgEnvironment). Its PATH names no directory on the issue's disk, so the git
+// and jj it resolves are never ones an agent put there; it carries no tool-path variables. A pod's
+// own ephemeral disk is created with the pod and empty, so its provision is the first. A kept volume
 // (keptVolume) holds the clone and the workspace that the issue's earlier pods left, and its
 // provision reuses what the volume holds (workspace.Provision). Nothing here sizes a wait on
 // another pod: each issue pod provisions its own clone on the issue's own disk, which no other pod
@@ -1872,8 +1902,10 @@ func (r *Runtime) LaunchBound() time.Duration {
 // image's, so no directory of the issue's disk leads PATH. The GIT_CONFIG pairs are the GitHub
 // credential of every git the role runs, in the issue's clone or outside it, and two settings that
 // would run a program another role planted in the clone, the fsmonitor and the hooks, turned off
-// (GitConfigEnv); other settings of the shared clone can still run one. A Claude Code role, and no
-// other, is also told Claude Code's own three (claudelaunch.Environment, runsClaude) and the
+// (GitConfigEnv); other settings of the shared clone can still run one. The reviewer's git reads
+// no global or system configuration either, and the fsmonitor off and the hooks at /dev/null
+// after those pairs (gitConfigEnvFor). A Claude Code role, and no other, is also told Claude
+// Code's own three (claudelaunch.Environment, runsClaude) and the
 // session its launcher keeps (claudelaunch.SessionVariable). An Oh My Pi role that resumes a
 // recorded session, and no other launch, is told last that the session is its alone
 // (runtime.SessionExclusiveVariable=1).
@@ -1901,7 +1933,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PATH", podPath(legionDir))
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
-	env = append(env, GitConfigEnv()...)
+	env = append(env, gitConfigEnvFor(spec.Role)...)
 	// The shared public leak check every write of this role runs first: its `legion gh` and its
 	// pushes each resolve PUBLIC_LEAK_CHECK before anything else (leakguard's Resolve) and, told
 	// the deployment's checker (leakguard.CheckerVar), refuse the write when they find no check.
@@ -2033,8 +2065,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 // gitConfigPairs are the git configuration entries GitConfigEnv sets: the helper for
 // https://github.com reset, then set to `legion git-credential` (workspace.GitHubCredentialHelper),
 // and credential.useHttpPath on for github.com, so git hands the helper the path whose owner picks
-// the token; then core.fsmonitor off and core.hooksPath at /dev/null, so no git a role runs starts
-// the fsmonitor program or a hook any configuration file names. The issue's roles share the
+// the token (workspace.GitHubCredentialPairs, which the leak guard's read of a push's destination
+// also carries); then core.fsmonitor off and core.hooksPath at /dev/null, so no git a role runs
+// starts the fsmonitor program or a hook any configuration file names. The issue's roles share the
 // clone, and each can write its `.git/config` and hooks, so without these a `git status` or `git
 // commit` of one role would run a program another planted, with the first role's credentials.
 // These are two of the settings that can do so, not all: a diff driver, a filter driver or a
@@ -2043,13 +2076,10 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 // settings of workspace.PackWindowConfig, so every git a role runs, the git jj runs for a push or a
 // fetch among them, maps packs in small windows whatever image the deployment runs; a role's own
 // `-c` still overrides one for its command.
-var gitConfigPairs = append([][2]string{
-	{"credential.https://github.com.helper", ""},
-	{"credential.https://github.com.helper", workspace.GitHubCredentialHelper},
-	{"credential.https://github.com.useHttpPath", "true"},
+var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]string{
 	{"core.fsmonitor", ""},
 	{"core.hooksPath", "/dev/null"},
-}, workspace.PackWindowConfig()...)
+}, workspace.PackWindowConfig())
 
 // GitConfigPairs is gitConfigPairs, the git settings every process of a pod gets, for `legion
 // gh`, which hands the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key
@@ -2068,14 +2098,34 @@ func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 // LEGION_GH_OWNERS_DIR (ghAgentEnv), and a fork of a repository of such an owner, whose own owner
 // has no directory, from the directory of the fork's parent or else its source, which it reads
 // from GitHub with GH_CONFIG_DIR's token; `legion gh` adds its own entry after these
-// (withGitHubUseHTTPPath, cmd/legion/gh.go). Exported for rolegitconfig, which prints it for a Job
-// that runs no daemon.
+// (withGitHubUseHTTPPath, cmd/legion/gh_child.go). Exported for rolegitconfig, which prints it
+// for a Job that runs no daemon.
 func GitConfigEnv() []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: "GIT_CONFIG_COUNT", Value: strconv.Itoa(len(gitConfigPairs))}}
 	for i, pair := range gitConfigPairs {
 		env = append(env,
 			corev1.EnvVar{Name: "GIT_CONFIG_KEY_" + strconv.Itoa(i), Value: pair[0]},
 			corev1.EnvVar{Name: "GIT_CONFIG_VALUE_" + strconv.Itoa(i), Value: pair[1]})
+	}
+	return env
+}
+
+// gitConfigEnvFor is role's git environment: GitConfigEnv, and for the reviewer
+// workspace.ReviewGitEnv of gitConfigPairs followed by the fsmonitor off and the hooks at
+// /dev/null (workspace.ReviewGitConfig), which git reads last and so takes, with no global or
+// system configuration. gitConfigPairs stay first for `legion gh`, which hands the git gh runs only
+// the pairs that are one of them (cmd/legion's ghChildGitConfig), so that git keeps its fsmonitor
+// off and its hooks at /dev/null too. The reviewer's own git, the image's git wrapper, also puts
+// the reviewer's two settings in front of every subcommand, and --no-ext-diff and --no-textconv
+// after the ones that read a diff (packages/daemon/docker/git).
+func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
+	if role != claim.RoleReviewer {
+		return GitConfigEnv()
+	}
+	var env []corev1.EnvVar
+	for _, entry := range workspace.ReviewGitEnv(slices.Concat(gitConfigPairs, workspace.ReviewGitConfig())) {
+		name, value, _ := strings.Cut(entry, "=")
+		env = append(env, corev1.EnvVar{Name: name, Value: value})
 	}
 	return env
 }

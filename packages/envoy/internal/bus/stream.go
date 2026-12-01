@@ -71,12 +71,27 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
+	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
+	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
+	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
+	// narrower than KVWrite (natsgrant.ListenerState).
+	ListenerStateBucket = "envoy_listener"
+	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
+	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
+	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
+	// of its own because that listener gives the two buckets different ages: a last-seen record
+	// must outlive the session's last-seen window, 4 hours at that listener's default session
+	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
+	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
+	LastSeenBucket = "envoy_last_seen"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects
-	// (dispatch://INFRA-3862). It is deliberately in no list of the buckets a static grant
-	// reaches (ListenerBuckets): only the auth service grants its calls, so a hub that runs none
-	// refuses both its write and its read, which both sides read as no project being private.
+	// it and the listeners read it to hold each session to its token's projects. It is deliberately
+	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
+	// grants its calls, so a hub that runs none refuses both its write and its read, which both
+	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
 	// SessionConsumersBucket records each listener session's consumer name on the notification
 	// stream (envoy-infra consumer-names). The NATS writer hold protects it: only the operator
@@ -143,6 +158,85 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 	return config, true
 }
 
+// LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
+// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
+// machine registered it, because the listener of dispatch://INFRA-557 and dispatch://INFRA-6344
+// will read them across machines: a role claim (RoleClaimBucket, one bucket for the whole fleet)
+// names its holder session and no machine, so that listener will read a lapsed holder's record on
+// whichever machine the role is asked about, not only on the one the holder registered through.
+// A key scoped to the writing machine would leave such a read with no record to find.
+const LastSeenPrefix = "seen."
+
+// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
+// key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
+// other machine's lease key. The machine's token in it is its durable's name in the bucket's
+// spelling (listenerStateToken).
+func ListenerLeaseKey(machineID string) string {
+	return "lease." + listenerStateToken(ListenerDurable(machineID))
+}
+
+// ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
+// listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
+// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
+// write of its own machine's ledger keys and of no other machine's.
+func ListenerLedgerPrefix(durable string) string {
+	return "delivery." + listenerStateToken(durable) + "."
+}
+
+// ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
+// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
+// vouches for the lease record released at that revision. No listener of this build writes or
+// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
+// stops gracefully will write that mark, and the pod that takes the record will read it before it
+// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
+// a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
+// the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
+// the machine alone, so a mark that names the revision a stopping pod released says nothing about
+// the record another pod wrote when it took the lease. durable is spelled in the key as
+// listenerStateToken spells it.
+func ListenerHandBackPrefix(durable string) string {
+	return "handback." + listenerStateToken(durable) + "."
+}
+
+// listenerStateToken is durable, a listener's durable name (ListenerDurable), as one token of a
+// key of ListenerStateBucket. nats.go takes a key only in its alphabet, `-`, `/`, `_`, `=`, `.`, a
+// letter or a digit (nats.go@v1.55.0 kv.go validKeyRe), and a `.` there separates two tokens of the
+// key, so every byte outside that alphabet, and a `.`, is written as `/` and its two upper-case hex
+// digits: the `%` that starts each escape in a dotted machine id's durable
+// (listener-host%2Eexample%2Einternal) is `/25`, so that machine's lease key is
+// `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so a durable
+// that holds only `-`, `_`, `=`, letters and digits, such as listener-example-host, is its own
+// token. A durable never holds a `/`, which listenerName escapes, so no two durables give one
+// token, and each machine's grant (natsgrant.ListenerState) names its own keys alone.
+func listenerStateToken(durable string) string {
+	keySafe := func(c byte) bool {
+		return c == '-' || c == '/' || c == '_' || c == '=' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	}
+	escape := false
+	for i := range len(durable) {
+		if !keySafe(durable[i]) {
+			escape = true
+			break
+		}
+	}
+	if !escape {
+		return durable
+	}
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(3 * len(durable))
+	for i := range len(durable) {
+		if c := durable[i]; keySafe(c) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('/')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0x0f])
+		}
+	}
+	return b.String()
+}
+
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
 // role lanes and the exception lanes.
 const NotificationTopicPrefix = "notifications."
@@ -157,7 +251,7 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
 // service's answers both carry). A session on a host user it shares with the host's listener can
 // still have a message stored under it, by a stream update that adds a subject transform, until
-// the host's sessions connect through the auth service (dispatch://INFRA-840).
+// the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
@@ -423,9 +517,9 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): what a reader of all
-// of them filters the stream's subjects on and reads each role's own token back out of
-// (Client.KeptRoleLanes).
+// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): the listener's
+// kept-role sweep walks every role's copies through KeptRoleSubject(">") and reads each copy's role
+// back out of its subject after this prefix (cmd/listener/role_keep_sweep.go, walkKeptCopies).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
 // KeptRoleSubject is the kept lane of role: the role messages the listener could not deliver, each
@@ -466,9 +560,10 @@ var streamSubjects = []string{
 	DispatchTopicPrefix + ">",
 	"notifications.github.>",
 	"notifications.slack.>",
-	// The Go Legion daemon's notices for the project's controller
-	// (notifications.legion.<project>.controller); its workflow notices go to each owning
-	// architect's role topic.
+	// The Go Legion daemon's state lane (notifications.legion.<token>.state) and, from a daemon of
+	// an earlier release, its controller notices (notifications.legion.<project>.controller; a
+	// current daemon sends them to the controller's role topic); its workflow notices go to each
+	// owning architect's role topic.
 	"notifications.legion.>",
 	"notifications.ghostwispr.>",
 	"notifications.whatsapp.>",
@@ -548,8 +643,9 @@ var privateStreamSubjects = []string{
 	// message sent to one session (contracts.AgentSubject, and contracts.LegacyAgentSubject in
 	// the old form).
 	contracts.AgentTopicPrefix + ">",
-	// The Legion daemon's notices for one project's controller (daemon notify.ControllerTopic),
-	// which only the session holding that project's controller role may register
+	// The Legion daemon's state lane (notifications.legion.<token>.state), which no session may
+	// register, and, from a daemon of an earlier release, its notices for one project's
+	// controller, which only the session holding that project's controller role may register
 	// (ControllerNoticeRole), and no other session may.
 	contracts.LegionNoticeTopicPrefix + ">",
 	// A failed delivery's report, carrying the undelivered message's payload and the session it
@@ -635,12 +731,11 @@ func NamesControllerNoticeLane(topics []string) bool {
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
 // receives what its own consumer delivers and nothing else, the lane's core subscription having
-// gone with the rest of that receive path (INFRA-771). roles is what the session holds, as each
-// controller role's own claim record says (store.Registry's controllerLaneRoles, which reads the
-// record of every lane's role from the claim bucket rather than the listener's copy of the
-// claims), so a session that lost the role loses the lane at its next registration. A session id
-// holding `*` or `>` makes a wildcard of its "own" agent subject, which is no session's alone and
-// counts too.
+// gone with the rest of that receive path. roles is what the session holds, as each controller
+// role's own claim record says (store.Registry's controllerLaneRoles, which reads the record of
+// every lane's role from the claim bucket rather than the listener's copy of the claims), so a
+// session that lost the role loses the lane at its next registration. A session id holding `*` or
+// `>` makes a wildcard of its "own" agent subject, which is no session's alone and counts too.
 func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	if !OverlapsPrivateStreamSubject(topic) {
 		return false
@@ -790,9 +885,9 @@ const streamGenerationKey = "dispatch.stream-generation"
 // their last registration - about 60 to 85 at the rates above - plus the consumers a hub still
 // holds from before the sweep existed.
 //
-// dispatch://INFRA-514's capacity gate asks for at least twice the larger of the stream's consumer
-// count and that measured population, so the gate's own number is 9,102 to 12,894 across the two
-// readings. 24000 is 1.9 to 2.6 times the gate's number and 3.7 to 5.3 times that population. The
+// The stream's capacity gate asks for at least twice the larger of the stream's consumer count and
+// that measured population, so the gate's own number is 9,102 to 12,894 across the two readings.
+// 24000 is 1.9 to 2.6 times the gate's number and 3.7 to 5.3 times that population. The
 // reading sets it: at the fleet's growth between the two, a cap only 1.2 to 1.3 times the gate's
 // own number would need raising again within a release or two, and the cap costs nothing while it
 // is not reached, since the server allocates per live consumer. It costs what its consumers cost
@@ -821,27 +916,42 @@ const (
 )
 
 // connectedDefaultsAnUnsetCap is serverDefaultsAnUnsetCap of the version conn's server reports,
-// read as natsversion.ConnectedVersion reads it: only once the connection reports one. A
-// connection that is reconnecting or draining answers "" for its server's version. A bus
-// connection buffers nothing while it reconnects (ReconnectBufSize -1, internal/bus Connect), so
-// an ensure's request on it then fails at once; but a reconnect that lands between an empty read
-// and the ensure's first request let the ensure write the stream with an older server's answer:
-// on nats-server 2.15 a stream with no consumer cap, capped at 1000, was left as it is. A
-// connection that reports no version before ctx is done or the wait passes answers the error, and
-// the caller decides nothing; a ctx already done looks once
+// read through the client's read (versionRead), as natsversion.ConnectedVersion reads
+// it: only once the connection reports one. A connection that is reconnecting or draining answers
+// "" for its server's version. A bus connection buffers nothing while it reconnects
+// (ReconnectBufSize -1, internal/bus Connect), so an ensure's request on it then fails at once; but
+// a reconnect that lands between an empty read and the ensure's first request let the ensure write
+// the stream with an older server's answer: on nats-server 2.15 a stream with no consumer cap,
+// capped at 1000, was left as it is. A connection that reports no version before ctx is done or the
+// wait passes answers the error, and the caller decides nothing; a ctx already done looks once
 // (TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion).
-func connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := connectedVersion(ctx, conn)
+func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
+	version, err := c.versionRead()(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-// connectedVersion is the read connectedDefaultsAnUnsetCap makes, natsversion.ConnectedVersion; a
-// test replaces it to put a second outage exactly between a reconnect and that read
-// (TestAFlapRunsTheSecondDisconnectHookAtOnce).
-var connectedVersion = natsversion.ConnectedVersion
+// versionRead is the read of the connected server's version the client's stream ensure and keeper
+// decide by (connectedDefaultsAnUnsetCap): withConnectedVersion's, or natsversion.ConnectedVersion
+// for a client that set none, a zero-value Client, and a nil one: the operator's make of the
+// stream reads through the client that owns its connection, and none does (EnsureNotificationStream).
+func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
+	if c == nil || c.connectedVersion == nil {
+		return natsversion.ConnectedVersion
+	}
+	return c.connectedVersion
+}
+
+// withConnectedVersion replaces natsversion.ConnectedVersion, the read of the connected server's
+// version that one client's stream ensure and keeper decide by (versionRead), with read: a test
+// puts a second outage exactly between a reconnect and that read
+// (TestAFlapRunsTheSecondDisconnectHookAtOnce). nil keeps natsversion.ConnectedVersion. No program
+// sets it.
+func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
+}
 
 // serverDefaultsAnUnsetCap reports whether serverVersion is the version of a server that applies
 // its own default consumer cap to a stream that sets none: nats-server

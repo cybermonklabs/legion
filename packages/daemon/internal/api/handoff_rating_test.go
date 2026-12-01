@@ -143,7 +143,7 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 		reason *string
 	}{{rating: new(3), reason: new("The plan fit the work.")}, {reason: new("")}} {
 		message := refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass",
-			PlanRating: named.rating, PlanReason: named.reason, CheckOpenedAt: &checkOpenedAt}), http.StatusBadRequest, "PLAN_RATING_UNEXPECTED")
+			PlanRating: named.rating, PlanReason: named.reason, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadRequest, "PLAN_RATING_UNEXPECTED")
 		for _, want := range []string{"this report on look 2 of LEGION-208's production check", "only the completion that ends the retro rates the plan", "nothing was recorded"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("the refusal = %q, want it to say %q", message, want)
@@ -157,7 +157,7 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 		t.Fatalf("GitHub was asked for %v before the refusals, want nothing: the rating is refused before any read", served)
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
 	got := facts.recorded()
 	if report, ok := got[len(got)-1].(intake.CheckReport); len(got) != 1 || !ok || report.Claim != worker.token {
 		t.Fatalf("facts after the report without the rating = %#v, want %s's one report", got, worker.token)
@@ -306,10 +306,10 @@ func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, "LEGION-208", phase.Retro)
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-			// A live claim registers at this daemon's own contract (DaemonAPIVersion), so a band at
-			// another is a claim recorded stale. A stale claim is served in its turn (staleClaim), and
-			// its grants are minted first, as TestAnOldPluginRetroStillCompletesWhereItIsServed mints
-			// its one.
+			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
+			// band at any other is put there as a stale claim, which is served in its turn
+			// (staleClaim), and its grants are minted first, as
+			// TestAnOldPluginRetroStillCompletesWhereItIsServed mints its one.
 			grants := []string{implementer.grant(t), implementer.grant(t), implementer.grant(t)}
 			if band.contract != DaemonAPIVersion() {
 				h.makeStale(t, implementer.token, implementer.session, implementer.secret, band.contract)
@@ -779,10 +779,10 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 400+i)
 			seedIssueAt(t, h, key, row.at)
 			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-			// A live claim registers at this daemon's own contract (DaemonAPIVersion), so a row at
-			// another is a claim recorded stale. A stale claim is served in its turn (staleClaim), and
-			// its grant is minted first, as TestAnOldPluginRetroStillCompletesWhereItIsServed mints its
-			// one.
+			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
+			// row at any other is put there as a stale claim, which is served in its turn
+			// (staleClaim), and its grant is minted first, as
+			// TestAnOldPluginRetroStillCompletesWhereItIsServed mints its one.
 			req := row.request(implementer)
 			req.GrantID = implementer.grant(t)
 			if row.contract != DaemonAPIVersion() {

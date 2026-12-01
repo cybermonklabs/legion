@@ -3,6 +3,7 @@ package leakguard
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
@@ -47,11 +49,11 @@ func noGraphQL(record string) string {
 }
 
 // curlStandIn is a stand-in curl. It appends a line to record with its arguments and with the
-// GH_TOKEN, GITHUB_TOKEN and SSLKEYLOGFILE it was given (readCalls reads it), writes its standard
-// input to stdin, and then does what then says.
+// GH_TOKEN, GITHUB_TOKEN, SSLKEYLOGFILE, proxies and trust stores it was given (readCalls reads
+// it), writes its standard input to stdin, and then does what then says.
 func curlStandIn(record, stdin, then string) string {
-	return `printf 'argv=%s\tghtoken=%s\tgithubtoken=%s\tsslkeylog=%s\thttpsproxy=%s\tallproxy=%s\tcertfile=%s\tcertdir=%s\tcabundle=%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${SSLKEYLOGFILE-unset}" ` +
-		`"${HTTPS_PROXY-unset}" "${ALL_PROXY-unset}" "${SSL_CERT_FILE-unset}" "${SSL_CERT_DIR-unset}" "${CURL_CA_BUNDLE-unset}" >> ` +
+	return `printf 'argv=%s\tghtoken=%s\tgithubtoken=%s\tsslkeylog=%s\thttpsproxy=%s\thttpsproxylower=%s\tallproxy=%s\tallproxylower=%s\tnoproxy=%s\tnoproxylower=%s\tcertfile=%s\tcertdir=%s\tcabundle=%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${SSLKEYLOGFILE-unset}" ` +
+		`"${HTTPS_PROXY-unset}" "${https_proxy-unset}" "${ALL_PROXY-unset}" "${all_proxy-unset}" "${NO_PROXY-unset}" "${no_proxy-unset}" "${SSL_CERT_FILE-unset}" "${SSL_CERT_DIR-unset}" "${CURL_CA_BUNDLE-unset}" >> ` +
 		shQuote(record) + "\n" + "cat > " + shQuote(stdin) + "\n" + then
 }
 
@@ -431,6 +433,57 @@ func TestCurlCarriesTheTokenOnItsStandardInput(t *testing.T) {
 	}
 }
 
+// Under `agent-secrets NAME -- git push`, whose NAME the secrets broker's airlock holds back, both
+// HTTPS_PROXY and https_proxy name the airlock's proxy (TokenChildKeeps). The curl read of a gh
+// directory's token keeps neither of them and no ALL_PROXY or all_proxy, which curl would fall
+// back to, so it connects to GitHub directly. The curl read of the caller's own GH_TOKEN or
+// GITHUB_TOKEN, the airlock's placeholder under `agent-secrets GH_TOKEN`, keeps the airlock's
+// proxy, which alone swaps that placeholder for the real token, and the caller's ALL_PROXY as
+// before. Each keeps the caller's NO_PROXY and no_proxy as they are, and none keeps a trust store.
+// TestCurlCarriesTheTokenOnItsStandardInput is the case with no airlock, where each keeps the
+// caller's HTTPS_PROXY and ALL_PROXY.
+func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing.T) {
+	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
+	env := []string{"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
+		"NO_PROXY=localhost,.internal", "no_proxy=localhost,.svc", "SSL_CERT_FILE=/dev/null"}
+	keptLists := map[string]string{"noproxy": "localhost,.internal", "noproxylower": "localhost,.svc", "certfile": "unset"}
+	callers := map[string]string{"httpsproxy": airlock, "httpsproxylower": airlock, "allproxy": "http://127.0.0.1:1", "allproxylower": "http://127.0.0.1:2"}
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		token string
+		want  map[string]string
+	}{
+		{
+			name: "a gh directory's token", token: theToken,
+			want: map[string]string{"httpsproxy": "unset", "httpsproxylower": "unset", "allproxy": "unset", "allproxylower": "unset"},
+		},
+		{name: "the caller's GH_TOKEN", extra: []string{"GH_TOKEN=callers-placeholder-not-a-secret"}, token: "callers-placeholder-not-a-secret", want: callers},
+		{name: "the caller's GITHUB_TOKEN", extra: []string{"GITHUB_TOKEN=callers-other-not-a-secret"}, token: "callers-other-not-a-secret", want: callers},
+	} {
+		want := maps.Clone(tc.want)
+		maps.Copy(want, keptLists)
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs, append(slices.Clone(env), tc.extra...)...)
+			if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+				t.Fatalf("read %q, %v; want curl's private", visibility, err)
+			}
+			calls := readCalls(t, rig.curl)
+			if len(calls) != 1 {
+				t.Fatalf("curl ran %d times, want once", len(calls))
+			}
+			for key, want := range want {
+				if got := calls[0][key]; got != want {
+					t.Errorf("curl ran with %s=%q, want %q", key, got, want)
+				}
+			}
+			if stdin, err := os.ReadFile(rig.curlStdin); err != nil || string(stdin) != "Authorization: Bearer "+tc.token+"\n" {
+				t.Errorf("curl's standard input held %q (%v), want the token's one header", stdin, err)
+			}
+		})
+	}
+}
+
 // A token that holds a line break, a carriage return included, is never sent: curl reads the
 // header on its standard input a line at a time, so the break would put a header of the token's
 // own on the request. The caller's GH_TOKEN or GITHUB_TOKEN, and the password `gh auth
@@ -599,7 +652,19 @@ func shorten(t *testing.T, bound *time.Duration, d time.Duration) {
 // within the caller's bound, and gets what is left of it as its --max-time. The guard's bound is
 // ghReadBound inside a caller's 15 s (the bound `legion gh` gives the shared check's own read),
 // here shortened to 1 s; or the caller's deadline less curlReserve where that is sooner, here a
-// deadline of 6 s and a reserve of 3 s.
+// deadline of 12 s and a reserve of 9 s, so gh is stopped 3 s in. In that case ghReadBound is a
+// minute, longer than the caller's whole bound: only the reserve can stop gh before the caller's
+// deadline, so a guard that ignored the reserve would leave gh to the caller's stop, and the call
+// would be refused.
+//
+// What each case bounds is the product's: the call answers inside the caller's deadline. The time
+// between the stop and the answer is a stop of the hanging shell, a token read through the
+// stand-in gh and a run of the curl stand-in, and what that takes is the runner's to decide: with
+// the second case's deadline 3 s after its stop, a loaded daemon-go leg took 6.185 s of a 6 s
+// deadline, beside cmd/legion's tests on the same runner. So its deadline is 9 s after the stop,
+// about three times the longest post-stop time seen, and the stop stays at 3 s, which is what the
+// case is about: the --max-time check below reads the stop, and a guard that answered late would
+// still fail the deadline.
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -608,7 +673,7 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 		caller, ghBound, reserve, stoppedAt time.Duration
 	}{
 		{name: "the read's own cap", caller: 15 * time.Second, ghBound: time.Second, reserve: curlReserve, stoppedAt: time.Second},
-		{name: "the caller's deadline less the reserve", caller: 6 * time.Second, ghBound: ghReadBound, reserve: 3 * time.Second, stoppedAt: 3 * time.Second},
+		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second, stoppedAt: 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shorten(t, &ghReadBound, tc.ghBound)

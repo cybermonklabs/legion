@@ -132,14 +132,19 @@ func namedRequest(request string, err error) error {
 // when missing.
 //
 // Its lines, the WARNs of its waits and of a request it sends again, go where the client that owns
-// conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning).
+// conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning),
+// and its hang guard and the limits of its reads run on that client's clock, the real one when no
+// client owns conn (WithClock, ownClock): it looks that client up once (clientOwning).
 func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
-	return ensureKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, config)
+	owner := clientOwning(conn)
+	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), startHangGuard, conn, js, config)
 }
 
 // ensureKeyValue is EnsureKeyValue with guard, its hang guard, named by the caller: a test of the
 // guard shortens it, and every other caller is EnsureKeyValue, which passes startHangGuard. Its
-// lines go to logger.
+// lines go to logger. The guard and the limits of its reads run on the clock ctx carries
+// (withWaitClock), the real one when it carries none: EnsureKeyValue's is the clock of the client
+// that owns conn.
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	mode := openOnly
 	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
@@ -507,18 +512,20 @@ func copiesBehind(info *nats.StreamInfo, replicas int) string {
 // ends or the start's hang guard passes (startHangGuard), the update in flight then abandoned
 // (updateStream). The session reaper also makes this call on each pass, under a context of one
 // RequestTimeout, since a pass has no start behind it and its next tick asks again. Its lines go
-// where EnsureKeyValue's go: to the logger of the client that owns conn (loggerOwning).
+// where EnsureKeyValue's go: to the logger of the client that owns conn (loggerOwning), and its hang
+// guard and the limits of its reads run on that client's clock, the real one when no client owns
+// conn (WithClock, ownClock), the client looked up once (clientOwning).
 func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	if maxAge <= 0 {
 		return 0, nil
 	}
 	owner := clientOwning(conn)
 	operatorMade := owner != nil && owner.operatorMade
-	ctx, cancel := hangGuard(ctx, startHangGuard)
+	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), startHangGuard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	js = readsRefusals(conn, namedJetStream(conn, js))
-	logger := loggerOwning(conn)
+	logger := owner.log()
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })

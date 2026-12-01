@@ -59,11 +59,14 @@ func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.Jet
 // openCopiedBucket opens bucket, one a listener copies, with its configuration at replicas copies
 // (CopiedBucketConfig), as mode says: CreateCopiedBucket's and CreateMissingCopiedBucket's one body.
 // Its lines go where EnsureKeyValue's do: where the client that owns conn writes, and where
-// slog.Default() points at each line when no client owns it (loggerOwning).
+// slog.Default() points at each line when no client owns it (loggerOwning); and its hang guard and
+// the limits of its reads run on that client's clock, the real one when no client owns conn
+// (WithClock, ownClock), as EnsureKeyValue's do: it looks that client up once (clientOwning).
 func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+	owner := clientOwning(conn)
+	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), startHangGuard, conn, js, &config, mode)
 }

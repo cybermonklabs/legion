@@ -102,14 +102,29 @@ release archives and worker image, so any change to one needs a new tag rather t
 rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
 through the module's `replace` on ../envoy, public and internal, so a change to any of them
 changes the binary and must release one, and the envoy module's own go.mod and go.sum decide
-which versions of their dependencies it links. That list is written here by hand; this is the
-command that prints it, to be run from packages/daemon, once for each target
-.github/go-release-targets.json lists, whenever what the binary links moves:
+which versions of their dependencies it links. The build runs in the workspace the root go.work
+binds (`go env GOWORK` in packages/daemon names it, and release.yaml sets no GOWORK), so its go,
+godebug, use and replace lines set what the binary builds with: one `godebug` line added to it
+changed the binary's default GODEBUG and its bytes. go.work and go.work.sum are in the list for
+that. The list is written here by hand; this is the command that prints its envoy packages, to be
+run from packages/daemon, once for each target .github/go-release-targets.json lists (a file a
+build constraint keeps to one target links its imports into that target's binary alone), whenever
+what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
-packages/daemon/cmd/legion/release_list_test.go (TestTheReleaseListNamesEveryEnvoyPackageLegionLinks,
-in daemon-go) runs that command for each target and fails naming each package the list misses,
-with the targets that link it, or that no target links any longer.
+Two checks hold the list. packages/daemon/cmd/legion/release_list_test.go
+(TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
+and fails naming each package the list misses, with the targets that link it, or that no target
+links any longer. It fails too naming each module file the build reads that no listed path
+covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
+list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
+every change the go_notices filter selects, which names release.yaml, the target list, the check
+and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
+runs it after the module cache that filter restores: it reads the step that
+expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
+and the files git reads them as, so it also holds go.work, the release scripts and the target list,
+which no `go list` names. The check's header says which program it asks each question of, and
+what it fails on.
 
 ## Why GOPROXY falls through to direct
 
@@ -315,6 +330,22 @@ dependency code (.github/scripts/check-release-credentials.sh reads the actions'
 check fails a push's run without the list. publish needs this job, and its claude-envoy steps
 run only when it succeeded.
 
+## Why the jobs that read a secret run on the release Environment
+
+DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the
+repository, and the Environment's branch policy admits runs from main alone. A push or a
+dispatched run of any other branch runs that branch's own workflow files, and a pull request's
+jobs run its own, so a repository secret could be printed by any change that edits a workflow
+before a person reviews it; an Environment secret reaches a job only when the run is on main,
+whose workflow files came through review and the merge queue. So publish, claude_envoy_names,
+release-notes-names.yaml's job (which legion_names, pi_envoy_names and pi_legion_names call, and
+release-envoy-listener.yaml's release_names), the listener's release_publish and envoy-infra's
+publish each name `environment: release`, with `deployment: false`, which reads the
+Environment's secrets and records no deployment. A caller passes no secret to the called
+workflow: `on.workflow_call` cannot pass an Environment's secret, and the called job reads it
+itself. .github/scripts/check-workflow-secrets.py holds every workflow to this; the Environment and
+its branch policy are repository settings.
+
 ## What the publish job runs, and why one job publishes all four packages
 
 Publishes what the four build jobs made, in one job for all four packages, so their release
@@ -424,10 +455,10 @@ that pair from npm on a stale-plugin relaunch.
 
 legion_build chooses the archives' bytes, and hands over only them and the version. This
 step puts the checkout back on the run's commit, then names the archives itself, from that
-version and that commit's target list; release-push.sh handed refuses a version that is not
-X.Y.Z and an artifact that is not exactly those archives, each a regular file, and prints the
-tag. SHA256SUMS is then written over them, and the tag and the explicit lists go to the
-steps after it, from "legion: Tag release" on.
+version and that commit's target list, which it reads through `release-push.sh legion-targets`;
+release-push.sh handed refuses a version that is not X.Y.Z and an artifact that is not exactly
+those archives, each a regular file, and prints the tag. SHA256SUMS is then written over them,
+and the tag and the explicit lists go to the steps after it, from "legion: Tag release" on.
 
 ## Why the deploy key reaches legion's tag step alone
 
@@ -469,7 +500,7 @@ released it.
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand DEPLOY_KEY and every other repository secret to a job that runs a
+`inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:

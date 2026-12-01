@@ -2,7 +2,7 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
-import { blockInvalidDescription } from "../issue/event-description";
+import { blockInvalidDescription, noRoleRecorder } from "../issue/event-description";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
@@ -69,6 +69,8 @@ function describe(
         : `set the default assignee of ${event.payload.project} to ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "removed" : "updated"} architecture source ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "removed" : "updated"} spec source ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced":
@@ -283,12 +285,31 @@ function describe(
             { sessionId: event.payload.session_id, storedTitle: undefined },
             " from an ask's followers",
           ];
+    case "thread.follower_added":
+      return event.actor.kind === "session" && event.actor.id === event.payload.session_id
+        ? "followed a thread"
+        : [
+            "added ",
+            { sessionId: event.payload.session_id, storedTitle: undefined },
+            " to a thread's followers",
+          ];
+    case "thread.follower_removed":
+      return event.actor.kind === "session" && event.actor.id === event.payload.session_id
+        ? "left a thread"
+        : [
+            "removed ",
+            { sessionId: event.payload.session_id, storedTitle: undefined },
+            " from a thread's followers",
+          ];
     case "block.repaired":
       return `repaired server-owned state on block ${event.payload.block_id}`;
     case "block.invalid":
       return blockInvalidDescription(event.payload);
-    case "result.recorded":
-      return `recorded ${event.payload.verdict} for check ${event.payload.check_block_id} at ${event.payload.commit_sha} as ${event.payload.role}`;
+    case "result.recorded": {
+      const { issue, role } = event.payload;
+      const recorder = role !== "" ? role : noRoleRecorder(event.actor.kind, issue);
+      return `recorded ${event.payload.verdict} for check ${event.payload.check_block_id} at ${event.payload.commit_sha} as ${recorder}`;
+    }
     case "result.retracted":
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).

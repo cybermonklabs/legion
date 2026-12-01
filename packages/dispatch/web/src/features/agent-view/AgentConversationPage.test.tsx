@@ -10,6 +10,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  // biome-ignore lint/style/noRestrictedImports: user-event's paste carries text, never files, and the row below pastes a picture into the live composer
+  fireEvent,
   type RenderResult,
   render,
   screen,
@@ -22,6 +24,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -1496,14 +1499,18 @@ async function caretAt(user: UserEvent, input: HTMLTextAreaElement, at: number):
 
 function commandOptions(): string[] {
   return within(screen.getByRole("listbox", { name: "Slash commands" }))
-    .getAllByRole("option")
+    .queryAllByRole("option")
     .map((option) => option.textContent ?? "");
 }
 
+/** The three delivery-mode rows this session's list leads with, in the "Send as" order. */
+const MODE_OPTIONS = ["Senddelivery mode", "Asidedelivery mode", "BTWdelivery mode"];
+
 // A message that starts with `/` is a command line at the session's terminal, so the composer
-// completes the session's own commands there: every runnable one first, a command only its
-// terminal runs after them (listed, so the person learns it will not run here), and as the
-// person types, names that start with what they typed before names that merely hold it.
+// completes the session's own commands there, behind the delivery modes the list always offers:
+// every runnable command first, one only its terminal runs after them (listed, so the person
+// learns it will not run here), and as the person types, names that start with what they typed
+// before names that merely hold it.
 test("the composer completes the session's slash commands, filtering as the person types", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
@@ -1512,6 +1519,7 @@ test("the composer completes the session's slash commands, filtering as the pers
   await type(user, input, "/");
   await waitFor(() =>
     expect(commandOptions()).toEqual([
+      ...MODE_OPTIONS,
       "/compactCompact the session's context",
       "/jobsShow background jobs",
       "/recompile",
@@ -1563,8 +1571,10 @@ test("arrow keys move through the commands, and after Escape Enter sends what wa
   const input = await renderWithCommands(COMMANDS);
 
   await type(user, input, "/");
-  await waitFor(() => expect(commandOptions()).toHaveLength(4));
-  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 4));
+  // Four steps down from the first mode row reaches the second command, so the arrows are shown
+  // crossing from the modes into the session's own commands.
+  await user.keyboard("{ArrowDown}".repeat(4));
   await waitFor(() =>
     expect(
       within(screen.getByRole("listbox", { name: "Slash commands" })).getByRole("option", {
@@ -1601,22 +1611,24 @@ test("a session with hundreds of commands shows fifty of them", async () => {
   const input = await renderWithCommands(many);
 
   await type(user, input, "/");
-  await waitFor(() => expect(commandOptions()).toHaveLength(50));
-  expect(commandOptions()[0]).toBe("/skill:s000");
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 50));
+  expect(commandOptions()[MODE_OPTIONS.length]).toBe("/skill:s000");
 });
 
-// Completion is offered only where the session has a list and takes the box as input it runs: a
-// session that sent no command list has nothing to complete, and a BTW is a side question the
-// session answers rather than input it runs. Neither mentions `/`.
-test("no completion is offered without a command list or in BTW", async () => {
+// A command completion is offered only where the session has a list and takes the box as input
+// it runs: a session that sent no command list has nothing to complete, and a BTW is a side
+// question the session answers rather than input it runs. Neither placeholder names commands.
+// The delivery modes are the list's own rows and are offered throughout, since picking one is
+// how a reader leaves BTW without reaching for the header, so both placeholders still name the
+// key that opens them. A query no mode and no command matches opens no list at all: an empty
+// listbox says nothing and would take the Enter meant for Send.
+test("no command completion is offered without a command list or in BTW", async () => {
   const user = userEvent.setup();
   const silent = await renderWithCommands();
-  expect(silent.placeholder).not.toContain("/");
-  await onFakeClock(async () => {
-    await type(userOnFakeClock(), silent, "/");
-    await jump(50);
-  });
-  expect(slashList()).not.toBeInTheDocument();
+  expect(silent.placeholder).toContain("/ for send modes");
+  expect(silent.placeholder).not.toContain("commands");
+  await type(user, silent, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -1624,7 +1636,10 @@ test("no completion is offered without a command list or in BTW", async () => {
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
   await waitFor(() => expect(input.placeholder).toContain("delivered as BTW"));
-  expect(input.placeholder).not.toContain("/");
+  expect(input.placeholder).toContain("/ for send modes");
+  expect(input.placeholder).not.toContain("commands");
+  await type(user, input, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
   await onFakeClock(async () => {
     await type(userOnFakeClock(), input, "/co");
     await jump(50);
@@ -1687,14 +1702,16 @@ async function typeAfresh(
 // The menu belongs to the `/` the caret sits in, wherever that is: a person naming a skill
 // halfway through a sentence gets the same help as one typing a command line. A `/` inside a
 // word is part of that word - a path, a date - and completing it would wreck what was typed.
+// The delivery modes lead every list the `/` opens, wherever that `/` sits: picking one is how
+// a reader sets "Send as" without reaching for the row under the box.
 test("the menu opens for a / at the start, after a space and after a line break, never inside a word", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(SKILLS);
   const whole = [`/compactCompact the session's context`, `/skill:asd-ste100${ASD_DESCRIPTION}`];
 
-  expect(await optionsFor(user, input, "/")).toEqual(whole);
-  expect(await optionsFor(user, input, "please read /")).toEqual(whole);
-  expect(await optionsFor(user, input, "please read\n/")).toEqual(whole);
+  expect(await optionsFor(user, input, "/")).toEqual([...MODE_OPTIONS, ...whole]);
+  expect(await optionsFor(user, input, "please read /")).toEqual([...MODE_OPTIONS, ...whole]);
+  expect(await optionsFor(user, input, "please read\n/")).toEqual([...MODE_OPTIONS, ...whole]);
   expect(await optionsFor(user, input, "please read /asd")).toEqual([
     `/skill:asd-ste100${ASD_DESCRIPTION}`,
   ]);
@@ -1758,6 +1775,56 @@ test("a row shows its whole description rather than cutting it", async () => {
   expect(description.className).not.toContain("truncate");
   expect(description.className).not.toContain("line-clamp");
   expect(description).not.toHaveAttribute("title");
+});
+
+// Picking a mode from the list is the header's "Send as" pick: it sets the mode, writes nothing
+// into the message, and keeps whatever was typed after the name.
+test("picking a delivery mode from the slash list sets Send as and writes no text", async () => {
+  const user = userEvent.setup();
+  const input = await renderWithCommands(COMMANDS);
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+
+  await type(user, input, "/bt");
+  await waitFor(() => expect(commandOptions()).toEqual(["BTWdelivery mode"]));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(mode.value).toBe("btw"));
+  expect(input.value).toBe("");
+  expect(screen.queryByRole("listbox", { name: "Slash commands" })).not.toBeInTheDocument();
+});
+
+// The highlight is the reader's until they move it. The page renders again at every frame of the
+// stream, and a list the popover is handed anew puts its highlight back on its first row, so a
+// reader arrowing down while the session wrote was sent back to Send. The session sent no
+// commands, so both lists the popover is handed - the modes and the commands - are the view's own.
+test("a frame of the stream leaves the / list's highlight on the row the reader moved to", async () => {
+  const user = userEvent.setup();
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
+  const list = screen.getByRole("listbox", { name: "Slash commands" });
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() =>
+    expect(within(list).getByRole("option", { selected: true }).textContent).toBe(
+      "Asidedelivery mode"
+    )
+  );
+  view.frame(assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Still reading the diff."));
+  await within(screen.getByTestId("agent-thread")).findByText("Still reading the diff.");
+  expect(within(list).getByRole("option", { selected: true }).textContent).toBe(
+    "Asidedelivery mode"
+  );
+
+  // Enter picks the row the reader moved to.
+  await user.keyboard("{Enter}");
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+  await waitFor(() => expect(mode.value).toBe("aside"));
 });
 
 /** The models a session lists, in its own order: two providers interleaved, and a custom
@@ -2257,7 +2324,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
     "textbox"
   ) as HTMLTextAreaElement;
   await type(user, input, "and then run the tests");
-  await waitFor(() => expect(sendButton().disabled).toBe(false));
+  await waitFor(() => expect(sendHeld()).toBe(false));
 
   // The reply before the frame.
   await user.selectOptions(picker("Model"), "anthropic/model-b");
@@ -2266,7 +2333,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   );
   await waitFor(() => expect(held(picker("Model"))).toBe(true));
   expect(held(picker("Thinking level"))).toBe(true);
-  expect(sendButton().disabled).toBe(true);
+  expect(sendHeld()).toBe(true);
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching model to anthropic/model-b…"
@@ -2287,13 +2354,13 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   );
   expect(picker("Model").value).toBe("anthropic/model-a");
   expect(held(picker("Model"))).toBe(false);
-  expect(sendButton().disabled).toBe(false);
+  expect(sendHeld()).toBe(false);
   view.frame(settingsFrame(3, { model: "anthropic/model-b" }));
   await waitFor(() => expect(picker("Model").value).toBe("anthropic/model-b"));
 
   // The frame before the reply.
   await user.selectOptions(picker("Thinking level"), "high");
-  await waitFor(() => expect(sendButton().disabled).toBe(true));
+  await waitFor(() => expect(sendHeld()).toBe(true));
   view.frame(
     settingsFrame(4, {
       model: "anthropic/model-b",
@@ -2304,7 +2371,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching thinking level to high…"
   );
-  expect(sendButton().disabled).toBe(true);
+  expect(sendHeld()).toBe(true);
   expect(held(picker("Thinking level"))).toBe(true);
   await view.storeThread([
     { message: first, replies: [sessionReply("switch-1", "Model set to anthropic/model-b.")] },
@@ -2318,7 +2385,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       "The session answered: Thinking set to high."
     )
   );
-  expect(sendButton().disabled).toBe(false);
+  expect(sendHeld()).toBe(false);
   expect(picker("Thinking level").value).toBe("high");
 });
 
@@ -2430,6 +2497,12 @@ function composerInput(): HTMLTextAreaElement {
 /** The composer's Send, by what it reads: "Send", or "Sending…" while a send is out. */
 function sendButton(name = "Send"): HTMLButtonElement {
   return within(composer()).getByRole("button", { name }) as HTMLButtonElement;
+}
+
+/** Whether Send is held, as a pending switch holds it: `aria-disabled`, never `disabled`, so a
+ *  Send the reader pressed keeps the focus, and a press of it sends nothing. */
+function sendHeld(): boolean {
+  return heldNotDisabled(sendButton(), "Send");
 }
 
 /** Waits for the session list to settle the delivery mode on `expected`, then returns the
@@ -2593,6 +2666,68 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
   expect(sendButton()).not.toHaveAttribute("aria-describedby");
   expect(composerHint()).toBe("");
   expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
+});
+
+// A picture still uploading is not in the draft yet, so a message sent then would go without it
+// and the picture's line would land in the next, empty draft. Send names the upload and takes no
+// press, and Enter - the send's own key in this one box - is refused by the form it submits
+// rather than handed back to the box, so the reader gets the reason the send waits instead of a
+// stray line break in their message. The message once the upload lands carries the picture.
+test("the live view's send waits for a pasted picture still uploading, by Send and by Enter", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  spies.push(
+    spyOn(api, "uploadArtifact").mockImplementation(async () => {
+      await landed;
+      return {
+        artifact: { kind: "image", name: "shot.png", slug: "shot-png" },
+        version: { number: 1 },
+      } as never;
+    })
+  );
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, "Look");
+  const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+  // user-event's paste carries text, never files.
+  fireEvent.paste(input, { clipboardData: { files: [file] } });
+
+  const send = (await within(composer()).findByRole("button", {
+    name: "Uploading file…",
+  })) as HTMLButtonElement;
+  expect(heldNotDisabled(send, "Send")).toBe(true);
+  await onFakeClock(async () => {
+    // The presses are the fake clock's user, so user-event's own waits move the held clock.
+    const user = userOnFakeClock();
+    await user.click(send);
+    await user.click(input);
+    await user.keyboard("{Enter}");
+    await jump(50);
+  });
+  expect(createAgentMessage).not.toHaveBeenCalled();
+  // The key the send owns is refused, not given to the box: nothing is typed into the draft.
+  expect(composerInput().value).toBe("Look");
+  // And what holds the send is on screen under the box the picture was pasted into.
+  expect(within(composer()).getByRole("status").textContent).toBe("Uploading file…");
+
+  land();
+  const body = `Look ![shot.png](dispatch://agent/${SESSION}/artifact/shot-png@v1)`;
+  await waitFor(() => expect(composerInput().value).toBe(body));
+  await user.click(composerInput());
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(createAgentMessage).toHaveBeenCalledWith(
+      SESSION,
+      { body, delivery: "steer" },
+      keyedAttempt
+    )
+  );
 });
 
 // A send Dispatch refuses is not lost: the message is held on screen with the reason, for Retry or
@@ -2809,9 +2944,9 @@ test("a draft outlives the view it was written in and comes back when it wakes",
 
 // A model or thinking switch pending on a session holds that session's Send (it keeps reading
 // "Send", and the line under the box says what its placeholder says) and holds no other's; a
-// message out on another session holds nothing there either, and Enter sends nothing while a
-// switch holds. What the switch's own answer then does is the row above's
-// (`while a switch waits the pickers and Send hold`), on the one session.
+// message out on another session holds nothing there either, and neither a press of Send nor
+// Enter sends anything while a switch holds. What the switch's own answer then does is the row
+// above's (`while a switch waits the pickers and Send hold`), on the one session.
 test("a pending switch holds its own session's Send, and a send out on another holds nothing there", async () => {
   const user = userEvent.setup();
   const { createAgentMessage, held: answers } = holdSends();
@@ -2833,7 +2968,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
       keyedAttempt
     )
   );
-  await waitFor(() => expect(sendButton().disabled).toBe(true));
+  await waitFor(() => expect(sendHeld()).toBe(true));
   const wait = "Waiting for the session to answer the switch…";
   const describedBy = (sendButton().getAttribute("aria-describedby") ?? "")
     .split(" ")
@@ -2842,22 +2977,24 @@ test("a pending switch holds its own session's Send, and a send out on another h
   expect(describedBy).toBe(wait);
   expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
   await type(user, composerInput(), "and then run the tests");
-  expect(sendButton().disabled).toBe(true);
+  expect(sendHeld()).toBe(true);
   expect(within(composer()).getByText(wait)).toBeTruthy();
   expect(composerHint()).toBe(wait);
-  // The press and the 50 ms it is given run on the fake clock, so the wait costs no real time and
-  // a send the Enter put out at once is counted below. That the Enter sent nothing at all is held
-  // after the switch back, where the box still holds the draft.
+  // The presses and the 50 ms they are given run on the fake clock, so the wait costs no real time
+  // and a send a press put out at once is counted below. That the presses sent nothing at all is
+  // held after the switch back, where the box still holds the draft.
   await onFakeClock(async () => {
+    const clockUser = userOnFakeClock();
     // The paste left the caret in the box: a switch holds this press, and nothing is sent.
-    await userOnFakeClock().keyboard("{Enter}");
+    await clockUser.keyboard("{Enter}");
+    await clockUser.click(sendButton());
     await jump(50);
   });
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
   const other = await switchTo(user, "Reviewer");
   await type(user, other, "review the diff");
-  await waitFor(() => expect(sendButton().disabled).toBe(false));
+  await waitFor(() => expect(sendHeld()).toBe(false));
   await user.click(sendButton());
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenLastCalledWith(
@@ -2886,7 +3023,8 @@ test("a pending switch holds its own session's Send, and a send out on another h
     await jump(50);
   });
   await switchTo(user, "Reviewer");
-  expect(sendButton().disabled).toBe(false);
+  expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+  expect(sendButton()).toHaveAttribute("title", "Type a message first.");
 });
 
 // A session advertising no delivery mode keeps today's behaviour mid-turn too: Send is
@@ -3120,6 +3258,29 @@ test("one row under the message box holds the delivery picker, the machine, the 
   ).toEqual(["agent-composer", "agent-composer-footer"]);
 });
 
+// The Layout rule (`web/src/AGENTS.md`), point 2: the row's facts give way one whole group at a
+// time. The model and thinking pickers are one group, Session: they sit in one flex item of the
+// facts, so a row too narrow for both moves them to the next line together, never the thinking
+// picker alone.
+test("the model and thinking pickers are one flex item of the row's facts", async () => {
+  await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+
+  const facts = screen.getByTestId("agent-composer-facts");
+  const itemOf = (testId: string) => {
+    let at: HTMLElement | null = within(facts).getByTestId(testId);
+    while (at !== null && at.parentElement !== facts) at = at.parentElement;
+    return at;
+  };
+  const session = itemOf("agent-model-picker");
+  expect(session).not.toBeNull();
+  expect(itemOf("agent-thinking-picker")).toBe(session);
+  expect(session?.getAttribute("data-testid")).toBe("agent-session-group");
+  expect(session?.className).toContain("flex-wrap");
+  // The other groups are items of their own.
+  expect(itemOf("agent-delivery-picker")).not.toBe(session);
+  expect(itemOf("agent-footer-dir")).not.toBe(session);
+});
+
 // R3, R6. The ring reports what the session said about its window, so a session that published
 // no `context` frame has no ring at all - never one drawn at zero - and one appears where it
 // belongs the moment the session publishes.
@@ -3180,12 +3341,18 @@ test("a rebuild from a replay that cleared the window after its reading draws no
 
   await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
   expect(within(screen.getByTestId("agent-composer-footer")).queryByText(/%/)).toBeNull();
-  expect(within(screen.getByTestId("agent-thread")).getByText("Before the rotation.")).toBeTruthy();
+  // The message's body is drawn by the markdown engine, which loads lazily: the web-cold lane holds
+  // that load, so the row waits for the text rather than reading it at once.
+  expect(
+    await within(screen.getByTestId("agent-thread")).findByText("Before the rotation.")
+  ).toBeTruthy();
 });
 
-// R1. The ring's panel goes with the ring, and the next reading draws the ring closed: a panel the
-// person opened on one reading does not open again by itself on a later one.
-test("a clearing frame closes the ring's open panel, and the next reading draws the ring closed", async () => {
+// The Layout rule (`web/src/AGENTS.md`), point 6: a panel the reader opened is the reader's. A
+// clearing frame leaves the ring's open panel open, saying the window is not reported, and the
+// next reading fills it. Closed by the reader, the ring goes with the reading, and a later
+// reading draws it closed: a panel never opens by itself (INFRA-812's R1).
+test("a clearing frame leaves the ring's open panel open and saying so, the next reading fills it, and a closed ring stays closed", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   view.frame(contextFrame(3, 8_192, 32_768));
@@ -3195,13 +3362,30 @@ test("a clearing frame closes the ring's open panel, and the next reading draws 
 
   view.frame(clearedFrame(4));
 
-  await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
-  expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading")
+  );
+  expect(screen.getByTestId("agent-context-ring")).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByTestId("agent-context-popover").textContent).toContain(
+    "The session is not reporting its context window now."
+  );
 
   view.frame(contextFrame(5, 16_384, 32_768));
 
   await waitFor(() =>
     expect(screen.getByTestId("agent-context-share").textContent).toBe("50% of the window")
+  );
+  expect(screen.getByTestId("agent-context-popover").textContent).toContain(
+    "16,384 of 32,768 tokens"
+  );
+
+  await user.click(screen.getByTestId("agent-context-ring"));
+  expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+  view.frame(clearedFrame(6));
+  await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
+  view.frame(contextFrame(7, 8_192, 32_768));
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-context-share").textContent).toBe("25% of the window")
   );
   expect(screen.getByTestId("agent-context-ring")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();

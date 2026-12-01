@@ -149,6 +149,16 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
+// WatchedWorkflow is one entry of the project's watched_workflows: a workflow file of one
+// repository, and the trigger events whose completed runs on that repository's default branch the
+// controller hears. Its fields are config.WatchedWorkflow's, one for one, as Pod's are
+// config.PodConfig's, since the daemon converts the one into the other.
+type WatchedWorkflow struct {
+	Repository ghrepo.Repository
+	File       string
+	Events     []string
+}
+
 // ProvisionTokens mints the installation token workspace-init clones the repository with, for the
 // repository it clones, which the token names and reaches.
 // The daemon's is appauth; a harness's may be a token file read on every call.
@@ -159,8 +169,9 @@ type ProvisionTokens interface {
 // Store is the durable state the runtime reads: the daemon's store (store.Store), or a test's
 // fake.
 type Store interface {
-	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the
-	// tree's issue Sandboxes are then its cleanup's alone, never the orphan sweep's.
+	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the orphan
+	// sweep then deletes none of the tree's issue Sandboxes; its cleanup, an issue's close or release and a
+	// replacing launch (replaceSupersededSandbox) do.
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	// IssueRunsElsewhere names a stored claim of issue whose tree is not tree and that may hold a
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox
@@ -226,8 +237,21 @@ type Options struct {
 	// running controller's address record is compared with (environmentAddresses), so a daemon
 	// restarted with another list relaunches it, resuming its session.
 	ControllerSlackChannels []string
+	// ControllerWatchedWorkflows is the project's watched_workflows, which the controller this
+	// runtime launches reads from its registration's answer and never from its environment: no
+	// variable carries it. A running controller's address record holds it in one order beside
+	// its addresses (environmentAddresses, watchedWorkflowsValue), so a daemon restarted with
+	// another list relaunches it, resuming its session, and its new registration answers the new
+	// list.
+	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
+	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
+	// GitHub App it acts as. The runtime reads a pod's Apps over it (podAppRoles) in its drift
+	// check (movedGhDirs), and the daemon builds the runtime's bundle source over the same map
+	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
+	// defines no role.
+	DeploymentApps appauth.DeploymentApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -311,6 +335,18 @@ type Options struct {
 	// every process in it, so a server a role started would die with that generation and take
 	// every sibling role's test database with it.
 	TestPostgres bool
+	// TestPostgresDisk is runtime.kubernetes.test_postgres_disk: the size of the disk of its own
+	// that every issue pod serving TestPostgres keeps the cluster on, nil while the deployment
+	// sets none and the cluster stays in the testpg emptyDir. The disk is a generic ephemeral
+	// volume on the issue disk's StorageClass (claimSpec), which the kubelet's ephemeral-storage
+	// limit does not count, so a test database that fills it cannot get its pod evicted, and its
+	// launcher is told so (--test-postgres-disk, launcher.Config.TestPostgresDisk). It is read
+	// only where TestPostgres is set.
+	//
+	// It is no part of the pod shape a template records (podShapeRecord): a pod created after it
+	// is set gets the disk, and a running pod keeps its emptyDir until something else replaces it,
+	// so setting it opens no update round of every pod.
+	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
 	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
@@ -361,29 +397,31 @@ type Options struct {
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
 	// each change to its Sandbox or pod triggers (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
-	AdoptTimeout time.Duration
-	Tokens       ProvisionTokens
+	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
+	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
+	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
+	// same working copy.
+	SlowCommandTimeout time.Duration
+	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
 	// (refreshGitHubCredentialsEvery): the role Secrets, the caches' tokens and their health read.
 	// Zero is gitHubRefreshInterval, a minute, which the daemon's own runtime runs at. A test sets
 	// it short to see ticks; the test rig's default (testOptions) is out of reach, so a test sees
 	// none it did not ask for.
 	GitHubRefreshInterval time.Duration
-	// GitHubCredential is the daemon's function for a role's gh files
-	// (runtime.GitHubCredential): hosts.yml and config.yml rendered from the role's App token. It
-	// is called for every launcher role when the pod's role Secrets are written
-	// (writeLauncherSecrets), and again for each by the refresher (refreshGitHubCredentials), which
-	// rewrites the Secret when the render changed: every workflow role of an issue pod and the
-	// controller's, which acts as the review App. Required: configure refuses nil as it refuses a
-	// nil Tokens.
-	GitHubCredential runtime.GitHubCredential
+	// GitHubBundles is the daemon's source of a role's gh files (appauth.GitHubBundles): each call
+	// is a fresh memo (appauth.Bundles) of hosts.yml and config.yml rendered from the role's App
+	// token. A launch takes one when the pod's role Secrets are written (writeLauncherSecrets) and
+	// asks it for every launcher role, and the refresher (refreshGitHubCredentials) takes one per
+	// walk and asks it again for each, and rewrites the Secret when the render changed: every
+	// workflow role of an issue pod. Required: configure refuses nil as it refuses a nil Tokens.
+	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds
 	// (refreshGitHubCredential); a launch asks for none, taking the first owner, which is the
 	// default the Secret then records, and a refresh whose render holds no directory for that
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
-	// GitHubCredential.
+	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
 	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
@@ -395,13 +433,13 @@ type Options struct {
 	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
 	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
 	// are no address a pod is replaced for, and movedGhDirs compares the owner directories of
-	// this set alone. repo is the pod's own, read from its workspace fetch (fetchRepository), and
-	// the zero Repository for a pod that fetches none, the controller's; roles are the Apps that
+	// this set alone. repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found
 	// leaves its answer untouched. It is read on every
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
-	// nil as it refuses a nil GitHubCredential.
+	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.
@@ -449,6 +487,11 @@ type Options struct {
 	// Setting is a deployment that runs none: the runtime pushes nothing to a launcher whatever
 	// tag its hello names, tells its roles neither variable, and so starts each role without one.
 	LeakCheckSetting leakguard.Setting
+	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
+	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
+	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// them.
+	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it
 	// (runtime.VolumeReported): the daemon turns it into the fact that tells the issue's
 	// architect its volume is filling. A runtime given none reads the frame, logs a warning naming

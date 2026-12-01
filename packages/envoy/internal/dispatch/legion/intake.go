@@ -212,6 +212,16 @@ type Intake struct {
 	// time, and lastRetry how long at the most, the wait doubling after each failure between
 	// (untilDone): applyFirstRetry and applyLastRetry. A test shrinks both.
 	firstRetry, lastRetry time.Duration
+	// log is where the intake writes its lines (logger): nil writes each where slog.Default()
+	// points as the line is written, as every line of the package went before the intake took a
+	// logger, and no program sets it. A test sets it over a handler of its own, so it reads the
+	// lines of its own intake alone: that is what lets the read rule's seeds run beside each other.
+	log *slog.Logger
+	// stateOptions are the options of the Client a whole read calls its daemon with (fetchWhole):
+	// none in a program, so every read shares the default transport and its production
+	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
+	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
+	stateOptions []Option
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -221,11 +231,12 @@ type Intake struct {
 	pruned time.Time
 	// calling is each project for which a message of a store its cursor drops has queued a call for
 	// the owed read on the project's runner (callRead), until that call has run, so a burst of such
-	// messages queues one call. A take-over empties it (takenOver): the delivery before the
-	// take-over dropped each call that still waited when it stopped (delivery.HeldDurable.Queue).
+	// messages queues one call. Each subscription of the durable starts it empty (subscribing): the
+	// subscription before dropped each call that still waited when it stopped
+	// (delivery.HeldDurable.Queue).
 	calling map[string]bool
 	// waiting counts the messages that wait on each project's runner, for the subscription the
-	// durable delivers on now (waitingCounts). A take-over starts it again (takenOver).
+	// durable delivers on now (waitingCounts). Each subscription starts it again (subscribing).
 	waiting waitingCounts
 	// reading is the whole read in flight on each project's runner (readWhole, readInFlight).
 	reading map[string]readInFlight
@@ -242,7 +253,7 @@ type reportKey struct {
 // the shared listener's wake on SettingsChannel.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
-	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.takenOver)
+	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
@@ -327,7 +338,7 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 	settings, err := ListSettings(ctx, in.pool)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Warn("legion intake: read the Legion settings to check each project's starting point", "error", err)
+			in.logger().Warn("legion intake: read the Legion settings to check each project's starting point", "error", err)
 		}
 		return
 	}
@@ -337,18 +348,26 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 	}
 }
 
-// takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
-// bound the durable, its first creation included, it empties the projects whose call for the owed
-// read is queued (calling), since the delivery before the take-over dropped each call that still
-// waited when it stopped, starts the counts of the messages that wait on each runner again at 0
-// (waiting), since that delivery handed back each message that still waited, and queues
-// SettingsChanged on settingsKey's runner. The callback runs on the durable's run loop, which
-// waits for it, so it only queues the settings read and does not make it.
-func (in *Intake) takenOver() {
+// subscribing is the durable's callback for each subscription a take-over makes
+// (delivery.NewHeldDurable), which runs before the server can deliver that subscription a message.
+// It empties the projects whose call for the owed read is queued (calling), since the subscription
+// before dropped each call that still waited when it stopped, and starts the counts of the
+// messages that wait on each runner again at 0 (waiting), since that subscription handed back each
+// message that still waited. So each message the new subscription delivers is counted under the
+// counts deliver counts it down in (finished), a message it delivers before the take-over's
+// callback (takenOver) included.
+func (in *Intake) subscribing() {
 	in.mu.Lock()
+	defer in.mu.Unlock()
 	clear(in.calling)
 	in.waiting = newWaitingCounts()
-	in.mu.Unlock()
+}
+
+// takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
+// bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
+// runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
+// settings read and does not make it.
+func (in *Intake) takenOver() {
 	in.durable.Queue(settingsKey, in.SettingsChanged)
 }
 
@@ -521,7 +540,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	defer in.finished(m.Msg)
 	message, err := decodeStateMessage(m.Envelope, m.Msg.Data)
 	if err != nil {
-		slog.Error("legion intake: decode a state message; acknowledging it", "subject", m.Msg.Subject, "error", err)
+		in.logger().Error("legion intake: decode a state message; acknowledging it", "subject", m.Msg.Subject, "error", err)
 		m.Ack()
 		return
 	}
@@ -534,7 +553,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	}
 	result, finished := in.untilDone(ctx, m.Msg, message.Project, step)
 	if !finished {
-		slog.Warn("legion intake: the intake stopped before a state message was applied; handing it back",
+		in.logger().Warn("legion intake: the intake stopped before a state message was applied; handing it back",
 			"project", message.Project, "seq", message.Seq)
 		m.HandBack()
 		return
@@ -542,18 +561,18 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	sequences := []any{"run", message.Run, "firstSeq", message.FirstSeq, "seq", message.Seq}
 	if attempt.back > 0 {
 		if m.HandBackAfter(attempt.back) {
-			slog.Info(heldLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
+			in.logger().Info(heldLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 				"handBack", attempt.holds, "delay", attempt.back, "reason", attempt.reason}, sequences...)...)
 		}
 		return
 	}
 	m.Ack()
 	if attempt.released {
-		slog.Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
+		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 			"handBacks", attempt.holds}, sequences...)...)
 	}
 	if refusal := attempt.refusal; refusal != nil {
-		slog.Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},
+		in.logger().Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},
 			sequences...)...)
 	}
 	switch result {
@@ -574,7 +593,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		in.reportEvery(otherStoreLine, message.Project, append(sequences,
 			"stateId", message.StateID, "cursorStateId", logValue(attempt.cursor.stateID))...)
 	case outcomeReleased:
-		slog.Info(writeReleasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "stateId", message.StateID},
+		in.logger().Info(writeReleasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "stateId", message.StateID},
 			sequences...)...)
 	case outcomeCrowded:
 		in.reportEvery(crowdedLine, message.Project, append(sequences, "reason", attempt.reason)...)
@@ -606,8 +625,8 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 		if ctx.Err() != nil {
 			break
 		}
-		slog.Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)
-		inProgress(msg)
+		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)
+		in.inProgress(msg)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -621,12 +640,12 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 
 // inProgress tells NATS a message is still in hand, which restarts its ack wait. nil is work that
 // holds no message.
-func inProgress(msg *natsgo.Msg) {
+func (in *Intake) inProgress(msg *natsgo.Msg) {
 	if msg == nil {
 		return
 	}
 	if err := msg.InProgress(); err != nil {
-		slog.Warn("legion intake: tell NATS a state message is still in hand", "subject", msg.Subject, "error", err)
+		in.logger().Warn("legion intake: tell NATS a state message is still in hand", "subject", msg.Subject, "error", err)
 	}
 }
 
@@ -646,7 +665,16 @@ func (in *Intake) reportEvery(line, project string, attributes ...any) {
 	maps.DeleteFunc(in.reported, func(_ reportKey, last time.Time) bool { return now.Sub(last) >= dropLogEvery })
 	in.reported[key] = now
 	in.mu.Unlock()
-	slog.Info(line, append([]any{"project", project}, attributes...)...)
+	in.logger().Info(line, append([]any{"project", project}, attributes...)...)
+}
+
+// logger is where the intake writes its lines: log, or slog.Default() as it is when the line is
+// written, where log is nil.
+func (in *Intake) logger() *slog.Logger {
+	if in.log != nil {
+		return in.log
+	}
+	return slog.Default()
 }
 
 // logValue is *value as a log line's attribute, or "none" for nil, which a text handler would
@@ -670,8 +698,8 @@ func (in *Intake) pruneHourly(ctx context.Context) {
 	in.pruned = now
 	in.mu.Unlock()
 	if pruned, err := PruneReads(ctx, in.pool); err != nil {
-		slog.Warn("legion intake: prune the Legion state reads", "error", err)
+		in.logger().Warn("legion intake: prune the Legion state reads", "error", err)
 	} else if pruned > 0 {
-		slog.Info("legion intake: pruned Legion state reads", "rows", pruned)
+		in.logger().Info("legion intake: pruned Legion state reads", "rows", pruned)
 	}
 }

@@ -2,15 +2,17 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
+import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
@@ -78,6 +80,7 @@ test("the answerer can change an answer and sees both answers immediately", asyn
     await user.click(await view.findByRole("button", { name: "Change answer" }));
     const ship = (await view.findByRole("radio", { name: "Ship" })) as HTMLInputElement;
     expect(ship.checked).toBe(true);
+    expect(ship).toHaveFocus();
     expect((view.getByLabelText("Your answer") as HTMLTextAreaElement).value).toBe("First note");
     await user.click(view.getByRole("radio", { name: "Hold" }));
     await user.clear(view.getByLabelText("Your answer"));
@@ -160,16 +163,17 @@ test("a read of the thread asked before a changed answer landed does not put bac
     // The read answers as Dispatch held the thread when it was asked: the first answer alone.
     await act(async () => {
       reads[0]?.resolve(thread(before));
-      await asked;
     });
     expect(history()).toBe("Show 1 earlier answer");
 
     // The change's read again, then its own refresh, which waits for that read: both asked after
-    // the change, so both answer the thread as it stands now.
+    // the change, so both answer the thread as it stands now. The refresh asked before the change
+    // waits for the read asked again too, as the change gave its read up (`DispatchQueryClient`).
     const now = thread(after, [firstAnswer, secondAnswer]);
     await waitFor(() => expect(reads).toHaveLength(2));
     await act(async () => {
       reads[1]?.resolve(now);
+      await asked;
     });
     await waitFor(() => expect(reads).toHaveLength(3));
     await act(async () => {
@@ -609,7 +613,7 @@ for (const variant of ["full", "compact"] as const) {
     const card = within(view.container);
     try {
       const line = card.getByText(/^Approved at version 11 on/);
-      expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice.");
+      expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice");
       const time = line.querySelector("time");
       expect(time?.getAttribute("datetime")).toBe("2026-10-05T14:30:00Z");
       expect(time?.getAttribute("title")).toBe("2026-10-05T14:30:00Z");
@@ -1002,11 +1006,6 @@ function threadReplyBodies(thread: HTMLElement): (string | null | undefined)[] {
   );
 }
 
-/** Whether `first` comes before `second` in the document. */
-function precedes(first: Element, second: Element): boolean {
-  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-}
-
 const THREAD_ORDER_KEY = userPreferenceStorageKey("alice", "inbox.thread-order");
 
 // One choice, made in the Inbox's View menu, places every thread: its replies, the fold over the
@@ -1125,5 +1124,67 @@ test("a reply that is nothing but a reference shows its card", async () => {
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();
+  }
+});
+
+/** A live session the registry lists, which the answer box's picker offers. */
+const planner = plannerAgent({
+  host: "host-a",
+  last_activity: null,
+  last_seen: 1_700_000_000_000,
+  machine_id: "host-a",
+  roles: [],
+  session_id: "A",
+});
+
+const PLANNER_MENTION = "[@Planner](dispatch://agent/A)";
+
+/** Opens the shared picker at the end of the draft and picks Planner's session. */
+async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefix: string) {
+  const user = userEvent.setup();
+  await user.click(field);
+  await user.clear(field);
+  await user.paste(`${prefix}@`);
+  await user.click(await view.findByRole("option", { name: /^Planner\b/ }));
+  await waitFor(() => expect(field.value).toBe(`${prefix}${PLANNER_MENTION}`));
+}
+
+// An answer goes to each agent and role its text names, so the answer box's row of the writing
+// list delivers, and the box lists the session a pick names, as each box that delivers does.
+test("the answer box lists the session a pick names, and Answer sends the reference in its text", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
+  // The shared picker reads the issue's people, stopped roles and architecture components.
+  const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    issueCollaborators()
+  );
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const sent: AnswerAskInput[] = [];
+  const { view } = renderCard(
+    <AskCard
+      answerAsk={async (_id, input) => {
+        sent.push(input);
+        return open;
+      }}
+      ask={open}
+      initialThread={thread(open, [])}
+    />
+  );
+
+  try {
+    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    await pickPlanner(view, field, "Over to ");
+    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { expected_edited_at: null, selected: [], text: `Over to ${PLANNER_MENTION}` },
+      ])
+    );
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    getArchitecture.mockRestore();
+    getIssueCollaborators.mockRestore();
   }
 });

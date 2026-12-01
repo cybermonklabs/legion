@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -155,14 +156,22 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 // A create-only open whose create draws no answer sends it again and creates the bucket, as
 // CreateCopiedBucket does (TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn): the first
 // create never reaches the server, so the bucket is the second create's, and the handle on it reads
-// the bucket's stream.
+// the bucket's stream. The lost create waits its own RequestTimeout on the row's clock
+// (fakeWaitJetStream), which the row moves there once the relay has seen the create.
 func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
+	start := time.Now()
+	fake := clocktest.New(start)
 	relay := startUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
 	relay.arm(1)
-	kv, err := CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+	created := runCall(func() (KeyValue, error) {
+		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+	})
+	relay.awaitSent(t, 1, "the create-only open's first create, which the relay drops")
+	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
+	kv, err := created.await(t, "the create-only open to go on once the lost create's wait passed")
 	if err != nil {
 		t.Fatalf("a create-only open whose first create drew no answer = %v, want the bucket created", err)
 	}
@@ -171,6 +180,41 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	}
 	if sends := relay.sent(); sends != 2 {
 		t.Fatalf("creates sent = %d, want 2: the lost one and the one that made the bucket", sends)
+	}
+}
+
+// A create-only open's waits on the cluster run on the clock of the client that owns its
+// connection, as EnsureKeyValue's do (withWaitClock, ownClock): its lookup of the bucket is a read,
+// given up at its read limit, firstReadLimit, on that clock, and sent again. The relay drops the
+// first lookup, and the row moves the client's clock to that lookup's read limit once the relay has
+// seen it, and nowhere else, so the open goes on only through that limit. An open whose waits ran
+// on the wall clock arms nothing on the client's clock, and the row fails naming the lost lookup's
+// read limit.
+func TestAnUnansweredLookupOfAMissingCopiedBucketIsSentAgainOnTheClientsClock(t *testing.T) {
+	start := time.Now()
+	fake := clocktest.New(start)
+	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
+	conn, js := relayedJetStream(t, relay, fake)
+	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
+
+	relay.arm(1)
+	created := runCall(func() (KeyValue, error) {
+		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+	})
+	relay.awaitSent(t, 1, "the create-only open's first lookup, which the relay drops")
+	moveTo(t, fake, start.Add(firstReadLimit), "the lost lookup's read limit, on the client's clock")
+	kv, err := created.await(t, "the create-only open to go on once the lost lookup's read limit passed")
+	if err != nil {
+		t.Fatalf("a create-only open whose first lookup drew no answer = %v, want the bucket created", err)
+	}
+	// Four reads ride the bucket's STREAM.INFO up to here: the lost lookup, the lookup that found
+	// no bucket, the lookup after the create, which found it, and the handle open. The stream read
+	// below is a fifth.
+	if sends := relay.sent(); sends != 4 {
+		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lost lookup, the one that found no bucket, the one after the create, and the handle open", sends)
+	}
+	if _, err := kv.ReadStreamState(context.Background()); err != nil {
+		t.Fatalf("read the bucket's stream through the handle: %v", err)
 	}
 }
 
@@ -184,7 +228,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // after run.
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
 	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
 	relay.misdirect(1, 1, openSubject("envoy_not_applied_yet"))

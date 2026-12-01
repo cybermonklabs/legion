@@ -45,15 +45,22 @@ const undeliveredNoteWindow = time.Hour
 
 // noteUndelivered notes, in tx, the event record names as undelivered to its role, for the
 // message postUndeliveredNotes posts about it: on the event's own issue, or on the issue of its
-// document, which is the issue whose route the role is. It joins the window of that issue and role
-// opened less than undeliveredNoteWindow before whose message is not posted yet, and opens one at
-// now when none was. The note names the post an issue's comment or message event carries
+// document, which is the issue whose route the role is or on whose ask an answer named the role
+// (addAnswerParties). It joins the window of that issue and role opened less than
+// undeliveredNoteWindow before whose message is not posted yet, and opens one at now when none
+// was. The note names the post an issue's comment or message event carries
 // (dispatch://<issue>/<kind>/<id>), or else the document a document event is about, by the
 // address the dashboard copies for it (refs.ArtifactRef: dispatch://<issue>/spec for an issue's
 // primary document), and names nothing for any other event, which the message names by its id and
-// type alone. An event of neither an issue nor an issue's document is noted nowhere, with an Error
-// line (appendUndelivered says why no write makes one). A repeat of the note for one event and
-// role is no new note.
+// type alone. A repeat of the note for one event and role is no new note.
+//
+// A message about undelivered copies is posted on an issue alone (api.Background.PostSystemMessage
+// posts it on its issue), so an event of a project document, a document of no issue, has no place
+// for one: such an event reaches a role only as an answer to an ask on that document whose text
+// names the role (addAnswerParties), and the role.undelivered record appendUndelivered appended in
+// the document's history is all its notice. So this notes nothing for it, logs one Info line and
+// returns no error. An event of no issue and no document is noted nowhere, with an Error line
+// (appendUndelivered says why no write makes one).
 func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndeliveredEventPayload, about undeliveredEvent) error {
 	var issueKey string
 	switch {
@@ -61,6 +68,10 @@ func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndelivere
 		issueKey = *about.issueKey
 	case about.documentIssue != nil:
 		issueKey = *about.documentIssue
+	case about.documentID != nil:
+		slog.Info("dispatch outbox: an event recorded undelivered to a role is of a project document, where no message is posted; the role.undelivered record in the document's history is the only notice",
+			"event_id", record.EventID, "role", record.Role, "document_id", *about.documentID)
+		return nil
 	default:
 		slog.Error("dispatch outbox: an event recorded undelivered to a role is of neither an issue nor an issue's document, so no message is posted about it",
 			"event_id", record.EventID, "role", record.Role)
@@ -185,10 +196,12 @@ func (w undeliveredWindow) messageID() string {
 // or that lost the hold in between - finds the message the first post wrote, and the window is
 // marked posted with it. A post that failed counts an attempt on each of the window's notes and
 // waits retry.Delay of that count before the window is read again. The windows are read, and each
-// mark written, only while the hold is this process's; a Deps with no poster posts nothing and
-// leaves every window unposted.
-func postUndeliveredNotes(ctx context.Context, deps Deps, hold fence, instance uuid.UUID) (full, failed bool) {
-	if deps.PostIssueMessage == nil || ctx.Err() != nil || !time.Now().Before(hold.Deadline()) {
+// mark written, only while the hold is this process's; the mark of a post that succeeded is written
+// under recordTimeout even once ctx has ended. A Deps with no poster posts nothing and leaves every
+// window unposted.
+func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, failed bool) {
+	deps, instance := o.deps, o.instance
+	if deps.PostIssueMessage == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	windows, err := dueUndeliveredWindows(ctx, deps, instance)
@@ -199,7 +212,7 @@ func postUndeliveredNotes(ctx context.Context, deps Deps, hold fence, instance u
 		return false, true
 	}
 	for _, window := range windows {
-		if ctx.Err() != nil || !time.Now().Before(hold.Deadline()) {
+		if ctx.Err() != nil || o.pastDeadline(hold) {
 			return false, false
 		}
 		messageID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
@@ -217,7 +230,12 @@ func postUndeliveredNotes(ctx context.Context, deps Deps, hold fence, instance u
 			}
 			continue
 		}
-		if err := markUndeliveredWindowPosted(ctx, deps, instance, window, messageID); err != nil {
+		// A post that succeeded is marked even when the pass's context has ended, so the next pass
+		// does not post it again.
+		mark, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		err = markUndeliveredWindowPosted(mark, deps, instance, window, messageID)
+		cancel()
+		if err != nil {
 			slog.Error("dispatch outbox: mark the events undelivered to a role posted",
 				"issue_key", window.issueKey, "role", window.role, "message_id", messageID, "error", err)
 			continue

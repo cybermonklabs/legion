@@ -4,14 +4,15 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import { type AgentStreamCommand, dispatchWritingBox } from "@legion/contracts";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, and Safari's key code 229, which user-event has no form for
+import type { AgentStreamCommand } from "@legion/contracts";
+// biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
@@ -136,13 +137,16 @@ function Harness({
         front
         held={false}
         initialPlace={null}
+        modes={[]}
         notice={undefined}
+        onPickMode={() => {}}
         onPlace={() => {}}
         ownSendCount={0}
         placeholder="Message the session…"
         replayCount={0}
         resetKey="session-1"
         sends={NO_SESSION_SENDS}
+        sessionId="session-1"
       />
     </AssistantRuntimeProvider>
   );
@@ -346,16 +350,16 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
       "I told the relay to retry"
     )
   );
-  // user-event has no form for this: it cannot mark a key as an IME composition.
-  fireEvent.keyDown(input, { isComposing: true, key: "ArrowRight" });
+  pressInputMethodKey(input, "ArrowRight", COMPOSING);
   await afterTheKey();
   expect(drawnRows().filter((row) => row.startsWith("Message blocks:"))).toEqual([]);
   expect(pane?.getReferences).not.toHaveBeenCalled();
 });
 
-// Safari ends the composition before the Enter that confirms it, so that Enter carries only the
-// IME's key code 229, and assistant-ui, which skips a key marked composing, would take the row.
-test("Safari's Enter that confirms a composition takes no row, where a plain Enter does", async () => {
+// An input method's Enter confirms the word it composed and takes no row. Chromium and Firefox
+// mark it composing, which assistant-ui skips itself; Safari ends the composition before it, so
+// that Enter carries only the IME's key code 229, and assistant-ui would take the row on it.
+test("an input method's Enter, marked composing or Safari's at keyCode 229, takes no row, where a plain Enter does", async () => {
   const user = userEvent.setup();
   const input = renderThread();
 
@@ -366,8 +370,8 @@ test("Safari's Enter that confirms a composition takes no row, where a plain Ent
       "Messages: I told the relay to retry",
     ])
   );
-  // user-event has no form for this: it cannot mark a key as an IME composition.
-  fireEvent.keyDown(input, { isComposing: false, key: "Enter", keyCode: 229 });
+  pressInputMethodKey(input, "Enter", COMPOSING);
+  pressInputMethodKey(input, "Enter", KEY_CODE_229);
   await afterTheKey();
   expect(input.value).toBe("#relay");
   expect(pane?.sent).toEqual([]);
@@ -495,14 +499,9 @@ test("Enter takes the highlighted row while the picker is open, and sends while 
   await waitFor(() => expect(pane?.sent).toEqual(["See dispatch://CORE-2 "]));
 });
 
-test("a picked agent is written as the mention that names it, and the hint says who is told", async () => {
+test("a picked agent is written as the mention that names it", async () => {
   const user = userEvent.setup();
   const input = renderThread();
-
-  // The words the list owns, read as the box reads them: a change of them is made in one place.
-  expect(screen.getByTestId("agent-message-hint").textContent).toBe(
-    dispatchWritingBox("agent-live-composer", "agent-message").hint
-  );
 
   await type(user, input, "@plan");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));

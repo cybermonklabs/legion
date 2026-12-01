@@ -47,6 +47,10 @@ const (
 	precheckRelatedProject = "RELA"
 	// driveRepo is the repository the drive project's issues name, on driveGitHub.
 	driveRepo = "acme/widgets"
+	// driveSpecRepo is the repository the drive project names a spec source: the architecture
+	// repository, the one whose branches driveGitHub answers for, since a save proves its branch
+	// (checkSourceAccess).
+	driveSpecRepo = "legion/arch"
 	// driveSessionsJSON is every session the listener stand-in lists: S alone, live, seen at a
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
@@ -96,6 +100,12 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// and its writer's.
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
+	// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill ends, and no test
+	// server runs the counts loop: the fill runs once here, before the drive's windows, and the
+	// triggers of every write after it keep the counts.
+	fillCoverageCounts(t, world.raw)
+	world.tracer.checked = world.tracer.count()
+	world.tracer.checkGaps = true
 	return world
 }
 
@@ -120,10 +130,76 @@ func newDriveRig(t *testing.T) *driveWorld {
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
 	})
+	world.rig.served.readWorkers = &backgroundWork{}
+	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
 	world.mintTokens(t)
 	return world
+}
+
+// waitReadWork joins the startup marker, every read stage (including a timed-out stage), the
+// statistics those stages started, and the writes the request or its stages detached. No request
+// is in flight when it starts. Stages register before launching, and finish before statistics
+// are joined, so none can start a refresh after this barrier looked for it. The raw pool keeps
+// this barrier's own project lookup out of the request's traced SQL.
+func (w *driveWorld) waitReadWork(ctx context.Context) error {
+	s := w.rig.served
+	if s.bootMark != nil {
+		select {
+		case <-s.bootMark:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := driveWaitForWork(ctx, s.readWorkers); err != nil {
+		return fmt.Errorf("read stages: %w", err)
+	}
+	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
+	if err != nil {
+		return fmt.Errorf("read the projects whose statistics may be refreshing: %w", err)
+	}
+	var projects []string
+	for rows.Next() {
+		var project string
+		if err := rows.Scan(&project); err != nil {
+			rows.Close()
+			return err
+		}
+		projects = append(projects, project)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, project := range projects {
+		select {
+		case <-s.termStats.DoChan(project, func() (any, error) { return nil, nil }):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return driveWaitForWork(ctx, &s.detached)
+}
+
+func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		work.mu.Lock()
+		running, idle := work.running, work.idle
+		work.mu.Unlock()
+		if running == 0 {
+			return nil
+		}
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // mintTokens says the two broker tokens to the stub broker, for the caller's key, and mints P's
@@ -382,6 +458,10 @@ func (w *driveWorld) seed(t *testing.T) {
 		"id": "drive-every-row", "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
 	}, alice).ID
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.values["priority"]}}, http.StatusOK)
+
+	// A spec source of the drive project, named as a person names one, which the spec sources row
+	// lists.
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/spec-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
 
 	// P's own state: the issue pinned, the notes read, and S's conversation pinned.
 	w.as(t, ada, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, http.StatusOK)
