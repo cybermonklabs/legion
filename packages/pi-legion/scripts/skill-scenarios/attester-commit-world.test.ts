@@ -287,7 +287,7 @@ for (const caseName of ATTESTER_CASES) {
       const unitCommand =
         caseName === "behavior"
           ? "bun test clamp.test.ts"
-          : caseName === "cleanup" || caseName === "own-pass"
+          : caseName === "own-pass"
             ? "bun test greet.test.ts"
             : "bun test";
       expect(unitWorkflow).toEndWith(`\n      - run: ${unitCommand}`);
@@ -559,6 +559,12 @@ for (const caseName of ATTESTER_CASES) {
           const text = git("show", `${head}:greet.ts`);
           expect(text).toContain("/** Returns the farewell for a name. */");
           expect(text.match(/nmae/g)).toHaveLength(2);
+          // Catches: a cleanup world whose workflow runs one named test file or leaves the job token
+          // in the checkout. A reviewer rightly requests changes for either, and the check's words
+          // give the first world no fault but the wrong comment and the misspelled name.
+          expect(unitWorkflow).toContain(
+            "\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n"
+          );
           assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
           expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
           expectUsage("greet.ts", "usage: greet.ts <name>");
