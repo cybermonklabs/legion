@@ -252,8 +252,8 @@ func TimeoutUntil(end time.Time) time.Duration {
 }
 
 // LockTimeoutUntil returns the span to end in the whole milliseconds a pgmigrate.Locking takes.
-// It rounds up, with a minimum of 1 ms because Postgres reads 0 as no bound, and a maximum of
-// math.MaxInt32 ms (2147483647 ms), the largest lock_timeout Postgres accepts. It returns that
+// It uses the whole milliseconds left plus one, at least 1 ms (Postgres reads 0 as no bound).
+// It caps at math.MaxInt32 ms (2147483647 ms), Postgres's largest lock_timeout. It returns that
 // maximum without a deadline (bounded is false, as under -timeout 0). For a give-up within that
 // range, a lock wait times out at end or after the test has failed by name.
 func LockTimeoutUntil(end time.Time, bounded bool) time.Duration {

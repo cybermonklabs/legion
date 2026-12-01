@@ -8,14 +8,14 @@ import (
 )
 
 // templateMigrationClock is the clock the build of Open's template runs this tree's migration
-// runner on (Store.MigrateOn). Each bound it arms (WithTimeout, WithTimeoutCause, WithDeadline)
-// ends at deadline, the test binary's give-up, or has no end under -timeout 0, rather than after
-// the duration the runner asks: those bounds guard work that load on the machine only slows, such
-// as pgmigrate's one-second restore of the session settings, and in a test process the give-up is
-// the one bound that may end it. A bound armed so near the give-up, or past it, that the duration
-// the runner asks ends later runs that duration (bound): the diagnosis of the sessions a lock wait
-// that ran to the give-up was queued behind, and the restore after it, still run, inside the
-// margin the binary keeps past its give-up. Its timers and ticks are the wall clock's, so the lock
+// runner on (Store.MigrateOn). WithTimeout and WithTimeoutCause end at deadline, the test binary's
+// give-up, or after the duration the runner asks for if that ends later (bound). WithDeadline ends
+// at the give-up regardless of the requested moment, or at once if the give-up has passed. The
+// runner does not call WithDeadline. Under -timeout 0, none of these methods sets a deadline.
+// These bounds guard work that load on the machine only slows, such as pgmigrate's one-second
+// restore of the session settings. The diagnosis of the sessions a lock wait that ran to the
+// give-up was queued behind, and the restore after it, still run inside the margin the binary
+// keeps past its give-up. Its timers and ticks are the wall clock's, so the lock
 // watch still ticks and the migration key retry pause stays real. Sleep runs on the wall clock
 // unless the pause would end past deadline. A deployment's Store.Migrate keeps every bound on the
 // wall clock.
@@ -53,6 +53,7 @@ func (c templateMigrationClock) WithTimeoutCause(ctx context.Context, d time.Dur
 	return c.Clock.WithTimeoutCause(ctx, span, cause)
 }
 
+// WithDeadline ends at the give-up, if any, regardless of the requested moment.
 func (c templateMigrationClock) WithDeadline(ctx context.Context, _ time.Time) (context.Context, context.CancelFunc) {
 	return c.WithTimeout(ctx, 0)
 }
@@ -65,7 +66,8 @@ func (c templateMigrationClock) WithDeadline(ctx context.Context, _ time.Time) (
 //
 // In Open's template build the lock wait runs to the give-up (testdb.LockTimeoutUntil), so an
 // attempt after the pause would wait past the binary's deadline. Ending the pause at once fails
-// the build at the give-up with the lock wait's error, which names the sessions it queued behind.
+// the build at the give-up with the wait's error. A wait in a migration's own statements fails
+// with a pgmigrate.LockTimeoutError that names the sessions it was queued behind.
 func (c templateMigrationClock) Sleep(ctx context.Context, d time.Duration) error {
 	if span, bounded := c.deadline.Within(c.Clock, d); bounded && d > span {
 		return context.DeadlineExceeded
