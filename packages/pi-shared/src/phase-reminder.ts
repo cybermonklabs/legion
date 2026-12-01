@@ -140,11 +140,11 @@ export interface PhaseReminder {
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. The host
    * takes no continuation on a route that refuses one (`STOP_CONTINUATION`,
-   * `packages/coding-agent/src/session/agent-session.ts:895-906, 7502-7505` at the pinned tag),
+   * `packages/coding-agent/src/session/agent-session.ts:905-916, 7569-7572` at the pinned tag),
    * and publishes the run's end with no `willContinue`. If it took the continuation but declined
    * to start its hidden turn, `#maybeFinishDeferredAgentEnd` publishes the saved end
-   * (`:7411-7428, 7526-7528`). Prompt setup can decline at the usage preflight or cost cap
-   * (`:11716-11719`). Returns true if the continuation was still current and this armed its
+   * (`:7477-7495, 7593-7595`). Prompt setup can decline at the usage preflight or cost cap
+   * (`:11799-11802`). Returns true if the continuation was still current and this armed its
    * replacement timer. */
   readonly continuationDropped: () => boolean;
   /** The `agent_end` of a turn that no `session_stop` pass reported (`endClosedTurn` in
@@ -516,9 +516,10 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   };
 
   /** A reminder that started no turn counts for nothing, unless the state already moved on. A
-   * dropped continuation can still reach the worker later: when its hidden turn's prompt setup
-   * throws, the host keeps it queued for its next prompt (`agent-session.ts:12931-12934` at the
-   * pinned tag). */
+   * dropped continuation does not reach the worker later: when its hidden turn's prompt setup
+   * throws, the host puts the queued messages back (`agent-session.ts:13020-13023` at the pinned
+   * tag), then drops the `session-stop-continuation` ones as it publishes that turn's terminal end
+   * (`:7493`). */
   const uncountReminder = (counted: PhaseStallState, uncounted: PhaseStallState): void => {
     if (stall !== counted) return;
     stall = uncounted;

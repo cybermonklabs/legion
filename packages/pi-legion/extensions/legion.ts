@@ -772,7 +772,7 @@ export default function legionExtension(pi: PiApi): void {
   // `agent_end` handler below and kept by the event: the runner hands every handler of one emit
   // the same event object but a context of its own (`createHandlerContext`,
   // `extensibility/extensions/runner.ts:2030-2034` at the pinned tag). The host takes that message
-  // for its next turn without waiting on this emit (`agent-session.ts:7340`), and the runner
+  // for its next turn without waiting on this emit (`agent-session.ts:7406`), and the runner
   // awaits each of this entry's handlers before it calls the next (`runner.ts:2140-2141`), so a
   // read made once one of them has been awaited can find the message gone and take the end for a
   // turn closed with no pass. This handler reads it before anything else, so it must stay the
@@ -1064,7 +1064,7 @@ export default function legionExtension(pi: PiApi): void {
       return;
     }
     // The host took no rung, or took it and the rung's hidden turn started no run
-    // (`session/agent-session.ts:7382-7383, 7411-7428, 7502-7540` at the pinned tag), so settle
+    // (`session/agent-session.ts:7448-7449, 7477-7495, 7569-7607` at the pinned tag), so settle
     // the turn that `session_stop` left open, and record this end as reported, so the activity
     // report's `agent_end` handler below sends no second report for it (`ladderReportedEnds`). Run
     // the model fallback independently so it does not wait on the daemon's answer to the activity
@@ -1148,42 +1148,42 @@ export default function legionExtension(pi: PiApi): void {
   //   (`settleTurn`). Before that, in `session_stop` below, it sets its mark in this map, which
   //   names its run, so that the run's `agent_end` sends nothing. Where that pass hands the host
   //   the phase reminder as its continuation and the host then runs no turn on it (it takes no
-  //   continuation, or takes it and the hidden turn starts no run, `:7411-7428`), the run's
+  //   continuation, or takes it and the hidden turn starts no run, `:7477-7495`), the run's
   //   terminal `agent_end` still finds the mark, and the phase reminder's own `agent_end`
   //   handler, below, arms the next reminder and reports its wake (`continuationDropped`).
   // - A pass that answers a rung reports nothing and leaves no mark. Where the host takes the rung,
   //   the end goes on (`willContinue`), and the run it continues into reports as it ends; where
   //   that rung's hidden turn starts no run, the host publishes the run's end again with no
-  //   `willContinue` (`:7411-7428`), which the model fallback's handler reports as below. Where it
+  //   `willContinue` (`:7477-7495`), which the model fallback's handler reports as below. Where it
   //   does not take it, on a route that refuses a continuation, at its cap on continuations, or
   //   after an abort, a disposal or a moved prompt generation during the pass
-  //   (`session/agent-session.ts:7502-7523` at the pinned tag), the host publishes the run's end
-  //   with no `willContinue` and the refused reply (`:7382-7383, 7442-7453`): the model fallback's
+  //   (`session/agent-session.ts:7569-7590` at the pinned tag), the host publishes the run's end
+  //   with no `willContinue` and the refused reply (`:7448-7449, 7509-7520`): the model fallback's
   //   `agent_end` handler, above, reports that end (`settleTurn`) and records it in
   //   `ladderReportedEnds`, and the handler below sends nothing for it. An end that the ladder does
   //   not take for its rung's (`CyberPolicyLadder.runEnded`) is not recorded, and the handler below
   //   reports it, as it reports a turn closed with no pass, since no mark stands for it.
   // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
   //   waiting for, is reported at its `agent_end`, below (`endClosedTurn`). The pinned host runs
-  //   the pass at every end of a run it does not go on from (`STOP_CONTINUATION`, `:895-906`), a
+  //   the pass at every end of a run it does not go on from (`STOP_CONTINUATION`, `:905-916`), a
   //   reply that ended on tool calls and a compaction that blocked its own continuation among
-  //   them, but where an abort is in progress as the run settles (`:7357-7361`), and where, as the
+  //   them, but where an abort is in progress as the run settles (`:7423-7427`), and where, as the
   //   pass is due, an abort is in progress, the session is disposed or the prompt generation moved
-  //   (`:7468-7476`).
+  //   (`:7535-7543`).
   // - At an end the host goes on from, and at a subagent's run's end, `agent_end` reports nothing.
   //
   // A mark names the run whose pass set it (`sessionRuns`). Only that run's `agent_end` takes it
   // for a pass's report, and the session's next `agent_end` that is not a subagent's and sets no
   // `willContinue` takes it off, whichever run it names: an end the host goes on from keeps it for
   // the terminal end of the same run that follows it when no turn starts. The host emits a turn's
-  // `agent_end` once the pass has returned (`:7382-7383`, and `:7442-7453` for a pass it deferred
+  // `agent_end` once the pass has returned (`:7448-7449`, and `:7509-7520` for a pass it deferred
   // on a background job), unless the runner stopped waiting for the pass: it stops on an abort of
   // the pass and at its timeout
   // (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:340`), and the end then
   // reaches this entry while the pass still awaits the ladder. Such a pass reports nothing once
   // its await returns (`endedRuns`). The end does not always come either: after the deferred pass
   // of a run that waited on a background job, the host publishes the run's end only if no wake
-  // came during the pass and no run started (`:7448-7454`), and the mark such a pass left is that
+  // came during the pass and no run started (`:7515-7521`), and the mark such a pass left is that
   // run's, so the next turn the host closes with no pass is still reported.
   const reportingStopPasses = new Map<string, object>();
   // The run each session is in, a new token at each of its `agent_start`s that is not a

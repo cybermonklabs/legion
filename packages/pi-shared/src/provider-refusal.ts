@@ -25,7 +25,7 @@ export type ProviderTurnOutcome =
   | { kind: "provider-error" };
 
 /** Anthropic's refusal text: `Refusal`, or `Refusal (<category>)`, either one optionally followed
- * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3307-3312` at the pinned tag).
+ * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3306-3311` at the pinned tag).
  * The category is bounded as the Google reasons below are, and for the same reason. */
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 

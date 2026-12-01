@@ -36,8 +36,8 @@ export interface HostModel {
  * `session/turn-recovery.ts:2602-2611` at the pinned tag), and this registry does not expose that
  * closure: such an extension can pick a closed route. Before the next model call the host moves
  * the session off it to an open fallback where its chain has one, and holds the call otherwise
- * (`#leaveClosedRoute` and `installCyberPolicyGuard`, `session/agent-session.ts:4147-4153` and
- * `:4818-4821`).
+ * (`#leaveClosedRoute` and `installCyberPolicyGuard`, `session/agent-session.ts:4210-4216` and
+ * `:4881-4884`).
  * Each is a method of the live registry, which reads private state of its own, so a caller calls
  * it on the registry rather than handing it over detached. */
 export interface HostModelRegistry {
@@ -160,9 +160,9 @@ export interface SessionContext {
    * flight and, once the summary is committed or there was nothing to compact, resumes that turn
    * with the host's continue nudge; a compaction that interrupts nothing never continues, and a
    * failed one resumes nothing (`CompactOptions`, `extensibility/extensions/types.ts:545-567`, and
-   * `session/session-maintenance.ts:1479-1486, 1908-1917` at v18.18.6-sami.20261130-161159).
+   * `session/session-maintenance.ts:1497-1504, 1926-1935` at v18.18.6-sami.20261130-161159).
    * `origin: "outside"` ends the session's cyber-policy hold first, as a person's `/compact` does
-   * (`session/agent-session.ts:9844-9848` there). Its synchronous part aborts the agent, so a
+   * (`session/agent-session.ts:9918-9922` there). Its synchronous part aborts the agent, so a
    * caller inside a hook the agent loop awaits stops that loop's request before it is sent.
    * `mode` replaces the configured `compaction.methodOrder` for this one compaction: `soft` is a
    * text summary by the session's model (`session/compact-modes.ts:16, 40-57` there). Absent on a
@@ -388,10 +388,10 @@ export interface AgentEndEvent {
   /** Set with `willContinue` when the turn ends while a background job runs or its result waits to
    * be delivered: the pane is idle until the job's result starts the next run. The pinned host
    * publishes this end before the turn's `session_stop` pass, which it defers until the wait ends
-   * (`session/agent-session.ts:7363-7383` at v18.18.6-sami.20261130-161159). If the wait ends
-   * with no wake, the host runs that pass and can publish the same end again (`:7431-7456`).
-   * Each publication has a new array with the same message objects (`:7340,7397,7453`).
-   * If a job's result starts a new run, its `agent_start` clears the deferred end (`:5872-5878`).
+   * (`session/agent-session.ts:7429-7449` at v18.18.6-sami.20261130-161159). If the wait ends
+   * with no wake, the host runs that pass and can publish the same end again (`:7498-7523`).
+   * Each publication has a new array with the same message objects (`:7406,7463,7520`).
+   * If a job's result starts a new run, its `agent_start` clears the deferred end (`:5938-5944`).
    */
   readonly awaitingAsyncWork?: boolean;
   /** The run's messages; the last assistant entry says how the run ended. */
@@ -436,7 +436,7 @@ export interface MessageStartEvent {
  * transition ends; a turn that waits on a background job gets it when the wait ends with no wake.
  * On a route where the host must stop (a successful yield, a reply ending on a tool call, blocked
  * compaction, failed maintenance) every handler runs and no answer continues the turn
- * (`docs/extensions.md:567` and `session/agent-session.ts:895-906, 6672-6676, 7490-7505` at
+ * (`docs/extensions.md:567` and `session/agent-session.ts:905-916, 6738-6742, 7557-7572` at
  * v18.18.6-sami.20261130-161159). Only the members this package reads are typed. */
 export interface SessionStopEvent {
   readonly last_assistant_message?: unknown;
@@ -448,7 +448,7 @@ export interface SessionStopEvent {
  * What the host is about to compact, handed to `session_before_compact` before it summarizes
  * (`CompactionPreparation`, `packages/agent/src/compaction/compaction.ts:1415-1441` at
  * v18.18.6-sami.20261130-161159). The host goes on with this same object after the handlers
- * return (`session/session-maintenance.ts:1963-1987` there), so a handler that moves messages
+ * return (`session/session-maintenance.ts:1981-2005` there), so a handler that moves messages
  * between its lists changes what is summarized and what is kept: measured on
  * v18.18.6-sami.20261125-164517, moving every kept message into `messagesToSummarize` and naming
  * the branch's leaf as the first kept entry left the next request with the summary alone. Only
@@ -788,7 +788,7 @@ export interface PiApi {
       readonly triggerTurn: boolean;
       /** `"outside"` marks the message as input from outside the session, which ends the
        *  session's cyber-policy hold before the message is queued, whatever it is delivered as
-       *  (`sendCustomMessage`, `session/agent-session.ts:13172-13183` at
+       *  (`sendCustomMessage`, `session/agent-session.ts:13261-13272` at
        *  v18.18.6-sami.20261130-161159). Unset, it counts as made inside the session and the hold
        *  stays; a host without the option ignores it. */
       readonly origin?: "outside" | "inside";
@@ -806,7 +806,7 @@ export interface PiApi {
       readonly deliverAs?: "aside" | "followUp";
       /** `"outside"` when the text is a person's own turn the extension relays: the host's
        *  `sendUserMessage` then ends the session's cyber-policy hold, as a prompt typed at its
-       *  terminal does (`session/agent-session.ts:13551`, the option at
+       *  terminal does (`session/agent-session.ts:13640`, the option at
        *  `session/agent-session-types.ts:712-713`, at v18.18.6-sami.20261130-161159). Unset, the
        *  text counts as made inside the session and the hold stays; a host without the option
        *  ignores it. */

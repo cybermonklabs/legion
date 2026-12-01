@@ -2327,7 +2327,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toHaveLength(0);
 
       // The host publishes the same reply after it decides whether to continue
-      // (`session/agent-session.ts:7340, 7382-7383, 7490-7505` at the pinned tag).
+      // (`session/agent-session.ts:7406, 7448-7449, 7557-7572` at the pinned tag).
       const messages = [stop.last_assistant_message];
       await worker.ends(
         row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
@@ -2365,7 +2365,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
     // rung's text, and runs that turn's pre-prompt compaction before its first request
-    // (`session/agent-session.ts:11845-11847, 11879-11888` at the pinned tag). The summary of
+    // (`session/agent-session.ts:11928-11930, 11963-11972` at the pinned tag). The summary of
     // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
     // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
     test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
@@ -2481,7 +2481,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // After the deferred `session_stop` pass of a run that waited on a background job, a wake that
     // came during the pass makes the pinned host publish no end for that run, and the wake starts
-    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7411-7457` at the
+    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7477-7524` at the
     // pinned tag). The mark that pass left is its own run's, so the next run's end does not take
     // it for a pass's report, and the next turn the host closes with no pass is reported at its
     // end, once. Red when a mark is the session's rather than its run's: that turn then sends no
@@ -2875,8 +2875,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // On a route that refuses continuations (`successful-yield` here; `STOP_CONTINUATION` at
-    // `session/agent-session.ts:895-906` at the pinned tag), the host runs the stop pass, takes
-    // no continuation (`:7502-7505`) and publishes the run's end once, with no `willContinue`.
+    // `session/agent-session.ts:905-916` at the pinned tag), the host runs the stop pass, takes
+    // no continuation (`:7569-7572`) and publishes the run's end once, with no `willContinue`.
     test("a phase reminder continuation the host refuses arms one timer and reports its wake", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -2915,7 +2915,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:683, 747-756` at the pinned tag), and the start clears the
-    // end it saved for the run it continues (`session/agent-session.ts:5874-5877`), so the hidden
+    // end it saved for the run it continues (`session/agent-session.ts:5940-5943`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
