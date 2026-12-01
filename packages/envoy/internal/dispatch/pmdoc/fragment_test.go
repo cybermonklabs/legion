@@ -427,6 +427,23 @@ func TestASearchSnippetNotInItsSourceIsReadAlone(t *testing.T) {
 	}
 }
 
+// A headline read alone keeps its matches as a cut set back in its source does
+// (TestASearchSnippetKeepsAMatchACutLinksDestinationHolds): where the mend of a cut link would
+// drop a destination that holds the match, the headline comes back as it stands. In the first the
+// destination the cut left open ends the headline; in the second a closed link's tail starts it.
+func TestASearchSnippetReadAloneKeepsAMatchACutLinksDestinationHolds(t *testing.T) {
+	t.Parallel()
+	words := strings.Repeat("word ", 22)
+	for _, headline := range []string{
+		words + "see [docs](a.md#" + snippetStart + "zqai" + snippetStop,
+		"docs](a.md#" + snippetStart + "zqai" + snippetStop + ") and " + words,
+	} {
+		if got := SearchSnippet(headline, "a source the headline was not cut from", snippetStart, snippetStop); got != headline {
+			t.Errorf("SearchSnippet(%q) read alone = %q, want it as it stands", headline, got)
+		}
+	}
+}
+
 // A cut reads alone what its source reads in a line, so it can draw as code a text the source
 // does not, and the snippet is then whole lines of the source, with the headline set back in
 // them and nothing taken out: the smallest run of lines around the cut that draws no code the

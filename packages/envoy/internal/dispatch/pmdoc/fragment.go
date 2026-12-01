@@ -87,16 +87,26 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // answered as it is when it is the whole of it, which draws only what the source draws and is
 // read for nothing.
 //
+// Balancing never takes a match out. Where the balanced cut holds fewer start sentinels or fewer
+// stop sentinels than the cut (marksFewer), the answer is the cut as it stands, which is then
+// checked as every other answer is, below. The text-search parser reads a word after a `#` or a
+// backtick as a word of its own, so ts_headline can mark a word inside a link's destination and
+// end its headline there: "see [docs](a.md#zqai", searched for zqai, comes back with zqai marked
+// at its end, and the mend of that cut link to its words would drop the destination, and the
+// match with it (TestASearchSnippetKeepsAMatchACutLinksDestinationHolds). A headline read alone
+// keeps its matches the same way. The sentinels are counted, not read.
+//
 // A cut draws as code no text that its source does not. Each text is read as a reader is shown
 // it (ReadForDisplay with DisplayLatest), without the sentinels, which are in the cut and not in
 // the source. Where the balanced cut draws as code - a text an inline code mark marks, or a code
 // block's text - a text that the cut's own read does not draw as code, the answer is the cut as
-// it stands, as BalanceCutMarkdown answers it. Where that answer draws as code a text that the
-// whole source does not, the answer is whole lines of the source, with the headline set back in
-// them and nothing taken out: the smallest run of lines around the cut that draws no such text
-// (snippetLines). That is the cut's block, the lines around the cut from one blank line to the
-// next, where the block draws none; a longer run where the block, read alone, draws one too;
-// and the whole source only where no shorter run that snippetLines tries draws none.
+// it stands, as BalanceCutMarkdown answers it. Where the answer, the balanced cut or the cut as
+// it stands, draws as code a text that the whole source does not, the answer is whole lines of
+// the source, with the headline set back in them and nothing taken out: the smallest run of
+// lines around the cut that draws no such text (snippetLines). That is the cut's block, the
+// lines around the cut from one blank line to the next, where the block draws none; a longer run
+// where the block, read alone, draws one too; and the whole source only where no shorter run
+// that snippetLines tries draws none.
 //
 // The cut can draw code the source does not because it reads alone what the source reads in its
 // line: a code span after a comment that starts the line is the text of a block of HTML in the
@@ -139,11 +149,16 @@ func SearchSnippet(headline, source, start, stop string) string {
 	if at < 0 {
 		// A fallback for a source ts_headline did not read verbatim: with nothing to set the
 		// headline back into, it is read alone, whole when it is shorter than the window and
-		// balanced as a cut when it is the window wide.
+		// balanced as a cut when it is the window wide, but where the balanced headline marks
+		// fewer matches.
 		if countWords(headline) < SearchSnippetWords {
 			return headline
 		}
-		return BalanceCutMarkdown(headline)
+		balanced := balanceCut(headline)
+		if marksFewer(balanced, headline, start, stop) {
+			return headline
+		}
+		return balancedOrCut(headline, balanced)
 	}
 	if countWords(source) <= SearchSnippetWords {
 		return source[:at] + headline + source[end:]
@@ -177,6 +192,9 @@ func SearchSnippet(headline, source, start, stop string) string {
 		return snippet
 	}
 	answer := balanceCut(snippet)
+	if marksFewer(answer, snippet, start, stop) {
+		answer = snippet
+	}
 	drawn := displayCodeTexts(unmarked.Replace(answer))
 	if answer != snippet && len(drawn) > 0 {
 		if cut := displayCodeTexts(unmarked.Replace(snippet)); drawsNewCode(drawn, cut) {
@@ -493,8 +511,20 @@ func countWords(text string) int {
 // what the display read reads and the balancer does not: "```a`" without its last backtick opens
 // a fenced code block; a literal URL can hold the backticks after it, and the mend of a link's
 // tail takes the URL out (TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut).
+//
+// BalanceCutMarkdown knows no sentinels, and a removal can take a match out with them: the mend
+// of a link whose destination the cut left open drops the destination, and with it a match it
+// holds ("see [docs](a.md#zqai" comes back as "see docs"). SearchSnippet, which is given the
+// sentinels, answers the cut as it stands where the balanced text marks fewer matches
+// (marksFewer), for a cut set back in its source and for a headline read alone.
 func BalanceCutMarkdown(fragment string) string {
-	balanced := balanceCut(fragment)
+	return balancedOrCut(fragment, balanceCut(fragment))
+}
+
+// balancedOrCut is balanced, fragment as balanceCut balances it, or fragment where balanced draws
+// as code a text that fragment's own read does not (BalanceCutMarkdown). Each is read once at
+// most: balanced where it is not fragment, and fragment where balanced draws some code.
+func balancedOrCut(fragment, balanced string) string {
 	if balanced == fragment {
 		return balanced
 	}
@@ -502,6 +532,20 @@ func BalanceCutMarkdown(fragment string) string {
 		return fragment
 	}
 	return balanced
+}
+
+// marksFewer reports whether balanced, cut as balanceCut balances it, marks fewer matches than
+// cut: it holds fewer start sentinels, or fewer stop sentinels. An empty sentinel is none.
+func marksFewer(balanced, cut, start, stop string) bool {
+	if balanced == cut {
+		return false
+	}
+	for _, sentinel := range [...]string{start, stop} {
+		if sentinel != "" && strings.Count(balanced, sentinel) < strings.Count(cut, sentinel) {
+			return true
+		}
+	}
+	return false
 }
 
 // balanceCut is fragment without what the balancer takes out of it (BalanceCutMarkdown), before
