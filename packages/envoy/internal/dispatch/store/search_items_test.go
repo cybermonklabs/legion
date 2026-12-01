@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -474,15 +475,18 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 // A fill a process stopped resumes from the key its last batch committed rather than from the
 // first key: interrupted after one batch, the cursor holds the last key that batch wrote, and
 // the pass that runs next never writes again what that batch wrote. The record stays not done
-// until the last kind, the message, is read to its end.
+// until the last kind, the message, is read to its end. And the pass that resumes begins with a
+// batch of one item, not with its most, as every pass does (nextSearchItemsFillBatch says why).
 //
 // Negative control: a fill that restarts from the first key writes the deleted row again. Seen
 // failing both ways it can restart: a pass that sets the cursor back to its start before its
 // first batch fails on the deleted row, and a batch that reads its kind from the first key
 // whatever the cursor says (afterQuery replaced by firstQuery) fails on the bound of batches
-// below, since such a fill never leaves the issue kind.
+// below, since such a fill never leaves the issue kind. A pass that begins at its most logs a
+// first batch of two and fails the began line's check; seen failing so.
 //
-// Serial: it sets the fill's batch size (searchItemsFillBatchOf).
+// Serial: it sets the fill's batch size (searchItemsFillBatchOf) and the default logger
+// (logtest.SetDefault).
 func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
@@ -519,8 +523,13 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 		insideComments = kind == "comment" && id != ""
 	}
 
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	if _, err := store.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill to the end: %v", err)
+	}
+	if batch := loggedAttr(t, oneLine(t, records, searchItemsFillBeganLine), "batch").Int64(); batch != 1 {
+		t.Errorf("the resumed pass began with a batch of %d items, want 1", batch)
 	}
 	want := expectedSearchItems(t, store)
 	delete(want, searchItemKey{"issue", "SRCH-1"})
@@ -582,16 +591,19 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 }
 
 // The fill sizes each batch by how long the batch before it held the search items lock
-// (nextSearchItemsFillBatch): a batch past SearchItemsFillBatchTarget halves the next, down to
-// one item, a batch under half the target doubles it, up to the pass's most, and a batch in
-// between leaves it as it was. So a run of slow batches, such as documents of hundreds of KB,
-// brings a pass from SearchItemsFillBatch down to one item a batch and no lower, a run of fast
-// ones brings it back to SearchItemsFillBatch and no higher, and a pass whose most a test set to
-// two (searchItemsFillBatchOf) stays within two.
+// (nextSearchItemsFillBatch): a batch past SearchItemsFillBatchTarget sets the next to its size
+// scaled down by the target over the time it held, down to one item, a batch under half the
+// target doubles it, up to the pass's most, and a batch in between leaves it as it was. So a
+// pass, which starts at one item, climbs 2, 4, ... 128 and then SearchItemsFillBatch on fast
+// batches and no higher; a batch of SearchItemsFillBatch that held the lock 8 s, as the first
+// batch of issues of a dispatch-seed --scale 0.1 database did, is followed by one of 6 at once,
+// and slow batches after it bring the size to one item and no lower; and a pass whose most a test
+// set to two (searchItemsFillBatchOf) stays within two.
 //
-// Negative control: a rule that never doubles stays at one item after the slow run, and fails the
-// fast run; a rule that halves with no floor reaches zero, a batch that reads nothing and never
-// moves the cursor, and fails the slow run. Seen failing both.
+// Negative control: the rule this replaced, which halved the size after a long batch, follows
+// the 8 s batch with one of 100 and fails that row and the one-second row; a rule that scales
+// with no floor reaches zero, a batch that reads nothing and never moves the cursor, and fails
+// the 8 s row. Seen failing both.
 func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 	t.Parallel()
 	slow := SearchItemsFillBatchTarget + time.Millisecond
@@ -602,8 +614,9 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 		held       time.Duration
 		want       []int
 	}{
-		{"slow batches from the most", SearchItemsFillBatch, SearchItemsFillBatch, slow, []int{100, 50, 25, 12, 6, 3, 1, 1}},
 		{"fast batches from one", 1, SearchItemsFillBatch, fast, []int{2, 4, 8, 16, 32, 64, 128, 200, 200}},
+		{"batches that held the lock 8 s from the most", SearchItemsFillBatch, SearchItemsFillBatch, 8 * time.Second, []int{6, 1, 1}},
+		{"batches that held the lock one second", 100, SearchItemsFillBatch, time.Second, []int{25, 6, 1, 1}},
 		{"batches that hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, []int{50, 50}},
 		{"batches that hold the lock for half the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget / 2, []int{50, 50}},
 		{"fast batches under a most of two", 1, 2, fast, []int{2, 2}},
@@ -625,8 +638,9 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 // commit, so a batch made slow under the lock makes the next one smaller. Here another
 // transaction holds the cursor's row, which the batch reads `for update` once it holds the
 // shared lock, for longer than SearchItemsFillBatchTarget after the batch is seen waiting on it:
-// the batch answers a time past the target, and the size it leaves the pass is half of
-// SearchItemsFillBatch.
+// the batch answers a time past the target, and the size it leaves the pass is
+// SearchItemsFillBatch scaled down by the target over that time: the most items that, at the
+// batch's time per item, hold the lock for the target at most.
 //
 // Negative control: a batch timed from after its read of the cursor, rather than from the moment
 // it had the lock, answers a time short of the target; seen failing so.
@@ -676,8 +690,11 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 	if got.held <= SearchItemsFillBatchTarget {
 		t.Fatalf("the batch answers that it held the lock for %s, after it waited under it for more than %s", got.held, SearchItemsFillBatchTarget)
 	}
-	if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, got.held); next != SearchItemsFillBatch/2 {
-		t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d", SearchItemsFillBatch, got.held, next, SearchItemsFillBatch/2)
+	next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, got.held)
+	budget := SearchItemsFillBatch * SearchItemsFillBatchTarget
+	if time.Duration(next)*got.held > budget || time.Duration(next+1)*got.held <= budget {
+		t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
+			SearchItemsFillBatch, got.held, next, SearchItemsFillBatchTarget)
 	}
 }
 

@@ -482,8 +482,8 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 var ErrSearchItemsFillGone = errors.New("the search items fill has no progress row to read")
 
 // SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
-// pass starts at it, and its batches read fewer while they run past SearchItemsFillBatchTarget
-// (nextSearchItemsFillBatch).
+// pass starts at one item and climbs to it while its batches run short of
+// SearchItemsFillBatchTarget (nextSearchItemsFillBatch).
 //
 // What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
 // and the rows it writes are search_items' alone, which no person's write touches. What it costs
@@ -512,18 +512,31 @@ const SearchItemsFillBatch = 200
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
 
 // nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
-// read up to size items held the lock for held, in a pass whose batches read at most most: half
-// of size, and never fewer than one, where the batch held the lock past
-// SearchItemsFillBatchTarget; twice it, and never more than most, where it held it for under
-// half of that target; and size again in between. A long batch halves the next at once, since
-// the worker waits behind each one; a short one doubles it, so a pass past a run of large
-// documents is back at most within a few batches; and the band between the two keeps a size
-// whose batches run near the target from swinging at every batch. The size is the running
-// pass's own: FillSearchItems stores none, and a pass that resumes starts at most again.
+// read up to size items held the lock for held, in a pass whose batches read at most most: where
+// the batch held the lock past SearchItemsFillBatchTarget, size scaled down by the target over
+// held, and never fewer than one; where it held it for under half of that target, twice size,
+// and never more than most; and size again in between. FillSearchItems starts every pass at one
+// item, a pass that resumes too, and the size is the running pass's own: it stores none.
+//
+// Why a pass starts at one item and a long batch is corrected at once. A batch's time is set by
+// the size of its items, which the pass does not know before it reads them, and a worker batch
+// that comes meanwhile waits for the whole of it. Measured on a live envoy-dispatch over a
+// database dispatch-seed --scale 0.1 wrote (57,001 items, issue specs and documents of hundreds
+// of KB), under the rule this replaced, where a pass started at SearchItemsFillBatch and a long
+// batch halved the next: the first batch, of 200 issues, held the lock about 8 s, and halving
+// took five long batches to get under the target, so the writes made in the first 9 s of the
+// fill waited 2.2 to 6.4 s for their rows. Of the 400 writes made while the fill ran, p50 was
+// 903 ms, p95 1,796 ms and the slowest 6,366 ms, and the 11 slowest were all in those 9 s.
+// Under this rule the first batch costs the worker one item's time; a size doubles only after a
+// batch under half the target, so the doubled batch stays under the target unless its items are
+// larger than the ones before; and a batch past the target sets the next to the size that would
+// have held the lock for the target at that batch's time per item, so a batch of 200 that held
+// it 8 s is followed by one of 6, not by a run of long batches. The band between half the target
+// and the target keeps a size whose batches run near it from swinging at every batch.
 func nextSearchItemsFillBatch(size, most int, held time.Duration) int {
 	switch {
 	case held > SearchItemsFillBatchTarget:
-		return max(size/2, 1)
+		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
 	case held < SearchItemsFillBatchTarget/2:
 		return min(size*2, most)
 	}
@@ -567,9 +580,9 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction
 // (fillSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
-// size the last one's time left (nextSearchItemsFillBatch), from searchItemsFillBatchSize at the
-// pass's start. A process that stops mid-pass leaves the cursor at its last committed batch, and
-// the next pass resumes from it, at searchItemsFillBatchSize again.
+// size the last one's time left (nextSearchItemsFillBatch), from one item at the pass's start,
+// and at most searchItemsFillBatchSize. A process that stops mid-pass leaves the cursor at its
+// last committed batch, and the next pass resumes from it, at one item again.
 //
 // What it logs, in the shape FillEmbeddingProjectKeys logs: one line that it began and the cursor
 // it begins from, one every searchItemsFillProgressEvery while it runs with the rows and batches
@@ -586,8 +599,10 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 		slog.Info(searchItemsFillNothingLine)
 		return 0, nil
 	}
+	// One item, not most: the pass cannot tell what its first batch's items cost until it has
+	// read some, and a worker batch waits behind the whole of it (nextSearchItemsFillBatch).
 	most := searchItemsFillBatchSize
-	size := most
+	size := 1
 	started := time.Now()
 	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
 	var written, batches int64

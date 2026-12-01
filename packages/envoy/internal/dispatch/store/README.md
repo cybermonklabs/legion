@@ -181,5 +181,5 @@ The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, 
 The fill (`Store.FillSearchItems`) walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
-A fill batch reads at most `SearchItemsFillBatch` items, and fewer while its batches hold that lock past `SearchItemsFillBatchTarget`, since a worker batch waits behind the fill batch that holds it.
+A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item, doubles the size after a batch that held that lock under half of `SearchItemsFillBatchTarget`, and scales it down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 Nothing in this release reads the table: INFRA-5537 builds its indexes on the filled table.
