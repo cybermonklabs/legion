@@ -940,8 +940,10 @@ plugins and the workspace packages they inline, the Claude Code plugin, whose so
 the plugin stage builds into the image's dist/ and legion/ with the .bun-version that
 build is pinned to, the skills and the prepack that stages them); the Go workspace; packages/envoy, copied whole for its agent-secrets
 binary but for packages/envoy/infra, which the .dockerignore drops, so each of its
-top-level directories but infra is named; the scripts that write the image's
-third-party notices; the Oh My Pi pin; and the context's .dockerignore. Then a `!`
+top-level directories but infra is named, including `packages/envoy/modelreplay/**`:
+the worker Dockerfile copies the replay package's non-test files with the rest of
+the Envoy module into its Go source stage. The filter also names the scripts that
+write the image's third-party notices, the Oh My Pi pin and the context's .dockerignore. Then a `!`
 pattern for each .dockerignore line that drops part of those packages, of
 packages/envoy or of skills/, which the step's some-with-excludes reads as an
 exclusion, so a pull request touching only files the build does not read builds no
