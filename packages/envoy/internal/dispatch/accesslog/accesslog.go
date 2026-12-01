@@ -13,9 +13,11 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. The text in
+// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// page's line carries the build the page names (web_build): its request header, or the one query
+// parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded and the user agent - is each clipped to fieldBytes.
+// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes.
 package accesslog
 
 import (
@@ -33,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -67,6 +70,11 @@ const Message = "dispatch: request"
 // RefusedRoute is the route the line of a request refused before any route read it names
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
+
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
+// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
+// Package api mounts the socket under it.
+const LiveSocketRoute = "/ws/live"
 
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
@@ -461,6 +469,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
+	if build := pageBuild(route, r); build != "" {
+		attrs = append(attrs, "web_build", clip(build))
+	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
 	}
@@ -474,6 +485,17 @@ func peerAddress(r *http.Request) string {
 		return host
 	}
 	return clip(r.RemoteAddr)
+}
+
+// pageBuild is the build a dashboard page names on r, served under route: its request header, else,
+// on the live socket's route alone (LiveSocketRoute), the query parameter its upgrade names it in.
+// A request that names neither, an agent's or a CLI's among them, names none, and no other route's
+// query is parsed for it.
+func pageBuild(route string, r *http.Request) string {
+	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
+		return build
+	}
+	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
 // clip cuts caller-written text to fieldBytes, dropping a rune the cut splits.
