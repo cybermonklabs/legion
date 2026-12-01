@@ -472,12 +472,16 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 	})
 }
 
-// The start's create takes only the refusal of the request it sends. The row earns a refusal
-// of a stream update while the start waits for a dropped account read or stream create.
-// The dropped request waits RequestTimeout on the client's clock (resentWriteWait). The row
-// moves that fake clock once the refusals are in the record. The start sends the create step
-// again without taking the update's refusal. Requests without a wait set by the start use
-// the test's give-up.
+// A start's create of a bucket takes only the refusal of the request it is on. nats.go's
+// CreateKeyValue asks the account for its JetStream info, then creates the bucket's stream, and on
+// "stream name already in use" reads the stream and may update it (nats.go@v1.55.0 kv.go:422-551);
+// EnsureKeyValue makes those requests one at a time (createBucketStream). The grant of each row
+// refuses the update of the bucket's stream, and the row has the connection earn that refusal, as
+// a raise of the same bucket would, while the start's info request, or its stream's create, has
+// lost its answer. The start sends its create again, as it sends any request the server left
+// unanswered, and goes on. The start's waits run on a clock of the row's own (WithClock,
+// resentWriteWait), which the row moves to the end of the lost request's wait once the
+// refusals are in the record.
 func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

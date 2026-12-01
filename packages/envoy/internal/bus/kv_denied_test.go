@@ -66,11 +66,13 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // the two apart on a loaded machine.
 const refusalAnswerBound = 3 * time.Second
 
-// grantedClient connects to a single server whose user may publish only to allow. The client
-// records the server's refusals and uses fake as its clock. A start's account read, create and
-// update each wait RequestTimeout on that clock (resentWriteWait). The client's other JetStream
-// requests wait to the test's give-up (answered). A row that does not move fake sees a request
-// end only on an answer or a refusal.
+// grantedClient is a client of a single server whose one user may publish only to allow, the
+// connection a start opens its buckets on (a client's, so the server's refusals are recorded),
+// with the user's seed handed to the client alone (WithEnvironment) and the client's own timers on
+// fake (WithClock), and the client's own JetStream context, on which a start's create step and
+// updates each wait RequestTimeout on fake (resentWriteWait) and every other request waits to the
+// test's give-up (answered). A
+// row that never moves fake sees a request end only on an answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	seed, public := testnats.User(t)

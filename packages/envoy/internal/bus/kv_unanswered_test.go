@@ -271,13 +271,18 @@ func (r *unansweredRelay) filter(server, client net.Conn) {
 	}
 }
 
-// relayedJetStream returns a client's connection through relay and its JetStream context.
-// The start's read limits, hang guard and handle open wait on fake, the client's clock.
-// Each send of an account read, create or update waits RequestTimeout on fake (resentWriteWait).
-// Other requests have a JetStream wait set to the test's give-up (answered). The start can
-// still give up a read at its read limit on fake. The row moves fake once the dropped request
-// has armed its wait. A single server answers every request the relay passes on.
-// options configure the client, for example with the seed of a granted user (WithEnvironment).
+// relayedJetStream is a connection through relay and the JetStream context a start is given on
+// it, so a request the relay drops runs the caller's wait out exactly as it does in a program, on
+// fake, a clock that moves only where the row moves it. The connection is a client's whose own
+// timers run on fake (WithClock): a start's read limits and hang guard, and the RequestTimeout of a
+// handle's open. The start's create, raise and new age wait RequestTimeout, the MaxWait the listener
+// and Dispatch open their contexts with, on fake too (resentWriteWait). Every other request of the
+// client's context, a start's reads among them, waits to the test's give-up (answered), and a read is
+// given up first at its read limit, on fake. So no wait of a start on this connection ends but where
+// the row moves fake past it, and a request that is answered is never sent again. A single server
+// answers every request the relay passes on, which is what lets a row leave fake where it stands
+// until it moves it past the wait of the request the relay drops. options are the client's own,
+// such as the seed lookup of a granted user (WithEnvironment).
 //
 // The connection is a client's, as every production caller of EnsureKeyValue hands it one, so each
 // row runs the path that call takes in a program: clientOwning finds the client that owns the
@@ -531,10 +536,12 @@ func TestABucketLookupTheServerNeverAnswersEndsAtTheHangGuard(t *testing.T) {
 	}
 }
 
-// A start sends an unanswered bucket create again. The first create never reaches the server.
-// The second makes the bucket and the start returns a usable handle. The lost create waits
-// RequestTimeout on the client's clock (resentWriteWait). The row moves that fake clock once
-// the relay has seen the create. Requests without a wait set by the start use the test's give-up.
+// A start whose create of a bucket draws no answer sends it again and goes on, rather than ending
+// the program with "open envoy_unanswered_create KV bucket: KV_envoy_unanswered_create create:
+// context deadline exceeded", which is what it does today. The first create never reaches the
+// server, so the bucket is the second create's, and the handle on it is usable. The lost create
+// waits its own RequestTimeout on the row's clock (resentWriteWait), which the row moves there
+// once the relay has seen the create.
 func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_create"
@@ -571,13 +578,22 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	}
 }
 
-// A start sends an unanswered raise again. The first raise never reaches the server.
-// The lost raise waits RequestTimeout on the client's clock (resentWriteWait). The row moves
-// that fake clock past the wait. The reread and retry go to a one-copy stream with no
-// election to wait for. The row holds the clock until the retry answers, then moves it
-// past the read limits before the hang guard. This lets the start resend reads a member
-// leaves unanswered while the raised stream elects its leader.
-// Requests without a wait set by the start use the test's give-up.
+// A start whose raise of a bucket draws no answer sends the raise again and goes on, rather than
+// failing at the raise's own ten second wait with "raise KV_envoy_unanswered_raise:
+// ENVOY_NATS_REPLICAS=3: context deadline exceeded", which is what it did. nats-server drops an
+// update with no answer when its metadata proposal fails (updateStream); here the first raise
+// never reaches the server, so the stream, read again, still has one copy, and the raise is sent
+// again from that read and lands. The start's clock is the row's: the lost raise waits its own
+// RequestTimeout there (resentWriteWait), which the row moves once the relay has seen the raise;
+// every other request of the client waits until the test's own waits give up (answered), since
+// the row needs each answered. The read after the lost raise and the raise sent again go to a
+// stream of one copy, which has no election to wait for, so the row waits until that raise is
+// answered and its wait released: moving the clock past that wait would end the try before its
+// answer, and the start would send the raise a third time. Then, until the start returns, the row
+// moves the clock to each read limit the start arms before its hang guard
+// (moveReadLimitsUntilEnded): a member of a cluster can leave a read of the raised stream
+// unanswered while its group elects a leader, which the start's read limit gives up and reads
+// again.
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise"
@@ -619,12 +635,16 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	}
 }
 
-// A start resends a raise that draws no answer until the hang guard ends the start.
-// The error names the raise and the guard, but no setting: the server refused nothing.
-// Each raise waits RequestTimeout on the client's clock (resentWriteWait). The row moves that
-// fake clock after it sees each raise. The start reads the stream again before each resend.
-// The guard ends the fourth raise's wait. Requests without a wait set by the start use the
-// test's give-up. A single server serves the row because no raise reaches it.
+// A start whose raise the server never answers sends it again until the start's hang guard
+// passes, and ends with an error that names the raise and the guard and no setting: a server that
+// answered nothing refused none (refusedSettings). It once ended at the first raise's own ten
+// second wait with "raise KV_envoy_unanswered_raise_never: ENVOY_NATS_REPLICAS=3: context
+// deadline exceeded", which named a setting the server never saw. The guard is the start's own
+// (startHangGuard), on the client's clock, and each raise waits its own RequestTimeout on the same
+// clock (resentWriteWait), read again after it and sent again: the row moves the clock to the end
+// of each raise's wait once the relay has seen that raise, so raises go at 0, 10, 20 and 30 s, and
+// the guard passes during the fourth. Every raise is dropped, so a single server serves: no raise
+// reaches it.
 func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise_never"
@@ -668,10 +688,11 @@ func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing
 	}
 }
 
-// The bus resends an unanswered update of the bucket's age and the second send lands.
-// The lost update waits RequestTimeout on the client's clock (resentWriteWait). The row moves
-// that fake clock once the relay has seen the update. Requests without a wait set by the bus
-// use the test's give-up.
+// A setting of a bucket's age whose update draws no answer sends the update again and lands,
+// rather than failing the session registry's start at the update's own ten second wait with "set
+// KV_envoy_unanswered_age max age: context deadline exceeded", which is what it did. The lost update
+// waits its own RequestTimeout on the row's clock (resentWriteWait), which the row moves there
+// once the relay has seen the update.
 func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_age"
@@ -704,12 +725,15 @@ func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 	}
 }
 
-// A start reads the account info before it creates the bucket's stream (createBucketStream).
-// If the account read draws no answer, the start sends the create step again (sentAgain).
-// The second read gets an answer, the create lands, and the start returns a usable handle.
-// The lost read waits RequestTimeout on the client's clock (resentWriteWait). The row moves
-// that fake clock once the relay has seen the read. Requests without a wait set by the start
-// use the test's give-up.
+// A start whose account info draws no answer sends the create step again and goes on, rather than
+// ending the program with "open envoy_unanswered_info KV bucket: KV_envoy_unanswered_info create:
+// context deadline exceeded" with no bucket made. That request is the first of the create step,
+// which createBucketStream sends through the start's JetStream context before the STREAM.CREATE,
+// as nats.go's js.CreateKeyValue does (nats.go@v1.55.0 kv.go:432), and a member that is not the
+// metadata leader leaves it unanswered behind the same gate it leaves the create behind
+// (sentAgain). The first account info never reaches the server, so the bucket is the second
+// send's, and the handle on it is usable. The lost account info waits its own RequestTimeout on the
+// row's clock (resentWriteWait), which the row moves there once the relay has seen it.
 func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_info"
