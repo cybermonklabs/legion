@@ -42,34 +42,22 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
-env:
-  GOPROXY: https://proxy.golang.org|direct
-
 jobs:
   # Proves the retries against the two faults they answer, a host that refuses and then serves and
   # one that stalls, at bounds of seconds; the rig is .github/ci-budgets.md, "The download-retry
   # job's rig". It drives one site of each retry mechanism the workflows' sites use under each
   # fault, install-changie's ci_tools_fetch, whose curl makes its attempts itself, and a gh api
-  # read through retry_fetch, and it installs the dependency the tree carries once
-  # (dispatch://INFRA-2037, R4). The production bounds, 60 s an attempt and 300 s a ladder for
-  # ci_tools_curl and each site's own bound, are no longer driven to exhaustion here: they are
-  # proven by reading the configuration, the arithmetic .github/ci-budgets.md gives, which the
-  # gate of dispatch://INFRA-6158 holds once it is on this branch's base. No production call
-  # takes the small bounds this job passes.
+  # read through retry_fetch, and it installs the dependency the tree carries once. It does not
+  # drive the production bounds, 60 s an attempt and 300 s a ladder for ci_tools_curl and each
+  # site's own bound, to exhaustion: they are proven by reading the configuration, the arithmetic
+  # .github/ci-budgets.md gives. No production call takes the small bounds this job passes.
   #
   # timeout-minutes (ci-budgets.md's Budgets note): this job's unretried duration is what it costs
   # when its own injected faults are the only thing wrong — the sum of the budgets the report
   # steps enforce, plus its rig. The five reports' 89 + 280 + 210 + 280 + 620 = 1479 s, and
   # about 330 s for the checkout, the bypass clearing, the tool install, the unfaulted workspace
   # install before the arm `carried`, the cache emptying and the rig steps (every step that is
-  # neither a site nor its report): the figure this job carried before dispatch://INFRA-2037,
-  # when it held that install too. This job's own run bounds it: in job 142014972887 of run
+  # neither a site nor its report). This job's own run bounds it: in job 142014972887 of run
   # 46461010141 (at 7743e0c9), which ran without that install, the job took 595 s, and
   # everything outside the five arms' start, site and report steps took 595 - 569 = 26 s by
   # the steps' times; with the install at the 89 s the arm `carried`'s cold install took
@@ -82,12 +70,7 @@ jobs:
   # bypass clearing and the checkout, 20 s in job 142014972887 and inside the rig's 330 s) and
   # setup-bun's own 57-minute limit, is 330 + 3420 = 3750 s, under the first. The job holds no
   # build, so the 1500 s floor the note gives a job whose slowest step holds one does not
-  # apply. The key read 280 while this job drove eighteen faulted arms at their production
-  # bounds, 13342 + 3416 = 16758 s; 285 until round 65 dropped the Go
-  # download's sum.golang.org run, 303 until round 64 split three recover arms into a run per
-  # faulted host, 298 until round 63 gave those arms a window per host, and 305 before that,
-  # from install-jj's 3866 s, while this job installed jj for the mise install-omp ran. What
-  # this key read before, and why each site's budget carries the probe's 20 s:
+  # apply. What this key read before, and why each site's budget carries the probe's 20 s:
   # .github/ci-budgets.md, "The download-retry job's rig".
   download-retry:
     if: inputs.download_retry_sites == 'true'
@@ -115,13 +98,13 @@ jobs:
 
       # --- the recovering fault: 504 for a window, then the request passes (check #0946ed09) ---
 
-      # One arm for each retry mechanism, each at a bound of seconds only this job passes
-      # (dispatch://INFRA-2037, R4). Each arm's attempts are refused at once, so it proves that
-      # the retry recovers and not a bound, which the stall arms below prove. Each faults one
-      # host, and its report checks that the site met it and, from the helper's attempt log,
-      # that the call passed on a retry with an attempt to spare. What a recover site's budget
-      # is and what each arm checks: .github/ci-budgets.md, "The download-retry job's rig", and
-      # .github/ci-notes/ci-job-download-retry.md, "The sites lane's recovering arms".
+      # One arm for each retry mechanism, each at a bound of seconds only this job passes. Each
+      # arm's attempts are refused at once, so it proves that the retry recovers and not a bound,
+      # which the stall arms below prove. Each faults one host, and its report checks that the site
+      # met it and, from the helper's attempt log, that the call passed on a retry with an attempt
+      # to spare. What a recover site's budget is and what each arm checks: .github/ci-budgets.md,
+      # "The download-retry job's rig", and .github/ci-notes/ci-job-download-retry.md, "The sites
+      # lane's recovering arms".
 
       # install-changie: ci_tools_fetch's curl of the release asset, which makes the attempts
       # itself in the spelling .github/actions/install-changie explains, here at the lane's
@@ -143,8 +126,9 @@ jobs:
         # .github/scripts/ci-tools.sh: one `ci_tools_fetch`, four ladders, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min. The lane's two inputs make the real ladder 2 x 65 s under
         # this job's stall (ci-budgets.md, "The ten stalls of install-changie"), but the key is
-        # the action's charge, which the gate of dispatch://INFRA-6158 charges every `uses:` of
-        # the action whatever its inputs. The report below holds the step to far less.
+        # the action's charge, which the gate (.github/scripts/check-download-retry.sh at
+        # 6af467e2) charges every `uses:` of the action whatever its inputs. The report below
+        # holds the step to far less.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
         with:
@@ -226,7 +210,8 @@ jobs:
         # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s
         # (ci-budgets.md's Budgets note) -> 29 min. The lane's two inputs make the real ladder
         # 2 x 65 s, the asset's and the store's, but the key is the action's charge, which the
-        # gate of dispatch://INFRA-6158 charges every `uses:` of the action whatever its inputs.
+        # gate (.github/scripts/check-download-retry.sh at 6af467e2) charges every `uses:` of the
+        # action whatever its inputs.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
         with:
@@ -291,9 +276,8 @@ jobs:
       # which the arm's fault refuses: in run 46461010141 (job 142014972887, at 7743e0c9),
       # which ran this job without this step, the proxy refused one CONNECT github.com:443 at
       # +9 s, the arm's install built from source and passed in 89 s, and its report failed it.
-      # This install fills that cache, as this job's earlier installs did before
-      # dispatch://INFRA-2037 (at 7b611710), and the arm's emptying leaves it, so the arm proves
-      # what it proved then: that the workspace's install asks none of proof-sdk's old hosts.
+      # This install fills that cache, and the arm's emptying leaves it, so the arm proves that the
+      # workspace's install asks none of proof-sdk's old hosts.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18

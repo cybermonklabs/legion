@@ -127,7 +127,8 @@ read_refused() {
 attempt_words() {
   local entry n=0
   for entry in "$1"/stderr.* "$1"/status.*; do
-    entry=${entry##*.}
+    entry=${entry##*/}
+    entry=${entry#*.}
     case $entry in '' | 0* | *[!0-9]*) continue ;; esac
     [ "$entry" -le "$n" ] || n=$entry
   done

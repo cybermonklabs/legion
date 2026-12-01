@@ -433,12 +433,10 @@ check "and not the blank line in front of it" \
 # can take more than 5 s there (the second case below was red at 5): a reset that has passed by the
 # time gh-read.sh would sleep for it leaves it no wait, so it runs the ladder again at once, logs
 # no wait, and neither case proves anything of the wait. At 60 s the suite passed whole on such a
-# runner, 172 passed and 0 failed
-# (dispatch://INFRA-2037/comment/eba104dc-04df-451c-8be1-41e120e537a9). A later reset costs the
-# suite no time: gh-read.sh waits with `sleep`, and the stand-in `sleep` first on each case's PATH
-# sleeps for none. It must still leave the wait and one more ladder of the force-cancel
-# (gh-read.sh's margin, 5 x 30 + 150 + 30 s) within the case's job limit of 10 minutes, or
-# gh-read.sh fails by name instead of waiting.
+# runner, 172 passed and 0 failed. A later reset costs the suite no time: gh-read.sh waits with
+# `sleep`, and the stand-in `sleep` first on each case's PATH sleeps for none. It must still leave
+# the wait and one more ladder of the force-cancel (gh-read.sh's margin, 5 x 30 + 150 + 30 s)
+# within the case's job limit of 10 minutes, or gh-read.sh fails by name instead of waiting.
 spent_budget_reset_after=60
 
 echo "case: removed: cancel 409 after a wait for a spent rate limit"

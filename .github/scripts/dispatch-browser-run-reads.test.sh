@@ -262,8 +262,7 @@ timed_waits() {
 # whether or not it stands in for that call: every call under `timeout-calls`, which
 # `timeout_calls` and `ladder_args` read, and a call whose command is gh under `gh-bounds` too,
 # which `gh_bounds` and `gh_bound_args` read, in every drive in this file. So a command put back
-# between the bound and gh, such as the `bash -c` wrapper the script ran until
-# dispatch://INFRA-2037, shows as a ladder bound that is no bound of gh's. gh-read.sh's own
+# between the bound and gh shows as a ladder bound that is no bound of gh's. gh-read.sh's own
 # rate_limit read is the one call it does not record (the last paragraph here).
 #
 # Standing in is what is opt-in, and the reason is not the recording: a stand-in every case
@@ -731,13 +730,10 @@ echo "case: the bound ended the first four attempts and the fifth answered a sta
 # the last one the ladder made. Here the first four calls are bounded and gh answers the fifth
 # with HTTP 502, so a script that read the deciding attempt's words from `status.1`, or that
 # took a 124 on any attempt as the one that decided, would call this read a timeout it was
-# not. Both mutations were made of a scratch copy of the script on 2026-11-08: the copy
-# reading `status.1` fails 16 checks, three of them in this case, and the copy taking a 124 on
-# any attempt as the deciding one fails 3, all of them in this case. With this case and the
-# one after it taken out of the file, measured the same day, the second copy fails nothing
-# that is left, while the first is still caught in four later cases, failing 10 checks: three
-# where an earlier attempt answered a status and the last did not, two in the 127 case, and five
-# in the two cases of a killed wrapper, which went with that wrapper in dispatch://INFRA-2037.
+# not. Both mutations were made of a scratch copy of the script on 2026-11-08: the copy reading
+# `status.1` fails three checks in this case, and the copy taking a 124 on any attempt as the
+# deciding one fails 3, all of them in this case. With this case and the one after it taken out
+# of the file, measured the same day, the second copy fails nothing that is left.
 fixture 5 "HTTP 502"
 touch "$work/stub-timeout.0" "$work/stub-timeout.1" "$work/stub-timeout.2" \
   "$work/stub-timeout.3"

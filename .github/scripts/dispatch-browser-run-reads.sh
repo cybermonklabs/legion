@@ -139,7 +139,8 @@ need() {
 last_attempt() {
   local entry n=0
   for entry in "$1"/stderr.* "$1"/status.*; do
-    entry=${entry##*.}
+    entry=${entry##*/}
+    entry=${entry#*.}
     case $entry in '' | 0* | *[!0-9]*) continue ;; esac
     [ "$entry" -le "$n" ] || n=$entry
   done
@@ -210,11 +211,9 @@ case "$mode" in
     # ladder made, all of them retry_fetch's: it writes `stderr.<n>` and `status.<n>` for attempt
     # <n> in the directory this call names in CI_RETRY_ATTEMPT_DIR (ci-retry.sh's header), while
     # every attempt's words still reach this script's stderr in order, as the inline read's did.
-    # Until dispatch://INFRA-2037 a wrapper of this script's own kept those files, because the
-    # helper sent every attempt's stderr straight on and one capture of it cannot be taken apart
-    # again. The status is kept because the bound firing leaves no word of its own in gh's stderr
-    # - the attempt exits 124 - and the refusal line below has no other way to tell that case from
-    # a refusal gh printed no status for. The helper records the 124 its own `timeout` returns, so
+    # The status is kept because the bound firing leaves no word of its own in gh's stderr - the
+    # attempt exits 124 - and the refusal line below has no other way to tell that case from a
+    # refusal gh printed no status for. The helper records the 124 its own `timeout` returns, so
     # its one bound of 30 s is the bound the refusal line names, and the helper's own line for such
     # an attempt reads `this run's attempt's jobs: attempt 5 of 5 reached its 30s bound (exit
     # 124)`. That line names neither the route nor the run attempt; the refusal line below does,

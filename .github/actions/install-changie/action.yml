@@ -9,9 +9,8 @@ description: >-
   bytes: the copy of that tarball in ghcr.io/cybermonklabs/legion/ci.
 
   The two inputs are the download-retry lane's alone, which passes both so that it proves the
-  fetch's retry at a bound of seconds (dispatch://INFRA-2037, R4). Every other caller passes
-  neither, and its install is bounded by the row's `max_time` and the ladder
-  .github/scripts/ci-tools.sh writes.
+  fetch's retry at a bound of seconds. Every other caller passes neither, and its install is
+  bounded by the row's `max_time` and the ladder .github/scripts/ci-tools.sh writes.
 inputs:
   max-time:
     description: >-
@@ -55,10 +54,9 @@ runs:
         tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"
         # Both bounds or neither: with either input set both are handed on, so ci_tools_fetch
         # refuses an empty one by name rather than taking half of the lane's bounds. One call,
-        # with no prefix assignment, because the gate of dispatch://INFRA-6158
-        # (.github/scripts/check-download-retry.sh at 6af467e2) charges each lexical call of a
-        # library's fetching function, and a second call here would make every step that uses
-        # this action need an entry of its own.
+        # with no prefix assignment, because the gate (.github/scripts/check-download-retry.sh at
+        # 6af467e2) charges each lexical call of a library's fetching function, and a second call
+        # here would make every step that uses this action need an entry of its own.
         bounds=()
         if [ -n "${INSTALL_CHANGIE_MAX_TIME:-}" ] || [ -n "${INSTALL_CHANGIE_RETRY_MAX_TIME:-}" ]; then
           bounds=("${INSTALL_CHANGIE_MAX_TIME:-}" "${INSTALL_CHANGIE_RETRY_MAX_TIME:-}")

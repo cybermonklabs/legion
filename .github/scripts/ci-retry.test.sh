@@ -568,8 +568,8 @@ check "a call with nothing after -- is refused" "$(is "$status" 2)"
 check "and names the --" "$(contains "$out" '^::error::.*--')"
 
 # THE CASES BELOW NAME A DIRECTORY IN CI_RETRY_ATTEMPT_DIR, or name none and read what the call
-# gives the command (dispatch://INFRA-2037, R1): each attempt's standard error in stderr.<n> and
-# its exit status in status.<n> in that directory, and each attempt's number in CI_RETRY_ATTEMPT.
+# gives the command: each attempt's standard error in stderr.<n> and its exit status in
+# status.<n> in that directory, and each attempt's number in CI_RETRY_ATTEMPT.
 # The waits between attempts are the cases above's to measure, so from here to the summary
 # retry_fetch runs with `sleep` a function that returns at once when retry_fetch calls it
 # (FUNCNAME names its caller), as check-private-names-test-lib.sh's with_ladder_sleep does, and

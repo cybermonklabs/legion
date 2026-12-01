@@ -220,7 +220,8 @@ GRAPHQL
 last_attempt() {
   local entry n=0
   for entry in "$1"/stderr.* "$1"/status.*; do
-    entry=${entry##*.}
+    entry=${entry##*/}
+    entry=${entry#*.}
     case $entry in '' | 0* | *[!0-9]*) continue ;; esac
     [ "$entry" -le "$n" ] || n=$entry
   done
@@ -235,13 +236,12 @@ last_attempt() {
 # reads a rate limit's refusal in it, and retry_fetch keeps each attempt's words apart in the
 # directory this call names in CI_RETRY_ATTEMPT_DIR, a directory for each call, so the refusal
 # reads the words of the attempt with the highest number there, the last one the ladder made
-# (after a wait, the second ladder's last: both number into the one directory).
-# Until dispatch://INFRA-2037 each attempt was a wrapper that copied gh's words aside, because the
-# helper kept none, and --stderr is no way round that: it would send every attempt's lines,
-# retry_fetch's own among them, to one file rather than to the log. An answer that carries any
-# other error, which gh reports by failing, on each of the ladder's attempts, or a budget the
-# helper could not wait for (its own ::error:: line names why), is refused by name, with the first
-# line of those words, and with none where the ladder made no attempt.
+# (after a wait, the second ladder's last: both number into the one directory); --stderr would
+# send every attempt's lines, retry_fetch's own among them, to one file rather than to the log.
+# An answer that carries any other error, which gh reports by failing, on each of the ladder's
+# attempts, or a budget the helper could not wait for (its own ::error:: line names why), is
+# refused by name, with the first line of those words, and with none where the ladder made no
+# attempt.
 graphql() {
   local answer=$1 operation=$2 variables=$3 query=$pr_query attempt_dir last
   [ "$operation" = PrText ] || query=$thread_query

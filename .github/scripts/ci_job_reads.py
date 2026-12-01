@@ -2944,7 +2944,7 @@ PUSH_WORKFLOWS = {"docs": ".github/workflows/docs-pages.yaml"}
 # The two lanes of ci.yaml's download-retry job, each in .github/workflows/ci-job-download-retry.yaml
 # and gated by an input of its own (dispatch://INFRA-1545, T7; the gates below say why each declares
 # the machinery alone). download-retry runs one real site of each retry mechanism under
-# .github/scripts/ci-fault-proxy.py, at bounds of seconds (dispatch://INFRA-2037, R4),
+# .github/scripts/ci-fault-proxy.py, at bounds of seconds,
 # and download-retry-images and download-retry-images-worker build the four Dockerfiles under the
 # same fault, the worker image's in the second, as five runs of one matrix, and the other three in
 # the first, which builds the browser image twice.

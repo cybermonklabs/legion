@@ -133,18 +133,17 @@ fi
 # standard error in attempt <n> and nothing else, no marker and no line of this function's own,
 # and `status.<n>`, that attempt's exit status on a line of its own. So a script that must say
 # which HTTP status each attempt answered can read them, with no wrapper of its own that copies
-# the command's standard error aside (dispatch://INFRA-2037, R1 and R2). The command's standard
-# error then goes into a fifo, in a private directory under ${TMPDIR:-/tmp} made once for the
-# call and removed by name on every way out, as the buffer is; for each attempt one `tee` copies
-# it from there into the attempt's file and on to this function's standard error as it comes,
-# inside the attempt's block, and the block closes only once that tee has ended. <n> is one more
-# than the highest <n> among the names `stderr.<n>` and `status.<n>` the directory holds before
-# the attempt, so a second call in the same directory, as gh-read.sh's gh_wait_reset makes
-# after it has waited for a spent rate limit, numbers its attempts after the first call's and
-# overwrites none of its files. A value that is not a directory this step can write is refused
-# before any attempt, with an `::error::` and status 2. Unset or empty, none of this happens: no
-# file, no fifo and no process, and the command's standard error is the caller's own
-# descriptor, as the paragraph above says.
+# the command's standard error aside. The command's standard error then goes into a fifo, in a
+# private directory under ${TMPDIR:-/tmp} made once for the call and removed by name on every way
+# out, as the buffer is; for each attempt one `tee` copies it from there into the attempt's file
+# and on to this function's standard error as it comes, inside the attempt's block, and the block
+# closes only once that tee has ended. <n> is one more than the highest <n> among the names
+# `stderr.<n>` and `status.<n>` the directory holds before the attempt, so a second call in the
+# same directory, as gh-read.sh's gh_wait_reset makes after it has waited for a spent rate limit,
+# numbers its attempts after the first call's and overwrites none of its files. A value that is
+# not a directory this step can write is refused before any attempt, with an `::error::` and
+# status 2. Unset or empty, none of this happens: no file, no fifo and no process, and the
+# command's standard error is the caller's own descriptor, as the paragraph above says.
 #
 # Each attempt's command reads that attempt's number in CI_RETRY_ATTEMPT, whether a directory is
 # named or not: the <n> above where one is, and this call's own count, 1 to 5, where none is. It

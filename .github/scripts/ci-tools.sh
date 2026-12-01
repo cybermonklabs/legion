@@ -778,18 +778,18 @@ ci_tools__tempfile() {
 # THE DOWNLOAD-RETRY LANE'S TWO BOUNDS. `ci_tools_fetch <row> <dest> <max_time> <retry_max_time>`
 # is the lane's call alone: its install-changie steps pass that action's `max-time` and
 # `retry-max-time` inputs, so that the lane proves this ladder at a bound of seconds rather than
-# waiting out the 300 s above on every stalled ladder (dispatch://INFRA-2037, R4). The third
-# argument takes the place of the row's `max_time` on every request of that fetch, the second
-# source's included, through ci_tools__lane_max_time. The fourth reaches curl through
-# ci_tools__lane_ladder as `--retry-max-time <n>` after the file, in this function and in
-# ci_tools__curl_held below, and curl takes the last value it is given for an option, which is
-# what .github/scripts/ci-tools.test.sh's stand-in curl relies on for its own bound.
-# The override is a later word, and no variable in place of `300`, because of the gate of
-# dispatch://INFRA-6158 (`curl_waits` in .github/scripts/check-download-retry.sh at 6af467e2):
-# it reads the words of this line as written, refuses a `--retry-max-time` whose value is not a
-# literal number, since it cannot then say when the last attempt starts, and refuses one whose
-# ladder ends inside its floor of 120 s. So `--retry-max-time 300` stays the figure the gate
-# reads, and the lane's figure is the value of an array, which is no option word to it.
+# waiting out the 300 s above on every stalled ladder. The third argument takes the place of the
+# row's `max_time` on every request of that fetch, the second source's included, through
+# ci_tools__lane_max_time. The fourth reaches curl through ci_tools__lane_ladder as
+# `--retry-max-time <n>` after the file, in this function and in ci_tools__curl_held below, and
+# curl takes the last value it is given for an option, which is what
+# .github/scripts/ci-tools.test.sh's stand-in curl relies on for its own bound.
+# The override is a later word, and no variable in place of `300`, because of the gate
+# (`curl_waits` in .github/scripts/check-download-retry.sh at 6af467e2): it reads the words of
+# this line as written, refuses a `--retry-max-time` whose value is not a literal number, since it
+# cannot then say when the last attempt starts, and refuses one whose ladder ends inside its floor
+# of 120 s. So `--retry-max-time 300` stays the figure the gate reads, and the lane's figure is
+# the value of an array, which is no option word to it.
 # No production call passes the two: every other `ci_tools_fetch`, and every other `uses:` of
 # install-changie, passes two arguments; ci_tools_fetch then declares both empty whatever a
 # global of either name holds; and this file empties both when it is sourced. So every other
