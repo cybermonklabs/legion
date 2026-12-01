@@ -620,6 +620,22 @@ func TestNonapplyingPatchNamesPatch(t *testing.T) {
 	f.refused("faults[0].patch", "patch does not apply")
 }
 
+// A fault may retarget only a relative link: the scratch tree copies no
+// absolute link, and such a patch holds a path of the machine that wrote it.
+func TestFaultOnAbsoluteLinkNamesPatch(t *testing.T) {
+	f := newFixture(t)
+	f.write("lib/go.mod", "module example.com/lib\n")
+	f.write("lib-two/go.mod", "module example.com/lib\n")
+	old, retarget := filepath.Join(f.root, "lib"), filepath.Join(f.root, "lib-two")
+	if err := os.Symlink(old, filepath.Join(f.root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	path := fixtureDir + "/faults/retarget.patch"
+	f.write(path, fmt.Sprintf("--- a/choice\n+++ b/choice\n@@ -1 +1 @@\n-%s\n\\ No newline at end of file\n+%s\n\\ No newline at end of file\n", old, retarget))
+	f.fault()["patch"] = path
+	f.refused("faults[0].patch", "retargets choice, a symlink whose target "+old+" is absolute; a fault may retarget only a relative link")
+}
+
 func TestPatchLineEndingsReachGitApply(t *testing.T) {
 	for _, row := range []struct{ name, sep string }{
 		{"LF", "\n"},

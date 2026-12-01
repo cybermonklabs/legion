@@ -124,3 +124,35 @@ func TestFaultRelocatesReplacementAliases(t *testing.T) {
 		})
 	}
 }
+
+// A fault may retarget only a relative link. The refusal comes before the copy
+// and names the link, instead of a NORESULT from inside the copy.
+func TestFaultRefusesAbsoluteLinkRetarget(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
+	file(t, s.Root, "lib-two/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	m.Code = append(m.Code, "lib-two")
+	root, err := filepath.EvalSymlinks(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, retarget := filepath.Join(root, "lib"), filepath.Join(root, "lib-two")
+	if err := os.Symlink(old, filepath.Join(s.Root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("choice", filepath.Join(s.Root, "linkedlib")); err != nil {
+		t.Fatal(err)
+	}
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
+	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || baseline.Verdict.Status != verdict.Pass {
+		t.Fatalf("baseline: %+v %v", baseline, err)
+	}
+	f := manifest.Fault{Name: "retarget", Patch: "patches/retarget.patch", Violates: "agrees"}
+	file(t, s.Root, f.Patch, "diff --git a/choice b/choice\n--- a/choice\n+++ b/choice\n@@ -1 +1 @@\n-"+old+"\n\\ No newline at end of file\n+"+retarget+"\n\\ No newline at end of file\n")
+	rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+	want := "fault patch retargets choice, a symlink whose target " + old + " is absolute; a fault may retarget only a relative link"
+	if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != want {
+		t.Fatalf("fault rows %+v, want one NORESULT row detailed %q", rows, want)
+	}
+}

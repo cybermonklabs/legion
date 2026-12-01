@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,6 +42,27 @@ func PatchPaths(path string) (map[string]bool, error) {
 		return nil, errors.New("expected a unified diff with a/<path> and b/<path> headers")
 	}
 	return paths, nil
+}
+
+// AbsoluteLinkRefusal says why a fault must not patch one of the paths it
+// names, or "" when it may patch each of them. A fault may retarget only a
+// relative link: a scratch tree copies no absolute link, and the preimage of
+// such a patch is a path of the machine that wrote it.
+func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		path := filepath.Clean(name)
+		full := filepath.Join(root, path)
+		info, err := os.Lstat(full)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(full)
+		if err != nil || !filepath.IsAbs(target) {
+			continue
+		}
+		return fmt.Sprintf("retargets %s, a symlink whose target %s is absolute; a fault may retarget only a relative link", path, target)
+	}
+	return ""
 }
 
 type readPath struct{ path, role string }

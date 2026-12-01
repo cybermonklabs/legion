@@ -633,6 +633,9 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 				v.record(filepath.Clean(target))
 			}
 		}
+		if refusal := AbsoluteLinkRefusal(v.root, targets); refusal != "" {
+			return nil, nil, v.error(field+".patch", refusal)
+		}
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
