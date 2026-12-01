@@ -142,8 +142,9 @@ func statParentAndGroup(root string, pid int) (ppid, pgid int, ok bool) {
 // drain). A pid is recorded as its process starts, under the lock every reap holds for its whole
 // pass, so no pass can read /proc between a child's start and its record. Every child the
 // launcher's process starts and waits for itself, but a generation, starts here: the test
-// database's script (runTestPG), the leak-check install's run of the check (checkInstall) and each
-// cache trimmer sweep's deleter (startContainedRemover).
+// database's script (runTestPG), the leak-check install's run of the check (checkInstall), each
+// cache trimmer sweep's deleter (startContainedRemover), the workspace read
+// (workspaceReadInNamespace) and each pack's init (gitLockSweep.pack, through procgroup.Run).
 // TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start that process
 // reaches.
 type pidGuard struct {

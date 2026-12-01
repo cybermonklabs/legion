@@ -18,13 +18,15 @@ import (
 // newLauncherCommand is PID 1 of an issue pod's one container, which serves every resident role,
 // or of the controller pod's one container, which serves its one role. It has no workflow policy:
 // it only authenticates to the daemon, once per role, and starts or stops that role's
-// worker-shim on daemon commands. It has three hidden subcommands of its own, which `legion
+// worker-shim on daemon commands. It has four hidden subcommands of its own, which `legion
 // launcher --help` does not offer and which this binary starts itself: `role-init`, the init of a
 // role's namespaces, `volume-trim-delete`, the deleter one sweep of the pod's cache trimmer makes
-// its removals through, and `workspace-read`, the launcher's read of the issue's workspace. Run by
-// hand, each refuses unless it is the init of a PID namespace of its own (newRoleInitCommand,
-// newVolumeTrimDeleteCommand, newWorkspaceReadCommand). It takes no word of its own: a word is a
-// command under it or a usage error naming the word, a flag after it included (wordFirst).
+// its removals through, `workspace-read`, the launcher's read of the issue's workspace, and
+// `pack-refs`, the init of the namespaces the git lock sweep's pack runs git in. Run by hand,
+// each refuses unless it is the init of a PID namespace of its own (newRoleInitCommand,
+// newVolumeTrimDeleteCommand, newWorkspaceReadCommand, newPackRefsCommand). It takes no word of
+// its own: a word is a command under it or a usage error naming the word, a flag after it
+// included (wordFirst).
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--test-postgres] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
@@ -101,7 +103,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr))
 	return cmd
 }
 
@@ -229,6 +231,59 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 		if err := launcher.WorkspaceRead(cover(), *dir, time.Duration(*budget)*time.Millisecond, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] --clone <dir> --status-fd <n> -- <git argv…> (the init of the namespaces the git lock sweep's pack runs git in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
+
+// newPackRefsCommand is `legion launcher pack-refs`, the launcher's fourth hidden subcommand: the
+// init of the user, mount, PID and IPC namespaces the git lock sweep's pack of the clone's loose
+// refs runs git in, built over the cover a role's namespace is built over, where every path a
+// role's namespace covers — the roles directory with every role's credentials among them, and the
+// pod's shared config home — is an empty filesystem of its own, so a link a role planted in the
+// clone that git reads through reaches nothing of them (launcher.PackRefs). It starts git, the
+// argv after --, as its child in the clone, passes the stop's signals on to it, and reports git's
+// own wait status on the launcher's pipe, --status-fd. git's output is stdout and stderr as this
+// process was given them, which the launcher reads.
+//
+// Run by hand in the container it refuses before it starts anything: it is not the init of a PID
+// namespace of its own. Every refusal, its usage's included, is a failure before git started, so
+// it exits launcher.PackRefsSetupFailedExit, the one status the launcher reads as a pack that did
+// not start. Its own lines pass the URL rule; git's output reaches the launcher as written.
+func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
+	own := redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(packRefsUsage, "usage: legion launcher "),
+		Short:  "the init of the namespaces the git lock sweep's pack runs git in (the launcher runs it, never a person)",
+		Hidden: true,
+	}
+	flags := cmd.Flags()
+	// The same registration role-init, the deleter and the workspace read make, so the pack's
+	// namespace is told the cover whole.
+	cover := launcher.RoleCoverFlags(flags)
+	clone := flags.String("clone", "", "the clone git runs in, an absolute path")
+	statusFD := flags.Int("status-fd", 0, "the descriptor to report git's own wait status on")
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		fmt.Fprintf(own, "legion launcher pack-refs: %v\n%s\n", err, packRefsUsage)
+		return exitCode(launcher.PackRefsSetupFailedExit)
+	})
+	cmd.RunE = runs(func(_ context.Context, args []string) int {
+		argv, err := afterDash(cmd, args)
+		if err != nil || len(argv) == 0 {
+			if err != nil {
+				fmt.Fprintf(own, "legion launcher pack-refs: %v\n", err)
+			}
+			fmt.Fprintln(own, packRefsUsage)
+			return launcher.PackRefsSetupFailedExit
+		}
+		if err := launcher.PackRefs(launcher.PackRefsConfig{
+			RoleCover: cover(), Clone: *clone, StatusFD: *statusFD, Argv: argv, Stdout: stdout, Stderr: stderr,
+		}); err != nil {
+			fmt.Fprintln(own, err)
+			return launcher.PackRefsSetupFailedExit
 		}
 		return 0
 	})

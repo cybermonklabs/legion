@@ -1,3 +1,5 @@
+//go:build linux
+
 package launcher
 
 import (
@@ -28,8 +30,16 @@ import (
 // (gitpack.go), all named TestRefPack… so that `go test -run 'TestRefPack'` runs every one. Each
 // works the real clone newJJClone builds, with its refs written by `git update-ref --stdin`, a
 // /proc root of its own (procRoot), and in the sweep's git field either the real git or a stand-in
-// the row writes; the sweep starts it through procgroup.NoReaper, since no test of this package
-// runs as PID 1 (lockClone.sweep).
+// the row writes; the sweep starts the pack's init through procgroup.NoReaper, since no test of
+// this package runs as PID 1 (lockClone.sweep).
+//
+// The pack runs git as the pod runs it, in namespaces of its own built over a cover of the row's
+// own (packClone.sweep), under an init that is this test binary re-entered (packHelperLaunch), so
+// the file is Linux's, as a role's namespaces are, and each row needs those namespaces
+// (requireRoleNamespaces, in newPackClone). The namespace covers the machine's /tmp, so whatever
+// the pack's git must reach as the row does — the clone, a stand-in and the files it writes or the
+// row plants for it — lives under namespaceScratch, which is outside /tmp, where a runner's TMPDIR
+// can be.
 //
 // A row that stops a pack at its bound ends that bound at a fact of the stand-in's run, the moment
 // it has made its files, rather than at a time a loaded machine can reach first (standInBound).
@@ -38,21 +48,37 @@ import (
 // packClone is the clone newJJClone builds with every ref packed, so the loose refs a row counts
 // are the ones it wrote: jj's import and `jj workspace add` leave loose refs of their own, keep
 // refs under refs/jj among them. commit is the commit every ref a row writes names, the remote's
-// main, which the clone holds.
+// main, which the clone holds. cover is the cover the pack's namespace is built over, laid out for
+// the row (coverUnder) beside the clone.
 type packClone struct {
 	*jjClone
 	commit string
+	cover  RoleCover
 }
 
 func newPackClone(t *testing.T) *packClone {
 	t.Helper()
-	c := newJJClone(t)
+	requireRoleNamespaces(t)
+	root := namespaceScratch(t, "")
+	c := newJJCloneUnder(t, root)
 	c.run.Run(c.clone, "git", "pack-refs", "--all")
-	p := &packClone{jjClone: c, commit: c.run.Run(c.clone, "git", "rev-parse", "refs/remotes/origin/main")}
+	p := &packClone{
+		jjClone: c, commit: c.run.Run(c.clone, "git", "rev-parse", "refs/remotes/origin/main"),
+		cover: coverUnder(t, filepath.Join(root, "cover")),
+	}
 	if loose := p.looseJJ(); len(loose) != 0 {
 		t.Fatalf("the clone holds loose refs under refs/jj after `git pack-refs --all`: %v", loose)
 	}
 	return p
+}
+
+// sweep is the clone's sweep (lockClone.sweep) with the cover laid out for it, which the pack's
+// namespace is built over, as the launcher's own is built over the cover of its roles.
+func (c *packClone) sweep(log *lockedBuffer, proc string) *gitLockSweep {
+	c.t.Helper()
+	s := c.lockClone.sweep(log, proc)
+	s.cover = c.cover
+	return s
 }
 
 // writeRefs writes each of refs as a loose ref at the clone's commit, in one `git update-ref
@@ -155,10 +181,11 @@ func packedLine(s *gitLockSweep, before, after int) string {
 // path: a bash script that runs body where the sweep runs its git, in the clone
 // (workspace.PackRefsCommand's dir), so body reaches the clone's git directory as .git. It is
 // written through execfile, so a child another row forks meanwhile cannot hold it open for writing
-// and fail its exec with "text file busy".
+// and fail its exec with "text file busy", and under namespaceScratch, where the pack's namespace
+// reaches it.
 func standInGit(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "git")
+	path := filepath.Join(namespaceScratch(t, ""), "git")
 	if err := execfile.Write(path, []byte("#!/bin/bash\nexport LC_ALL=C\nset -u\n"+body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +196,7 @@ func standInGit(t *testing.T, body string) string {
 // row that must start no git reads started as absent (requireNoStart).
 func recordingGit(t *testing.T) (git, started string) {
 	t.Helper()
-	started = filepath.Join(t.TempDir(), "started")
+	started = filepath.Join(namespaceScratch(t, ""), "started")
 	return standInGit(t, "printf '%s\\n' \"$*\" >> "+shellprefix.Literal(started)+"\n"), started
 }
 
@@ -453,7 +480,7 @@ func TestRefPack(t *testing.T) {
 			c := newPackClone(t)
 			c.writeRefs(keepRefs("k", 64)...)
 			before := c.listing()
-			dir := t.TempDir()
+			dir := namespaceScratch(t, "")
 			term, ready := filepath.Join(dir, "term"), filepath.Join(dir, "ready")
 			log := &lockedBuffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
@@ -488,7 +515,7 @@ func TestRefPack(t *testing.T) {
 			t.Parallel()
 			c := newPackClone(t)
 			c.writeRefs(keepRefs("k", 64)...)
-			dir := t.TempDir()
+			dir := namespaceScratch(t, "")
 			term, ready := filepath.Join(dir, "term"), filepath.Join(dir, "ready")
 			log := &lockedBuffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
@@ -520,7 +547,7 @@ func TestRefPack(t *testing.T) {
 		c := newPackClone(t)
 		c.writeRefs(keepRefs("k", 10)...)
 		before := c.listing()
-		ready := filepath.Join(t.TempDir(), "ready")
+		ready := filepath.Join(namespaceScratch(t, ""), "ready")
 		log := &lockedBuffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.interval = time.Hour
@@ -723,7 +750,7 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackCommitted(t *testin
 	c.writeRefs("refs/heads/gone")
 	c.run.Run(c.clone, "git", "pack-refs", "--all")
 	c.writeRefs(keepRefs("k", 64)...)
-	ready := filepath.Join(t.TempDir(), "ready")
+	ready := filepath.Join(namespaceScratch(t, ""), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t))
 	// Its commit (packed-refs.new renamed over packed-refs) and its unlock, then a wait to be
@@ -753,7 +780,7 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackDiedByTerm(t *testi
 	c.writeRefs("refs/heads/gone")
 	c.run.Run(c.clone, "git", "pack-refs", "--all")
 	c.writeRefs(keepRefs("k", 64)...)
-	ready := filepath.Join(t.TempDir(), "ready")
+	ready := filepath.Join(namespaceScratch(t, ""), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t))
 	// Its packed-refs.lock and a prune lock under refs/jj, then a wait to be stopped. Its TERM trap
@@ -799,7 +826,7 @@ func TestRefPackRemovesItsLockLeftBetweenItsCommitAndItsUnlock(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
-	ready := filepath.Join(t.TempDir(), "ready")
+	ready := filepath.Join(namespaceScratch(t, ""), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	// The lock's mtime is set a second back, still after the pack's start less the sweep's
@@ -824,7 +851,7 @@ func TestRefPackLeavesALockOlderThanItsStartToTheGuard(t *testing.T) {
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	older := c.lock("packed-refs.lock", "", 5*time.Minute)
-	ready := filepath.Join(t.TempDir(), "ready")
+	ready := filepath.Join(namespaceScratch(t, ""), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = standInGit(t, "trap '' TERM\n: > .git/packed-refs.new\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
@@ -850,7 +877,7 @@ func TestRefPackCleansUpAfterADeathItDidNotCause(t *testing.T) {
 	before := c.listing()
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
-	s.git = standInGit(t, leaveFiles(filepath.Join(t.TempDir(), "ready"))+"kill -KILL $$\n")
+	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+"kill -KILL $$\n")
 	s.pass(context.Background(), false)
 	requireLine(t, log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q was ended by a signal the launcher did not send: %q", s.ws.Clone, "signal: killed"))
 	for _, path := range c.leftFiles() {
@@ -873,7 +900,7 @@ func TestRefPackCleansUpAfterACrash(t *testing.T) {
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	// ulimit -c 0 keeps a core file out of the clone, the stand-in's working directory.
-	s.git = standInGit(t, leaveFiles(filepath.Join(t.TempDir(), "ready"))+"ulimit -c 0\nkill -ABRT $$\n")
+	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+"ulimit -c 0\nkill -ABRT $$\n")
 	s.pass(context.Background(), false)
 	// A kernel whose core_pattern pipes a dump to a program dumps whatever RLIMIT_CORE says, and
 	// Go's words for the end then add " (core dumped)".
@@ -900,7 +927,7 @@ func TestRefPackRemovesNothingWhenItCannotReadProc(t *testing.T) {
 	c.writeRefs(keepRefs("k", 64)...)
 	log := &lockedBuffer{}
 	s := c.sweep(log, filepath.Join(t.TempDir(), "no-proc"))
-	s.git = standInGit(t, leaveFiles(filepath.Join(t.TempDir(), "ready"))+"kill -KILL $$\n")
+	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+"kill -KILL $$\n")
 	s.pass(context.Background(), false)
 	for _, path := range c.leftFiles() {
 		if swept(path) {
@@ -923,9 +950,9 @@ func TestRefPackCleanupRemovesNothingWhereTheLayoutGuardRefuses(t *testing.T) {
 	c.writeRefs(keepRefs("k", 64)...)
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
-	away := filepath.Join(t.TempDir(), "away")
+	away := filepath.Join(namespaceScratch(t, ""), "away")
 	link := filepath.Join(c.gitDir, "refs", "jj")
-	s.git = standInGit(t, leaveFiles(filepath.Join(t.TempDir(), "ready"))+
+	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+
 		"mv .git/refs/jj "+shellprefix.Literal(away)+"\nln -s "+shellprefix.Literal(away)+" .git/refs/jj\nkill -KILL $$\n")
 	s.pass(context.Background(), false)
 	left := c.leftFiles()
@@ -948,7 +975,7 @@ func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
-	ready := filepath.Join(t.TempDir(), "ready")
+	ready := filepath.Join(namespaceScratch(t, ""), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = standInGit(t, "trap '' TERM\n"+leaveFiles(ready)+waitForever)
@@ -1102,7 +1129,8 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 // Each row is one path and one redirect, its subtest named after both: the clone newPackClone
 // builds with 64 loose keep refs written (writeRefs), the redirect planted
 // (fixturegit.Outside.Plant), whose place outside holds what git would read through it and a file
-// of each kind the pass touches, and one pass, which must return within
+// of each kind the pass touches, under namespaceScratch, which the pack's namespace shows as the
+// row sees it, and one pass, which must return within
 // fixturegit.OperationBound. Each row runs a first pass: it removes every lock the walk answered
 // that no process holds, whatever its age, as the launcher's own first pass and a role start's do,
 // so the sweep's own removals run over the redirect before the dot-file's write and the pack, and
@@ -1139,7 +1167,7 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 				log := &lockedBuffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
 				s.git = git
-				planted := fixturegit.Outside{Commit: c.commit, Tables: tables}.Plant(t, c.gitDir, path, redirect)
+				planted := fixturegit.Outside{Commit: c.commit, Tables: tables, Dir: namespaceScratch(t, "")}.Plant(t, c.gitDir, path, redirect)
 				before := fixturegit.Snapshot(t, planted.Outside)
 				what := "the sweep's first pass over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
 				fixturegit.ReturnsWithin(t, planted.Path, what, func() { s.pass(context.Background(), true) })
@@ -1204,7 +1232,7 @@ func refusalOf(path fixturegit.GitPath, redirect fixturegit.Redirect) passRefusa
 // gave it.
 func recordingRealGit(t *testing.T, git string) (string, string) {
 	t.Helper()
-	started := filepath.Join(t.TempDir(), "started")
+	started := filepath.Join(namespaceScratch(t, ""), "started")
 	return standInGit(t, "printf '%s\\n' \"$*\" >> "+shellprefix.Literal(started)+"\nexec "+shellprefix.Literal(git)+" \"$@\"\n"), started
 }
 
@@ -1332,4 +1360,127 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 	}
 	c.requireLoose(f.stderr, 0)
 	requireLineStarting(t, f.stderr, fmt.Sprintf("launcher: packed the refs under refs/jj of the clone %q: 300 loose before, 0 after, in ", c.clone))
+}
+
+// A path a role planted in the clone reaches no file the role could not read itself through the
+// pack's git, whatever git reads: git runs in a namespace of its own whose view of the container
+// covers every directory a role's own namespace replaces (PackRefs), so a link to one of them names
+// an empty filesystem there. The marker is a file of a role's private directory under the cover's
+// roles directory, which holds one line no other file holds (newMarkedPackClone). Each row plants
+// a symlink to it at one path of the inventory's path axis (fixturegit.GitLayout) in the clone, or
+// to the marker's directory where that path is a directory, with the directories above it made
+// inside .git and what the clone held there taken away first.
+//
+// An empty packed-refs.new at the top of .git, which git cannot create while it is there, fails
+// every pack that starts, so the launcher's line quotes the end of what git printed; git 2.47.3
+// prints a line of a symlinked objects/info/alternates in its error, for one. The pass is a clock
+// pass over 64 loose refs, which packs and keeps that packed-refs.new, younger than its guard: a
+// first pass would remove it before its pack. The sweep's git runs the real git and keeps all it
+// printed (recordingSaidGit), and the marker's line is in none of that output and in no line the
+// launcher wrote. A row the walk or the pack's guard refuses starts no git (refusalOf) and holds
+// trivially; every other row must have run git, and the pack's line must say how it exited.
+//
+// The last row's git is no git: it reads the marker's path itself, prints what it read and exits
+// non-zero, so all it printed is quoted. It reads nothing there, the path being covered.
+func TestRefPackReadsNoFileOfARole(t *testing.T) {
+	t.Parallel()
+	realGit := fixturegit.CompiledGit(t)
+	for _, path := range fixturegit.GitLayout {
+		redirect, target := fixturegit.LinkToFile, func(marker string) string { return marker }
+		if path.Dir {
+			redirect, target = fixturegit.LinkToDirectory, filepath.Dir
+		}
+		refusal := refusalOf(path, redirect)
+		if strings.HasPrefix(path.Name, "refs/jj/") {
+			// refusalOf reads a first pass, which removes a link at a lock under refs/jj before its
+			// pack; a clock pass keeps it, younger than its guard, and the pack's guard refuses it
+			// as it refuses every link under refs/jj.
+			refusal = packRefuses
+		}
+		t.Run(path.Label(), func(t *testing.T) {
+			t.Parallel()
+			c, marker, line := newMarkedPackClone(t)
+			git, started, said := recordingSaidGit(t, realGit)
+			log := &lockedBuffer{}
+			s := c.sweep(log, procRoot(t, os.Getpid()))
+			s.git = git
+			at := path.In(c.gitDir, c.commit)
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			mkdirFixture(t, filepath.Dir(at))
+			if err := os.Symlink(target(marker), at); err != nil {
+				t.Fatal(err)
+			}
+			what := "the sweep's clock pass over a link at " + path.Label() + " (" + path.Source + ") to a role's private " + map[bool]string{true: "directory", false: "file"}[path.Dir]
+			fixturegit.ReturnsWithin(t, at, what, func() { s.pass(context.Background(), false) })
+			if strings.Contains(log.String(), line) {
+				t.Errorf("%s wrote the line of the role's file %s into the launcher's log:\n%s", what, marker, log.String())
+			}
+			output, err := os.ReadFile(said)
+			switch {
+			case errors.Is(err, fs.ErrNotExist) && refusal != gitRuns:
+			case err != nil:
+				t.Errorf("%s left no output of the pack's git (%v); the log:\n%s", what, err, log.String())
+			case strings.Contains(string(output), line):
+				t.Errorf("%s had git print the line of the role's file %s:\n%s", what, marker, output)
+			}
+			if refusal != gitRuns {
+				return
+			}
+			if body, err := os.ReadFile(started); err != nil || len(body) == 0 {
+				t.Errorf("%s started no git (%v); its log:\n%s", what, err, log.String())
+			}
+			if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited ", s.ws.Clone)) {
+				t.Errorf("%s wrote no line of a pack that exited; its log:\n%s", what, log.String())
+			}
+		})
+	}
+	t.Run("a git that reads the role's file itself", func(t *testing.T) {
+		t.Parallel()
+		c, marker, line := newMarkedPackClone(t)
+		log := &lockedBuffer{}
+		s := c.sweep(log, procRoot(t, os.Getpid()))
+		s.git = standInGit(t, "cat "+shellprefix.Literal(marker)+" 2>&1\nexit 3\n")
+		s.pass(context.Background(), false)
+		if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited 3: ", s.ws.Clone), "No such file or directory") {
+			t.Errorf("the stand-in that reads the role's file %s wrote no line of a pack that exited 3 having found nothing there; the log:\n%s", marker, log.String())
+		}
+		if strings.Contains(log.String(), line) {
+			t.Errorf("the stand-in read the role's file %s, and the launcher's log holds its line:\n%s", marker, log.String())
+		}
+	})
+}
+
+// newMarkedPackClone is a pack clone with 64 loose refs, an empty packed-refs.new at the top of its
+// git directory that no process holds, and a marker: a file of a role's private directory under
+// the cover's roles directory, which the pack's namespace covers, holding one line no other file
+// holds. It answers the clone, the marker's path and its line, which the row reads back outside
+// the namespace first, so a marker the row cannot read fails it there.
+func newMarkedPackClone(t *testing.T) (*packClone, string, string) {
+	t.Helper()
+	c := newPackClone(t)
+	c.writeRefs(keepRefs("k", 64)...)
+	c.lock("packed-refs.new", "", 0)
+	marker := filepath.Join(c.cover.RolesDir, "reviewer", RolePrivateDir, "marker")
+	mkdirFixture(t, filepath.Dir(marker))
+	line := "a line of a role's own file, " + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := os.WriteFile(marker, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(marker); err != nil || string(body) != line+"\n" {
+		t.Fatalf("the marker %s reads %q (%v), want its line", marker, body, err)
+	}
+	return c, marker, line
+}
+
+// recordingSaidGit is recordingRealGit that keeps all the real git printed, on both its streams, in
+// said, and prints it again where the sweep reads it, then exits as git exited: the whole of the
+// pack's output, where the sweep's line quotes its end alone.
+func recordingSaidGit(t *testing.T, git string) (string, string, string) {
+	t.Helper()
+	scratch := namespaceScratch(t, "")
+	started, said := filepath.Join(scratch, "started"), filepath.Join(scratch, "said")
+	return standInGit(t, "printf '%s\\n' \"$*\" >> "+shellprefix.Literal(started)+"\n"+
+		shellprefix.Literal(git)+" \"$@\" > "+shellprefix.Literal(said)+" 2>&1\ncode=$?\ncat "+shellprefix.Literal(said)+"\nexit \"$code\"\n"), started, said
 }

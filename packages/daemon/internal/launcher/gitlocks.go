@@ -123,16 +123,20 @@ const gitLockFirstPassBound = 30 * time.Second
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
 //
-// git, start, firstBound, expire and beforeLeftovers are the pack's (gitpack.go): the program it
-// runs, "git" from the launcher's PATH, where a test puts a stand-in; the start it runs through,
-// the launcher's pid guard's, so PID 1's reaper leaves its exit to its own wait, which no default
-// stands in for (newGitLockSweep); the bound of the launcher's first pass, which a test shortens
-// (every other pack's is gitPackBound, which a test ends through expire); the clock that ends each
-// bound, context.WithTimeout unless a test ends it at a fact of its own; and what the cleanup
-// after a pack a signal ended runs right before it reads which files that pack left, nothing
-// unless a test holds that read to a fact of its own. packFailed and packSame are what the pack
-// remembers from one pass to the next: the pack of the pass before did not succeed, so this one
-// packs whatever the count; and the pack before left the count as it was, whose line was written.
+// git, start, launch, cover, firstBound, expire and beforeLeftovers are the pack's (gitpack.go):
+// the program it runs, "git" from the launcher's PATH, where a test puts a stand-in; the start it
+// runs through, the launcher's pid guard's, so PID 1's reaper leaves its exit to its own wait,
+// which no default stands in for (newGitLockSweep); the command line of the init git runs under
+// in namespaces of its own (packLaunch, which a test replaces with its re-entrant helper) and the
+// cover those namespaces are built over, the launcher's one cover of its roles (roleCoverFor),
+// which no default stands in for either; the bound of the launcher's first pass, which a test
+// shortens (every other pack's is gitPackBound, which a test ends through expire); the clock that
+// ends each bound, context.WithTimeout unless a test ends it at a fact of its own; and what the
+// cleanup after a pack a signal ended runs right before it reads which files that pack left,
+// nothing unless a test holds that read to a fact of its own. packFailed and packSame are what the
+// pack remembers from one pass to the next: the pack of the pass before did not succeed, so this
+// one packs whatever the count; and the pack before left the count as it was, whose line was
+// written.
 //
 // mu serializes the passes, each with its pack, and the learning, so the pod's roles never sweep
 // or pack one clone twice at once and a role start that arrives while the first pass runs waits
@@ -148,6 +152,8 @@ type gitLockSweep struct {
 
 	git        string
 	start      procgroup.Starter
+	launch     func(PackRefsConfig) (argv, env []string, err error)
+	cover      RoleCover
 	firstBound time.Duration
 	// expire makes the bound of the launcher's first pass and of every other pack, d from ctx
 	// (gitLockSweep.bounded): nil is context.WithTimeout's clock. Only a test sets it, to end a
@@ -239,7 +245,9 @@ type gitLockSweep struct {
 // channel already closed. No manager then holds a sweep (manager.gitLocks), so a role start
 // learns nothing (learn) and starts its role on the clone as the clone stands. The sweep's pack
 // starts through the launcher's pid guard (pidGuard.starter), which every manager holds, so PID
-// 1's orphan reaper leaves the pack's exit to the pack's own wait.
+// 1's orphan reaper leaves the pack's exit to the pack's own wait, and its git runs in namespaces
+// built over the cover of this launcher's roles (roleCoverFor of its --roles-dir), the one
+// role-init and the trimmer's deleter are built over, made once here for the sweep's life.
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
 	if !containerInit() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
@@ -248,7 +256,7 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 		close(done)
 		return done
 	}
-	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter())
+	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir))
 	for _, m := range managers {
 		m.gitLocks = sweep
 	}
@@ -278,24 +286,27 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // person reading the pod's log sees which clone every pass of the pod walks, or which one it
 // would not walk and why.
 //
-// The two numbers a test shortens, the interval and the recheck, the removal a test holds and the
-// /proc a test points the sweep at are read here, in the caller's own goroutine, and never inside
-// the ticker's: they are package variables, and a goroutine still reading one after the test
-// restored it is a data race the race detector fails the test for (serveTestPG reads its
-// interval the same way). The guard, the first pass's bound and every other pack's (gitPackBound)
-// are constants nothing writes; a test that varies the first two writes the sweep's own field, and
-// one that ends a pack's bound early ends it through expire.
+// The two numbers a test shortens, the interval and the recheck, the removal a test holds, the
+// /proc a test points the sweep at and the pack's launch a test re-enters its binary through are
+// read here, in the caller's own goroutine, and never inside the ticker's: they are package
+// variables, and a goroutine still reading one after the test restored it is a data race the race
+// detector fails the test for (serveTestPG reads its interval the same way). The guard, the first
+// pass's bound and every other pack's (gitPackBound) are constants nothing writes; a test that
+// varies the first two writes the sweep's own field, and one that ends a pack's bound early ends it
+// through expire.
 //
 // The pack's start is the caller's, start, and has no default: the launcher's is its pid guard's
 // (serveGitLockSweep) and a test's procgroup.NoReaper. A default here would be a start the
 // launcher's process reaches without having chosen it, which is what
 // TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start for
-// (procgroup.Starter). The pack's program is git from the launcher's PATH, the image's own.
-func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter) *gitLockSweep {
+// (procgroup.Starter). So is the cover the pack's namespaces are built over, cover: a default would
+// be a view of the container the launcher's process reaches without having chosen it. The pack's
+// program is git from the launcher's PATH, the image's own.
+func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover) *gitLockSweep {
 	s := &gitLockSweep{
 		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
 		remove: gitLockRemove, now: time.Now, log: log,
-		git: "git", start: start, firstBound: gitLockFirstPassBound,
+		git: "git", start: start, launch: packLaunch, cover: cover, firstBound: gitLockFirstPassBound,
 	}
 	dir, err := os.Getwd()
 	if err != nil {

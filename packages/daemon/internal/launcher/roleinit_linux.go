@@ -1029,7 +1029,10 @@ func privateMounts() error {
 // this process's mounts held to itself, then an empty filesystem over every path a role's own
 // namespace replaces, a procfs of its own PID namespace where a role is given one, and its
 // working directory at the root of its own namespace. /legion is left as the container mounted
-// it, since the deletions are made there.
+// it, since the deletions are made there. Two more of the launcher's own processes are put there by
+// it, for the same reason: its workspace read, which covers more on top (containWorkspaceRead),
+// and the init of the git lock sweep's pack (PackRefs, packrefs.go), where a link a role planted in
+// the clone that git reads through reaches, at every path of the list, the same empty filesystem.
 //
 // It is built from the one list a role's namespace is built from (RoleCover.replaced, which says
 // what is in it and what is not) under the same clone flags the role generations run under

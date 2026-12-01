@@ -177,11 +177,15 @@ func (p GitPath) Redirects() []Redirect {
 }
 
 // Outside is what Plant writes outside a repository: Commit, a commit of the repository, which
-// each ref-like file outside holds, as a loose ref does; and Tables, the reftable directory of a
-// repository git made with that store (ReftableTables), whose tables RefTableConfig puts outside.
+// each ref-like file outside holds, as a loose ref does; Tables, the reftable directory of a
+// repository git made with that store (ReftableTables), whose tables RefTableConfig puts outside;
+// and Dir, the directory the place outside is made in, a new temporary directory of the test's
+// where it is empty. A test whose git runs in a namespace that covers the machine's temporary
+// directory names one that namespace shows, so git reaches what the redirect leads to.
 type Outside struct {
 	Commit string
 	Tables string
+	Dir    string
 }
 
 // Planted is what Plant left: Path, where the redirect stands in the git directory; Named, the path
@@ -210,7 +214,11 @@ const refTableConfig = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tr
 func (o Outside) Plant(tb testing.TB, gitDir string, p GitPath, r Redirect) Planted {
 	tb.Helper()
 	path := p.In(gitDir, o.Commit)
-	planted := Planted{Path: path, Named: path, Outside: filepath.Join(tb.TempDir(), "outside")}
+	dir := o.Dir
+	if dir == "" {
+		dir = tb.TempDir()
+	}
+	planted := Planted{Path: path, Named: path, Outside: filepath.Join(dir, "outside")}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		tb.Fatal(err)
 	}

@@ -63,10 +63,10 @@ type RoleCover struct {
 
 // roleCoverFlags is the one table that carries a cover on a command line: the flag each directory
 // is named by, what an error calls it, the help the flag prints, the default the worker image
-// lays out, and where the directory sits in the value. `legion launcher role-init` and `legion
-// launcher volume-trim-delete` register their cover from it (RoleCoverFlags) and the command line
-// of each is written from it (RoleCover.flags), so a directory one is told and the other is not
-// is a directory neither command can be given.
+// lays out, and where the directory sits in the value. `legion launcher role-init`,
+// `volume-trim-delete`, `workspace-read` and `pack-refs` register their cover from it
+// (RoleCoverFlags) and the command line of each is written from it (RoleCover.flags), so a
+// directory one is told and another is not is a directory none of them can be given.
 var roleCoverFlags = []struct {
 	flag, what, usage string
 	def               func() string
