@@ -32,7 +32,7 @@
 //     runtime.WriteSystemPrompt under the claim's name, and that path as the one `--append-system-prompt` value.
 //   - No GitHub credential is minted and no `gh` bundle is written: the pane of this proof pushes
 //     nothing, so its spec carries no repository and PaneInputs names no owners directory, which
-//     is the same pane a runtime with no GitHubCredential function opens.
+//     is the same pane a runtime with no GitHubBundles source opens.
 //   - ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
 //     repository on its host; this runtime makes the claim's working directory itself.
 //   - PodDrift, ReplacePod and CleanupTree hold nothing per place or per tree, so each answers
