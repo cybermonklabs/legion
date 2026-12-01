@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -155,17 +156,24 @@ func (g *Guard) parentScratch(ctx context.Context, dir, url string) (string, err
 		"init", "--bare", "--quiet", "--object-format=sha1"); err != nil {
 		return scratch, err
 	}
-	for _, setting := range [][2]string{
-		{"core.repositoryformatversion", "1"},
-		{"extensions.partialClone", "parent"},
-		{"core.alternateRefsCommand", "true"},
-		{"gc.auto", "0"},
-		{"maintenance.auto", "false"},
-	} {
-		if _, err := g.runParentGit(ctx, url, "git config of the scratch repository", nil, gitDir,
-			"config", "--local", setting[0], setting[1]); err != nil {
-			return scratch, err
-		}
+	config, err := os.OpenFile(filepath.Join(scratch, "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return scratch, fmt.Errorf("write the scratch repository's configuration: %w", err)
+	}
+	// Git uses the last value, so this format version overrides the one set by init.
+	_, writeErr := config.WriteString(`
+[core]
+	repositoryformatversion = 1
+	alternateRefsCommand = true
+[extensions]
+	partialClone = parent
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
+`)
+	if err := errors.Join(writeErr, config.Close()); err != nil {
+		return scratch, fmt.Errorf("write the scratch repository's configuration: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(scratch, "objects", "info", "alternates"), []byte(objects+"\n"), 0o600); err != nil {
 		return scratch, fmt.Errorf("write the scratch repository's alternate: %w", err)
@@ -224,7 +232,7 @@ func (g *Guard) parentObjects(scratch string) []string {
 	if existing := value(g.base(), "GIT_ALTERNATE_OBJECT_DIRECTORIES"); existing != "" {
 		objects = existing + string(os.PathListSeparator) + objects
 	}
-	return []string{fetchesNothing[0], "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects}
+	return slices.Concat(fetchesNothing, []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects})
 }
 
 // parentWarning names the effect of a failed parent read without turning it into a refusal.
@@ -251,6 +259,6 @@ func (g *Guard) parentLine(ctx context.Context, req PushRequest, message string,
 		stderr = os.Stderr
 	}
 	line := "legion leak-check: " + PushName(redact.URLCredentials(req.Remote)) + ": " + message + ": " + gitSaid(why.Error())
-	line = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "LEAK CHECK", "leak check").Replace(line)
+	line = strings.ReplaceAll(oneLine.Replace(line), "LEAK CHECK", "leak check")
 	fmt.Fprintln(stderr, line)
 }

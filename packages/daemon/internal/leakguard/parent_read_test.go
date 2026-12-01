@@ -162,90 +162,120 @@ const forkReadSleeper = `exec sleep 20`
 // TestAReadOfTheParentThatFailsRefusesNothing checks each failure against the same push. A
 // failure never becomes a setup failure. The report says whether any parent tips still count.
 func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
+	type setupResult struct {
+		extraWords   []string
+		otherReports []string
+		tokenRead    string
+	}
 	for _, row := range []struct {
 		name, consequence string
 		words             []string
 		capture           string
 		boundAt           string
+		format            string
+		fetches           bool
+		setup             func(t *testing.T, p *parentReadProbe, result *setupResult)
 	}{
-		{name: "the clone is SHA-256", consequence: parentReadAsAtMain, words: []string{"sha256"}},
-		{name: "no token for the lookup", consequence: parentReadAsAtMain, words: []string{"token"}},
-		{name: "curl gets no answer", consequence: parentReadAsAtMain, words: []string{"curl could not reach GitHub"}},
+		{name: "the clone is SHA-256", consequence: parentReadAsAtMain, words: []string{"sha256"}, format: "sha256"},
+		{
+			name: "no token for the lookup", consequence: parentReadAsAtMain, words: []string{"token"},
+			setup: func(t *testing.T, p *parentReadProbe, result *setupResult) {
+				p.opts.Env = withoutForkEnv(p.opts.Env, "GH_TOKEN")
+				result.tokenRead = filepath.Join(p.root, "token-read")
+				writeProgram(t, p.bin, "gh", `test "$*" = 'auth git-credential get' || exit 2`+
+					"\n: > "+shQuote(result.tokenRead)+"\nexit 1\n")
+			},
+		},
+		{
+			name: "curl gets no answer", consequence: parentReadAsAtMain, words: []string{"curl could not reach GitHub"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
+				p.stubCurl(t, nil, "exit 7")
+			},
+		},
 		{name: "a rate limit", consequence: parentReadAsAtMain, words: []string{"rate limit"}, capture: "core-limit-spent.http"},
 		{name: "404", consequence: parentReadAsAtMain, words: []string{"404"}, capture: "not-found.http"},
 		{name: "401", consequence: parentReadAsAtMain, words: []string{"401"}, capture: "bad-credentials.http"},
 		{name: "301", consequence: parentReadAsAtMain, words: []string{"301"}, capture: "moved.http"},
-		{name: "a body that is not JSON", consequence: parentReadAsAtMain, words: []string{"JSON"}},
+		{
+			name: "a body that is not JSON", consequence: parentReadAsAtMain, words: []string{"JSON"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
+				p.stubCurl(t, []byte("HTTP/2 200\r\n\r\nnot json\n"), "")
+			},
+		},
 		{name: "another repository's answer", consequence: parentReadAsAtMain, words: []string{"Outside-Org/sample-library"}, capture: "not-a-fork.http"},
 		{name: "a fork with no parent", consequence: parentReadAsAtMain, words: []string{`"parent"`}, capture: "fork-with-no-parent.http"},
-		{name: "an answer with no `fork` field", consequence: parentReadAsAtMain, words: []string{`"fork"`}},
-		{name: "a parent with no `visibility` field", consequence: parentReadAsAtMain, words: []string{"visibility"}},
-		{name: "a parent name that `ghrepo.Parse` refuses", consequence: parentReadAsAtMain, words: []string{"acme/a=b"}},
-		{name: "the lookup reaches its bound", consequence: parentReadAsAtMain, words: []string{"curl", "stopped by its bound"}, boundAt: "curl"},
-		{name: "the parent's ls-remote exits 128", consequence: parentReadAsAtMain, words: []string{"ls-remote", forkParentURL, "128"}},
-		{name: "the parent's ls-remote reaches its bound", consequence: parentReadAsAtMain, words: []string{"ls-remote", "stopped by its bound"}, boundAt: "ls-remote"},
-		{name: "the cat-file before the fetch fails", consequence: parentReadAsAtMain, words: []string{"cat-file"}},
-		{name: "the scratch cannot be made", consequence: parentReadCloneTips},
-		{name: "the clone's object directory cannot be read", consequence: parentReadCloneTips, words: []string{"rev-parse"}},
-		{name: "the scratch's `git init` fails", consequence: parentReadCloneTips, words: []string{"init"}},
-		{name: "the fetch exits 128", consequence: parentReadCloneTips, words: []string{"fetch", "128"}},
-		{name: "the fetch reaches its bound", consequence: parentReadCloneTips, words: []string{"fetch", "stopped by its bound"}, boundAt: "fetch"},
-		{name: "the cat-file after the fetch fails", consequence: parentReadCloneTips, words: []string{"cat-file"}},
-		{name: "the walk with the parent's tips fails", consequence: parentReadWalkAgain, words: []string{"rev-list"}},
-		{name: "the removal fails", consequence: parentReadRemoved, words: []string{parentReadRemoved}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if row.consequence == parentReadRemoved && os.Geteuid() == 0 {
-				t.Skip("root can remove entries from an unwritable scratch directory")
-			}
-			format := "sha1"
-			if row.name == "the clone is SHA-256" {
-				format = "sha256"
-			}
-			p := newParentReadProbe(t, format)
-			words := slices.Clone(row.words)
-			var otherReports []string
-			var tokenRead string
-			if row.capture != "" {
-				p.stubCurl(t, readForkCapture(t, row.capture), "")
-			}
-			switch row.name {
-			case "no token for the lookup":
-				p.opts.Env = withoutForkEnv(p.opts.Env, "GH_TOKEN")
-				tokenRead = filepath.Join(p.root, "token-read")
-				writeProgram(t, p.bin, "gh", `test "$*" = 'auth git-credential get' || exit 2`+
-					"\n: > "+shQuote(tokenRead)+"\nexit 1\n")
-			case "curl gets no answer":
-				p.stubCurl(t, nil, "exit 7")
-			case "a body that is not JSON":
-				p.stubCurl(t, []byte("HTTP/2 200\r\n\r\nnot json\n"), "")
-			case "an answer with no `fork` field":
+		{
+			name: "an answer with no `fork` field", consequence: parentReadAsAtMain, words: []string{`"fork"`},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubCurl(t, changeForkCapture(t, func(body map[string]any) { delete(body, "fork") }), "")
-			case "a parent with no `visibility` field":
+			},
+		},
+		{
+			name: "a parent with no `visibility` field", consequence: parentReadAsAtMain, words: []string{"visibility"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubCurl(t, changeForkCapture(t, func(body map[string]any) { delete(body["parent"].(map[string]any), "visibility") }), "")
-			case "a parent name that `ghrepo.Parse` refuses":
+			},
+		},
+		{
+			name: "a parent name that `ghrepo.Parse` refuses", consequence: parentReadAsAtMain, words: []string{"acme/a=b"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubCurl(t, changeForkCapture(t, func(body map[string]any) { body["parent"].(map[string]any)["full_name"] = "acme/a=b" }), "")
-			case "the parent's ls-remote exits 128":
+			},
+		},
+		{name: "the lookup reaches its bound", consequence: parentReadAsAtMain, words: []string{"curl", "stopped by its bound"}, boundAt: "curl"},
+		{
+			name: "the parent's ls-remote exits 128", consequence: parentReadAsAtMain, words: []string{"ls-remote", forkParentURL, "128"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubGit(t, whenForkGit(parentLsRemote, "exit 128"), "")
-			case "the cat-file before the fetch fails":
+			},
+		},
+		{name: "the parent's ls-remote reaches its bound", consequence: parentReadAsAtMain, words: []string{"ls-remote", "stopped by its bound"}, boundAt: "ls-remote"},
+		{
+			name: "the cat-file before the fetch fails", consequence: parentReadAsAtMain, words: []string{"cat-file"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				// The destination's own batch contains the shared base, never P3.
 				p.stubGit(t, whenForkGit(`[[ $verb == cat-file && $(<"$record/stdin") == *`+p.p3+`* ]]`, "exit 1"), "")
-			case "the scratch cannot be made":
+			},
+		},
+		{
+			name: "the scratch cannot be made", consequence: parentReadCloneTips,
+			setup: func(t *testing.T, p *parentReadProbe, result *setupResult) {
 				path := filepath.Join(p.root, "not-a-directory")
 				if err := os.WriteFile(path, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 				p.opts.Env = append(p.opts.Env, "TMPDIR="+path)
-				words = append(words, path)
-			case "the clone's object directory cannot be read":
+				result.extraWords = []string{path}
+			},
+		},
+		{
+			name: "the clone's object directory cannot be read", consequence: parentReadCloneTips, words: []string{"rev-parse"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubGit(t, whenForkGit(`[[ $verb == rev-parse ]] && has_arg --git-path "$@" && has_arg objects "$@"`, "exit 1"), "")
-			case "the scratch's `git init` fails":
+			},
+		},
+		{
+			name: "the scratch's `git init` fails", consequence: parentReadCloneTips, words: []string{"init"},
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubGit(t, whenForkGit(`[[ $verb == init ]]`, "exit 1"), "")
-			case "the fetch exits 128":
+			},
+		},
+		{
+			name: "the fetch exits 128", consequence: parentReadCloneTips, words: []string{"fetch", "128"}, fetches: true,
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubGit(t, whenForkGit(parentFetch, "exit 128"), "")
-			case "the cat-file after the fetch fails":
+			},
+		},
+		{name: "the fetch reaches its bound", consequence: parentReadCloneTips, words: []string{"fetch", "stopped by its bound"}, boundAt: "fetch", fetches: true},
+		{
+			name: "the cat-file after the fetch fails", consequence: parentReadCloneTips, words: []string{"cat-file"}, fetches: true,
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubGit(t, whenForkGit(`[[ $verb == cat-file && `+inParentScratch+` ]]`, "exit 1"), "")
-			case "the walk with the parent's tips fails":
+			},
+		},
+		{
+			name: "the walk with the parent's tips fails", consequence: parentReadWalkAgain, words: []string{"rev-list"}, fetches: true,
+			setup: func(t *testing.T, p *parentReadProbe, result *setupResult) {
 				p.run(p.clone, "switch", "--quiet", "-c", "second", p.base)
 				line, report := parentProbeLine("second.md", "the second update's own commit")
 				second := p.commit(t, p.clone, "second.md", line)
@@ -253,12 +283,16 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 					LocalRef: "refs/heads/second", LocalSHA: second, RemoteRef: "refs/heads/second",
 					RemoteSHA: p.req.Updates[0].RemoteSHA,
 				})
-				otherReports = []string{report}
+				result.otherReports = []string{report}
 				// Only the second update fails with the scratch. P1 and P2 belong to the first
 				// update alone, so retrying only the second would omit both from the report.
 				p.stubGit(t, whenForkGit(`[[ $verb == rev-list && `+inParentScratch+
 					` && $(<"$record/stdin") == `+second+`$'\n'* ]]`, "exit 1"), "")
-			case "the removal fails":
+			},
+		},
+		{
+			name: "the removal fails", consequence: parentReadRemoved, words: []string{parentReadRemoved}, fetches: true,
+			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
 				p.stubGit(t, "", `if [[ $status == 0 ]]; then chmod 0500 "$git_dir"; fi`)
 				t.Cleanup(func() {
 					for _, root := range []string{p.tmp, p.processTmp} {
@@ -269,7 +303,26 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 						}
 					}
 				})
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.consequence == parentReadRemoved && os.Geteuid() == 0 {
+				t.Skip("root can remove entries from an unwritable scratch directory")
 			}
+			format := row.format
+			if format == "" {
+				format = "sha1"
+			}
+			p := newParentReadProbe(t, format)
+			if row.capture != "" {
+				p.stubCurl(t, readForkCapture(t, row.capture), "")
+			}
+			var setup setupResult
+			if row.setup != nil {
+				row.setup(t, p, &setup)
+			}
+			words := slices.Concat(row.words, setup.extraWords)
 			var err error
 			if row.boundAt != "" {
 				err = p.pushWithStalledParentRead(t, row.boundAt)
@@ -279,19 +332,15 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 			if format == "sha256" && len(p.calls(t, "curl")) != 0 {
 				t.Error("the SHA-256 clone ran the lookup")
 			}
-			if tokenRead != "" {
-				if _, err := os.Stat(tokenRead); err != nil {
+			if setup.tokenRead != "" {
+				if _, err := os.Stat(setup.tokenRead); err != nil {
 					t.Errorf("no gh token read was recorded: %v", err)
 				}
 				if len(p.calls(t, "curl")) != 0 {
 					t.Error("curl ran without a lookup token")
 				}
 			}
-			cannotFetch := row.consequence == parentReadAsAtMain ||
-				row.name == "the scratch cannot be made" ||
-				row.name == "the clone's object directory cannot be read" ||
-				row.name == "the scratch's `git init` fails"
-			if cannotFetch && len(p.parentGitCalls(t, "fetch")) != 0 {
+			if !row.fetches && len(p.parentGitCalls(t, "fetch")) != 0 {
 				t.Error("the parent fetch ran after a failure that prevents it")
 			}
 			left := scratchDirs(t, p.tmp)
@@ -308,7 +357,7 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 				t.Errorf("scratch directories in the process's TMPDIR = %v, want none", wrong)
 			}
 			p.wantParentReadLine(t, row.consequence, words...)
-			p.wantParentReadOutcome(t, err, row.consequence, otherReports...)
+			p.wantParentReadOutcome(t, err, row.consequence, setup.otherReports...)
 		})
 	}
 }
@@ -345,17 +394,63 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 // TestNoConfigurationOfTheCloneChangesWhichParentIsRead checks that settings Git follows in the
 // clone change neither of the parent's Git reads. The decoy holds the shared base but not P1 or P2.
 func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
-	for _, name := range []string{
-		"the global file GIT_CONFIG_GLOBAL names",
-		"the system file GIT_CONFIG_SYSTEM names, under GIT_CONFIG_NOSYSTEM=0",
-		"a GIT_CONFIG_COUNT block",
-		"GIT_CONFIG_PARAMETERS",
-		"the user's file under HOME",
-		"the user's file under XDG_CONFIG_HOME",
-		"the clone's own configuration",
-		"a push made with GIT_DIR set",
+	for _, row := range []struct {
+		name  string
+		setup func(t *testing.T, p *parentReadProbe, key, parent string, config func(string) string)
+	}{
+		{
+			name: "the global file GIT_CONFIG_GLOBAL names",
+			setup: func(_ *testing.T, p *parentReadProbe, _, _ string, config func(string) string) {
+				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_GLOBAL="+config(filepath.Join(p.root, "global-config")))
+			},
+		},
+		{
+			name: "the system file GIT_CONFIG_SYSTEM names, under GIT_CONFIG_NOSYSTEM=0",
+			setup: func(_ *testing.T, p *parentReadProbe, _, _ string, config func(string) string) {
+				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM="+config(filepath.Join(p.root, "system-config")))
+			},
+		},
+		{
+			name: "a GIT_CONFIG_COUNT block",
+			setup: func(_ *testing.T, p *parentReadProbe, key, parent string, _ func(string) string) {
+				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0="+key, "GIT_CONFIG_VALUE_0="+parent)
+			},
+		},
+		{
+			name: "GIT_CONFIG_PARAMETERS",
+			setup: func(_ *testing.T, p *parentReadProbe, key, parent string, _ func(string) string) {
+				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_PARAMETERS="+shQuote(key)+"="+shQuote(parent))
+			},
+		},
+		{
+			name: "the user's file under HOME",
+			setup: func(_ *testing.T, p *parentReadProbe, _, _ string, config func(string) string) {
+				config(filepath.Join(value(p.opts.Env, "HOME"), ".gitconfig"))
+			},
+		},
+		{
+			name: "the user's file under XDG_CONFIG_HOME",
+			setup: func(t *testing.T, p *parentReadProbe, _, _ string, config func(string) string) {
+				xdg := t.TempDir()
+				config(filepath.Join(xdg, "git", "config"))
+				p.opts.Env = append(p.opts.Env, "XDG_CONFIG_HOME="+xdg)
+			},
+		},
+		{
+			name: "the clone's own configuration",
+			setup: func(_ *testing.T, p *parentReadProbe, key, parent string, _ func(string) string) {
+				p.run(p.clone, "config", "--local", key, parent)
+			},
+		},
+		{
+			name: "a push made with GIT_DIR set",
+			setup: func(_ *testing.T, p *parentReadProbe, key, parent string, _ func(string) string) {
+				p.run(p.clone, "config", "--local", key, parent)
+				p.opts.Env = append(p.opts.Env, "GIT_DIR="+filepath.Join(p.clone, ".git"))
+			},
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			p := newParentReadProbe(t, "sha1")
 			parent := forkFileURL(p.parent)
 			key := "url." + forkFileURL(p.library) + ".insteadOf"
@@ -368,27 +463,7 @@ func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
 				return path
 			}
 			p.opts.Env = withoutForkEnv(p.opts.Env, "GIT_CONFIG_GLOBAL")
-			switch name {
-			case "the global file GIT_CONFIG_GLOBAL names":
-				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_GLOBAL="+config(filepath.Join(p.root, "global-config")))
-			case "the system file GIT_CONFIG_SYSTEM names, under GIT_CONFIG_NOSYSTEM=0":
-				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM="+config(filepath.Join(p.root, "system-config")))
-			case "a GIT_CONFIG_COUNT block":
-				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0="+key, "GIT_CONFIG_VALUE_0="+parent)
-			case "GIT_CONFIG_PARAMETERS":
-				p.opts.Env = append(p.opts.Env, "GIT_CONFIG_PARAMETERS="+shQuote(key)+"="+shQuote(parent))
-			case "the user's file under HOME":
-				config(filepath.Join(home, ".gitconfig"))
-			case "the user's file under XDG_CONFIG_HOME":
-				xdg := t.TempDir()
-				config(filepath.Join(xdg, "git", "config"))
-				p.opts.Env = append(p.opts.Env, "XDG_CONFIG_HOME="+xdg)
-			case "the clone's own configuration":
-				p.run(p.clone, "config", "--local", key, parent)
-			case "a push made with GIT_DIR set":
-				p.run(p.clone, "config", "--local", key, parent)
-				p.opts.Env = append(p.opts.Env, "GIT_DIR="+filepath.Join(p.clone, ".git"))
-			}
+			row.setup(t, p, key, parent, config)
 			p.opts.Env = append(p.opts.Env, "NETRC="+forkNetrc(t, home))
 			control := fixturegit.Runner{TB: t, Env: p.opts.Env}
 			if got := control.Run(p.clone, p.git, "ls-remote", parent); !slices.Contains(strings.Split(got, "\n"), p.base+"\trefs/heads/main") {
@@ -545,27 +620,58 @@ func forkGitDir(call forkCall) string {
 // TestTheParentReadLeavesTheCloneAsItWas checks scratch removal on each kind of Push return.
 // A full clone separates effects of the parent fetch from permissible lazy fetches of push diffs.
 func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
-	for _, name := range []string{"cleared", "refused", "a setup failure after the fetch", "the caller's cancel during the fetch"} {
-		t.Run(name, func(t *testing.T) {
-			p := newParentReadProbe(t, "sha1")
-			ctx := bound(t)
-			var report string
-			switch name {
-			case "refused":
-				line, want := parentProbeLine("own.md", "the push's own commit")
+	for _, row := range []struct {
+		name  string
+		setup func(t *testing.T, p *parentReadProbe, ctx context.Context) (context.Context, func(error))
+	}{
+		{
+			name: "cleared",
+			setup: func(t *testing.T, _ *parentReadProbe, ctx context.Context) (context.Context, func(error)) {
+				return ctx, func(err error) { wantReport(t, err) }
+			},
+		},
+		{
+			name: "refused",
+			setup: func(t *testing.T, p *parentReadProbe, ctx context.Context) (context.Context, func(error)) {
+				line, report := parentProbeLine("own.md", "the push's own commit")
 				p.commit(t, p.clone, "own.md", line)
 				p.req = p.request()
-				report = want
-			case "a setup failure after the fetch":
+				return ctx, func(err error) { wantReport(t, err, report) }
+			},
+		},
+		{
+			name: "a setup failure after the fetch",
+			setup: func(t *testing.T, p *parentReadProbe, ctx context.Context) (context.Context, func(error)) {
 				p.stubGit(t, whenForkGit(`[[ $verb == diff-tree ]] && has_arg `+p.req.Updates[0].LocalSHA+` "$@"`, "exit 1"), "")
-			case "the caller's cancel during the fetch":
+				return ctx, func(err error) {
+					if failed := setupFailure(t, err); !strings.Contains(failed.Error(), "diff-tree") {
+						t.Errorf("got %v, want the setup failure to name diff-tree", failed)
+					}
+				}
+			},
+		},
+		{
+			name: "the caller's cancel during the fetch",
+			setup: func(t *testing.T, p *parentReadProbe, _ context.Context) (context.Context, func(error)) {
 				caller, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				defer cancel()
+				t.Cleanup(cancel)
 				started := filepath.Join(p.root, "fetch-started")
 				p.stubGit(t, whenForkGit(parentFetch, ": > "+shQuote(started)+"\n"+forkReadSleeper), "")
-				ctx = caller
 				whenWritten(caller, started, cancel)
-			}
+				return caller, func(error) {
+					if caller.Err() != context.Canceled {
+						t.Errorf("the caller's context ended with %v, want a cancel during fetch", caller.Err())
+					}
+					if p.stderr.Len() != 0 {
+						t.Errorf("stderr after the caller canceled = %q, want nothing", p.stderr.String())
+					}
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := newParentReadProbe(t, "sha1")
+			ctx, check := row.setup(t, p, bound(t))
 			before := p.cloneState(t)
 			err := New(p.opts).Push(ctx, p.req)
 			fetch := p.oneParentGitCall(t, "fetch")
@@ -585,23 +691,7 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 			if before.config != after.config {
 				t.Error("the clone's configuration changed during Push")
 			}
-			switch name {
-			case "cleared":
-				wantReport(t, err)
-			case "refused":
-				wantReport(t, err, report)
-			case "a setup failure after the fetch":
-				if failed := setupFailure(t, err); !strings.Contains(failed.Error(), "diff-tree") {
-					t.Errorf("got %v, want the setup failure to name diff-tree", failed)
-				}
-			case "the caller's cancel during the fetch":
-				if ctx.Err() != context.Canceled {
-					t.Errorf("the caller's context ended with %v, want a cancel during fetch", ctx.Err())
-				}
-				if p.stderr.Len() != 0 {
-					t.Errorf("stderr after the caller canceled = %q, want nothing", p.stderr.String())
-				}
-			}
+			check(err)
 		})
 	}
 }

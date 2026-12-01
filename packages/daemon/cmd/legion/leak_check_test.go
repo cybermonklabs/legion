@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -235,26 +234,7 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 	}
 	record := filepath.Join(t.TempDir(), "gh")
 	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
-	capture, err := os.ReadFile(forkReadFixture(t, "not-a-fork.http"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const separator = "\r\n\r\n"
-	headers, body, ok := strings.Cut(string(capture), separator)
-	const fullName = `"full_name": "Outside-Org/sample-library"`
-	if !ok || !strings.Contains(body, fullName) {
-		t.Fatal("not-a-fork.http does not have the expected headers and full_name")
-	}
-	lengthHeader := "content-length: " + strconv.Itoa(len(body)) + "\r\n"
-	if !strings.Contains(headers, lengthHeader) {
-		t.Fatal("not-a-fork.http does not have the expected content-length")
-	}
-	body = strings.Replace(body, fullName, `"full_name": "acme/widgets"`, 1)
-	headers = strings.Replace(headers, lengthHeader, "content-length: "+strconv.Itoa(len(body))+"\r\n", 1)
-	answer := filepath.Join(t.TempDir(), "not-a-fork.http")
-	if err := os.WriteFile(answer, []byte(headers+separator+body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	answer := derivedForkRead(t, "not-a-fork.http", `"full_name": "Outside-Org/sample-library"`, `"full_name": "acme/widgets"`)
 	curl := newFakeGitHub(t, "ghs_acme_write", printsAnswer(answer, 0))
 	bin := gitWithNoAdvertisedTips(t)
 	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
@@ -304,9 +284,7 @@ func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
 	}
 	const token = "ghs_acme_write"
 	curl := newFakeGitHub(t, token, curlNotFound(t))
-	previousCurl := leakguardCurl
-	leakguardCurl = curl.program
-	t.Cleanup(func() { leakguardCurl = previousCurl })
+	useForkRead(t, curl.program, forkReadBound)
 
 	t.Chdir(dir)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

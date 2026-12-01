@@ -741,7 +741,7 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 // Guard.lsRemote's doc comment explains each setting, including why the credential resets name
 // the exact URL. The caller removes the home after the command finishes.
 func anonymousGit(url string, args ...string) (child, func(), error) {
-	home, err := os.MkdirTemp("", "legion-ls-remote-")
+	home, err := os.MkdirTemp("", "legion-anonymous-git-")
 	if err != nil {
 		return child{}, nil, err
 	}
@@ -769,14 +769,14 @@ func init() {
 	programbound.Register(&lsRemoteBound)
 }
 
-// lsRemoteInherits is which entries of the caller's environment the read with no credential keeps
-// (Guard.lsRemote), by each entry's name. It keeps every name that is not git's own, and of git's
-// own the three that say which transports git may use and which certificates it trusts, none of
-// which can carry a credential. It drops the names libcurl finds a netrc file by: HOME, which the
-// read sets to an empty directory of its own, NETRC, which names the file outright from curl 8.16,
-// and USERPROFILE, libcurl's second home on Windows. The proxy variables libcurl reads (HTTPS_PROXY
-// and the rest) stay, the airlock's among them, so a pod that reaches GitHub through a proxy
-// reaches it the same way here: the read carries no credential for any proxy to read.
+// lsRemoteInherits selects entries of the caller's environment by name for the anonymous Git
+// reads for visibility and the fork parent (anonymousGit). It keeps every name that is not Git's
+// own, and of Git's own the three that say which transports Git may use and which certificates it
+// trusts. None of the three can carry a credential. It drops the names libcurl finds a netrc file
+// by: HOME, which the read sets to an empty directory of its own, NETRC, which names the file
+// outright from curl 8.16, and USERPROFILE, libcurl's second home on Windows. The proxy variables
+// libcurl reads (HTTPS_PROXY and the rest) stay, the airlock's among them. A pod that reaches
+// GitHub through a proxy still does so, but the read carries no credential for the proxy to read.
 func lsRemoteInherits(name, _ string) bool {
 	switch name {
 	case "GIT_ALLOW_PROTOCOL", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":

@@ -291,10 +291,9 @@ func (g *Guard) curlMissing() error {
 
 // CurlGet is one GET of path at gitHubAPI, made through the guard's curl with token, whose source
 // is whose token it is. path is a path of GitHub's REST API without its leading slash, such as
-// `repos/<owner>/<name>`; the host is gitHubAPI, which no caller can change. It is the one read
-// through curl there is: the guard's visibility read after gh failed on its connection
-// (Guard.curlVisibility), and cmd/legion's credential helper's read of a fork, both make it here,
-// so both send the token the same way.
+// `repos/<owner>/<name>`; the host is gitHubAPI, which no caller can change. The guard's visibility
+// fallback (Guard.curlVisibility), its fork-parent lookup (Guard.publicParentURL), and cmd/legion's
+// credential helper's fork read all use CurlGet, so they send the token the same way.
 //
 // The token goes to curl on its standard input, as the `Authorization` header that `--header @-`
 // reads, and never in its argv, which any process of the machine can read. curl keeps of the
@@ -415,8 +414,8 @@ const (
 // TokenOf is whose token a program run with environ sends to GitHub: the caller's where environ
 // sets GH_TOKEN or GITHUB_TOKEN to a value, as gh reads them (each where exec would read it, the
 // last entry of its name), and the gh directory's otherwise. It is the one place that decides
-// whose token it is: Guard.ghToken reads the caller's variables only where it answers CallersToken,
-// and curlVisibility hands CurlGet its answer for the same environment.
+// whose token it is. Guard.ghToken reads the caller's variables only where it answers CallersToken.
+// Guard.curlVisibility and Guard.publicParentURL give CurlGet its answer for that environment.
 func TokenOf(environ []string) TokenSource {
 	if value(environ, "GH_TOKEN") != "" || value(environ, "GITHUB_TOKEN") != "" {
 		return CallersToken

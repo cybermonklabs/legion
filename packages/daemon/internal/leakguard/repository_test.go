@@ -1,10 +1,6 @@
 package leakguard
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
 // TestReadRepositoryAnswerReadsEachCapture checks the fields and errors both callers rely on.
 // In the fork-of-a-fork capture, the parent and source differ, so the test catches a swapped field.
@@ -71,10 +67,7 @@ func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 		},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("testdata", "fork-read", tc.file))
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := readForkCapture(t, tc.file)
 			got, err := ReadRepositoryAnswer(CurlResponse{Exit: 0, Stdout: string(data)}, tc.slug)
 			if tc.wantErr != "" {
 				if err == nil || err.Error() != tc.wantErr {

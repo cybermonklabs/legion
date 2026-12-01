@@ -204,13 +204,14 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // deletion adds no commit, and a push of deletions alone reads nothing of the repository.
 // An error of emit stops the read and is the answer.
 func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, parent parentHistory, emit func(Record) error) error {
-	updates, failedWalk, err := g.pushCommits(ctx, req, not, parent)
+	updates, err := g.pushCommits(ctx, req, not, parent)
+	var walk *parentWalkError
 	switch {
-	case failedWalk:
+	case errors.As(err, &walk):
 		// One diagnostic describes both failures if the parent read was partial and the walk
 		// with the remaining tips also fails. Cleanup can still report a separate failure.
 		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
-		updates, _, err = g.pushCommits(ctx, req, not, parentHistory{})
+		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
 	case parent.readErr != nil:
 		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
 	}
@@ -239,20 +240,32 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, pa
 
 // pushCommits lists each non-deletion update before any records are emitted. The result is
 // indexed by update, so each ref still precedes its commits when the rule pass reads them.
-func (g *Guard) pushCommits(ctx context.Context, req PushRequest, not string, parent parentHistory) ([][]string, bool, error) {
+func (g *Guard) pushCommits(ctx context.Context, req PushRequest, not string, parent parentHistory) ([][]string, error) {
 	updates := make([][]string, len(req.Updates))
 	for i, update := range req.Updates {
 		if update.deletion() {
 			continue
 		}
-		commits, failedWalk, err := g.commits(ctx, req, not, update, parent)
+		commits, err := g.commits(ctx, req, not, update, parent)
 		if err != nil {
-			return nil, failedWalk, err
+			return nil, err
 		}
 		updates[i] = commits
 	}
-	return updates, false, nil
+	return updates, nil
 }
+
+// parentWalkError identifies a failed rev-list with the parent's exclusions so the guard can
+// retry the whole push using only the destination's exclusions.
+type parentWalkError struct{ err error }
+
+// Error names the command that failed and what it reported.
+func (e *parentWalkError) Error() string {
+	return "git rev-list with the parent's tips: " + e.err.Error()
+}
+
+// Unwrap returns the underlying Git error.
+func (e *parentWalkError) Unwrap() error { return e.err }
 
 // commits are the commits one update would add to the destination, oldest first: the commits
 // the local side has, less the ones the destination holds already. It holds every commit a
@@ -272,11 +285,11 @@ func (g *Guard) pushCommits(ctx context.Context, req PushRequest, not string, pa
 // commit of the push with parents the repository does not hold is therefore refused rather than
 // read (shallowFloor). Only a rev-list that uses the parent's tips can ask for a fallback walk;
 // the shallow-floor check still refuses the push as it would without a parent.
-func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update Update, parent parentHistory) ([]string, bool, error) {
+func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update Update, parent parentHistory) ([]string, error) {
 	fed := update.LocalSHA + "\n"
 	has, err := g.holds(ctx, req.Dir, update.RemoteSHA)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if has {
 		fed += "^" + update.RemoteSHA + "\n"
@@ -290,9 +303,9 @@ func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update
 	}, nil, "rev-list", "--reverse", "--parents", "--stdin")
 	if err != nil {
 		if parent.not != "" {
-			return nil, true, fmt.Errorf("git rev-list with the parent's tips: %w", err)
+			return nil, &parentWalkError{err}
 		}
-		return nil, false, err
+		return nil, err
 	}
 	var commits []string
 	for line := range strings.Lines(out) {
@@ -302,12 +315,12 @@ func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update
 		}
 		if len(fields) == 1 {
 			if err := g.shallowFloor(ctx, req, fields[0]); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
 		commits = append(commits, fields[0])
 	}
-	return commits, false, nil
+	return commits, nil
 }
 
 // shallowFloor is an error where commit, which the repository holds no parent of, is a shallow

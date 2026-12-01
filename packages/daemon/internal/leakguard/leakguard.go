@@ -104,9 +104,9 @@ type Options struct {
 	OnVisibility func(VisibilitySource)
 	// Env is the environment the guard's children start from: the shared check, the visibility
 	// reads, the read of what a push's destination holds, and the git commands that read the
-	// push's records. Nil means this process's own environment (os.Environ()). Three children
-	// filter it: the read with no credential (Guard.lsRemote) uses lsRemoteInherits, the curl
-	// read (Guard.CurlGet) uses TokenChildKeeps, and the destination read (Guard.advertised) uses
+	// push's records. Nil means this process's own environment (os.Environ()). The anonymous Git
+	// reads for visibility and the fork parent (anonymousGit) use lsRemoteInherits. The curl read
+	// (Guard.CurlGet) uses TokenChildKeeps, and the destination read (Guard.advertised) uses
 	// heldReadInherits. The guard adds the names that make a credential prompt fail closed
 	// (promptsNothing), blanks RunByRealGhVar, and adds each child's own names on top of those.
 	// Env is also where the guard reads RulesFileVar (Guard.rules).
