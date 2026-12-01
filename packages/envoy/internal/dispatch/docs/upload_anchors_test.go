@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,10 @@ type placedAnchor struct {
 	attrs  pmdoc.Attrs
 }
 
+func uploadCommentID(index int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index)
+}
+
 // placeUploadAnchors marks each of anchors in the room with an open row behind it, as a comment or
 // an ask anchors itself, and returns them as the room then holds them.
 func placeUploadAnchors(t *testing.T, service *Service, artifactID string, anchors []uploadAnchor) []placedAnchor {
@@ -40,13 +45,20 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 		case MarkAsk:
 			id, table = insertAnchoredAsk(t, service, artifactID, anchor.quote), "asks"
 		case MarkComment:
-			id = insertAnchoredCommentWithID(t, service, artifactID, fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index), anchor.quote)
+			id = insertAnchoredCommentWithID(t, service, artifactID, uploadCommentID(index), anchor.quote)
 			table = "comments"
 		default:
 			t.Fatalf("no row anchors a %s mark", anchor.kind)
 		}
 		placed = append(placed, placedAnchor{uploadAnchor: anchor, id: id, table: table})
 	}
+	readPlacedUploadAnchors(t, service, artifactID, placed)
+	return placed
+}
+
+// readPlacedUploadAnchors checks the marks and records their ranges and attributes before any upload.
+func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, placed []placedAnchor) {
+	t.Helper()
 	before := liveTree(t, service, artifactID)
 	for index := range placed {
 		anchor := &placed[index]
@@ -60,6 +72,45 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 		}
 		anchor.range_, anchor.attrs = range_, attrs
 	}
+}
+
+// placeUploadComments places the size test's disjoint comment marks through MarkQuote
+// and inserts their rows in the same transaction. The size test takes its baseline after this.
+func placeUploadComments(t *testing.T, service *Service, artifactID string, quotes []string) []placedAnchor {
+	t.Helper()
+	placed := make([]placedAnchor, 0, len(quotes))
+	for index, quote := range quotes {
+		placed = append(placed, placedAnchor{
+			uploadAnchor: uploadAnchor{kind: MarkComment, quote: quote},
+			id:           uploadCommentID(index),
+			table:        "comments",
+		})
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		for _, anchor := range placed {
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: anchor.id, By: alice}, anchor.quote, nil); err != nil {
+				return fmt.Errorf("mark %q with comment %s: %w", anchor.quote, anchor.id, err)
+			}
+		}
+		tx, _ := txFromContext(ctx)
+		for _, anchor := range placed {
+			encoded, err := json.Marshal(storedAnchor{ArtifactID: artifactID, MarkID: anchor.id, Version: 1, Quote: anchor.quote})
+			if err != nil {
+				return fmt.Errorf("encode comment anchor %s: %w", anchor.id, err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into comments (id, issue_key, author, body, anchor)
+				values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+			`, anchor.id, encoded); err != nil {
+				return fmt.Errorf("insert anchored comment %s: %w", anchor.id, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("place upload comments: %v", err)
+	}
+	readPlacedUploadAnchors(t, service, artifactID, placed)
 	return placed
 }
 
@@ -409,16 +460,16 @@ func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	paragraphs := make([]string, 0, anchors)
-	placing := make([]uploadAnchor, 0, anchors)
+	quotes := make([]string, 0, anchors)
 	for index := range anchors {
 		paragraphs = append(paragraphs, fmt.Sprintf("Paragraph %d says topic%02d plainly and moves on.", index, index))
-		placing = append(placing, uploadAnchor{kind: MarkComment, quote: fmt.Sprintf("topic%02d plainly", index)})
+		quotes = append(quotes, fmt.Sprintf("topic%02d plainly", index))
 	}
 	document := func(revision int) string {
 		return fmt.Sprintf("Revision token r%d\n\n%s\n", revision, strings.Join(paragraphs, "\n\n"))
 	}
 	seedServiceText(t, service, artifactID, document(0))
-	placed := placeUploadAnchors(t, service, artifactID, placing)
+	placed := placeUploadComments(t, service, artifactID, quotes)
 
 	rowsBefore, bytesBefore := durableHistory(t, service, artifactID)
 	for revision := 1; revision <= uploads; revision++ {

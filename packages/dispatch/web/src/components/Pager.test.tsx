@@ -34,7 +34,6 @@ const LAYOUT_COLUMNS: LayoutColumns = {
   rowAttribute: "data-deploy-row",
 };
 
-/** The page size that means every row, as the project List's is. */
 const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 
 /** Twelve deploys: three pages of five, two of ten, or one of every row. */
@@ -43,8 +42,6 @@ const DEPLOYS: Deploy[] = Array.from({ length: 12 }, (_, index) => ({
   service: `service ${index + 1}`,
 }));
 
-/** The pager under a table of `DEPLOYS` paged five at a time, drawn at `size` where one is
- *  given. `onPaged` hears each change the table makes to its pages. */
 function PagedDeploys({ onPaged, size }: { onPaged?: () => void; size?: ControlSize }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
@@ -88,8 +85,6 @@ afterEach(() => {
 
 test("the pager's steps and its Rows per page take the page's size: the comfortable padding and 44 px by default, the compact padding with 44 px given up from md", () => {
   const view = render(<PagedDeploys />);
-  // What each of the pager's controls draws under `css`: a window below `md` (`SIZE_CSS`
-  // alone), or from it.
   const drawn = (css: string) =>
     [
       screen.getByRole("button", { name: "‹ Previous" }),
@@ -120,7 +115,6 @@ test("Rows per page opens a list whose text box narrows the page sizes, and a pi
     const trigger = screen.getByRole("button", { name: pickNamed("Rows per page") });
     expect(trigger).toHaveTextContent("5 per page");
 
-    // Every size in the pager's words, the one a page holds now ticked.
     const list = await openList(user, "Rows per page");
     expect(rows(list)).toEqual(["✓5 per page", "10 per page", "All rows"]);
     const search = screen.getByRole("combobox", { name: "Search page sizes" });
@@ -134,8 +128,6 @@ test("Rows per page opens a list whose text box narrows the page sizes, and a pi
     expect(trigger).toHaveTextContent("10 per page");
     expect(trigger).toHaveFocus();
 
-    // The size that means every row is the largest safe integer. The list holds it as a string,
-    // and the pick hands the table the same number back.
     const sizes = await openList(user, "Rows per page");
     await user.click(within(sizes).getByRole("option", { name: "All rows" }));
     expect(within(pager).getByText("All 12 rows")).toBeInTheDocument();

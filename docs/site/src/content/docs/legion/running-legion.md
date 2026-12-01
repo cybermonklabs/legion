@@ -187,7 +187,9 @@ state, again and again with waits of one, two, four and eight minutes and then t
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue. Nothing else runs on a timer but the rate reading below, and it reads one
+out of the merge queue. For an issue in `merging` or held from it, a push to its base and the
+daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
+Nothing else runs on a timer but the rate reading below, and it reads one
 issue's own pull request rather than a listing of every open one. A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
 for the checks the base requires and whether it requires a current branch, since that decides
