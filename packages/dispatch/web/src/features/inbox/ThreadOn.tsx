@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { OpenAskOwner } from "../../api/types";
-import { linkHoverText, linkText } from "../../theme/classes";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 
 /**
  * What an Inbox thread is on, as the head of each of its messages names it between the author and

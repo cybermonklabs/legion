@@ -6,7 +6,7 @@ import {
   wordsAreAddress,
   wordsFormatting,
   wordsPieceUnder,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-mentions";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import type { SoftBreaks } from "@legion/proof-editor/headless";
 import type {
