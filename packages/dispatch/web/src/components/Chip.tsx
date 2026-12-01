@@ -5,7 +5,6 @@ import {
   borderDefault,
   borderStrong,
   borderTransparent,
-  controlHoverBorder,
   dangerText,
   focusVisibleRing,
   forcedColorsPressedOutline,
@@ -16,6 +15,7 @@ import {
   pageInkFill,
   pageMutedText,
   pagePaperBg,
+  secondaryButtonHoverBorder,
   surfaceMutedBg,
   surfaceMutedStrongBg,
   textMutedOnSurfaceMuted,
@@ -140,7 +140,7 @@ export function Chip({
   const named = typeof removable === "object" ? removable : undefined;
   const resting = warns ? warningChip : restingChip;
   const className = tooltips
-    ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${controlHoverBorder} ${
+    ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${secondaryButtonHoverBorder} ${
         selected === true ? selectedChip[tone] : resting
       }`
     : pageChipClass(pageShape, selected === true);
