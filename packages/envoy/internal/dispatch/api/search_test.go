@@ -482,6 +482,35 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	}
 }
 
+func TestSearchKeyWithoutHyphen(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	first := createInteractionIssue(t, handler, "ACME", "Navigation instruments", "").Key
+	second := createInteractionIssue(t, handler, "ACME2", "Calibration instruments", "").Key
+
+	for _, tc := range []struct {
+		query   string
+		project string
+		first   string
+	}{
+		{query: "acme1", first: first},
+		{query: "acme21", first: second},
+		{query: "1", project: "ACME2", first: second},
+		{query: "1", first: first},
+	} {
+		t.Run(tc.query+"/"+tc.project, func(t *testing.T) {
+			params := url.Values{"q": {tc.query}, "kind": {"issue"}, "keywords_only": {"true"}}
+			if tc.project != "" {
+				params.Set("number_project", tc.project)
+			}
+			body := searchResponse(t, handler, params.Encode())
+			if len(body.Results) == 0 || body.Results[0].ID != tc.first {
+				t.Fatalf("results = %+v, want %s first", body.Results, tc.first)
+			}
+		})
+	}
+}
+
 // Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
 // reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
 // an offset past them answers no rows with the same counts.

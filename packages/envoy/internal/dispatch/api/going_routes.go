@@ -578,7 +578,9 @@ func (s *server) goingSearch(project string, author model.Actor) func(context.Co
 // searches. An explicit project receives the same refusal as a tool read. The search SQL
 // applies the scope to each candidate, including when no project was asked of. The route
 // supplies the project, the limit and the offset, so the model cannot widen the search past what
-// the caller asked of.
+// the caller asked of. The answerer's search runs inside its run's own deadline, so it waits for
+// a meaning slot rather than being refused busy; the exact-name tier reads keywords alone and
+// takes no slot.
 func (s *server) runGoingSearch(ctx context.Context, words, project string, author model.Actor, keywordsOnly bool) (model.SearchResponse, error) {
 	scope := deref(author.Project)
 	if scope != "" && project != "" {
@@ -590,7 +592,7 @@ func (s *server) runGoingSearch(ctx context.Context, words, project string, auth
 	// its markdown, so reading each hit for display would be work no reader of their answers ever
 	// sees, which is what these parameters leaving trees unset says.
 	return s.runSearch(ctx, searchParameters{text: words, project: project, limit: searchDefaultLimit,
-		keywordsOnly: keywordsOnly, who: author, goingScope: scope})
+		keywordsOnly: keywordsOnly, waitForMeaning: !keywordsOnly, who: author, goingScope: scope})
 }
 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the

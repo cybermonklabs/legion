@@ -1928,6 +1928,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await page.keyboard.press("Control+k");
   // Spec R2: the chip's title, as above.
   await expect(scope).toHaveAttribute("title", /Harbour notes/);
+  await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(scope, "the Tab key").toHaveAttribute("title", /The sextant sights the horizon/);
   await page.keyboard.press("Escape");

@@ -76,19 +76,21 @@ type searchParameters struct {
 	until         *time.Time
 	// kinds are the kinds this search leaves out of the ranking, the count and the page
 	// (searchKinds), so its zero value searches every kind the index holds.
-	kinds         searchKinds
-	limit         int
-	offset        int
-	keywordsOnly  bool
-	trees         bool
-	ownKeys       []string
-	stopWordsOnly bool
-	broaden       []string
-	excluded      string
-	reading       *searchReading
-	versions      *store.TextVersions
-	who           model.Actor
-	logKey        string
+	kinds        searchKinds
+	limit        int
+	offset       int
+	keywordsOnly bool
+	// Only the asynchronous answerer may wait within its existing deadline.
+	waitForMeaning bool
+	trees          bool
+	ownKeys        []string
+	stopWordsOnly  bool
+	broaden        []string
+	excluded       string
+	reading        *searchReading
+	versions       *store.TextVersions
+	who            model.Actor
+	logKey         string
 	// goingScope is set only for a project-scoped short answer. It searches all indexed
 	// kinds, but only in projects that the author may read.
 	goingScope string
@@ -253,7 +255,8 @@ var (
 	// searchIssueKeyPattern is an issue key as a person writes it in the bar: the key itself
 	// (INFRA-1042), the same in any case (infra-1042), or the key with a space where the hyphen
 	// is (INFRA 1042), which is what a person typing fast writes.
-	searchIssueKeyPattern = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
+	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
+	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
 	// searchIssueNumberPattern is an issue number alone (1042), which names the issue of that
 	// number in the project the request reads it in (numberScope), or in every project at once.
 	searchIssueNumberPattern = regexp.MustCompile(`^([0-9]{1,9})$`)
@@ -262,39 +265,43 @@ var (
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
-// searchKeyForms reads the whole query as one issue key. The key form - in any case, with a
-// hyphen or a space - answers that key, spelled as the project spells it; a bare number answers
-// the number alone, whose issues searchOwnIssueKeys reads; anything else answers neither. The
-// forms are read here, in Go, rather than by a regular expression inside the statement, because
-// the statement then takes one list of keys and matches it against the issues primary key, which
-// an index answers, where a key or number pattern tested over every row of issues is a scan of
-// that table on every search.
-//
-// Neither Atoi can fail: each pattern matches at most nine digits, and a nine-digit number is
-// within an int on every platform this builds for.
-func searchKeyForms(q string) (key string, number int) {
+// searchKeyForms reads the whole query as one key, compact key candidates, or a bare issue
+// number. The keyword issue arm resolves the candidates by primary key.
+func searchKeyForms(q string) (keys []string, number int) {
 	text := strings.TrimSpace(q)
 	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
 		parsed, _ := strconv.Atoi(match[2])
-		return fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed), 0
+		return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
 	}
 	if match := searchIssueNumberPattern.FindStringSubmatch(text); match != nil {
 		parsed, _ := strconv.Atoi(match[1])
-		return "", parsed
+		return nil, parsed
 	}
-	return "", 0
+	if searchCompactIssueKeyPattern.MatchString(text) {
+		for split := len(text) - 1; split >= 2 && len(text)-split <= 9; split-- {
+			if text[split] < '0' || text[split] > '9' {
+				break
+			}
+			if split <= 10 {
+				parsed, _ := strconv.Atoi(text[split:])
+				keys = append(keys, fmt.Sprintf("%s-%d", strings.ToUpper(text[:split]), parsed))
+			}
+		}
+	}
+	return keys, 0
 }
 
 // searchOwnIssueKeys is the issues the query names by key, which lead the page
-// (searchOwnKeyLead). A key form names one issue and needs no read of its own: the issue arm
-// matches the key it is given, and matches nothing when no issue holds it. A number alone names
-// the issue of that number in each project, which only this one read can answer, and only a
-// query that is a bare number ever pays for it. The search's numberScope narrows the lookup to
-// the selected project when there is one. A scoped run only looks up keys it may read.
+// (searchOwnKeyLead). The issue arm matches explicit and compact key candidates directly, so
+// neither form needs a read of its own, and a candidate no issue holds matches nothing. A number
+// alone names the issue of that number in each project, in project order, which only this one
+// read can answer, and only a query that is a bare number ever pays for it. The search's
+// numberScope narrows the lookup to the selected project when there is one. A scoped run only
+// looks up keys it may read.
 func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
-	key, number := searchKeyForms(parameters.text)
-	if key != "" {
-		return []string{key}, nil
+	keys, number := searchKeyForms(parameters.text)
+	if len(keys) != 0 {
+		return keys, nil
 	}
 	if number == 0 {
 		return []string{}, nil
