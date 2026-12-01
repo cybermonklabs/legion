@@ -294,26 +294,6 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 	}
 }
 
-// A comment no `-->` closes costs a scan that reads tags one search for a comment's end: once the
-// search from one `<!--` finds no `-->`, the search from a later one reads nothing
-// (headlineTagReader), so many `<!--` that no `-->` closes read in time linear in the text's
-// length. Each `<!--` below opens no tag, and each `*` pairs with the next, so the text holds no
-// tag and the balancer keeps every byte of it.
-func TestATagScanSearchesOnceForTheEndOfManyUnclosedComments(t *testing.T) {
-	t.Parallel()
-	const openers = 12800
-	text := strings.Repeat("<!--*", openers)
-	if tags := headlineTags(text); len(tags) != 0 {
-		t.Errorf("%d unclosed comments read as %d tags, want none", openers, len(tags))
-	}
-	if spans := cutSpans(text); len(spans) != 0 {
-		t.Errorf("%d unclosed comments read as %d spans, want none", openers, len(spans))
-	}
-	if got := BalanceCutMarkdown(text); got != text {
-		t.Errorf("the balancer took %d bytes out of %d unclosed comments, want none", len(text)-len(got), openers)
-	}
-}
-
 // The balancer reads a tag the text-search parser reads as the source's own text in a cut:
 // ts_headline wrote it as a space and SearchSnippet set it back as the source has it, so no byte
 // of it is a delimiter, a link's syntax or a backtick, and each tag below comes back as it stands.
@@ -348,11 +328,22 @@ func TestATagInACutFragmentIsLeftByteForByte(t *testing.T) {
 // the text-search parser's grammar, which reads one comment from the `<!--` inside the first code
 // span below to the `-->` inside the second; but that code span starts first, so the balancer
 // reads, as CommonMark does, the two code spans and the prose between them, whose `**` pair, and
-// drops neither.
+// drops neither. In the second text the parser reads one comment from the first code span's `<!--`
+// to the second's `-->` too, and the balancer reads the two code spans and the tag <b> between
+// them (cutSpans).
 func TestACutReadsACodeSpanThatStartsBeforeATagAsCode(t *testing.T) {
 	t.Parallel()
 	whole := "Write `<!--` to open a **comment and `-->` to close it** now"
 	balanced(t, whole, whole)
+
+	text := "`<!--` a <b> `-->` c"
+	if tags := headlineTags(text); len(tags) != 1 || tags[0].start != 1 || tags[0].end != 17 {
+		t.Errorf("headlineTags(%q) = %+v, want the one comment [1, 17)", text, tags)
+	}
+	want := []cutSpan{{start: 0, end: 6}, {start: 9, end: 12, tag: true}, {start: 13, end: 18}}
+	if got := cutSpans(text); !slices.Equal(got, want) {
+		t.Errorf("cutSpans(%q) = %+v, want %+v", text, got, want)
+	}
 }
 
 // CommonMark reads `<a.md>` right after `](` as the link's destination in pointy brackets, so a

@@ -74,6 +74,18 @@ func TestASnippetCutInsideALinkKeepsTheLinksWords(t *testing.T) {
 	balanced(t, "docs](https://example.com/docs) and then", "docs and then")
 }
 
+// A link mend keeps the balancer's one rule: no removal sets two backticks side by side, since the
+// joined run would close neither code span it stood between. A mend that would take out a link's
+// syntax between the closing backtick of one code span and the opening backtick of the next is no
+// mend, and the text comes back as it is.
+func TestACutLinkMendThatWouldJoinTwoRunsOfBackticksIsNoMend(t *testing.T) {
+	t.Parallel()
+	// A closed link's tail, `](y)`, between two code spans.
+	balanced(t, "`x`](y)`z` w", "`x`](y)`z` w")
+	// The `[` of a link whose destination the cut left open, between two code spans.
+	balanced(t, "`a`[`b`](c", "`a`[`b`](c")
+}
+
 // A fragment whose marks are balanced is left exactly as it is.
 func TestABalancedFragmentIsLeftExactlyAsItIs(t *testing.T) {
 	t.Parallel()
@@ -89,13 +101,25 @@ func TestAFragmentCutInsideACodeSpanDropsTheOpenBacktick(t *testing.T) {
 }
 
 // A leftover between two code spans stays where taking it out would join the closing backtick of
-// the one and the opening backticks of the other into one run, which closes neither span. What
-// counts is the text kept before the leftover, so of two leftovers side by side between the spans
-// the first goes and the second stays.
+// the one and the opening backticks of the other into one run, which closes neither span. Two
+// leftovers side by side are one removal to the rule, so of two between the spans the first goes
+// and the second stays, which keeps the backticks apart.
 func TestALeftoverStaysWhereTakingItOutWouldJoinTwoRunsOfBackticks(t *testing.T) {
 	t.Parallel()
 	balanced(t, "see `x`*``y`` z", "see `x`*``y`` z")
 	balanced(t, "see `x`*_``y`` z", "see `x`_``y`` z")
+}
+
+// A leftover stays only to keep apart two runs of backticks that both stay. Where the run after it
+// opens a code span the cut took the closer of, the balancer takes that run out too: the two
+// removals stand side by side, are one removal to the rule, and join nothing, so the leftover goes
+// with the run.
+func TestALeftoverGoesWithTheRunOfBackticksTheCutOpened(t *testing.T) {
+	t.Parallel()
+	balanced(t, "see `x`**``y-z", "see `x`y-z")
+	balanced(t, "see `x`*``y", "see `x`y")
+	balanced(t, "`a`*`", "`a`")
+	balanced(t, "see `x`*` y", "see `x` y")
 }
 
 // Outside a code span a backtick after an odd number of backslashes is escaped, as CommonMark reads
@@ -118,6 +142,12 @@ func TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes(t *testing.T) {
 	balanced(t, "`a\\` **b c", "`a\\` b c")
 	// An escaped backtick at the fragment's end opens nothing, so it is no span the cut opened.
 	balanced(t, "foo \\`bar", "foo \\`bar")
+	// A run that starts with an escaped backtick and opens a span the cut took the closer of loses
+	// the backticks after the escaped one, which stays.
+	balanced(t, "x \\``dispatch-deploy.y", "x \\`dispatch-deploy.y")
+	// Here the backtick left would close the lone backtick before it, since the backslash escapes
+	// nothing inside a code span, and read the words between as code; so the run stays whole.
+	balanced(t, "x ` tick then a\\`` end", "x ` tick then a\\`` end")
 }
 
 // A `*`, `_` or `~` after an odd number of backslashes is escaped, as a backtick is: it is literal
@@ -136,6 +166,11 @@ func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
 	balanced(t, "x\\*\\`y` z w", "x\\*\\`y` z w")
 	// The run after the escaped `*` is one `*`, which opens the emphasis its closer closes.
 	balanced(t, "\\**a* b", "\\**a* b")
+	// The escaped `_` is no leftover either, so the code span after it stays a code span.
+	balanced(t, "a\\_`b` c", "a\\_`b` c")
+	// The run after the escaped `~` is `~~`, the rest of it, where `~~~` would be literal text: it
+	// opens the strikethrough the `~~` after it closes.
+	balanced(t, "\\~~~a~~ b", "\\~~~a~~ b")
 	// Two backslashes are one escaped backslash, which escapes nothing, so the `*` is a leftover.
 	balanced(t, "a\\\\*b c", "a\\\\b c")
 }

@@ -395,6 +395,35 @@ func TestUnclosedRawHTMLShapesParseAndRenderLinearly(t *testing.T) {
 	}
 }
 
+// A cut fragment of many `<!--` that no `-->` closes is balanced (BalanceCutMarkdown), and its tags
+// read (headlineTags), in time linear in its length. A comment runs to the first `-->` past its
+// `<!--`, and a search for that `-->` from each `<!--` once read the rest of the text again, work
+// that grows with the square of the openers; now, once a search finds no `-->`, a search from a
+// later `<!--` reads nothing (headlineTagReader). Each `<!--` below opens no tag, and each `*`
+// pairs with the next, so the text holds no tag and the balancer keeps every byte of it.
+func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing.T) {
+	const shape = "<!--*"
+	for _, reader := range []struct {
+		name string
+		read func(text string) bool
+	}{
+		{"BalanceCutMarkdown", func(text string) bool { return BalanceCutMarkdown(text) == text }},
+		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			growsLinearly(t, fmt.Sprintf("%s of %q", reader.name, shape), parseFullTarget, func(size int) func() func() {
+				// An even count of them, so that every `*` has another to pair with.
+				text := strings.Repeat(shape, size/len(shape)/2*2)
+				return cputest.Again(func() {
+					if !reader.read(text) {
+						t.Fatalf("%s of %d bytes of %q read a tag or took a byte out", reader.name, size, shape)
+					}
+				})
+			})
+		})
+	}
+}
+
 // readsAndWritesLinearly requires a paragraph of head, then shape repeated to a size of full and
 // then tail to be read as a rendering is and written from that tree in time linear in its size
 // (growsLinearly).
