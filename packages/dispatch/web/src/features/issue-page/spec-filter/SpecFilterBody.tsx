@@ -22,15 +22,7 @@ import {
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import {
-  pageDecisionText,
-  pageFocusedRow,
-  pageHairBg,
-  pageHairBorder,
-  pageKindBullet,
-  pagePaperBg,
-  pageWordsText,
-} from "../../../theme/classes";
+import { pageDecisionText, pageFocusedRow, pageWordsText } from "../../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
@@ -55,9 +47,8 @@ import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
-import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
+import { type BriefCounts, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { lineWordsRaw, type TreeNode } from "../issue-tree";
@@ -72,6 +63,7 @@ import { editNote, noteAfterDraw, type OwnAct } from "../own-act";
 import { authorText, KEY_REPORTS, pageChrome } from "../page-structure";
 import {
   authorKind,
+  CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
   GLYPH_TOKENS,
@@ -101,8 +93,8 @@ import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
-import { CAP } from "../verification-filter/VerificationFilterBody";
 import {
+  type FilterShown,
   FilterShownLine,
   filterShown,
   stateIn,
@@ -111,10 +103,12 @@ import {
 } from "../view-row-tools";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
-import { focusedTreeItem, statementWordsAt } from "./pressed-words";
+import { DECISION_BOX, focusedTreeItem, statementWordsAt } from "./pressed-words";
+import { checksWords, type StatementChecks, statementChecks } from "./spec-checks";
 import {
   type SpecDecision,
   type SpecGroup,
+  type SpecMark,
   type SpecParent,
   type SpecReading,
   type SpecSaid,
@@ -133,8 +127,8 @@ import {
 } from "./spec-states";
 import { treeRead } from "./tree-read";
 
-/** What a key that folds, zooms, cycles or opens a branch does here, where the columns hold
- *  none: every statement is drawn whole (R2: "a filter draws every branch it kept open"). */
+/** What a key that folds, zooms, cycles or opens a branch does here, where the rows hold none:
+ *  every statement is drawn whole (R2: "a filter draws every branch it kept open"). */
 const NOTHING = (): void => {};
 
 /** What a mark on draws while the marks are not held yet: no statement and no other row. */
@@ -144,54 +138,48 @@ const NO_READING: SpecReading = { groups: [], others: [] };
 const STATEMENT_HEADS = "[data-spec-body] [data-spec-statement]";
 
 /**
- * The Spec filter's body (R5, R17, R22, R35, the prototype's `.spec`).
+ * The Spec filter's body (R5, R17, R22, R35; dispatch://INFRA-6968's design parts 5.2 and 5.4).
  *
- * It is the approved picture `page-v3-spec-1440.png`: a legend of the four marks a statement
- * carries, then two columns, Decided by and Statement. In the left column stands, once per run
- * of statements one decision shaped, that decision in the words it came from, with a bracket
- * tying it to its statements; in the right column each statement's words in full, with one line
- * under them naming the decision that shaped them, and at the right of its first line the count
- * of the checks that serve it and its mark. At 900 px and below it is one column and each
- * decision stands above its statements, as `page-v3-spec-390.png` draws it.
+ * It is one column of rows at the column's whole width. A header counts the statements the view
+ * draws and how many stand in each of the four states, each by its word and its shape, which
+ * are the legend's words too; it says once where no statement has a decision. The issue's three
+ * sentences and the two rows under them follow, wherever the Contents pane does not stand to
+ * hold them (root R8, part T's R13). Then the statements, in the spec's order, 24 px from the
+ * next with a line between, a run of statements under one parent under that parent's heading
+ * (its kind, author, day and first line). A statement's first line starts with its number in
+ * bold, and at its right end stand its state, as a word with its shape, and its checks, as one
+ * link to Verification at this statement that names both sets the coverage holds and the failed
+ * ones ("18 checks (17 in child issues) · 1 failed", `spec-checks.ts`); its words wrap under them
+ * at the row's whole width. Under its words stands one line for each decision that shaped it.
  *
  * A mark the reader turns on in the view row's Filter menu (`?state=`, design part 5) narrows the
- * body to the statements that carry it (`spec-states.ts`), and the body hands that menu its four
- * marks with their counts, and the heading line under the view row its statements
- * (`heading-line.tsx`).
+ * body to the statements that carry it (`spec-states.ts`), and the header says what it shows;
+ * the body hands that menu its four marks with their counts, and the heading line under the view
+ * row its statements (`heading-line.tsx`), each by its number, its first line, its state and its
+ * checks, which the line names once the statement's first line has scrolled above the view row.
  *
  * Which decision shaped which statement is `spec-decided-by.ts`, which is pure; this module
- * draws it and holds two rules of its own:
- *
- * - **The question is drawn whole beside its answer, also under its own heading.** A group's
- *   heading draws its parent's first line by R1's one-line rule, which cuts it at 100
- *   characters. The cell gives the question an answer answers by its first sentence whole, and
- *   the line under each statement gives it again before the quote, also where the group's
- *   heading is that question (R5), so a question the heading cuts is read whole beside the
- *   statements its answer shaped.
- * - **A statement's own words carry its number.** The picture draws a tag, "R1", at the right
- *   of each statement; the model holds no short name for a statement, and a block id is an
- *   identifier, which R22 refuses where a name belongs. The spec's own words open "**R5.**"
- *   where its author wrote a number, and the row draws them in full, so the number a reader
- *   cites is the author's own.
- *
- * Every word a statement and a decision hold is drawn whole, with no limit of lines, with the
- * focus or without it (R5, R6): a statement's words, and an agent's decision's words in its
- * cell. The focus on a cell adds only a person's whole answer as stored and "Author unknown".
- *
- * After its column heads the body draws the issue's three sentences under their labels, and the
- * two rows under them, as the picture's first group, in the statements' column, as the
- * prototype's `renderSpec` puts them.
+ * draws it. Each decision's line holds every part the model gives it: who decided, the question
+ * it answers by its first sentence whole, also where the group's heading is that question (R5),
+ * the person's answer's first sentence in quotes or "chose" and the options where they wrote
+ * none, an agent's words' first line and "Unsure", the decision's state ("Kept by" with who kept
+ * it), its author or "Author unknown", its day, "Changed since", and the link to the whole of
+ * it. The focus on the line itself draws under it the person's whole answer as stored, or the
+ * agent's whole words (R5), so a decision is whole in Decisions and one press away here (R2f).
+ * Where other statements have a decision and this one has none, it says "No decision" at the
+ * end of its words (R35). A statement's own words are drawn whole, with no limit of lines, with
+ * the focus or without it (R6).
  *
  * It is the outline under the Spec filter, so it is one `role="tree"` named as the outline is,
  * with the outline's keys (`useTreeKeymap.ts`): the statements are its rows, the focused one is
- * its one tab stop, the arrows and `j`/`k` move between them, `w` moves to the decision beside
- * a statement, the arrows and `j`/`k` move on from that decision to the statement after or
- * before its run, `f` steps through a statement's links - its count of checks among them, which
- * opens the Verification view on that statement. Enter, or a press on a statement's words, puts
- * the caret at the start of its words through the outline's editor, and Escape returns to the row.
- * `r` replies to a statement once a statement can be a target of the outline's writer, which
- * the body already passes to the keymap. The focus on a statement puts its facts in Details,
- * as a row of the outline does, and the focus on a decision puts that decision's. An address
+ * its one tab stop, the arrows and `j`/`k` move between them, from a decision's line too, `w`
+ * moves to a statement's first decision line, Escape from a line goes back to its statement, and
+ * `f` steps through a statement's links - its checks' link among them, which opens the
+ * Verification view on that statement. Enter, or a press on a statement's words, puts the caret at
+ * the start of its words through the outline's editor, and Escape returns to the row. `r`
+ * replies to a statement once a statement can be a target of the outline's writer, which the
+ * body already passes to the keymap. The focus on a statement puts its facts in Details, as a row
+ * of the outline does, and the focus on a decision's line puts that decision's. An address
  * naming a statement (`/spec#b-<block>`) puts the focus on it (R10, R19).
  */
 export function SpecFilterBody({
@@ -391,17 +379,33 @@ export function SpecFilterBody({
     () => (on === undefined ? reading : marked ? narrowedSpec(reading, on) : NO_READING),
     [marked, on, reading]
   );
+  // The mark of each statement the view draws, once each, which the header and the view row's
+  // Filter control count; their count is the header's number of statements.
+  const drawnMarks = useMemo(() => statementMarks(reading), [reading]);
   // What the body hands the view row's Filter control (`spec-states.ts`): the four marks, with
   // how many statements carry each once the marks are held, and the words of what it shows
-  // while one is on, which it says over its columns.
-  const filter = useMemo(
-    () => specFilter(marked ? statementMarks(reading) : undefined),
-    [marked, reading]
-  );
+  // while one is on, which its header says.
+  const filter = useMemo(() => specFilter(marked ? drawnMarks : undefined), [drawnMarks, marked]);
   useOfferFilter(filter);
   const filterWords = filterShown(filter, on);
+  // Whether any statement the view draws has a decision drawn for it: where one has, a statement
+  // with none says so at its end; where none has, the header says it once (R35, root R10). Only
+  // once what decided each statement is held (`decidedHeld`).
+  const anyDecided = useMemo(
+    () =>
+      reading.groups.some((group) =>
+        group.runs.some(
+          (run) =>
+            run.decision !== undefined ||
+            run.statements.some((statement) => statement.alsoShapedBy.length > 0)
+        )
+      ),
+    [reading]
+  );
+  // What each statement's checks' link counts (`spec-checks.ts`), read from the whole tree.
+  const checksOf = useMemo(() => statementChecks(root), [root]);
   // The groups the heading line names (`heading-line.tsx`): each statement drawn, by its number,
-  // its first line and its mark's word, once the marks are held.
+  // its first line, its mark's word once the marks are held, and its checks' link's words.
   const numbers = useMemo(() => statementNumbers(root), [root]);
   const headings = useMemo<HeadingGroups>(
     () => ({
@@ -412,18 +416,31 @@ export function SpecFilterBody({
           group.runs.flatMap((run) =>
             run.statements.map((statement): [string, HeadingWords] => {
               const number = numbers.get(statement.node.id);
+              const checks = checksOf.get(statement.node.id);
               return [
                 statement.node.id,
                 {
-                  counts: marked
-                    ? [
-                        {
-                          key: "mark",
-                          tone: MARK_TONES[statement.mark],
-                          words: sentenceCase(markWord(statement.mark)),
-                        },
-                      ]
-                    : [],
+                  counts: [
+                    ...(marked
+                      ? [
+                          {
+                            key: "mark",
+                            tone: MARK_TONES[statement.mark],
+                            words: sentenceCase(markWord(statement.mark)),
+                          },
+                        ]
+                      : []),
+                    ...(checks === undefined || checks.all === 0
+                      ? []
+                      : [
+                          {
+                            key: "checks",
+                            words: checksWords(checks, marked)
+                              .map((part) => part.words)
+                              .join(""),
+                          },
+                        ]),
+                  ],
                   lead: number === undefined ? undefined : String(number),
                   words: lineWordsRaw(statement.node),
                 },
@@ -433,7 +450,7 @@ export function SpecFilterBody({
         )
       ),
     }),
-    [groups, marked, numbers]
+    [checksOf, groups, marked, numbers]
   );
   useOfferHeadings(headings);
   const specSlug = spec?.slug ?? "";
@@ -442,11 +459,11 @@ export function SpecFilterBody({
   const writer = useOutlineWriter();
   const tree = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  // The run whose cell holds the focus itself, which draws a person's whole answer as stored and
-  // "Author unknown" where no author is drawn (R5), named by the run's first statement;
-  // undefined while the focus is on a statement or on a control inside a cell. The body holds
-  // it, as it holds the focused statement, so a press defers both alike (`press`).
-  const [openCell, setOpenCell] = useState<string | undefined>(undefined);
+  // The decision's line that holds the focus itself, which draws the person's whole answer as
+  // stored or the agent's whole words under it (R5), by its key (`lineKey`); undefined while the
+  // focus is on a statement or on a control inside a line. The body holds it, as it holds the
+  // focused statement, so a press defers both alike (`press`).
+  const [openLine, setOpenLine] = useState<string | undefined>(undefined);
   // Where the tree's one tab stop rests, which outlives the focus leaving it (R9).
   const [stop, setStop] = useState<string | undefined>(undefined);
   // What a key reported when it had nowhere to go, and the row it was pressed on, which draws it
@@ -536,7 +553,7 @@ export function SpecFilterBody({
   const takeFocus = useCallback(
     (node: TreeNode) => {
       setFocused(node.id);
-      setOpenCell(undefined);
+      setOpenLine(undefined);
       setStop(node.id);
       // A move to a statement is the reader going on from what a key reported.
       setReport((held) => (held?.row === node.id ? held : undefined));
@@ -544,32 +561,43 @@ export function SpecFilterBody({
     },
     [setFocusedNode]
   );
-  // The focus on a decision's cell is the reader reading that decision: no statement draws the
-  // focused look any longer, and Details draws the node the cell is drawn as, or the issue's own
-  // facts beside a run no decision shaped. The tab stop stays on the last statement (R9).
-  // `open` names the run whose cell draws what only the focus draws, where the cell itself has
-  // the focus.
-  const takeCell = useCallback(
-    (decision: SpecDecision | undefined, open: string | undefined) => {
+  // Each node of the whole tree by its id, at its first placement: the node a decision's line is
+  // drawn as, which Details draws while the line holds the focus, and who kept it.
+  const nodes = useMemo(() => {
+    const byId = new Map<string, TreeNode>();
+    for (const node of nodesInOrder(root)) if (!byId.has(node.id)) byId.set(node.id, node);
+    return byId;
+  }, [root]);
+  // The focus on a decision's line is the reader reading that decision: the statement it stands
+  // under draws the focused look no longer, and Details draws the node the line is drawn as. The
+  // tab stop stays on the last statement (R9). `open` is the line's key where the line itself has
+  // the focus, which draws what only the focus draws under it.
+  const takeLine = useCallback(
+    (decision: SpecDecision, open: string | undefined) => {
       setFocused(undefined);
-      setOpenCell(open);
+      setOpenLine(open);
       setReport(undefined);
-      const id = decision?.node ?? decision?.id;
-      const node = id === undefined ? undefined : nodesInOrder(root).find((one) => one.id === id);
+      const node = nodes.get(decisionId(decision));
       setFocusedNode(node === undefined ? undefined : focusedNodeOf(node));
     },
-    [root, setFocusedNode]
+    [nodes, setFocusedNode]
+  );
+  // Who kept a decision that stands kept, as the tree's node of it holds them, which its line
+  // names after "Kept by", as a row of the outline does (`NodeRow.tsx`).
+  const keptByOf = useCallback(
+    (decision: SpecDecision): Actor | undefined => nodes.get(decisionId(decision))?.keptBy,
+    [nodes]
   );
   // R7 under a press, as the outline holds it (`usePressFocus`). A press focuses what it lands
   // on as it goes down, before it ends, so whatever the focus draws would come and go under the
-  // pointer while the press is held: a cell taking the focus would draw a person's whole answer,
-  // and the cell the focus left would take its own away, so what stood under the pointer would
-  // move off it and the press would end on something else, following no link (review 5928280634
-  // on pull request 4234). So the focus a press gives a statement or a cell - any focus inside
-  // it, a link's included - is taken once the press is over, and only while that statement or
-  // cell still holds the focus; a key's move takes it at once. Each item is the statement's or
-  // the cell's element, which says whether it still holds the focus, with what taking the focus
-  // does for it.
+  // pointer while the press is held: a line taking the focus would draw a person's whole answer
+  // under it, and the line the focus left would take its own away, so what stood under the
+  // pointer would move off it and the press would end on something else, following no link
+  // (review 5928280634 on pull request 4234). So the focus a press gives a statement or a line -
+  // any focus inside it, a link's included - is taken once the press is over, and only while that
+  // statement or line still holds the focus; a key's move takes it at once. Each item is the
+  // statement's element or the line's box, which says whether it still holds the focus, with what
+  // taking the focus does for it.
   type ItemFocus = {
     readonly item: HTMLElement;
     readonly take: () => void;
@@ -597,65 +625,50 @@ export function SpecFilterBody({
     (item: HTMLElement, node: TreeNode) => focusItem(item, () => takeFocus(node)),
     [focusItem, takeFocus]
   );
-  const focusCell = useCallback(
-    (item: HTMLElement, decision: SpecDecision | undefined, open: string | undefined) =>
-      focusItem(item, () => takeCell(decision, open)),
-    [focusItem, takeCell]
+  const focusLine = useCallback(
+    (item: HTMLElement, decision: SpecDecision, open: string | undefined) =>
+      focusItem(item, () => takeLine(decision, open)),
+    [focusItem, takeLine]
   );
   // The focus leaving the body gives the panel back to the issue's own facts, unless it went
   // to Details, where a reader reads the node's: the outline's own rule (`useReleaseFocus`).
   // Keep the row's facts while its editor moves onto the row or the reader presses in Details.
   const leave = useCallback(() => {
     setFocused(undefined);
-    setOpenCell(undefined);
+    setOpenLine(undefined);
   }, []);
   const releaseFocus = useReleaseFocus({ editing: editing !== undefined, onLeave: leave });
-  // Puts the focus on the statement or the decision cell that draws node `id`, as the outline
-  // moves to a row (`moveToRow`), which brings it on screen where it already holds the focus.
+  // Puts the focus on the statement or the other row that draws node `id`, as the outline moves
+  // to a row (`moveToRow`), which brings it on screen where it already holds the focus, or else
+  // on the first line of the decision `id`.
   const goTo = useCallback((id: string): boolean => {
-    const target = treeItemOf(tree.current, id);
+    const target =
+      treeItemOf(tree.current, id) ??
+      tree.current?.querySelector<HTMLElement>(`[data-decision-line="${CSS.escape(id)}"]`) ??
+      null;
     if (target !== null) moveToRow(target);
     return target !== null;
   }, []);
-  // `w` on a statement, or on a control inside one: the focus goes to the cell beside it, which
-  // draws the decision its run is headed by, whichever decision the tree's order names first
-  // (`decisionBehind` can name one that only informed it, or one that was replaced); a run no
-  // decision shaped says so at the statement (R5, R35) once what decided each statement is held,
-  // and says nothing before that, since its cell may yet draw one. False where the focus is on
-  // no statement, which leaves the key to the keymap.
-  const toOwnCell = useCallback((): boolean => {
+  // `w` on a statement, or inside one: the focus goes to its first decision's line, which is the
+  // decision the model names first for it, whichever decision the tree's order names first
+  // (`decisionBehind` can name one that only informed it, or one that was replaced); a statement
+  // no decision shaped says so at the statement (R5, R35) once what decided each statement is
+  // held, and says nothing before that, since a line may yet be drawn. False where the focus is
+  // on no statement, which leaves the key to the keymap.
+  const toOwnDecision = useCallback((): boolean => {
     const container = tree.current;
     const statement = document.activeElement?.closest<HTMLElement>("[data-spec-statement]");
-    const id = statement?.dataset.nodeId;
-    if (container === null || statement == null || id === undefined) return false;
-    if (!container.contains(statement)) return false;
-    const cell = container.querySelector<HTMLElement>(
-      `[data-spec-cell][data-spec-statements~="${CSS.escape(id)}"]`
-    );
-    if (cell?.hasAttribute("data-decision-id") === true) cell.focus();
+    if (container === null || statement == null || !container.contains(statement)) return false;
+    const line = statement.querySelector<HTMLElement>("[data-decision-line]");
+    if (line !== null) moveToRow(line);
     else reportHere(decidedHeld ? KEY_REPORTS.no_decision : "");
     return true;
   }, [decidedHeld, reportHere]);
-  // `j`, `k` and the arrows from a cell, which is no row of the keymap's (it finds none there
-  // and would start again from the top): the statement after the cell's run, or before it,
-  // and at either end of the tree the run's own last or first statement, as the keymap stops
-  // at its ends.
-  const leaveCell = useCallback(
-    (cell: HTMLElement, step: 1 | -1): void => {
-      const rows = [...(tree.current?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])];
-      const ids = (cell.dataset.specStatements ?? "").split(" ");
-      const first = rows.findIndex((row) => row.dataset.nodeId === ids[0]);
-      const last = rows.findIndex((row) => row.dataset.nodeId === ids.at(-1));
-      reportHere("");
-      const to = step > 0 ? (rows[last + 1] ?? rows[last]) : (rows[first - 1] ?? rows[first]);
-      if (to !== undefined) moveToRow(to);
-    },
-    [reportHere]
-  );
   // What the page asked for, each ask taken once by whichever outline or body the page drew when
   // it came (`useTakeOutlineRequest`), so a body drawn again - the view turned off and on - does
   // not move the reader for an ask already acted on. An ask goes only to a statement's row,
-  // never to a cell: a cell can carry the answered ask's id, which a Contents entry names.
+  // never to a decision's line: a line can carry the answered ask's id, which a Contents entry
+  // names.
   const takeRequest = useTakeOutlineRequest();
   useEffect(() => {
     if (request === undefined || !takeRequest(request) || request.id === undefined) return;
@@ -677,8 +690,8 @@ export function SpecFilterBody({
 
   // Hold a tree item where it stands until the next act, so reads that draw rows above it cannot
   // push it out of view (`holdWhereItStands`). A key starts a hold at keyup only where the page
-  // answered it - its keydown's default was prevented, by the keymap or by the tree's own cell
-  // keys - so End on the last row still holds it while Page Down, Space and Page Up, which the
+  // answered it - its keydown's default was prevented, by the keymap or by the tree's own `w` -
+  // so End on the last row still holds it while Page Down, Space and Page Up, which the
   // browser answers, start no hold. The native keydown event is kept until the matching keyup
   // because the keymap's window listener runs after React's handler, so `defaultPrevented` is
   // final only by then. A press can hold the item it clicked if that item has focus. Tab and a
@@ -713,18 +726,18 @@ export function SpecFilterBody({
     // the keymap takes a flag per key, when `w`'s flag is `decidedHeld`.
     onReport: (line) => reportHere(line === KEY_REPORTS.no_decision && !decidedHeld ? "" : line),
     // `q` and `w` reach here with the node the keymap found: the next open question, or the
-    // decision behind the focused row. Where the view draws a row or a cell for it the focus
-    // goes there, and a decision named from a statement is that statement's own cell's to
+    // decision behind the focused row. Where the view draws a row or a line for it the focus
+    // goes there, and a decision named from a statement is that statement's own first line's to
     // answer, as the tree's key handler answers a `w` it takes first. Where the view draws
-    // nothing for it - an open question no address named, a decision that heads no run of the
-    // view - the key goes to it in the conversation (`conversationPath`), which opens the
-    // outline there with the focus on it. Until the decisions and asks reads answer, a
-    // decision with no cell may yet have one, and the key does nothing. The node's kind
-    // comes from the tree the keymap found it in, not the body's decisions read.
+    // nothing for it - an open question no address named, a decision that shaped no statement
+    // the view draws - the key goes to it in the conversation (`conversationPath`), which opens
+    // the outline there with the focus on it. Until the decisions and asks reads answer, a
+    // decision with no line may yet have one, and the key does nothing. The node's kind comes
+    // from the tree the keymap found it in, not the body's decisions read.
     onReveal: (id) => {
-      const node = nodesInOrder(root).find((one) => one.id === id);
+      const node = nodes.get(id);
       const decided = node?.type === "decision";
-      if (decided && toOwnCell()) return;
+      if (decided && toOwnDecision()) return;
       if (goTo(id)) return;
       if (decided && !decidedHeld) return;
       const path = node === undefined ? undefined : conversationPath(node);
@@ -824,29 +837,23 @@ export function SpecFilterBody({
           speaks={line.speaks}
         />
       ))}
-      <Legend />
-      {/* What the body shows while a mark of the view row's Filter menu is on (design part 5). */}
-      {filterWords === undefined ? null : (
-        <div className="mb-1 ml-[300px] min-w-0 max-[901px]:ml-0">
-          <FilterShownLine shown={filterWords} />
-        </div>
-      )}
-      <div
-        className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
-        data-spec-head=""
-      >
-        <span className={CAP} {...pageChrome}>
-          {SPEC_WORDS.decided_by}
-        </span>
-        <span className={`pl-[26px] ${CAP}`} {...pageChrome}>
-          {sentenceCase(NODE_TYPE_NAMES.requirement)}
-        </span>
-      </div>
-      {/* The issue's three sentences and the two rows under them, the first group, in the
-          statements' column, as the prototype's `renderSpec` puts them after the column heads,
-          wherever the Contents pane does not stand to hold them. */}
+      {/* The view's header (design part 5.2): how many statements it draws and how many stand
+          in each state, by its word and its shape, once they are read; once, where no statement
+          has a decision, that none has; and what it shows while a mark of the view row's
+          Filter menu is on (design part 5). It scrolls away with the page. */}
+      {statementsHeld && drawnMarks.length > 0 ? (
+        <SpecHeader
+          marks={marked ? drawnMarks : undefined}
+          noDecision={decidedHeld && !anyDecided}
+          shown={filterWords}
+          statements={drawnMarks.length}
+        />
+      ) : null}
+      {/* The issue's three sentences and the two rows under them, the first group, as part J
+          draws them, wherever the Contents pane does not stand to hold them (root R8, part T's
+          R13). */}
       {paneStands ? null : (
-        <div className="mt-[18px] ml-[300px] min-w-0 max-[901px]:ml-0">
+        <div className="mb-3 min-w-0">
           <IssueThreeThings
             counts={counts}
             issueKey={issue.key}
@@ -858,11 +865,11 @@ export function SpecFilterBody({
           />
         </div>
       )}
-      {/* The outline the page draws under the Spec filter, which is this body's two columns:
-          one tree, named as the tree every other filter draws, so a reader meets one outline
-          on every address (R2, `IssueTree.tsx`). Its items are each statement and each
-          decision beside them, which is what the focus moves between (R5's `w`); the layout
-          between them carries no role of its own. */}
+      {/* The outline the page draws under the Spec filter, which is this body's one column of
+          statements: one tree, named as the tree every other filter draws, so a reader meets one
+          outline on every address (R2, `IssueTree.tsx`). Its items are each statement, and each
+          decision's line inside it, which is what the focus moves between (R5's `w`); the
+          layout between them carries no role of its own. */}
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
@@ -907,10 +914,11 @@ export function SpecFilterBody({
           if (event.target !== event.currentTarget) return;
           event.currentTarget.querySelector<HTMLElement>(TAB_STOP_ROW)?.focus();
         }}
-        // The keys a statement and a cell answer before the keymap does (`useTreeKeymap.ts`
-        // listens on the window, after this): `w` on a statement, and `j`, `k` and the arrows
-        // on a cell, which the keymap finds no row on. Keep each non-Tab keydown's native event
-        // so `onKeyUp` can read whether the page prevented its default.
+        // The key a statement answers before the keymap does (`useTreeKeymap.ts` listens on the
+        // window, after this): `w`, to its first decision's line. From a line, which stands
+        // inside its statement's row, the keymap's own keys move on through the rows. Keep each
+        // non-Tab keydown's native event so `onKeyUp` can read whether the page prevented its
+        // default.
         onKeyDown={(event) => {
           keyInTree.current = event.key === "Tab" ? undefined : event.nativeEvent;
           if (
@@ -919,19 +927,7 @@ export function SpecFilterBody({
           ) {
             return;
           }
-          const key = bareKey(event);
-          if (key === "w") {
-            if (toOwnCell()) event.preventDefault();
-            return;
-          }
-          const step = key === undefined ? undefined : CELL_STEPS[key];
-          const cell =
-            event.target instanceof Element
-              ? event.target.closest<HTMLElement>("[data-spec-cell]")
-              : null;
-          if (step === undefined || cell === null) return;
-          event.preventDefault();
-          leaveCell(cell, step);
+          if (bareKey(event) === "w" && toOwnDecision()) event.preventDefault();
         }}
         onKeyUp={(event) => {
           const down = keyInTree.current;
@@ -941,9 +937,9 @@ export function SpecFilterBody({
           const item = focusedTreeItem(event.currentTarget);
           if (item !== null) holdFocusedItem(item);
         }}
-        // A press in the tree, whose focus a statement or a cell takes once the press is over
-        // (`press`). A press on what is no item - a group's heading, the space between runs
-        // and cells - leaves the focus where it was: the tree would take it as their nearest
+        // A press in the tree, whose focus a statement or a decision's line takes once the press
+        // is over (`press`). A press on what is no item - a group's heading, the space between
+        // statements - leaves the focus where it was: the tree would take it as their nearest
         // focusable box and hand it on to the tab-stop row, moving the reader and the page to a
         // statement they did not press.
         onMouseDown={(event) => {
@@ -970,22 +966,31 @@ export function SpecFilterBody({
       >
         {groups.map((group) => (
           <Group
-            drawStatement={(statement, decision) => (
+            drawStatement={(statement, head, first) => (
               <Statement
                 {...rowProps(statement.node)}
+                checks={checksOf.get(statement.node.id)}
                 context={context.has(statement.node.id)}
-                decision={decision}
+                first={first}
+                head={head}
                 key={statement.node.id}
+                keptByOf={keptByOf}
                 marked={marked}
+                noDecision={
+                  decidedHeld &&
+                  anyDecided &&
+                  head === undefined &&
+                  statement.alsoShapedBy.length === 0
+                }
+                number={numbers.get(statement.node.id)}
+                onLineFocus={focusLine}
+                openLine={openLine}
                 statement={statement}
                 wordsPress={wordsPressRow === statement.node.id}
               />
             )}
             group={group}
             key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
-            known={decidedHeld}
-            onCellFocus={focusCell}
-            openCell={openCell}
           />
         ))}
         {others.map((node) => (
@@ -1025,52 +1030,30 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
 /** A link inside a line of words, which the hair-coloured underline marks as one. */
 const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
 
-/** Which way each key the keymap moves between rows with moves from a cell: on to the
- *  statement after its run, or back to the one before it. */
-const CELL_STEPS: Readonly<Partial<Record<string, 1 | -1>>> = {
-  ArrowDown: 1,
-  ArrowUp: -1,
-  j: 1,
-  k: -1,
-};
+/** The node a decision's line is drawn as: the decision node the tie came from where the tree
+ *  holds it, else the node that holds the whole of it (`SpecDecision.node`, `id`). */
+function decisionId(decision: SpecDecision): string {
+  return decision.node ?? decision.id;
+}
 
 /**
- * Places the focused statement or cell on screen by the page's one rule (`useRowOnScreen`,
- * `bringOnScreen`), and then below the view's own sticky column heads, which the page's scroll
- * padding does not hold (R4; R11: the focused row is never under a sticky header). The rule
- * places a row clear of the band and below what stays at the top of the screen, which is the
- * page's `scroll-padding-top`: it moves only a row whose top lies above that padding, and the
- * heads stand under the band, outside it, so on the tester's build a statement the arrows moved
- * up to stood with its top 27 px down, under heads 31 px tall. Where the item stands under the
- * heads it is scrolled down by the rest, by the rule's own clearance (`CLEARANCE`): the rule's
- * own placing step (`clearOfHeads`), which it runs after placing the item, again whenever the
- * item grows, and never while a press inside it is held. At 901 px and below the heads are not
- * drawn, and the rule alone places it.
+ * Places the focused statement, other row or decision's line on screen by the page's one rule
+ * (`useRowOnScreen`, `bringOnScreen`): clear of what stays at the top of the screen, which the
+ * page's `scroll-padding-top` holds, as it takes the focus and again whenever it grows, and never
+ * while a press inside it is held.
  *
  * Not while the item holds its view's opening focus (`useOpeningFocus`), so the view opens at the
  * top of the page; an item the reader moves to later is placed as before.
  *
  * Answers the item's own `onPointerDown`, as `useRowOnScreen` does, which marks the press.
  */
-function useOnScreenUnderHeads(
+function useOnScreen(
   item: RefObject<HTMLElement | null>,
   focused: boolean,
   placesItself = true
 ): () => void {
   const opening = useOpeningFocus(item);
-  return useRowOnScreen(item, focused, undefined, placesItself && !opening, clearOfHeads);
-}
-
-/** Scrolls the page until `element` stands below its view's column heads, where its top is
- *  under them; nothing where the heads are not drawn. */
-function clearOfHeads(element: HTMLElement): void {
-  const heads = element
-    .closest("[data-spec-body]")
-    ?.querySelector("[data-spec-head]")
-    ?.getBoundingClientRect();
-  if (heads === undefined || heads.height === 0) return;
-  const top = element.getBoundingClientRect().top;
-  if (top < heads.bottom) window.scrollBy({ top: top - heads.bottom - CLEARANCE });
+  return useRowOnScreen(item, focused, undefined, placesItself && !opening);
 }
 
 /** The key `event` is as one of the keymap's single-key bindings reads it - a letter in lower
@@ -1091,39 +1074,84 @@ function bareKey(event: KeyboardEvent): string | undefined {
   return event.key.length === 1 ? event.key.toLowerCase() : event.key;
 }
 
-/** The cell's first line, which says who decided: an agent, a person, or the reader (R34). */
+/** What opens a decision's line, which says who decided: an agent, a person, or the reader
+ *  (R34). */
 const SAID_WORDS: Readonly<Record<SpecSaid, string>> = {
   agent: SPEC_WORDS.said_agent,
   person: SPEC_WORDS.said_person,
   you: SPEC_WORDS.said_you,
 };
 
-/** What each mark means, above the columns: a shape and the word for it, since neither colour
- *  nor shape alone tells a reader what one says (R6). */
-function Legend(): ReactNode {
+/**
+ * The view's header (design part 5.2): how many statements the view draws, then each of the four
+ * states by its shape, how many statements stand in it once their marks are read (`marks`), and
+ * its word, so the header says what the legend said, since neither colour nor shape alone tells a
+ * reader what a state is (R6); once, where no statement the view draws has a decision, that none
+ * has (R35, root R10); and what the view shows while a mark of the Filter menu is on. It holds no
+ * control: the filter by state is the view row's Filter control (design part 5).
+ */
+function SpecHeader({
+  marks,
+  noDecision,
+  shown,
+  statements,
+}: {
+  /** The mark of each statement the view draws, once its marks are read; undefined before. */
+  marks: readonly SpecMark[] | undefined;
+  noDecision: boolean;
+  shown: FilterShown | undefined;
+  statements: number;
+}): ReactNode {
   return (
-    <p
-      className={`mb-1 ml-[300px] flex flex-wrap gap-[14px] text-xs leading-5 max-[901px]:ml-0 ${pageQuietText}`}
-      data-spec-legend=""
+    <div
+      className={`mb-3 flex min-w-0 flex-col gap-1 text-sm leading-5 ${pageMutedText}`}
+      data-spec-header=""
+      data-view-header=""
     >
-      {SPEC_STATES.map((mark) => (
-        <span
-          className="inline-flex items-center gap-[5px]"
-          data-spec-legend-mark={mark}
-          key={mark}
-        >
-          <NodeGlyph className={`size-3 shrink-0 ${MARK_TONES[mark]}`} token={markToken(mark)} />
-          <span {...pageChrome}>{markWord(mark)}</span>
+      <p className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+        <span data-spec-count="">
+          <span {...authorText}>{statements}</span>
+          <span {...pageChrome}>
+            {" "}
+            {statements === 1 ? NODE_TYPE_NAMES.requirement : CONTENTS_MARK_WORDS.statements}
+          </span>
         </span>
-      ))}
-    </p>
+        {SPEC_STATES.map((mark) => (
+          <span
+            className="inline-flex items-center gap-[5px]"
+            data-spec-state-count={mark}
+            key={mark}
+          >
+            {/* The word beside it names the shape. */}
+            <span aria-hidden="true" className="inline-flex">
+              <NodeGlyph
+                className={`size-3 shrink-0 ${MARK_TONES[mark]}`}
+                token={markToken(mark)}
+              />
+            </span>
+            {marks === undefined ? null : (
+              <>
+                <span {...authorText}>{marks.filter((one) => one === mark).length}</span>{" "}
+              </>
+            )}
+            <span {...pageChrome}>{sentenceCase(markWord(mark))}</span>
+          </span>
+        ))}
+      </p>
+      {noDecision ? (
+        <p data-spec-no-decision="" {...pageChrome}>
+          {EMPTY_STATE_LINES.spec_no_decision}
+        </p>
+      ) : null}
+      <FilterShownLine shown={shown} />
+    </div>
   );
 }
 
 /** Who made something, by a name and a shape, as every other row of the page draws an author
  *  (R9): never an identifier, and an agent by its role's word, as a row names one
- *  (`NodeRow.tsx`). Where the model holds no author it draws nothing: only the focused cell says
- *  so (`UnknownAuthor`). */
+ *  (`NodeRow.tsx`). Where the model holds no author it draws nothing: a decision's line says so
+ *  in its place (`UnknownAuthor`). */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
   const agentText = useAgentText();
   const kind = authorKind(actor);
@@ -1137,7 +1165,7 @@ function Author({ actor }: { actor: Actor | undefined }): ReactNode {
   );
 }
 
-/** What the focused cell says where the model holds no author for its decision (R5), in the
+/** What a decision's line says where the model holds no author for its decision (R5), in the
  *  page's own words and with the shape of an author nobody recorded, as a row's opened body says
  *  it (`NodeRow.tsx`). */
 function UnknownAuthor(): ReactNode {
@@ -1159,8 +1187,7 @@ function Day({ at }: { at: string }): ReactNode {
 }
 
 /** A decision's words quoted from a person or an agent, between the page's own curly quotes. A
- *  decision with no words is named by its kind's word, as `Informed` names one, so no quote and
- *  no link to it is empty. */
+ *  decision with no words is named by its kind's word, so no quote is empty. */
 function Quote({ decision }: { decision: SpecDecision }): ReactNode {
   if (decision.quote === "") return <span {...pageChrome}>{NODE_TYPE_NAMES[decision.type]}</span>;
   const words = decision.quote;
@@ -1207,59 +1234,34 @@ function dotted(parts: readonly LinePart[]): ReactNode {
   ));
 }
 
-/** The statements under one parent: that parent's own line as the group's heading, then one row
- *  of the grid per run of statements one decision shaped. */
+/** The statements under one parent: that parent's own line as the group's heading, then each
+ *  statement, with the decision the model heads it with (`SpecRun.decision`), the first of the
+ *  group drawn with no line above it. A group after another stands under a line of its own, so
+ *  one line parts every two statements. */
 function Group({
   drawStatement,
   group,
-  known,
-  onCellFocus,
-  openCell,
 }: {
-  drawStatement: (statement: SpecStatement, decision: SpecDecision | undefined) => ReactNode;
+  drawStatement: (
+    statement: SpecStatement,
+    head: SpecDecision | undefined,
+    first: boolean
+  ) => ReactNode;
   group: SpecGroup;
-  /** Whether the decisions read and the asks read hold an answer, which is when a run with no
-   *  decision can say that none shaped it. */
-  known: boolean;
-  /** Takes a focus inside a run's cell, with the decision the cell draws, and the run whose
-   *  cell draws what only the focus draws where the cell itself has the focus. */
-  onCellFocus: (
-    cell: HTMLElement,
-    decision: SpecDecision | undefined,
-    open: string | undefined
-  ) => void;
-  /** The run whose cell has the focus itself, by its first statement. */
-  openCell: string | undefined;
 }): ReactNode {
   return (
     <section
-      className="mt-[18px] min-w-0"
+      className={`min-w-0 border-t first:border-t-0 ${pageLineBorder}`}
       data-parent-id={group.parent?.id}
       data-spec-group=""
       role="presentation"
     >
       {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
-      {group.runs.map((run) => (
-        <div
-          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 max-[901px]:grid-cols-[minmax(0,1fr)]"
-          data-spec-run=""
-          key={run.statements[0]?.node.id ?? ""}
-          role="presentation"
-        >
-          <DecisionCell
-            decision={run.decision}
-            focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
-            known={known}
-            onFocus={(cell, itself) =>
-              onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
-            }
-            statements={run.statements}
-          />
-          <div className="flex min-w-0 flex-col" role="presentation">
-            {run.statements.map((statement) => drawStatement(statement, run.decision))}
-          </div>
-        </div>
-      ))}
+      {group.runs.map((run, at) =>
+        run.statements.map((statement, place) =>
+          drawStatement(statement, run.decision, at === 0 && place === 0)
+        )
+      )}
     </section>
   );
 }
@@ -1269,7 +1271,7 @@ function Group({
 function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
   return (
     <div
-      className="mb-1 ml-[300px] flex min-w-0 flex-col pl-[26px] max-[901px]:ml-0 max-[901px]:pl-0"
+      className="flex min-w-0 flex-col px-1.5 pt-3"
       data-spec-group-heading=""
       role="presentation"
     >
@@ -1293,187 +1295,195 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
 }
 
 /**
- * The decision that shaped a run of statements, in the left column: the words it came from,
- * where they came from and when, and a link to the whole of it (R5). The bracket at its
- * trailing edge spans the statements it shaped, in the decisions' violet, dashed where an agent
- * decided; a run no decision shaped says so in words (R35), once the decisions read and the
- * asks read hold an answer, and says nothing before that or where either failed with none,
- * since it does not know.
+ * One decision that shaped a statement, as one line under the statement's words (R5, design part
+ * 5.2), which holds every part the model gives it, a middle dot between two: who decided; the
+ * question the words answer, by its first sentence whole, also where the group's heading is that
+ * question, whose heading draws only its first line; a person's answer's first sentence word for
+ * word between quotes, or "chose" and the options where they wrote none; an agent's words by
+ * their first line; "Unsure" where the model marks the decision so; its state, with who kept it;
+ * its author, or "Author unknown" where the model holds none; its day; "Changed since" where the
+ * statement's words changed after the tie that names it; and the link to the whole of it. Today's
+ * decisions read holds no agent's reason apart from its words, so the line draws none.
  *
- * A person's words are quoted, their first sentence word for word in plain words with no limit
- * of characters; an agent's are drawn whole as a row draws a node's words (`RowText`), each
- * reference by its name, with no limit of lines, with the focus or without it. Where the words
- * answer a question, the cell gives that question's first sentence whole, ending at its first
- * sentence end as the answer's quote does, also where the group's heading is that question,
- * whose heading draws only its first line (R5). The focus on the cell draws a person's whole
- * answer character for character under its first sentence (R5: "The focus on the cell draws the
- * whole answer character for character"), and "Author unknown" where the model holds no author;
- * `w` on a statement is how a keyboard reader puts it there. The focused cell's words are placed
- * on screen and below the column heads (`useOnScreenUnderHeads`): they are what it draws, and
- * they stay at the top of a run taller than the screen while the cell's own box runs past it.
- * Every link the words hold is out of the tab order, as every control inside a row is (R9).
+ * The line is an item the focus rests on, inside its statement's row, from `w` or a press: the
+ * focus on the line itself draws under it a person's whole answer character for character
+ * (`SpecDecision.whole`), or an agent's whole words as a row draws a node's (`RowText`), so a
+ * decision is whole in Decisions and one press away here (R2f). A focus on its link draws nothing
+ * more: words growing around the link would move it from where the reader found it. The open line
+ * is placed on screen by the page's rule (`useOnScreen`). Every link it holds is out of the tab
+ * order, as every control inside a row is (R9).
  */
-function DecisionCell({
+function DecisionLine({
+  changed,
   decision,
-  focused,
-  known,
+  keptBy,
   onFocus,
-  statements,
+  open,
 }: {
-  decision: SpecDecision | undefined;
-  /** Whether the cell itself has the focus, which draws a person's whole answer and "Author
-   *  unknown" (`SpecFilterBody`'s `openCell`). */
-  focused: boolean;
-  /** Whether the cell knows what shaped its run, which is when a run with no decision can say
-   *  that none shaped it. */
-  known: boolean;
-  /** Takes a focus anywhere in the cell, which no statement holds any longer: the cell, and
-   *  whether the focus is on the cell itself. */
-  onFocus: (cell: HTMLElement, itself: boolean) => void;
-  statements: readonly SpecStatement[];
+  /** Whether the statement changed after the tie that names this decision. */
+  changed: boolean;
+  decision: SpecDecision;
+  /** Who kept the decision, where it stands kept. */
+  keptBy: Actor | undefined;
+  /** Takes a focus anywhere in the line's box, and whether it is on the line itself. */
+  onFocus: (box: HTMLElement, itself: boolean) => void;
+  /** Whether the line itself has the focus, which draws the whole of the decision under it. */
+  open: boolean;
 }): ReactNode {
-  const words = useRef<HTMLDivElement | null>(null);
-  const press = useOnScreenUnderHeads(words, focused);
-  const rule = decision === undefined ? pageHairBorder : "border-page-decision";
-  const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
+  const box = useRef<HTMLDivElement | null>(null);
+  const press = useOnScreen(box, open);
+  const agentText = useAgentText();
+  // Where the person wrote no answer the quote is the options they chose, which "chose" says, so
+  // the line says them once.
+  const chosen = decision.chose.join(", ");
+  const quoted = decision.chose.length === 0 || decision.quote !== chosen;
   return (
     <div
-      aria-level={1}
-      className={`relative self-stretch rounded-l-[4px] border-r-2 pt-1 pr-3.5 pb-2 pl-0.5 text-xs leading-[18px] max-[901px]:my-1.5 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-0.5 max-[901px]:pr-0 max-[901px]:pl-2.5 ${
-        decision?.said === "agent" ? "border-dashed" : ""
-      } ${rule} ${pageMutedText}`}
-      data-decision-id={decision?.id}
-      // The node the cell is drawn as, which Details draws while the cell has the focus: for a
-      // person's decision, drawn by their answer, the section of `decisions.md` that names it.
-      data-node-id={decision?.node ?? decision?.id}
-      data-said={decision?.said}
-      data-spec-cell=""
-      data-spec-statements={statements.map((statement) => statement.node.id).join(" ")}
-      // An item of the outline, as the statements beside it are: it is where the focus goes
-      // from a statement (R5's `w`), and the prototype's own cell takes the focus the same way.
-      // A person's whole answer and "Author unknown" are drawn only while the cell itself has
-      // the focus, never a control inside it: `f` and a press put the focus on its link, and
-      // words growing around the link would move it from where the reader found it.
+      aria-level={2}
+      className={`-mx-1.5 min-w-0 rounded-md px-1.5 py-0.5 outline-none ${open ? pageFocusedRow : ""}`}
+      data-decision-line={decisionId(decision)}
+      data-said={decision.said}
+      data-spec-decision=""
+      // An item of the outline under its statement's: where the focus goes from a statement
+      // (R5's `w`). What only the focus draws is drawn only while the line itself has the focus,
+      // never a control inside it.
       onFocus={(event) => onFocus(event.currentTarget, event.target === event.currentTarget)}
       onPointerDown={press}
+      ref={box}
       role="treeitem"
       tabIndex={-1}
     >
-      <span
-        aria-hidden="true"
-        className={`absolute top-0 -right-0.5 h-0.5 w-2 max-[901px]:hidden ${cap}`}
-      />
-      <span
-        aria-hidden="true"
-        className={`absolute -right-0.5 bottom-0 h-0.5 w-2 max-[901px]:hidden ${cap}`}
-      />
-      <div
-        className="sticky top-[calc(var(--issue-identity-height,0px)+44px)] flex min-w-0 flex-col gap-[3px] max-[901px]:static"
-        // What the reader sees of the cell, which a hold of the cell keeps where it stands
-        // (`holdWhereItStands`).
-        data-spec-cell-words=""
-        ref={words}
+      <p
+        className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
+        data-spec-line=""
       >
-        {decision === undefined ? (
-          known ? (
-            <p data-spec-nothing="" {...pageChrome}>
-              {statements.length === 1
-                ? EMPTY_STATE_LINES.spec_no_decision_one
-                : EMPTY_STATE_LINES.spec_no_decision_many}
-            </p>
-          ) : null
-        ) : (
-          <>
-            <p className={`font-semibold ${pageDecisionText}`} data-spec-said="" {...pageChrome}>
-              {SAID_WORDS[decision.said]}
-            </p>
-            {decision.words === undefined ? (
-              <p
-                className={`min-w-0 text-sm leading-[21px] [overflow-wrap:anywhere] ${pageInkText}`}
-                data-spec-quote=""
+        {dotted([
+          {
+            key: "said",
+            part: (
+              <span
+                className={`font-semibold ${pageDecisionText}`}
+                data-spec-said=""
+                {...pageChrome}
               >
+                {SAID_WORDS[decision.said]}
+              </span>
+            ),
+          },
+          {
+            key: "question",
+            part:
+              decision.question === undefined ? null : (
+                <span data-spec-question="" {...authorText}>
+                  {/* spec-decision-line: the question as one line of words `specDecidedBy` named. */}
+                  {decision.question}
+                </span>
+              ),
+          },
+          {
+            key: "quote",
+            part: quoted ? (
+              <span className={pageInkText} data-spec-quote="">
                 <Quote decision={decision} />
-              </p>
-            ) : (
-              // A block, since a text drawn from its reading holds paragraphs, lists and links,
-              // drawn whole with no limit of lines (R5) in the words' box the page styles a
-              // node's drawn words by (`styles.css`).
-              <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
-                <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
-                  <RowText
-                    markdown={decision.words.markdown}
-                    source={decision.words.source}
-                    tree={decision.words.tree}
-                  />
-                </div>
-              </div>
-            )}
-            {focused && decision.whole !== undefined ? (
-              <p
-                className={`min-w-0 text-sm leading-[21px] whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
-                data-spec-whole-answer=""
-                {...authorText}
-              >
-                {decision.whole}
-              </p>
-            ) : null}
-            <p className={`min-w-0 [overflow-wrap:anywhere] ${pageQuietText}`} data-spec-source="">
-              {dotted([
-                {
-                  key: "question",
-                  part:
-                    decision.question === undefined ? null : (
-                      <span data-spec-question="" {...authorText}>
-                        {/* spec-decision-line: the question as one line of words `specDecidedBy` named. */}
-                        {decision.question}
+              </span>
+            ) : null,
+          },
+          {
+            key: "chose",
+            part:
+              decision.chose.length === 0 ? null : (
+                <>
+                  <span {...pageChrome}>{SPEC_WORDS.chose} </span>
+                  <span {...authorText}>{chosen}</span>
+                </>
+              ),
+          },
+          {
+            key: "unsure",
+            part: decision.unsure ? (
+              <span data-node-unsure="" {...pageChrome}>
+                {CONTROL_LABELS.unsure}
+              </span>
+            ) : null,
+          },
+          {
+            key: "state",
+            part:
+              decision.state === undefined ? null : (
+                <span data-node-state={decision.state} {...pageChrome}>
+                  {nodeStateWord(decision.state)}
+                  {/* "Kept by" names the person who kept it, by the page's one name for them. */}
+                  {decision.state === "kept" && keptBy !== undefined ? (
+                    <>
+                      {" "}
+                      <span data-kept-by="" {...authorText}>
+                        {agentText.author(keptBy)}
                       </span>
-                    ),
-                },
-                {
-                  drawn: decision.by !== undefined || focused,
-                  key: "author",
-                  part:
-                    decision.by === undefined && focused ? (
-                      <UnknownAuthor />
-                    ) : (
-                      <Author actor={decision.by} />
-                    ),
-                },
-                { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
-                {
-                  key: "chose",
-                  part:
-                    decision.chose.length === 0 ? null : (
-                      <>
-                        <span {...pageChrome}>{SPEC_WORDS.chose} </span>
-                        <span {...authorText}>{decision.chose.join(", ")}</span>
-                      </>
-                    ),
-                },
-                {
-                  key: "state",
-                  part:
-                    decision.state === undefined ? null : (
-                      <span data-node-state={decision.state} {...pageChrome}>
-                        {nodeStateWord(decision.state)}
-                      </span>
-                    ),
-                },
-                {
-                  key: "unsure",
-                  part: decision.unsure ? (
-                    <span data-node-unsure="" {...pageChrome}>
-                      {CONTROL_LABELS.unsure}
-                    </span>
-                  ) : null,
-                },
-              ])}
-            </p>
-            <WholeOf decision={decision} />
-          </>
-        )}
-      </div>
+                    </>
+                  ) : null}
+                </span>
+              ),
+          },
+          {
+            key: "author",
+            part:
+              authorKind(decision.by) === "unknown" ? (
+                <UnknownAuthor />
+              ) : (
+                <Author actor={decision.by} />
+              ),
+          },
+          { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
+          {
+            key: "changed",
+            part: changed ? (
+              <span data-spec-changed-since="" {...pageChrome}>
+                {SPEC_WORDS.changed_since}
+              </span>
+            ) : null,
+          },
+          {
+            drawn: routeOf(decision) !== undefined,
+            key: "whole",
+            part: <WholeOf decision={decision} />,
+          },
+        ])}
+      </p>
+      {open ? <WholeWords decision={decision} /> : null}
     </div>
+  );
+}
+
+/** What the focus on a decision's line draws under it (R5): an agent's words whole, as a row
+ *  draws a node's (`RowText`), each reference by its name, with no limit of lines, or a person's
+ *  whole answer as the store holds it, character for character, where it holds more than the
+ *  quote; nothing where the quote is the whole of it. */
+function WholeWords({ decision }: { decision: SpecDecision }): ReactNode {
+  if (decision.words !== undefined) {
+    return (
+      // The words' box the page styles a node's drawn words by (`styles.css`).
+      <div
+        className={`mt-1 min-w-0 text-sm leading-[21px] [overflow-wrap:anywhere] ${pageInkText}`}
+        data-node-words=""
+        data-spec-whole-words=""
+      >
+        <RowText
+          markdown={decision.words.markdown}
+          source={decision.words.source}
+          tree={decision.words.tree}
+        />
+      </div>
+    );
+  }
+  if (decision.whole === undefined) return null;
+  return (
+    <p
+      className={`mt-1 min-w-0 text-sm leading-[21px] whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
+      data-spec-whole-answer=""
+      {...authorText}
+    >
+      {decision.whole}
+    </p>
   );
 }
 
@@ -1485,7 +1495,7 @@ function WholeOf({ decision }: { decision: SpecDecision }): ReactNode {
   if (route === undefined) return null;
   return (
     <Link
-      className={`${INLINE_LINK} self-start text-left font-semibold ${pageInkText}`}
+      className={`${INLINE_LINK} font-semibold ${pageInkText}`}
       data-spec-whole=""
       tabIndex={-1}
       to={buildReferencePath(route)}
@@ -1510,67 +1520,100 @@ interface SpecRowProps {
 }
 
 /**
- * One statement: its bullet, its words with the chips it carries after the last of them, the
- * line naming the decision that shaped it, and at the right end of its first line the count of
- * the checks that serve it (`CheckCount`) and its mark (R5, R6, R17, R34). Its words are whole,
- * with no limit of lines, with the focus or without it (R6): the view is where a statement is
- * read, so it draws every word of it, as its author wrote it. Its chips stand on the words' own
- * line after their last word, as a row of the outline draws its trail (`NodeRow.tsx`). While
- * editing, the same document stage replaces the words and the chips move below it.
+ * One statement, a row at the column's whole width, 24 px from the next with a line between
+ * (design part 5.2). Its first line starts with its number in bold (`spec-index.ts`'s
+ * `statementNumbers`), and at its right end stand its state, as a word with its shape, once the
+ * reads it comes from are held, and its checks' link (`CheckCount`), where a check serves it;
+ * both float, so its words wrap under them at the row's whole width and no column stays empty
+ * beside them. Its words are whole, with no limit of lines, with the focus or without it (R6):
+ * the view is where a statement is read, so it draws every word of it, as its author wrote it.
+ * Its chips stand on the words' own line after their last word, as a row of the outline draws
+ * its trail (`NodeRow.tsx`), and "No decision" ends that line where other statements have a
+ * decision and this one has none (R35). While editing, the same document stage replaces the
+ * words and the chips move below it. Under its words stands one line for each decision that
+ * shaped it (`DecisionLine`), in the model's order: the one its run is headed by, then each
+ * other.
  */
 function Statement({
+  checks,
   context,
-  decision,
   editable,
   editing,
+  first,
   focused,
+  head,
+  keptByOf,
   marked,
+  noDecision,
+  number,
   onFocus,
+  onLineFocus,
+  openLine,
   report,
   rowKey,
   statement,
   tabStop,
   wordsPress,
 }: SpecRowProps & {
+  /** What its checks' link counts; undefined for a statement the whole tree does not hold. */
+  checks: StatementChecks | undefined;
   context: boolean;
-  decision: SpecDecision | undefined;
+  /** Whether it is the first of its group, which no line parts from what stands above it. */
+  first: boolean;
+  /** The decision its run is headed by (`SpecRun.decision`). */
+  head: SpecDecision | undefined;
+  /** Who kept a decision, where it stands kept. */
+  keptByOf: (decision: SpecDecision) => Actor | undefined;
   /** Whether the reads its mark comes from hold an answer. */
   marked: boolean;
+  /** Whether it says "No decision" at the end of its words. */
+  noDecision: boolean;
+  /** Its number; undefined for a statement the whole tree does not hold. */
+  number: number | undefined;
+  /** Takes a focus inside one of its decisions' lines, once a press that gave it is over: the
+   *  line's box, its decision, and the line's key where the line itself has the focus. */
+  onLineFocus: (box: HTMLElement, decision: SpecDecision, open: string | undefined) => void;
+  /** The key of the decision's line that has the focus itself (`SpecFilterBody`'s `openLine`). */
+  openLine: string | undefined;
+  statement: SpecStatement;
   /** Whether a press on the statement's words gives it focus without placing it. */
   wordsPress: boolean;
-  statement: SpecStatement;
 }): ReactNode {
   const node = statement.node;
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
-  const press = useOnScreenUnderHeads(row, focused, editing === undefined && !wordsPress);
+  const press = useOnScreen(row, focused, editing === undefined && !wordsPress);
   useOutOfTabOrder(words, editing === undefined);
-  // The count of the checks that serve it, drawn only where one does, and where its reference
+  // The link to the checks that serve it, drawn only where one does, and where its reference
   // names the block the Verification view puts the focus on.
-  const checks = node.counts?.checks ?? 0;
-  const toChecks = checks > 0 ? verificationPath(node) : undefined;
-  // Every gap and chip on the statement but the gap its mark already says: "No check" is the
-  // mark at the right of the row and the word for it in the legend (R17), and a chip beside it
-  // would say it twice. The rest are drawn as the outline draws them (R4, R10).
+  const toChecks = checks !== undefined && checks.all > 0 ? verificationPath(node) : undefined;
+  // Every gap and chip on the statement but the gap its state already says: "No check" is the
+  // state at the right of its first line, and a chip beside it would say it twice. The rest are
+  // drawn as the outline draws them (R4, R10).
   const edged = { ...node, gaps: node.gaps.filter((gap) => gap !== "no_check") };
   const edges = edged.alsoUnder.length > 0 || edged.chips.length > 0 || edged.gaps.length > 0;
   // The chips at the end of the words, on their line, as a row of the outline draws its trail
-  // (`NodeRow.tsx`).
-  const trail = edges ? (
-    <span
-      className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
-      data-node-trail=""
-    >
-      <NodeEdges node={edged} />
-    </span>
-  ) : null;
+  // (`NodeRow.tsx`), and "No decision" after them, in the trail's 12 px.
+  const trail =
+    edges || noDecision ? (
+      <span
+        className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
+        data-node-trail=""
+      >
+        {edges ? <NodeEdges node={edged} /> : null}
+        {noDecision ? (
+          <span data-spec-no-decision="" {...pageChrome}>
+            {SPEC_WORDS.no_decision}
+          </span>
+        ) : null}
+      </span>
+    ) : null;
+  const decisions = head === undefined ? statement.alsoShapedBy : [head, ...statement.alsoShapedBy];
   return (
     <div
       aria-level={1}
-      className={`grid min-w-0 ${
-        toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 outline-none max-[761px]:gap-x-1.5 ${
+      className={`flow-root min-w-0 px-1.5 py-3 outline-none ${first ? "" : `border-t ${pageLineBorder}`} ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1584,85 +1627,125 @@ function Statement({
       data-row-key={rowKey}
       data-spec-mark={marked ? statement.mark : undefined}
       data-spec-statement=""
-      // Any focus inside the row is the reader on this statement - a chip or a link of its
-      // words as much as the row itself - as a row of the outline takes it (`NodeRow.tsx`), and
-      // only once a press that gave it is over (`usePressFocus`).
-      onFocus={(event) => onFocus(event.currentTarget)}
+      // Any focus inside the row but on a decision's line is the reader on this statement - a
+      // chip or a link of its words as much as the row itself - as a row of the outline takes it
+      // (`NodeRow.tsx`), and only once a press that gave it is over (`usePressFocus`); a line
+      // takes its own (`DecisionLine`).
+      onFocus={(event) => {
+        if (event.target instanceof Element && event.target.closest(DECISION_BOX) !== null) {
+          return;
+        }
+        onFocus(event.currentTarget);
+      }}
       onPointerDown={press}
       ref={row}
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <span className="flex h-6 w-[18px] items-center justify-center max-[761px]:w-4">
-        <i
-          aria-hidden="true"
-          className={`block size-[7px] rounded-full ${
-            context ? pageKindBullet.context : pageKindBullet.statement
-          }`}
-        />
-      </span>
-      <div className="flex min-w-0 flex-col">
-        <div
-          className={`text-[15px] leading-6 ${context ? pageQuietText : pageWordsText}`}
-          data-node-words=""
-          ref={words}
+      {number === undefined ? null : (
+        <span
+          className={`float-left mr-2 text-[15px] leading-6 font-semibold ${context ? pageQuietText : pageInkText}`}
+          data-spec-number=""
+          {...authorText}
         >
-          {editing !== undefined ? (
-            <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
-          ) : (
-            <>
-              <RowText markdown={node.text} source={node.source} tree={node.tree} />
-              {/* A direct child, so the styles draw the trail after the last word. */}
-              {trail}
-            </>
+          {number}
+        </span>
+      )}
+      {marked || toChecks !== undefined ? (
+        <span
+          className="float-right ml-3 flex max-w-full flex-wrap items-center justify-end gap-x-3 text-xs leading-6"
+          data-spec-standing=""
+        >
+          {marked ? (
+            <span
+              className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${MARK_TONES[statement.mark]}`}
+              data-spec-state={statement.mark}
+            >
+              {/* The word beside it names the shape. */}
+              <span aria-hidden="true" className="inline-flex">
+                <NodeGlyph className="size-3.5 shrink-0" token={markToken(statement.mark)} />
+              </span>
+              <span {...pageChrome}>{sentenceCase(markWord(statement.mark))}</span>
+            </span>
+          ) : null}
+          {toChecks === undefined || checks === undefined ? null : (
+            <CheckCount checks={checks} counted={marked} to={toChecks} />
           )}
-        </div>
-        {editing !== undefined && trail !== null ? (
-          <div className="flex min-w-0 flex-wrap items-baseline">{trail}</div>
-        ) : null}
-        <Because decision={decision} statement={statement} />
-        <RowReport line={report} />
-      </div>
-      {toChecks === undefined ? null : <CheckCount count={checks} to={toChecks} />}
-      {/* No mark until its reads hold an answer; the row's last column keeps its width, so
-          the row does not move when the mark comes. */}
-      {marked ? (
-        <NodeGlyph
-          className={`mx-auto mt-[5px] size-3.5 shrink-0 ${MARK_TONES[statement.mark]}`}
-          token={markToken(statement.mark)}
-        />
+        </span>
       ) : null}
+      <div
+        className={`text-[15px] leading-6 ${context ? pageQuietText : pageWordsText}`}
+        data-node-words=""
+        ref={words}
+      >
+        {editing !== undefined ? (
+          <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+        ) : (
+          <>
+            <RowText markdown={node.text} source={node.source} tree={node.tree} />
+            {/* A direct child, so the styles draw the trail after the last word. */}
+            {trail}
+          </>
+        )}
+      </div>
+      {editing !== undefined && trail !== null ? (
+        <div className="flex min-w-0 flex-wrap items-baseline">{trail}</div>
+      ) : null}
+      {decisions.length === 0 ? null : (
+        // biome-ignore lint/a11y/useSemanticElements: a treeitem owns its child rows through a group, and a fieldset groups form fields.
+        <div className="clear-both mt-1 flex min-w-0 flex-col" role="group">
+          {decisions.map((decision, place) => {
+            const key = `${node.id} ${decisionId(decision)}`;
+            return (
+              <DecisionLine
+                // Only the decision its run is headed by has the tie the model reads it from.
+                changed={place === 0 && statement.changedSince}
+                decision={decision}
+                keptBy={keptByOf(decision)}
+                key={key}
+                onFocus={(box, itself) => onLineFocus(box, decision, itself ? key : undefined)}
+                open={openLine === key}
+              />
+            );
+          })}
+        </div>
+      )}
+      <RowReport line={report} />
     </div>
   );
 }
 
-/** The columns of a statement's row: its bullet, its words, which take whatever the row leaves
- *  (`minmax(0,1fr)`) so no run of words widens the row past its box, then its count of checks,
- *  as wide as its own words, where it draws one, and its mark; each narrower below 761 px. */
-const STATEMENT_COLUMNS = {
-  counted:
-    "grid-cols-[18px_minmax(0,1fr)_auto_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_auto_22px]",
-  plain: "grid-cols-[18px_minmax(0,1fr)_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_22px]",
-} as const;
-
 /**
- * The count of the checks that serve a statement, at the right end of its first line before its
- * mark (R6): the coverage read's `checks` for it, which the tree carries as the node's
- * `counts.checks` (`tree-drafts.ts`'s `addRequirements`), as a number and the word for one check
- * or for several. It is a link to the Verification view with the focus on the statement's row
- * (`verificationPath`), out of the tab order as every control inside a row is (R9), so the
- * tree's `f` reaches it. It never wraps, and its column is only as wide as it while the words
- * take what the row leaves, so it makes no row scroll sideways at 320 px.
+ * The link to the checks that serve a statement, at the right end of its first line after its
+ * state (design part 5.2): how many there are, how many of them its child issues hold, and how
+ * many of the issue's own failed (`spec-checks.ts`'s `checksWords`), each count the author's
+ * number and the rest the page's words. It is a link to the Verification view with the focus on
+ * the statement's row (`verificationPath`), out of the tab order as every control inside a row
+ * is (R9), so the tree's `f` reaches it. Its words wrap at a space, so it makes no row scroll
+ * sideways at 320 px.
  */
-function CheckCount({ count, to }: { count: number; to: string }): ReactNode {
+function CheckCount({
+  checks,
+  counted,
+  to,
+}: {
+  checks: StatementChecks;
+  /** Whether the reads the issue's own checks and their states come from are held. */
+  counted: boolean;
+  to: string;
+}): ReactNode {
   return (
     <Link
-      className={`${INLINE_LINK} text-xs leading-6 whitespace-nowrap ${pageQuietText}`}
-      data-spec-checks={count}
+      className={`${INLINE_LINK} ${pageQuietText}`}
+      data-spec-checks={checks.all}
       tabIndex={-1}
       to={to}
     >
-      <ChecksNumber count={count} />
+      {checksWords(checks, counted).map((part) => (
+        <span key={part.key} {...(part.count ? authorText : pageChrome)}>
+          {part.words}
+        </span>
+      ))}
     </Link>
   );
 }
@@ -1681,9 +1764,10 @@ function verificationPath(node: Pick<TreeNode, "reference">): string | undefined
 }
 
 /** A row the filter kept that is no statement: a node an address named, which outranks the
- *  filter (R20). It is drawn by its kind and its words in the statements' column, with no mark
- *  and no decision beside it. Its words are whole, with the focus or without it, and their links
- *  stay out of the tab order. A key with nowhere to go says so under its words, as on a statement. */
+ *  filter (R20). It is drawn by its kind and its words at the column's whole width, under a line
+ *  as a statement is, with no state and no decision. Its words are whole, with the focus or
+ *  without it, and their links stay out of the tab order. A key with nowhere to go says so under
+ *  its words, as on a statement. */
 function OtherRow({
   editable,
   editing,
@@ -1697,12 +1781,12 @@ function OtherRow({
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
-  const press = useOnScreenUnderHeads(row, focused, editing === undefined);
+  const press = useOnScreen(row, focused, editing === undefined);
   useOutOfTabOrder(words, editing === undefined);
   return (
     <div
       aria-level={1}
-      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] outline-none max-[901px]:ml-0 max-[901px]:pl-0 ${
+      className={`min-w-0 border-t px-1.5 py-3 outline-none first:border-t-0 ${pageLineBorder} ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1747,132 +1831,5 @@ function RowReport({ line }: { line: string | undefined }): ReactNode {
     >
       {line}
     </p>
-  );
-}
-
-/**
- * The one line under a statement that names the decision that shaped it (R5, the tester's F7):
- * after "because:", the question's first sentence whole where the decision answers a question,
- * as the cell gives it (`SpecDecision.question`); then the words it came from, as the link to
- * the whole of that decision; who decided and when; "Changed since" where the statement's words
- * changed after the tie that names that decision (`SpecStatement.changedSince`); and then every
- * other decision that informed it, each a link to it. A statement no decision shaped draws no
- * line here: its cell says so beside it (R35). The quote is plain words, an agent's its first
- * line: the link is one line, and a text drawn with its own links can stand inside no link.
- */
-function Because({
-  decision,
-  statement,
-}: {
-  decision: SpecDecision | undefined;
-  statement: SpecStatement;
-}): ReactNode {
-  if (decision === undefined && statement.alsoShapedBy.length === 0) return null;
-  const route = routeOf(decision);
-  const quoted = decision === undefined ? null : <Quote decision={decision} />;
-  // What the line says after the quote: who decided, when, and that the statement changed since.
-  const changed = statement.changedSince;
-  const after = decision?.by !== undefined || decision?.at !== undefined || changed;
-  return (
-    <p
-      className={`mb-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
-      data-spec-because=""
-    >
-      {decision === undefined ? null : (
-        <>
-          <span {...pageChrome}>{SPEC_WORDS.because} </span>
-          {decision.question === undefined ? null : (
-            <>
-              <span data-spec-question="" {...authorText}>
-                {/* spec-decision-line: the question as one line of words `specDecidedBy` named. */}
-                {decision.question}
-              </span>{" "}
-            </>
-          )}
-          {route === undefined ? (
-            quoted
-          ) : (
-            // Out of the tab order, as every control inside a row is (R9): `f` steps to it.
-            <Link
-              className={INLINE_LINK}
-              data-spec-because-link=""
-              tabIndex={-1}
-              to={buildReferencePath(route)}
-            >
-              {quoted}
-            </Link>
-          )}
-          {after ? <span {...pageChrome}> — </span> : null}
-          {dotted([
-            {
-              drawn: decision.by !== undefined,
-              key: "author",
-              part: <Author actor={decision.by} />,
-            },
-            { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
-            {
-              key: "changed",
-              part: changed ? (
-                <span data-spec-changed-since="" {...pageChrome}>
-                  {SPEC_WORDS.changed_since}
-                </span>
-              ) : null,
-            },
-          ])}
-        </>
-      )}
-      {statement.alsoShapedBy.length === 0 ? null : (
-        <>
-          <span {...pageChrome}>
-            {decision === undefined ? "" : " · "}
-            {SPEC_WORDS.informed_by}{" "}
-          </span>
-          {statement.alsoShapedBy.map((informed, place) => (
-            <Fragment key={informed.id}>
-              {place === 0 ? null : <span {...pageChrome}>, </span>}
-              <Informed decision={informed} />
-            </Fragment>
-          ))}
-        </>
-      )}
-    </p>
-  );
-}
-
-/** One other decision that shaped the statement, named by its own words as a chip names its
- *  target (`SpecDecision.chip`, cut before its references are named), as a link to it, then
- *  when it was made: the model holds no short name for a decision, and a block id is an
- *  identifier (R22). A decision with no words is named by its kind's word, so no link is
- *  empty. */
-function Informed({ decision }: { decision: SpecDecision }): ReactNode {
-  const route = routeOf(decision);
-  const words = decision.chip;
-  const named =
-    words === "" ? (
-      <span {...pageChrome}>{NODE_TYPE_NAMES[decision.type]}</span>
-    ) : (
-      <span {...authorText}>{words}</span>
-    );
-  return (
-    <>
-      {route === undefined ? (
-        <span data-spec-informed="">{named}</span>
-      ) : (
-        <Link
-          className={INLINE_LINK}
-          data-spec-informed=""
-          tabIndex={-1}
-          to={buildReferencePath(route)}
-        >
-          {named}
-        </Link>
-      )}
-      {decision.at === undefined ? null : (
-        <>
-          <span {...pageChrome}> · </span>
-          <Day at={decision.at} />
-        </>
-      )}
-    </>
   );
 }

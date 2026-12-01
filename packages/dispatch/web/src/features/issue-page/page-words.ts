@@ -347,12 +347,14 @@ export type ContentsMark = keyof typeof CONTENTS_MARK_WORDS;
 /**
  * The words the Spec filter's body draws of its own (dispatch://INFRA-1196 R5, R17, R22, R35,
  * `spec-filter/SpecFilterBody.tsx`). Nothing here says anything about the page or about
- * Dispatch. The mark at the right of a statement is how it stands at the commit the page
- * names, in the Verification filter's own words (`VERIFICATION_WORDS.states`: Met, Not met,
- * Unknown), so one statement reads the same in both views; a statement no check serves
- * carries `no_check` in their place. What the Decided by column says beside statements no
- * decision shaped is an empty line (`EMPTY_STATE_LINES.spec_no_decision_one`,
- * `spec_no_decision_many`).
+ * Dispatch. The state at the right of a statement's first line is how it stands at the commit
+ * the page names, in the Verification filter's own words (`VERIFICATION_WORDS.states`: Met, Not
+ * met, Unknown), so one statement reads the same in both views; a statement no check serves
+ * carries `no_check` in their place. A statement no decision shaped says `no_decision` where
+ * other statements have one, and the header says `EMPTY_STATE_LINES.spec_no_decision` once
+ * where none has (dispatch://INFRA-6968's design part 5.2). `because`, `decided_by` and
+ * `informed_by` are the words of the decision column and its "because:" line, which that design
+ * takes away; the browser rows of that column still read them.
  */
 export const SPEC_WORDS = joinWords("SPEC_WORDS", {
   /** Opens the line under a statement that names the decision that shaped it. */
@@ -364,17 +366,27 @@ export const SPEC_WORDS = joinWords("SPEC_WORDS", {
   chose: "chose",
   /** The left column's heading: what decided the statements beside it. */
   decided_by: "Decided by",
+  /** After the count of a statement's checks of the issue's own that failed, at the end of its
+   *  checks' link: "18 checks (17 in child issues) · 1 failed" (design part 5.2). A phrase of the
+   *  link, not the label of a check's state (`NODE_STATE_WORDS.check.failed`). */
+  failed: "failed",
+  /** After the count of a statement's checks that its child issues hold, inside the count of
+   *  all its checks: "18 checks (17 in child issues)" (design part 5.2). */
+  in_child_issues: "in child issues",
   /** Before the other decisions that shaped a statement, beyond the one beside it (R5). */
   informed_by: "informed by",
-  /** The mark of a statement no check serves, which the legend names (R10, R17). */
+  /** The state of a statement no check serves, which its row and the header name (R10, R17). */
   no_check: "no check",
-  /** The heading over an agent's decision. */
+  /** At the end of a statement no decision shaped, where other statements of the view have a
+   *  decision (R35, design part 5.2). */
+  no_decision: "No decision",
+  /** What opens a decision's line under a statement it shaped: an agent's decision. */
   said_agent: "Because an agent decided",
-  /** The heading over the words of a person who is not the reader. */
+  /** The words of a person who is not the reader. */
   said_person: "Because a person said",
-  /** The heading over the reader's own words, as the picture draws it. */
+  /** The reader's own words, as the picture draws it. */
   said_you: "Because you said",
-  /** Opens the whole of a person's answer, where the column draws its first sentence. */
+  /** Opens the whole of a person's answer, where the line draws its first sentence. */
   whole_answer: "whole answer",
   /** Opens the whole decision. */
   whole_decision: "whole decision",
@@ -553,6 +565,9 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   no_match: "Nothing here holds these words.",
   plan: "This issue has no plan tasks yet.",
   spec: "This issue has no statements yet.",
+  /** What the Spec view's header says once where no statement it draws has a decision (R35,
+   *  root R10: no gap true of every node is drawn at each one; design part 5.2). */
+  spec_no_decision: "No decision shaped a statement.",
   /** What the Spec filter's Decided by column says beside a run of statements no decision
    *  shaped (R35): one statement, and several. */
   spec_no_decision_many: "No decision shaped these statements.",
