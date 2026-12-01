@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -415,6 +416,35 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksEndsAtTheResume(t *
 	}
 }
 
+// A start of the checker waits on a pod that an ended pause's hold keeps, on an issue whose claims
+// are all retired: podUpdateGroups leaves retired claims out, so the issue has no group; with a
+// hold standing, walkOwnsPod answers walkOwnsHeldPod and the start's fence tells nothing
+// (podlessWaitNotice); and the walk visits the issue too so tellPodlessPauseHeldWait tells the
+// controller once, over two sweeps, though no live claim stands on the issue. The control is the
+// walk visiting only the issues that have a group of claims, which tells that wait nothing.
+func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
+	t.Parallel()
+	rig := podBuiltBeforeChecker(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired})
+	held := openLegionPause(t, rig.pool, rig.clock.Now())
+	holdLegionPod(t, rig.st, held, podUpdateIssue, rig.clock.Now())
+	rig.clock.advance(time.Minute)
+	endLegionPause(t, rig.pool, held, rig.clock.Now())
+
+	rig.startWaits(checkerRole, "")
+	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+		t.Fatalf("the try of the checker's start answered %v, want a wait for the pod that tells nobody", err)
+	}
+	rig.wantPodWaitToldNothing("the start's fence while a pause's hold keeps the pod")
+
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.sweepsSettled(2)
+	told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
+	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}); told != want {
+		t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
+	}
+}
+
 // A round that only a claim's wait opened, open at a restart: the restarted daemon forgets the pod
 // the claim waits on (supervise.Claim.AwaitsPod is memory only), so its first sweep reads drift
 // that only drains and ends the round with no replacement. The claim's next launch, the boot's
@@ -557,6 +587,52 @@ func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	for i, notice := range notices {
 		if notice.Role != checkerRole || !strings.Contains(notice.Reason, "pod_update_max_open_rounds (1)") {
 			t.Errorf("notice %d is of %q and reads %q, want the checker's, naming the limit that holds the round back", i+1, notice.Role, notice.Reason)
+		}
+	}
+}
+
+// Under a round limit, a start of a second role waits on the pod first and is told at t1; later a
+// claim of the checker begins waiting on the same pod and is told under the same mark, which dates
+// the mark again at that telling (tellWaitOnce). When the start's wait ends, the next sweep's
+// since is the checker's beginning (waitBegan), which is at or before the mark's new date, so the
+// mark still stands and the checker is not told a second time. The control is the mark keeping the
+// date of its first telling when it adds a later role, so the sweep after the start's wait ends
+// tells the checker a second time.
+func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
+	t.Parallel()
+	const criticRole = claim.Role("critic")
+	criticWaits := pods.StartWaitsForPodPrefix + "critic of " + podUpdateIssue + ": the pod " + podUpdatePod +
+		" was built before the deployment defined critic; its update round or its release replaces it"
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
+		podLacks: map[claim.Role]string{checkerRole: podUpdatePod, criticRole: podUpdatePod},
+	}, readyWorker(claim.RoleImplementer))
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
+
+	rig.startWaits(criticRole, criticWaits)
+	rig.sweepsSettled(2)
+	rig.wantPodWaitToldOnce("two sweeps while only the critic's start waits", criticRole)
+
+	rig.clock.advance(time.Minute)
+	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig.clock.advance(time.Minute)
+	rig.sweepsSettled(2)
+	if notices := rig.podWaitHeldNotices(); len(notices) != 2 || notices[1].Role != checkerRole {
+		t.Fatalf("after the checker's claim began waiting the controller was told %+v, want two notices, the second of the checker", notices)
+	}
+
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set last_error = 'Dispatch is down' where issue = $1 and kind = 'supervise'`, podUpdateIssue); err != nil {
+		t.Fatalf("end the critic's start wait: %v", err)
+	}
+	rig.sweepsSettled(2)
+	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer, checkerRole)
+	notices := rig.podWaitHeldNotices()
+	if len(notices) != 2 {
+		t.Fatalf("after the critic's wait ended the controller was told %d pod-wait-held notices (%+v), want two: the checker's wait never ended", len(notices), notices)
+	}
+	for i, want := range []claim.Role{criticRole, checkerRole} {
+		if notices[i].Role != want || !strings.Contains(notices[i].Reason, "pod_update_max_open_rounds (1)") {
+			t.Errorf("notice %d is of %q and reads %q, want %q naming the limit that holds the round back", i+1, notices[i].Role, notices[i].Reason, want)
 		}
 	}
 }

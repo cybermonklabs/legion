@@ -197,9 +197,11 @@ func awaitingRoles(group []supervise.Claim, pod string) []claim.Role {
 // tellWaitOnce queues one pod-wait-held notice of issue, in words, of each role of waiting the walk
 // has not told the controller of under holder yet (podWaitHeldTold), and marks those roles told
 // once the store has written the notice; a mark that is not holder's (marks) begins the mark
-// again. A notice the store does not write — it fails, or the issue is of another project, which
-// the workflow's enqueue writes nothing for — marks nothing, and is told again at the next sweep.
-// line is the line that says the notice was queued.
+// again. Where holder is dated by its telling (since is set), adding roles dates the mark again at
+// that telling so a role added after an earlier wait is not told again once the earlier wait ends.
+// A notice the store does not write — it fails, or the issue is of another project, which the
+// workflow's enqueue writes nothing for — marks nothing, and is told again at the next sweep. line
+// is the line that says the notice was queued.
 func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holder podWaitHeld, waiting []claim.Role, words func([]claim.Role) string, line string) {
 	if s.plan.enqueue == nil {
 		return
@@ -231,6 +233,9 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 	}
 	s.log.Info(line, "issue", issue, "pod", pod, "roles", roles, "holder", holder.holder)
 	told.roles = append(slices.Clone(told.roles), roles...)
+	if !holder.since.IsZero() {
+		told.at = holder.at
+	}
 	if s.podWaitHeldTold == nil {
 		s.podWaitHeldTold = map[string]podWaitHeld{}
 	}

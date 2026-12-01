@@ -40,6 +40,7 @@ func TestEachWayTheWalkOwnsAPodIsWalkOwnsPodsAnswer(t *testing.T) {
 		{name: "a round is open over a pod no claim records", group: []supervise.Claim{{UpdateRound: supervise.PodRound("pod-gone")}},
 			held: true, want: walkOwnsPodlessRound},
 		{name: "a pause's hold keeps a pod no claim records", group: []supervise.Claim{{}}, held: true, want: walkOwnsHeldPod},
+		{name: "a pause's hold keeps a pod with no live claim", held: true, want: walkOwnsHeldPod},
 	}
 	for _, row := range rows {
 		if got, pod := walkOwnsPod(row.group, row.held); got != row.want || pod != row.pod {

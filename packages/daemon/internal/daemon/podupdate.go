@@ -242,8 +242,20 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	// A reviewer's wait is kept for the issues with a live claim alone (reviewerPods.keepOnly).
 	s.reviewerPods.keepOnly(issues)
 	s.forgetBootRounds(byIssue)
+	// An issue whose claims are all retired has no group (podUpdateGroups), yet a pause's hold
+	// still makes its pod the walk's (walkOwnsHeldPod), so the fence tells nothing of a start that
+	// waits on it; visit it too so tellPodlessPauseHeldWait tells of that wait.
+	visit := issues[:len(issues):len(issues)]
+	for issue := range waiting {
+		if _, grouped := byIssue[issue]; !grouped && holds[issue].held() {
+			visit = append(visit, issue)
+		}
+	}
+	if len(visit) > len(issues) {
+		slices.Sort(visit)
+	}
 	var replacements []podReplacement
-	for _, issue := range issues {
+	for _, issue := range visit {
 		if ctx.Err() != nil {
 			return nil
 		}
