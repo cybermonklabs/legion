@@ -20,41 +20,52 @@ import (
 )
 
 // shortLockTimeout is the Timeout a test gives the one store it runs (underLocking) where no
-// verdict reads the lock watch: Postgres's own lock_timeout, a timer of the server that no clock of
-// the module reaches, which a test may shorten where no verdict depends on how short it is. A
-// lock_timeout counts only the time a statement waits for a lock another session holds, and each
-// such test runs on a database of its own, where the one lock its runner or census waits for is the
-// lock the test holds until it has read the outcome. So a slow server only makes the timeout fire
-// later: it neither lets the held wait through nor ends a wait the test did not set up, since none
-// comes. Autovacuum, the one session the test does not start, takes no lock on these tables: a
-// database copied from a template has no statistics, from which autovacuum reads what a table owes,
-// and a table a test creates holds a few rows, short of autovacuum's thresholds. A row whose
-// verdict reads the lock or the holder a *pgmigrate.LockTimeoutError names keeps production's
-// Timeout (zero) instead (watchReadsTheWait says why), and so does a row whose verdict depends on
-// the Timeout itself: under a shorter one, a wait that NOWAIT, a shorter lock_timeout set after the
-// pin or another bound short of 5 s ends passes too, so such a row keeps the 5 s and reads that its
-// wait lasted it, as TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does.
+// verdict reads the lock watch, and the IndexBuildTimeout it gives such a store where a concurrent
+// build must time out behind a holder within the test: Postgres's own lock_timeout, a timer of the
+// server that no clock of the module reaches, which a test may shorten where no verdict depends on
+// how short it is. A lock_timeout counts only the time a statement waits for a lock another session
+// holds, and each such test runs on a database of its own, where the one lock its runner or census
+// waits for is the lock the test holds until it has read the outcome. So a slow server only makes
+// the timeout fire later: it neither lets the held wait through nor ends a wait the test did not
+// set up, since none comes. Autovacuum, the one session the test does not start, takes no lock on
+// these tables: a database copied from a template has no statistics, from which autovacuum reads
+// what a table owes, and a table a test creates holds a few rows, short of autovacuum's
+// thresholds. A row whose verdict reads the lock or the holder a *pgmigrate.LockTimeoutError names
+// keeps production's Timeout (zero) instead (watchReadsTheWait says why), and so does a row whose
+// verdict depends on the Timeout itself: under a shorter one, a wait that NOWAIT, a shorter
+// lock_timeout set after the pin or another bound short of 5 s ends passes too, so such a row
+// keeps the 5 s and reads that its wait lasted it, as
+// TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does.
 const shortLockTimeout = 100 * time.Millisecond
 
 // underLocking gives store the lock discipline a test runs it under (Store.locking): timeout as its
-// Timeout, zero for production's, and a clocktest.Fake as the store's clock, on which every timer
-// Store.clock's doc lists runs. It returns the fake, which moves only where the test moves it.
+// Timeout, zero for production's, and a clocktest.Fake as its Clock, on which every timer
+// Store.locking's doc lists runs. It keeps the IndexBuildTimeout the test set. It returns the fake,
+// which moves only where the test moves it.
 func underLocking(store *Store, timeout time.Duration) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	store.clock = fake
-	store.lockTimeout = timeout
+	store.locking.Clock = fake
+	store.locking.Timeout = timeout
 	return fake
 }
 
+// retryPause is the pause the runner arms after its attempt numbered attempt, from 1, has timed
+// out: pgmigrate.LockTimeoutRetryPause, doubled after each attempt before it
+// (pgmigrate.LockTimeoutRetryPause << (attempt-1)), 2 s after the first attempt and 4 s after the
+// second.
+func retryPause(attempt int) time.Duration {
+	return pgmigrate.LockTimeoutRetryPause << (attempt - 1)
+}
+
 // awaitThePause waits until the runner, whose clock is fake, has armed its pause after attempt:
-// pgmigrate.LockTimeoutRetryPause from the fake's moment. The runner arms it only once the attempt
-// has returned a lock timeout (SQLSTATE 55P03) and rolled back, holding nothing, so the arming is the
+// retryPause(attempt) from the fake's moment. The runner arms it only once the attempt has
+// returned a lock timeout (SQLSTATE 55P03) and rolled back, holding nothing, so the arming is the
 // fact that the attempt gave up at the server's lock_timeout. A runner that never gives up, as one
 // whose lock waits no lock_timeout bounds, fails this wait at the test binary's deadline less
 // testwait's margin, naming the attempt.
 func awaitThePause(t *testing.T, fake *clocktest.Fake, attempt int) {
 	t.Helper()
-	fake.AwaitArmedAt(t, fmt.Sprintf("the runner's pause after its attempt %d timed out", attempt), fake.Now().Add(pgmigrate.LockTimeoutRetryPause))
+	fake.AwaitArmedAt(t, fmt.Sprintf("the runner's pause after its attempt %d timed out", attempt), fake.Now().Add(retryPause(attempt)))
 }
 
 // movePastThePause waits for the runner's pause after attempt (awaitThePause) and moves fake past
@@ -62,7 +73,7 @@ func awaitThePause(t *testing.T, fake *clocktest.Fake, attempt int) {
 func movePastThePause(t *testing.T, fake *clocktest.Fake, attempt int) {
 	t.Helper()
 	awaitThePause(t, fake, attempt)
-	fake.Advance(pgmigrate.LockTimeoutRetryPause)
+	fake.Advance(retryPause(attempt))
 }
 
 // movePastEveryPause moves fake past the runner's pause after each attempt but the last
@@ -202,10 +213,12 @@ func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 // migrationLockFirstPause from the fake's moment, and pg_locks shows the key free, it moves the fake
 // to it. The runner is in the pause and takes nothing, and no other session takes the key, so the
 // try the move starts is granted and no longer pause follows. No other timer of the runner's falls
-// due at that moment: the lock watch's tick is the Timeout's 25th part ahead (200 ms at
-// production's Timeout, 4 ms at shortLockTimeout), the restore of a concurrent build's settings
-// 1 s, the bounds of a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s; and each
-// but the last is armed while the runner holds the key, when this moves nothing. The one bound is
+// due at that moment: the lock watch's tick is a 25th of the watched wait's lock_timeout ahead
+// (200 ms for a migration's statements and 80 ms for the runner's first lock at production's
+// Timeout, 4 ms for each at shortLockTimeout, 12 s for a concurrent build at
+// pgmigrate.IndexBuildLockTimeout), the restore of a concurrent build's settings 1 s, the bounds of
+// a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s then 4 s; and each but the
+// last is armed while the runner holds the key, when this moves nothing. The one bound is
 // testwait's give-up, whose failure names what was armed on the fake at the last reading and
 // whether the key was held.
 func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, returned <-chan error) error {
@@ -242,7 +255,7 @@ type keyRunner struct {
 }
 
 // receiveEveryRunnerMovingPastTheKeyPauses waits through testwait for the answer of each of
-// runners, which migrate at once, every one on a store whose clock is fake (Store.clock), on which
+// runners, which migrate at once, every one on a store whose clock is fake (Store.locking), on which
 // a runner refused the migration key arms its pause between two tries (lockMigrations). Each answer
 // that is an error fails the test as it comes, naming its runner.
 //
@@ -251,10 +264,11 @@ type keyRunner struct {
 // migrationLockMaxPause is, so no runner waits a pause out on the wall clock. While a session holds
 // the key the fake stays where it is: a try for the key would be refused then wherever it landed,
 // and the holder arms timers of its own on that clock while it holds the key - the lock watch's
-// tick, 200 ms off at production's Timeout, which is the key's third pause, and the bound on the
-// restore of a concurrent build's settings, 1 s, which is migrationLockMaxPause. A move past the
-// tick only has the watch read pg_locks; a move past the bound ends the restore's context while its
-// statements run, and the boot fails on it: moved so whatever held the key, each of 20 races of
+// tick, 200 ms off for a migration's statements at production's Timeout, which is the key's third
+// pause, and 80 ms off for the runner's first lock, and the bound on the restore of a concurrent
+// build's settings, 1 s, which is migrationLockMaxPause. A move past a tick only has the watch read
+// pg_locks; a move past the bound ends the restore's context while its statements run, and the
+// boot fails on it: moved so whatever held the key, each of 20 races of
 // TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod failed in a restore ("restore
 // session settings: timeout: context deadline exceeded", or the same of session_authorization or
 // role). A runner that takes the key between the reading of pg_locks and the move has armed no more
@@ -296,27 +310,31 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 	})
 }
 
-// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking's: its
-// Timeout is zero, which pgmigrate reads as LockTimeout, and its clock is clock.Real(), the clock of
-// the runner's pauses and lock watch. Both are read from the store (locking) and from Postgres: a
+// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout
+// and its IndexBuildTimeout are zero, which pgmigrate reads as LockTimeout and
+// IndexBuildLockTimeout, and its Clock is nil, which clk reads as clock.Real(), the clock of the
+// runner's pauses and lock watch. They are read from the store (locking) and from Postgres: a
 // migration the store applies records the lock_timeout it ran under, 5s, and a census of the same
 // database, the store's census under the zero Locking, counts a row wherever its own lock_timeout is
 // not the one the migration recorded, so the runner and the census wait under one bound. The
-// attempts and the pause between them are pgmigrate's, the same for every Locking: three attempts,
-// two seconds apart. The row fails if Open gave the store another Timeout or another clock.
+// attempts and the pauses between them are pgmigrate's, the same for every Locking: three
+// attempts, with pauses of 2 s then 4 s between them, doubling from LockTimeoutRetryPause. The row
+// fails if Open gave the store another Timeout, another IndexBuildTimeout or another clock.
 func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	locking := store.locking()
-	if locking.Timeout != 0 {
-		t.Errorf("the Timeout of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeout (%v)", locking.Timeout, pgmigrate.LockTimeout)
+	if store.locking.Timeout != 0 {
+		t.Errorf("the Timeout of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeout (%v)", store.locking.Timeout, pgmigrate.LockTimeout)
 	}
-	if locking.Clock != clock.Real() {
-		t.Errorf("the lock discipline of a Store Open returned runs on %T, want clock.Real()", locking.Clock)
+	if store.locking.IndexBuildTimeout != 0 {
+		t.Errorf("the IndexBuildTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as IndexBuildLockTimeout (%v)", store.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout)
+	}
+	if store.locking.Clock != nil || store.clk() != clock.Real() {
+		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
 	}
 	if pgmigrate.LockTimeout != 5*time.Second || pgmigrate.LockTimeoutAttempts != 3 || pgmigrate.LockTimeoutRetryPause != 2*time.Second {
-		t.Errorf("the runner's discipline is LockTimeout %v, %d attempts and pauses of %v, want production's 5s, 3 and 2s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeoutRetryPause)
+		t.Errorf("the runner's discipline is LockTimeout %v, %d attempts and a first pause of %v that doubles, want production's 5s, 3 and 2s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeoutRetryPause)
 	}
 	set := fstest.MapFS{
 		"migrations/0001_seen.up.sql":     {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { templateExpressions } from "./css-source";
+import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
 
 /**
  * The mechanical half of the dark-mode palette contract: `classes.ts` is the only place a
@@ -15,38 +16,13 @@ import { templateExpressions } from "./css-source";
  * a raw Tailwind color utility (e.g. as a `page.locator` selector or a `toHaveClass` pattern) as
  * a component is.
  */
-const COLOR_FAMILIES = [
-  "slate",
-  "sky",
-  "rose",
-  "amber",
-  "emerald",
-  "red",
-  "orange",
-  "yellow",
-  "lime",
-  "green",
-  "teal",
-  "cyan",
-  "blue",
-  "indigo",
-  "violet",
-  "purple",
-  "fuchsia",
-  "pink",
-  "gray",
-  "zinc",
-  "neutral",
-  "stone",
-] as const;
+const RAW_COLOR_SCAN = new RegExp(RAW_COLOR_PATTERN, `${RAW_COLOR_PATTERN.flags}g`);
 
-/** Numbered shades (`bg-sky-700`) plus the three unnumbered keyword colors (`text-white`,
- * `bg-black`, `border-transparent`) — all three are just as capable of drifting from the
- * documented palette/composite layer as a numbered shade is. */
-const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border|ring|placeholder|divide|outline|caret|accent|decoration|from|via|to)-(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b`,
-  "g"
-);
+function* colorUtilityMatches(source: string): Iterable<RegExpExecArray> {
+  for (const match of source.matchAll(RAW_COLOR_SCAN)) {
+    if (isColorUtilityMatch(match)) yield match;
+  }
+}
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
 const E2E_ROOT = join(import.meta.dir, "..", "..", "..", "e2e");
@@ -106,7 +82,7 @@ const SPLIT_STRING_JOIN = /\\\r?\n|["'`]\s*\+\s*["'`]/g;
  * next, is found as the one class its pieces make, beside every class that is whole in the source.
  */
 function rawColorOffenders(source: string): Offender[] {
-  const found = [...source.matchAll(RAW_COLOR_PATTERN)].map((match) => ({
+  const found = Array.from(colorUtilityMatches(source), (match) => ({
     offset: match.index,
     text: match[0],
   }));
@@ -121,7 +97,7 @@ function rawColorOffenders(source: string): Offender[] {
   // With no string split, the joined source is the source, and every class in it is found above.
   if (cuts.length > 0) {
     joined += source.slice(from);
-    for (const match of joined.matchAll(RAW_COLOR_PATTERN)) {
+    for (const match of colorUtilityMatches(joined)) {
       const end = match.index + match[0].length;
       if (cuts.some(({ at }) => match.index < at && at < end)) {
         const cut = cuts.filter(({ at }) => at <= match.index);
@@ -164,6 +140,66 @@ describe("no raw Tailwind color utilities outside theme/", () => {
       { line: 5, text: "border-sky-500" },
       { line: 6, text: "ring-black" },
     ]);
+  });
+
+  test("an arbitrary colour such as bg-[rgba(28,25,23,0.25)] is refused outside theme/", () => {
+    const colors = [
+      "bg-[rgba(28,25,23,0.25)]",
+      "bg-[rgb(28_25_23)]",
+      "text-[#123abc]",
+      "border-l-[hsl(0_80%_60%)]",
+      "ring-[hsla(0,80%,60%,0.5)]",
+      "outline-[hwb(0_0%_0%)]",
+      "decoration-[lab(50%_0_0)]",
+      "from-[lch(50%_0_0)]",
+      "via-[oklab(50%_0_0)]",
+      "to-[oklch(50%_0_0)]",
+      "accent-[color(display-p3_1_0_0)]",
+      "caret-[color-mix(in_srgb,red,white)]",
+      "divide-[light-dark(white,black)]",
+      "text-[color:var(--ink)]",
+      "bg-[var(--color-page-paper)]",
+      "bg-[rebeccapurple]",
+      "fill-[#123abc]",
+      "stroke-[rgb(28_25_23)]",
+    ];
+    const source = `className="hover:${colors.join(" dark:")}/50! text-[22px] border-[1.5px] stroke-[3px] bg-[position:center_top] bg-[url(/logo.svg)] bg-[none]"`;
+    expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
+  });
+
+  // The Tailwind this package builds with (4.3.3, `tailwindcss/theme.css`) also draws a colour
+  // from a custom property written in parentheses, the shorthand of `[var(--…)]`, and defines the
+  // colour families mauve, mist, olive and taupe beside the 22 older ones. Each class below
+  // compiles to a `color`, `background-color`, `border-color`, `fill` or `--tw-ring-color`.
+  test("a Tailwind 4 colour the bracketed row leaves out is refused outside theme/: a custom property in parentheses, and the mauve, mist, olive and taupe families", () => {
+    const colors = [
+      "bg-(--color-page-paper)",
+      "text-(--ink)",
+      "border-(color:--ink)",
+      "bg-mauve-500",
+      "text-mist-700",
+      "ring-olive-300",
+      "fill-taupe-900",
+    ];
+    const source = `className="${colors.join(" ")} bg-(image:--hero) text-(length:--size) bg-[length:var(--size)]"`;
+    expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
+  });
+
+  test("a shadow custom property is refused as a colour only with a color: hint", () => {
+    const prefixes = ["shadow", "inset-shadow", "drop-shadow", "text-shadow"];
+    const shadows = prefixes.flatMap((prefix) => [`${prefix}-(--x)`, `${prefix}-[var(--x)]`]);
+    const colors = prefixes.flatMap((prefix) => [
+      `${prefix}-(color:--x)`,
+      `${prefix}-[color:var(--x)]`,
+      `${prefix}-[rgba(28,25,23,0.25)]`,
+      `${prefix}-[#123]`,
+      `${prefix}-[rebeccapurple]`,
+    ]);
+
+    expect(rawColorOffenders(`className="${shadows.join(" ")}"`)).toEqual([]);
+    expect(rawColorOffenders(`className="${colors.join(" ")}"`)).toEqual(
+      colors.map((text) => ({ line: 1, text }))
+    );
   });
 });
 

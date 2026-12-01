@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,17 +46,18 @@ type blockRefsDropWait struct {
 // The drop of block_refs_to waits out a reader of block_refs that outlasts the runner's attempts.
 // drop index takes ACCESS EXCLUSIVE on block_refs, which waits for every reader, and a read the
 // stopped pod left can still run when the boot's drop asks for that lock. Under the runner's own
-// bound, its lock_timeout for each of pgmigrate.LockTimeoutAttempts (3) with
-// pgmigrate.LockTimeoutRetryPause (2 s) between, about 19 s at production's 5 s, the runner gives
-// up and the boot exits; the migration's own set local lock_timeout of 120 s is what lets it wait
-// the reader out.
+// bound, its lock_timeout for each of pgmigrate.LockTimeoutAttempts (3) with doubling pauses from
+// pgmigrate.LockTimeoutRetryPause (2 s then 4 s) between, about 21 s at production's 5 s
+// (runnerGivesUpAfter), the runner gives up and the boot exits; the migration's own set local
+// lock_timeout of 120 s is what lets it wait the reader out.
 //
 // The store runs under shortLockTimeout on a fake clock. The reader holds ACCESS SHARE on
-// block_refs, on a connection of its own, and the test reads the drop's wait for that lock on the
-// database's clock (pg_locks' waitstart against clock_timestamp()). Once the drop has waited past
-// the runner's lock_timeout, with no pause armed on the store's clock, the test moves that clock on
-// by the drop's own 120 s. The reader then holds on until the drop has waited 30 s
-// (blockRefsReaderHold), past the runner's 19 s of attempts at production, and commits. The runner
+// block_refs, on a connection of its own, which the runner's first lock, SHARE UPDATE EXCLUSIVE on
+// block_refs, does not wait for. The test reads the drop's wait for that lock on the database's
+// clock (pg_locks' waitstart against clock_timestamp()). Once the drop has waited past the
+// runner's lock_timeout, with no pause armed on the store's clock, the test moves that clock on by
+// the drop's own 120 s. The reader then holds on until the drop has waited 30 s
+// (blockRefsReaderHold), past the runner's 21 s of attempts at production, and commits. The runner
 // arms its pause only once an attempt has given up at a lock_timeout, and the test never moves the
 // clock past that pause, so the runner makes no attempt after one. Once the reader has committed,
 // the runner applies the rest of the set, concurrent builds among it, and the test moves the clock
@@ -90,9 +90,8 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	if shortLockTimeout >= blockRefsDropBound {
 		t.Fatalf("the runner's lock_timeout of %s does not end before the drop's own %s, so a drop with no bound of its own would pass", shortLockTimeout, blockRefsDropBound)
 	}
-	attempts := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + (pgmigrate.LockTimeoutAttempts-1)*pgmigrate.LockTimeoutRetryPause
-	if blockRefsReaderHold <= attempts {
-		t.Fatalf("the reader commits once the drop has waited %s, which does not outlast the runner's %s of attempts and pauses at production, so a wait those attempts end would pass", blockRefsReaderHold, attempts)
+	if blockRefsReaderHold <= runnerGivesUpAfter {
+		t.Fatalf("the reader commits once the drop has waited %s, which does not outlast the runner's %s of attempts and pauses at production, so a wait those attempts end would pass", blockRefsReaderHold, runnerGivesUpAfter)
 	}
 	if blockRefsReaderHold >= blockRefsDropBound {
 		t.Fatalf("the reader commits once the drop has waited %s, which the drop's own lock_timeout of %s does not outlast, so that lock_timeout would end the wait and fail a drop that is right", blockRefsReaderHold, blockRefsDropBound)
@@ -119,7 +118,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	// pausing reports whether pending holds the runner's pause after an attempt that gave up, armed
 	// at the fake's moment now: no other timer of the runner's is armed that far ahead.
 	pausing := func(now time.Time, pending []time.Time) bool {
-		return slices.ContainsFunc(pending, now.Add(pgmigrate.LockTimeoutRetryPause).Equal)
+		return slices.ContainsFunc(pending, now.Add(retryPause(1)).Equal)
 	}
 	// dropWait reads the drop's wait for block_refs from pg_locks, and reports false when pg_locks
 	// holds none.

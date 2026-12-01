@@ -317,11 +317,14 @@ itself, whose tests import its sources by relative path.
   (`.github/workflows/ci-job-pi-legion.yaml`). Those of `scripts/e2e/lib/held-port.test.ts` stay
   there too, although the `test` job that runs it restores no Go cache now that the daemon's Go
   suite is `daemon-go`'s. The condition is the rename: `fillNativesCache` in
-  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root, and a
-  directory rename under `$HOME` panics the gVisor sandbox of a Legion pod and kills every role in
-  it. So the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its
-  own volume, which Legion's runtime does for every role (`/legion/scratch/cache`). With
-  `XDG_CACHE_HOME` unset in a pod, that cache is no longer a tool's cache but the pod's death.
+  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root. A directory
+  rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
+  Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no
+  longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`). So
+  under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the
+  pod points it at its own volume. Legion's runtime does that for every role
+  (`/legion/scratch/cache`). With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is
+  no longer a tool's cache but the pod's death.
 
 - The real-binary harness's stand-in server (`serveStandin` in
   `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of
@@ -1255,24 +1258,24 @@ Nothing checks the marker: a new test with neither the call nor the comment runs
 reason. Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a
-`clocktest.Fake` and moves: the store's clock (`Store.clock`, read through `clk()`), on which the
-runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis and
-`lockMigrations`' pause between two tries of the migration key run, or the clock a health probe
-is given (`HealthyOn`, `HealthyOnBy`). No test waits out the key's pauses on the real clock. Where
-several runners wait for the key at once, the test moves the fake past their pauses only while no
-session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the
-restore of a concurrent build's settings runs on the same clock, and a move past it ends the
-restore and fails the boot. The store's runner and its census run under one lock discipline
-(`Store.locking`, a `pgmigrate.Locking` of the store's clock and its lock timeout), whose zero
-value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout
-only where no verdict depends on how short it is, and a test whose verdict depends on it, one that
-reads that a wait lasted the timeout before it gave up, keeps production's 5 s. A time the
-database judges, such as an expiry or a stamp of `now()`, is read off the database's clock
-(`select clock_timestamp()`), never off the test process's. A window the database judges in a
-statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the
-test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and
-`MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff; and
-beside those rows, with `judgeAt` nil, against that clock as it read around the call
+`clocktest.Fake` and moves: the store's clock (the Clock of `Store.locking`, read through
+`clk()`), on which the runner's pause between two attempts, its lock watch, the bounds of a
+holder's diagnosis and `lockMigrations`' pause between two tries of the migration key run, or the
+clock a health probe is given (`HealthyOn`, `HealthyOnBy`). No test waits out the key's pauses on
+the real clock. Where several runners wait for the key at once, the test moves the fake past
+their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`):
+the holder's bound on the restore of a concurrent build's settings runs on the same clock, and a
+move past it ends the restore and fails the boot. The store's runner and its census run under one
+lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and
+its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the
+one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a
+test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up,
+keeps production's 5 s. A time the database judges, such as an expiry or a stamp of `now()`, is
+read off the database's clock (`select clock_timestamp()`), never off the test process's. A window
+the database judges in a statement, such as a DPoP proof's record or a claim's retry window, is
+checked at an instant the test reads once off that clock and names to the store (`judgeAt` of
+`DPoPProofs` and `MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its
+cutoff; and beside those rows, with `judgeAt` nil, against that clock as it read around the call
 (`judgedAroundTheCall`): each try stages the cutoff a span past the clock, reads the clock just
 before and just after the call, and asserts the inside verdict where that bracket ends before the
 cutoff, the outside verdict where it begins at or past it, and nothing where it straddles it,

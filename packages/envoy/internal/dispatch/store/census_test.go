@@ -1720,7 +1720,7 @@ func TestCensusReadsTheAgeOfAHolderOfItsOwnRoleWhoseTransactionBeganDuringTheCen
 	t.Parallel()
 	ctx := context.Background()
 	store, url := migratedToOne(t)
-	store.lockTimeout = lockTimeoutPastTheGiveUp(t)
+	store.locking.Timeout = lockTimeoutPastTheGiveUp(t)
 	if _, err := store.Pool.Exec(ctx, "create table others (id integer); create table blocker (id integer)"); err != nil {
 		t.Fatal(err)
 	}
@@ -1753,7 +1753,7 @@ func TestCensusReadsTheAgeOfAHolderOfItsOwnRoleWhoseTransactionBeganDuringTheCen
 	}
 	done := make(chan result, 1)
 	go func() {
-		report, err := censusUnder(ctx, store.locking(), url, set, pgmigrate.CensusOptions{})
+		report, err := censusUnder(ctx, store.locking, url, set, pgmigrate.CensusOptions{})
 		done <- result{report, err}
 	}()
 	// Wait until the census is queued on blocker, which it reaches only after reading others' holders.

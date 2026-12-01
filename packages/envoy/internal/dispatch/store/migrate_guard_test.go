@@ -23,7 +23,7 @@ import (
 // it, two `create table if not exists` race on the catalog and the loser exits on pg_type's unique
 // index.
 //
-// Every process's store waits for the key on one fake clock (Store.clock), on which a runner
+// Every process's store waits for the key on one fake clock (Store.locking), on which a runner
 // refused the key arms its pause between two tries (lockMigrations). While a process has not
 // returned, the test moves the fake past each such pause while no session holds the key
 // (receiveEveryRunnerMovingPastTheKeyPauses), so no process waits a pause out on the wall clock.
@@ -45,7 +45,7 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	for _, process := range stores {
-		process.clock = fake
+		process.locking.Clock = fake
 	}
 	// A runner the test stops moving the fake for, as a failure does, waits in its pause with a
 	// connection of its pool. Its context ends before the pools close (cleanups run last
@@ -130,6 +130,11 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
+// runnerGivesUpAfter is how long the runner takes to give up on a lock no attempt gets:
+// pgmigrate.LockTimeoutAttempts (3) waits of pgmigrate.LockTimeout (5 s), with the doubling
+// pauses from pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s), 21 s in all.
+const runnerGivesUpAfter = pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + ((1<<(pgmigrate.LockTimeoutAttempts-1))-1)*pgmigrate.LockTimeoutRetryPause
+
 // A migration whose lock another transaction holds gives up once the runner's lock timeout runs
 // out on every one of its attempts, naming itself, the lock it wanted and the session that held
 // it, and applies nothing. Unbounded, it waits for as long as the holder lives, and every read and
@@ -184,7 +189,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	go func() { migrated <- store.migrate(ctx, set) }()
 	// The first attempt's wait for the table, which the runner's pause after it, or migrate's
 	// return, says is over.
-	pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause)
+	pause := fake.Now().Add(retryPause(1))
 	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	everyAttemptTimesOut(t, store, fake, "guard_held", "AccessExclusiveLock")
 	err = testwait.Receive(t, "migrate to give up after its last attempt", migrated)
