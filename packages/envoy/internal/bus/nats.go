@@ -656,11 +656,13 @@ type Client struct {
 	// reconnects (workThroughReconnects, from queueReconnect), so the close of a failed start can
 	// wait for them and for every line they log (closeSettled).
 	eventWork sync.WaitGroup
-	// lastClosed is the last connection whose close onClosed has handled, and closeWatch the close
-	// closeSettled waits for, both under mu (closeHandled). lastClosed keeps that one closed
-	// connection from the collector until the next close replaces it.
-	lastClosed *nats.Conn
-	closeWatch *closeWatch
+	// lastClosed is the last connection whose close onClosed has handled, lastClosedWritten the
+	// channel that connection's writer closes once it has written that close's lines, and
+	// closeWatch the close closeSettled waits for, all under mu (closeHandled). lastClosed keeps
+	// that one closed connection from the collector until the next close replaces it.
+	lastClosed        *nats.Conn
+	lastClosedWritten <-chan struct{}
+	closeWatch        *closeWatch
 
 	// deniedPublishes holds, under mu, the server's refusals of publishes per subject it refused a
 	// publish to, as the connection reported them (recordPublishDenial), queued in arrival order
@@ -870,11 +872,12 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), opts.logger, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
-		return connectFirstInBackground(opts.logger, name, dialled, opts.reconnectErrClock, dial, nil, nil)
+		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
 	}
 	return dial(nil)
 }
@@ -1071,8 +1074,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if ownsStream {
 		c.streamConfig = &stream
 	}
+	lines := newCallbackLines(c.log(), c.name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), c.log(), c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -1100,7 +1104,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 			}
 			return nil
 		}
-		if _, err := connectFirstInBackground(c.log(), c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
+		if _, err := connectFirstInBackground(lines, c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
 			return nil, stepInstall, err
 		}
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
@@ -2644,7 +2648,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 
-		nc, err := connectWithContext(ctx, c.log(), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
+		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
 		if err != nil {
 			return err
 		}

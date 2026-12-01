@@ -14,20 +14,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitNamedRecords waits until logs holds at least count records that name the connection name,
-// and returns every such record, oldest first. A callback hands its line to its connection's
-// writer, which writes it on a goroutine of its own once the callback has returned
-// (callbackLines), so a row that calls a callback itself reads the line only once it is written.
-func awaitNamedRecords(t *testing.T, logs *capturedLogs, name string, count int) []map[string]any {
+// rowEndLine is the message of the line recordsHandedBefore hands a writer after a row's callbacks.
+const rowEndLine = "the lines the row's callbacks handed over end here"
+
+// recordsHandedBefore hands lines, the writer a row gave the callbacks it called, one line of its
+// own naming the connection name, waits until logs holds that line, and returns every record of
+// logs that names name and came before it, oldest first. One writer writes its lines one at a
+// time, in the order they were handed over (callbackLines), so once that line is written every
+// line the callbacks handed over before it is written too, and a row that compares what this
+// returns with what it wants exactly fails on a line too many, as it did when each callback wrote
+// its line before it returned.
+func recordsHandedBefore(t *testing.T, lines *callbackLines, logs *capturedLogs, name string) []map[string]any {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%d records naming %s", count, name), func() ([]map[string]any, bool) {
-		var named []map[string]any
+	lines.hand(slog.LevelInfo, rowEndLine, slog.String("name", name))
+	return testwait.Until(t, fmt.Sprintf("the writer of %s to write the line handed after the row's callbacks", name), func() ([]map[string]any, bool) {
+		var before []map[string]any
 		for _, record := range logs.records(t) {
-			if record["name"] == name {
-				named = append(named, record)
+			if record["name"] != name {
+				continue
 			}
+			if record["msg"] == rowEndLine {
+				return before, true
+			}
+			before = append(before, record)
 		}
-		return named, len(named) >= count
+		return nil, false
 	})
 }
 

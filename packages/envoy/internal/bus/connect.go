@@ -144,11 +144,11 @@ func allOf(options ...nats.Option) nats.Option {
 // reportRefusalsUntilConnected logs them on the same throttle.
 //
 // Its callbacks write no line on nats.go's callback goroutine, as none of options' does: each
-// hands its line to the writer of the connection's lines that connectTrying lends the dial's
-// settings (dialLines), so those lines are written in one order with the connection's other lines.
-func connectInBackground(logger *slog.Logger, name string, urls []string, refusals *reconnectErrThrottle, connected func(*nats.Conn)) nats.Option {
+// hands its line to lines, the writer of the connection's lines that options' callbacks hand
+// theirs to as well (connectFirstInBackground), so those lines are written in one order with the
+// connection's other lines.
+func connectInBackground(lines *callbackLines, name string, urls []string, refusals *reconnectErrThrottle, connected func(*nats.Conn)) nats.Option {
 	return func(o *nats.Options) error {
-		lines := lentLines(o, logger, name)
 		o.RetryOnFailedConnect = true
 		o.IgnoreAuthErrorAbort = true
 		connectedCB, reconnectedCB, report := o.ConnectedCB, o.ReconnectedCB, o.AsyncErrorCB
@@ -192,30 +192,6 @@ func connectInBackground(logger *slog.Logger, name string, urls []string, refusa
 	}
 }
 
-// dialLines holds, while connectTrying applies a dial's settings, the writer of the lines of the
-// connection that dial makes, keyed by the *nats.Options the settings are applied to. The writer
-// travels this way because nats.Options has no field to carry it, and connectInBackground's
-// option, which the settings carry, is built before the dial's options exist: the option reads the
-// writer from here as it is applied (lentLines), so its callbacks write through the same writer as
-// options' callbacks.
-var dialLines sync.Map
-
-// lendLines applies settings to opts, with lines lent to them (dialLines) while they are applied.
-func lendLines(opts *nats.Options, lines *callbackLines, settings nats.Option) error {
-	dialLines.Store(opts, lines)
-	defer dialLines.Delete(opts)
-	return settings(opts)
-}
-
-// lentLines is the writer connectTrying lent the settings it applies to o (dialLines), or, for
-// options no dial lent a writer, a writer of their own on logger.
-func lentLines(o *nats.Options, logger *slog.Logger, name string) *callbackLines {
-	if lent, ok := dialLines.Load(o); ok {
-		return lent.(*callbackLines)
-	}
-	return newCallbackLines(logger, name)
-}
-
 // reportRefusalsUntilConnected logs each refusal of the credential while nc makes its first
 // connection, at ERROR and on refusals' throttle, and returns once nc has connected or closed.
 // nats.go tells no callback of a refusal before a connection has first connected (it reports only
@@ -237,12 +213,16 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 // that option is connectInBackground, so nats.go dials alone until the connection first connects.
 // The refusals of the credential before then are logged by reportRefusalsUntilConnected, on the
 // throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle).
+// lines is the writer of the connection's lines, the one dial's connect gives options' callbacks
+// (connectTrying): connectInBackground's callbacks hand their lines to it too, and
+// reportRefusalsUntilConnected, which runs on a goroutine of its own rather than on nats.go's
+// callback goroutine, writes to its logger.
 //
 // install, when not nil, records the connection dial returned; an error from it closes the
 // connection and is returned. connected, when not nil, runs on the first connection, and never
 // before install has returned: nats.go can connect the connection as soon as dial returns, and
 // connected may read what install records.
-func connectFirstInBackground(logger *slog.Logger, name string, urls []string, now func() time.Time, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
+func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
 	refusals := newReconnectErrThrottle(now)
 	installed := make(chan struct{})
 	defer close(installed)
@@ -252,7 +232,7 @@ func connectFirstInBackground(logger *slog.Logger, name string, urls []string, n
 			connected(nc)
 		}
 	}
-	nc, err := dial(connectInBackground(logger, name, urls, refusals, first))
+	nc, err := dial(connectInBackground(lines, name, urls, refusals, first))
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +242,7 @@ func connectFirstInBackground(logger *slog.Logger, name string, urls []string, n
 			return nil, err
 		}
 	}
-	go reportRefusalsUntilConnected(logger, nc, name, urls, refusals)
+	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals)
 	return nc, nil
 }
 
@@ -335,10 +315,12 @@ type connectCallbacks struct {
 	disconnected func()
 	// closed, when not nil, runs once the connection is closed: by Close or Drain, or by nats.go
 	// giving up on it (Client.onClosed). It is handed the connection that closed, so the client can
-	// tell which of its connections' closes it has handled (Client.closeHandled). It runs before the
-	// close's line is handed to the writer, and after the close is registered (registerClose), so a
-	// failed start that waits for the close also waits for the close's lines (closeSettled).
-	closed func(*nats.Conn)
+	// tell which of its connections' closes it has handled (Client.closeHandled), and written, which
+	// the connection's writer closes once it has written the close's line and every line handed
+	// over before it (handClose). It runs before the close's line is handed to the writer, and the
+	// client keeps written with the close, so a failed start that waits for the close also waits on
+	// written for the close's lines (closeSettled).
+	closed func(*nats.Conn, <-chan struct{})
 	// asyncErr, when not nil, takes each error the connection reports on its own, once that error's
 	// line is handed to the writer (Client.onAsyncError).
 	asyncErr func(*nats.Conn, error)
@@ -350,6 +332,12 @@ type connectCallbacks struct {
 	state func(*nats.Conn, bool)
 }
 
+// options is the nats.Options of each dial attempt connectTrying makes, and of a test's own
+// connection. Its callbacks hand their lines to lines, the writer of the connection's lines:
+// connectTrying hands every attempt of one connect the one writer its caller built for that
+// connect, so the connection that connect makes has one writer, and a test hands it a writer of
+// its own (newCallbackLines).
+//
 // options starts from nats.GetDefaultOptions: Connect fills in only some zero fields, and the
 // defaults are what turn on reconnecting, the client's pings and the drain and flusher timeouts. A
 // lost server is reconnected in place, forever, so JetStream handles taken from the connection
@@ -359,9 +347,9 @@ type connectCallbacks struct {
 // sink (a file under write-back, a full pipe) would hold every later event of the connection, and
 // every caller waiting on one (ConnectionChanged) and every connection watch with them. Each
 // callback reports its event first and then hands its line to the connection's writer
-// (callbackLines), one per call of options, which writes the lines in the order they were handed
-// over, on a goroutine of its own. A value a line names is read on the callback goroutine. A line
-// the work of an event writes can come before the callback's own line.
+// (callbackLines), which writes the lines in the order they were handed over, on a goroutine of
+// its own. A value a line names is read on the callback goroutine. A line the work of an event
+// writes can come before the callback's own line.
 //
 // ReconnectedCB calls callbacks.reconnected, which hands the re-subscribe and a run of the
 // reconnect hooks to a goroutine of the client's, off nats.go's callback goroutine
@@ -370,28 +358,24 @@ type connectCallbacks struct {
 // this callback says its cache stopped following the bucket. ClosedCB fires on Close or Drain, and
 // also when nats.go gives up on the connection itself: the same authorization error twice in a
 // row, or a server -ERR it does not classify. Those two are why onClosed still starts a recovery
-// that dials a replacement. It registers the close (registerClose) and then hands callbacks.closed
-// the connection that closed, so the client can tell which of its connections' closes it has
-// handled (closeHandled), and a failed start waits until the close's lines are written
+// that dials a replacement. It hands callbacks.closed the connection that closed and the channel
+// the writer closes once it has written the close's line and every line before it, so the client
+// can tell which of its connections' closes it has handled and keeps that channel with the close
+// (closeHandled), and a failed start waits on it until the close's lines are written
 // (closeSettled). The reconnect buffer is off, so nothing is held and sent after its caller saw an
 // error: a publish while reconnecting waits for the reconnect instead (ensureConnWithContext), and
 // so does a bucket call a caller bounds by its deadline (Bounded, BoundedOn). A send that fails was
 // not sent, and one nats.go refused while reconnecting fails as ErrReconnecting (Reconnecting),
 // never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the line of each
 // error the connection reports on its own and then hands the error to callbacks.asyncErr, where the
-// client reads the server's refusal of its core subscription (onAsyncError). Every line goes to
-// logger.
-func options(logger *slog.Logger, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
-	return optionsWriting(newCallbackLines(logger, name), name, urls, callbacks, now)
-}
-
-// optionsWriting is options with lines as the connection's writer: connectTrying builds the
-// writer itself, so it can lend it to the dial's settings (dialLines).
-func optionsWriting(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
+// client reads the server's refusal of its core subscription (onAsyncError). Every line goes
+// through lines to its logger.
+func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
-	// options is rebuilt for every dial attempt in connectTrying's loop and only the attempt
-	// that connects leaves its closures on the *nats.Conn, so one live connection has exactly one
-	// throttle and a second client's first failure is never swallowed by this one's minute.
+	// connectTrying calls options for every dial attempt of its loop and only the attempt that
+	// connects leaves its closures on the *nats.Conn, so one live connection has exactly one
+	// throttle and a second client's first failure is never swallowed by this one's minute. The
+	// writer is not built here: every attempt of one connect hands its lines to the same lines.
 	throttle := newReconnectErrThrottle(now)
 	// note tells callbacks.state of each event, so a caller that reads the flag it keeps reads
 	// what the last event of this connection said.
@@ -473,11 +457,13 @@ func optionsWriting(lines *callbackLines, name string, urls []string, callbacks 
 	}
 	opts.ClosedCB = func(nc *nats.Conn) {
 		note(nc, false)
-		closed := registerClose(nc)
+		// The writer closes written once it has written the close's line and every line before
+		// it, whether or not a client keeps the channel to wait on.
+		written := make(chan struct{})
 		if callbacks.closed != nil {
-			callbacks.closed(nc)
+			callbacks.closed(nc, written)
 		}
-		lines.handClose(closed, slog.LevelInfo, "envoy nats connection closed", slog.String("name", name))
+		lines.handClose(written, slog.LevelInfo, "envoy nats connection closed", slog.String("name", name))
 	}
 	opts.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
 		if sub == nil && handshakeReadFailed(err) && handshaking(nc) {
@@ -549,7 +535,8 @@ const (
 // after each dial that fails, the last one included, whatever each dial failed on, a refusal of
 // the credential included, and returns the first connection that connects (connectTrying). Dial's
 // connect is one, with no deadline, and a replacement dial (ensureConnWithContext) is another,
-// within its caller's ctx.
+// within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
+// for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
 //
 // A connect through a proxy that fails names the setting and the proxy, whatever failed: its ten
 // attempts ran out, the credential was refused, or ctx ended first (a publish's own deadline). A
@@ -559,8 +546,8 @@ const (
 // or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
 // dial's error names the server by the host its URL spells, the proxy's among them, and that host
 // can be a piece of a credential (refuseRemoteNATS).
-func connectWithContext(ctx context.Context, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
-	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, logger, name, urls, settings, dialer, callbacks, now)
+func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
+	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
 }
 
 // connectTrying is connectWithContext dialling up to tries times in place of connectTries, and
@@ -569,7 +556,16 @@ func connectWithContext(ctx context.Context, logger *slog.Logger, name string, u
 // connectRetryWait apart and ends that long after its last failed dial, as it always has. The one
 // is a try of a start that waits out refusals of its credential, which dials once with no wait
 // (tries 1, wait 0) and waits between its tries itself (waitOutCredentialRefusals).
-func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock clock.Clock, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, callbacks connectCallbacks, now func() time.Time) (_ *nats.Conn, err error) {
+//
+// Every attempt's options hand their callbacks' lines to lines, the one writer the caller built
+// for this connect, and that one writer serves every attempt: an attempt whose dial or handshake
+// fails runs none of its callbacks, since nats.go closes a first connect that failed with its
+// callbacks off (nats.go v1.55.0 connect, nc.close(DISCONNECTED, false, err)) and hands no error
+// of that first connect to the async error callback (sendConnect, while initc holds). So the
+// writer takes the lines, and the one close, of the one attempt that connects, or of the one
+// still dialling when ctx ends, which is closed once it connects and after which no attempt
+// follows.
+func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock clock.Clock, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, callbacks connectCallbacks, now func() time.Time) (_ *nats.Conn, err error) {
 	if dialer != nil {
 		defer func() {
 			if err != nil {
@@ -582,12 +578,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// The writer of the lines of the connection this attempt dials, lent to the settings while
-		// they are applied (dialLines), so connectInBackground's callbacks write through it too.
-		lines := newCallbackLines(logger, name)
-		next := optionsWriting(lines, name, urls, callbacks, now)
+		next := options(lines, name, urls, callbacks, now)
 		if settings != nil {
-			if err := lendLines(&next, lines, settings); err != nil {
+			if err := settings(&next); err != nil {
 				return nil, err
 			}
 		}

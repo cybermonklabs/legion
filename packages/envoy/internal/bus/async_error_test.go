@@ -29,7 +29,8 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
 
-	report := options(logs.logger, "async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
+	lines := newCallbackLines(logs.logger, "async-error-test")
+	report := options(lines, "async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
 	report(nil, &nats.Subscription{Subject: "_INBOX.watcher"}, nats.ErrConsumerNotActive)
 	report(nil, &nats.Subscription{Subject: "_INBOX.other"}, nats.ErrSlowConsumer)
 	report(nil, &nats.Subscription{Subject: "_INBOX.recreate"}, fmt.Errorf("%w: recreating ordered consumer", nats.ErrConsumerNotFound))
@@ -37,7 +38,7 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 
 	// Only records that name the client count, so each report must carry its client's name.
 	var levels []string
-	for _, record := range awaitNamedRecords(t, logs, "async-error-test", 4) {
+	for _, record := range recordsHandedBefore(t, lines, logs, "async-error-test") {
 		levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
 	}
 	if got, want := strings.Join(levels, " "), "_INBOX.watcher=WARN _INBOX.other=ERROR _INBOX.recreate=ERROR _INBOX.drained=ERROR"; got != want {
@@ -107,7 +108,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 
 			name := "handshake-" + row.name + "-test"
 			url := "nats://" + listener.Addr().String()
-			opts := options(logs.logger, name, []string{url}, connectCallbacks{}, nil)
+			opts := options(newCallbackLines(logs.logger, name), name, []string{url}, connectCallbacks{}, nil)
 			opts.ReconnectWait = 50 * time.Millisecond
 			nc, err := opts.Connect()
 			if err != nil {
@@ -145,11 +146,12 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 
 	// The same EOF for a connection that is connected, and a slow consumer, stay ERRORs.
 	other := captureLogs()
-	report := options(other.logger, "other-async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
+	otherLines := newCallbackLines(other.logger, "other-async-error-test")
+	report := options(otherLines, "other-async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
 	report(&nats.Conn{}, nil, io.EOF)
 	report(nil, &nats.Subscription{Subject: "_INBOX.slow"}, nats.ErrSlowConsumer)
 	var levels []string
-	for _, record := range awaitNamedRecords(t, other, "other-async-error-test", 2) {
+	for _, record := range recordsHandedBefore(t, otherLines, other, "other-async-error-test") {
 		levels = append(levels, fmt.Sprint(record["level"], " ", record["msg"], " ", record["error"]))
 	}
 	if got, want := strings.Join(levels, " | "), "ERROR envoy nats async error EOF | ERROR envoy nats async error nats: slow consumer, messages dropped"; got != want {
