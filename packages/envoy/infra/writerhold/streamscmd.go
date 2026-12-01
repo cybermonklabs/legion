@@ -358,15 +358,16 @@ func StreamsCommandOn(ctx context.Context, args []string, stdout, stderr io.Writ
 	if o.HubFlags.RefusedNATSURL(stderr, program) {
 		return 1
 	}
-	code, err := heldStreams(ctx, o, settings, shapes, stdout, d)
+	code, err := heldStreams(ctx, o, settings, shapes, stdout, stderr, d)
 	if err != nil {
 		return ExitCode(stderr, program, err)
 	}
 	return code
 }
 
-// heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code.
-func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Settings, shapes []streams.ConsumerShape, stdout io.Writer, d Deps) (int, error) {
+// heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code. The
+// minter reading of the set it runs goes to stderr.
+func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Settings, shapes []streams.ConsumerShape, stdout, stderr io.Writer, d Deps) (int, error) {
 	records, err := d.Records(ctx, o.HubFlags, true)
 	if err != nil {
 		return 0, err
@@ -518,7 +519,7 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 			return changes, outputs, leftBy(r, barriers, err)
 		}
 	}
-	_, err = RunHeld(ctx, records, op, c, d.Clock(), stdout)
+	_, err = RunHeld(ctx, records, op, c, d.Clock(), stdout, stderr)
 	if reported {
 		for _, line := range result.Lines() {
 			fmt.Fprintln(stdout, line)

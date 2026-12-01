@@ -27,35 +27,47 @@ const SigningKeySecret = "operator-only-envoy-hold-signing"
 
 // The words of `envoy-infra hold`.
 const (
-	actionStatus  = "status"
-	actionPrepare = "prepare"
-	actionSet     = "set"
-	actionAbort   = "abort"
-	actionRelease = "release"
-	actionRestore = "restore"
-	actionProve   = "prove"
-	actionKeygen  = "keygen"
+	actionStatus      = "status"
+	actionPrepare     = "prepare"
+	actionSet         = "set"
+	actionAbort       = "abort"
+	actionRelease     = "release"
+	actionRestore     = "restore"
+	actionProve       = "prove"
+	actionKeygen      = "keygen"
+	actionBrokerCheck = "broker-check"
 )
 
-const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen [options]
+const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
   prepare  --workflow W --reason R --minters-job J   (and the writer's options below)
-  set      (--hold ID | --workflow W --reason R) --minters-job J [--restored T=D]... [--snapshot T=S]...
+  set      (--hold ID | --workflow W --reason R) --minters-job J (and the serving broker below)
+           [--restored T=D]... [--snapshot T=S]...
   abort    --hold ID --reason R
   release  --hold ID --reason R
   restore  [--bootstrap | --hold ID] --reason R
   prove    --hold ID --restored T=D...
   keygen   --signing-key-secret projects/P/secrets/` + SigningKeySecret + `
+  broker-check  (the serving broker below): its read alone, which writes nothing and sends the
+                secrets broker no request
 
-  Every command but keygen: --broker-url U (the secrets broker), --token-file F (the operator's
-  ServiceAccount token for the broker's NATS audience), --verify-keys K (BROKER_NATS_HOLD_SIGNING_KEYS).
+  Every command but keygen and broker-check: --broker-url U (the secrets broker), --token-file F
+  (the operator's ServiceAccount token for the broker's NATS audience), --verify-keys K
+  (BROKER_NATS_HOLD_SIGNING_KEYS).
   Every command that writes the hold: --signing-key-secret projects/P/secrets/` + SigningKeySecret + `.
   Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
   (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
   prepare and set: --minters-job J, the Job they create from CronJob envoy-minters-audit/minters-auditor
-  to run the minter auditor; its one pod's log is the minter report.
+  to run the minter auditor; its one pod's log is the minter report, whose reading they print on
+  stderr. prepare's stdout is the hold id alone.
+  set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
+  --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at. Every
+  running pod of that Deployment (each whose ReplicaSet it owns) must run H in every container,
+  read through the operator's in-cluster client alone, and only when C is the cluster the
+  operator's Job runs in (the GKE metadata server's cluster-name); set reads it last before its
+  intent.
 
 Exit codes: 0 done; 1 refused, naming what; 2 a usage error, or UNKNOWN: a reading that is not
 whole, which is never a pass.
@@ -69,6 +81,7 @@ type options struct {
 	bootstrap                bool
 	restored, snapshots      flagerr.StringList
 	daemonDatabases          flagerr.StringList
+	broker                   BrokerSelection
 }
 
 // KeyStore is the Secret Manager store of the operator's hold signing key: keygen writes its first
@@ -87,7 +100,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, reade
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
-	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen}
+	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
@@ -118,6 +131,7 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.Var(&o.restored, "restored", "a restored target and its disk or volume, <target>=<disk>")
 	flags.Var(&o.snapshots, "snapshot", "a restored target and its snapshot, <target>=<snapshot>")
 	flags.Var(&o.daemonDatabases, "daemon-database", "for hub-restore's abort: a daemon store's database, <project>=<file> (the file's first line holds its URL, its second the Cloud SQL instance that URL reaches); repeat")
+	o.broker.register(flags)
 	if code := flagerr.Parse(flags, args[1:], "hold", usage, stderr); code >= 0 {
 		return o, code
 	}
@@ -146,6 +160,13 @@ func (o options) usageProblem() string {
 		add(need("signing-key-secret", o.KeySecret))
 		return strings.Join(problems, "; ")
 	}
+	if o.action == actionBrokerCheck {
+		problems = append(problems, o.broker.problems()...)
+		if o.holdID != "" {
+			add("--hold is not taken: broker-check reads the serving broker outside any hold, and writes nothing")
+		}
+		return strings.Join(problems, "; ")
+	}
 	add(need("broker-url", o.BrokerURL))
 	add(need("token-file", o.TokenFile))
 	add(need("verify-keys", o.VerifyKeys))
@@ -169,6 +190,7 @@ func (o options) usageProblem() string {
 			add("--hold and --workflow are not taken together: a prepared hold's workflow is in its record")
 		}
 		problems = append(problems, o.HubFlags.Problems("")...)
+		problems = append(problems, o.broker.problems()...)
 	case actionAbort, actionRelease:
 		add(need("hold", o.holdID))
 	case actionRestore:
@@ -223,6 +245,16 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		}
 		return keygen(ctx, store, o.KeySecret, stdout, stderr)
 	}
+	// broker-check opens neither the broker's hold routes nor the hub: it is the serving broker's
+	// read alone, the same one set's preflight makes.
+	if o.action == actionBrokerCheck {
+		reading, err := d.servingBroker(ctx, o.broker)
+		if err != nil {
+			return err
+		}
+		printBrokerReading(stdout, reading)
+		return nil
+	}
 	records, err := d.Records(ctx, o.HubFlags, o.action != actionStatus)
 	if err != nil {
 		return err
@@ -237,7 +269,7 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		if err != nil {
 			return err
 		}
-		return prepare(ctx, records, op, o, d.Clock(), stdout)
+		return prepare(ctx, records, op, o, d.Clock(), stdout, stderr)
 	case actionAbort:
 		op, err := d.Operator(ctx, o.HubFlags)
 		if err != nil {
@@ -255,7 +287,7 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		if err != nil {
 			return err
 		}
-		return set(ctx, records, op, o, d.Clock(), stdout)
+		return set(ctx, records, op, o, d.Clock(), d.servingBroker, stdout, stderr)
 	case actionProve:
 		op, err := d.Operator(ctx, o.HubFlags)
 		if err != nil {

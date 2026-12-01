@@ -34,19 +34,25 @@ type Deps struct {
 	// hub-restore's abort runs too (consumernames.ReconcileDaemonStreamIDs, which cmd/envoy-infra
 	// passes in); nil for none.
 	Readers CensusReaders
+	// ServingBroker is the serving broker's read (BrokerRoute.Read), the one read of it that `hold
+	// set`'s preflight and `hold broker-check` make: a real run's reads through InClusterRoute, the
+	// operator's in-cluster client of the cluster its Job runs in. With none, the read is UNKNOWN.
+	ServingBroker func(ctx context.Context, sel BrokerSelection) (BrokerReading, error)
 }
 
 // RealDeps are a real run's Deps: the broker's routes with the operator's token and the hold key
-// from Secret Manager (HubFlags.Records), the hub through HubFlags.Operator, and readers.
+// from Secret Manager (HubFlags.Records), the hub through HubFlags.Operator, readers, and the
+// serving broker's read through InClusterRoute.
 func RealDeps(readers CensusReaders) Deps {
 	return Deps{
 		Records: func(ctx context.Context, h HubFlags, signing bool) (*holdrecord.Client, error) {
 			return h.Records(ctx, signing)
 		},
-		Operator: func(ctx context.Context, h HubFlags) (*Operator, error) { return h.Operator(ctx) },
-		Keys:     openKeys,
-		Now:      time.Now,
-		Readers:  readers,
+		Operator:      func(ctx context.Context, h HubFlags) (*Operator, error) { return h.Operator(ctx) },
+		Keys:          openKeys,
+		Now:           time.Now,
+		Readers:       readers,
+		ServingBroker: InClusterRoute().Read,
 	}
 }
 
@@ -69,4 +75,13 @@ func (d Deps) keyStore(ctx context.Context) (KeyStore, error) {
 		return nil, ErrNoKeyStore
 	}
 	return d.Keys(ctx)
+}
+
+// servingBroker reads the serving broker sel selects through d.ServingBroker, or answers UNKNOWN
+// when d names no read.
+func (d Deps) servingBroker(ctx context.Context, sel BrokerSelection) (BrokerReading, error) {
+	if d.ServingBroker == nil {
+		return BrokerReading{}, unknownf(StepPreflight, nil, "the serving broker's %s has no read route: Deps.ServingBroker is nil", sel)
+	}
+	return d.ServingBroker(ctx, sel)
 }

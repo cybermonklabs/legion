@@ -51,21 +51,57 @@ record) or `held`.
 
 | Command | What it does |
 |---|---|
-| `hold prepare --workflow W --reason R --minters-job J` | Runs the minter auditor as the Job `J` and checks its report against `envoy-operator/envoy-operator-accepted-minters` (see "The minter auditor's run" below), moves the row to `prepare` under a new hold id, and starts the hold's journal. It prints each allowance the minter run was given, and each credit and residual the report names, then the id. |
-| `hold set (--hold ID \| --workflow W --reason R) --minters-job J` | Runs §3a's steps, listed below, and moves the row to `held`. It prints each allowance the minter run was given (`--service-agent`, `--rbac-only-member`, `--fleet none`, the report's `allowances`) and records each in its `done` entry as `minters_allowance.<i>`; an allowance refuses nothing, and a report with no `allowances` list, or an allowance it cannot read whole, is UNKNOWN. It prints each credit and residual the report names too, and records neither. |
+| `hold prepare --workflow W --reason R --minters-job J` | Runs the minter auditor as the Job `J` and checks its report against `envoy-operator/envoy-operator-accepted-minters` (see "The minter auditor's run" below), moves the row to `prepare` under a new hold id, and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it, and on stderr each allowance the minter run was given, and each credit, residual and render the report names. |
+| `hold set (--hold ID \| --workflow W --reason R) --minters-job J --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs §3a's steps, listed below, and moves the row to `held`. It prints on stderr each allowance the minter run was given (`--service-agent`, `--rbac-only-member`, `--fleet none`, the report's `allowances`) and records each in its `done` entry as `minters_allowance.<i>`; an allowance refuses nothing, and a report with no `allowances` list, or an allowance it cannot read whole, is UNKNOWN. It prints each credit, residual and render the report names on stderr too, and records the renders alone. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
 | `hold abort --hold ID --reason R` | The way out of a hold: see "Abort" below. |
 | `hold release --hold ID --reason R` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
 | `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key and prints its public half. |
+| `hold broker-check --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | The readiness read before a window: the serving broker's read that `hold set`'s preflight makes, through the same function, alone. It takes no `--hold`, writes no hold row, record or journal entry, opens no client of the broker's hold routes and sends the broker no request, and writes no Kubernetes object. |
 
-Every command but `keygen` takes `--broker-url`, `--token-file` and `--verify-keys`. Every command
-that writes the hold takes `--signing-key-secret`. `set` and `prove` also need:
+Every command but `keygen` and `broker-check` takes `--broker-url`, `--token-file` and
+`--verify-keys`. Every command that writes the hold takes `--signing-key-secret`. `set` and `prove`
+also need:
 
 - `--nats URL` (repeat), the hub's client URLs;
 - `--probe-token-file`;
 - the hub's Kubernetes objects, through `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`)
   and `--configmap` (`envoy-nats-config`), read with the in-cluster or KUBECONFIG configuration.
+
+### The serving broker's read
+
+`hold set` and `hold broker-check` take the serving broker as the window's selection names it:
+`--broker-cluster` (the cluster's name as its GKE metadata server gives it), `--broker-namespace`
+and `--broker-deployment`, and `--broker-digest`, the image digest (`sha256:<hex>`) whose build was
+checked before the window. Both read it through one function (`Deps.ServingBroker`, a real run's
+`InClusterRoute().Read`):
+
+1. The route. The read goes through the operator's in-cluster Kubernetes client alone, never
+   KUBECONFIG's, and only when `--broker-cluster` is the cluster the operator's Job runs in, the
+   GKE metadata server's `cluster-name` attribute
+   (`http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name`, with
+   `Metadata-Flavor: Google`). A selection on another cluster, a metadata read that fails, or an
+   in-cluster configuration that does not load leaves the read no route: UNKNOWN, naming the route
+   it lacks. The namespace must be one where the operator's Role there gets Deployments and
+   ReplicaSets and lists pods; a read the API server refuses (401, 403) is UNKNOWN, naming the
+   missing authorization. A person's own login is evidence of the person's, never this read.
+2. The pods. It gets the Deployment (absent is UNKNOWN), lists the pods its selector names, and
+   keeps each running pod whose controller is a ReplicaSet, read by name with `get` and matched by
+   UID, whose own controller is the Deployment, by UID. A pod of another Deployment, whatever its
+   labels, and a pod no ReplicaSet controls are not read as the selection's. No running pod is
+   UNKNOWN.
+3. The digest. Every container of every pod kept must report `--broker-digest` in its
+   `status.containerStatuses[].imageID` (`<repository>@sha256:<hex>`). A container at another
+   digest is refused (exit 1), naming the pod, the container, its digest and the checked one; an
+   `imageID` that names no sha256 repository digest is UNKNOWN.
+
+It writes nothing. `hold set` makes the read last in its step 1, before its intent; a refusal or
+UNKNOWN there stops the set as any step-1 reading does, with no intent written (a rerun of a set
+whose intent is pending writes its stop). The cluster is compared by its bare name, as the
+metadata server gives it, and init containers (`status.initContainerStatuses`) are not read. A
+buckets or streams command that sets its own hold takes no selection, and its set makes no such
+read.
 
 ### The minter auditor's run
 
@@ -116,9 +152,10 @@ only on an entry with a cluster, and an entry's `reason` is text alone, which ch
 entry that does not read, or that has another field, is UNKNOWN, naming its place in the list. The
 report's `credited` and `residuals` (the script's CREDIT and ALLOWANCE lines) and `renders` (each
 render object the entrypoint gave the check: its `object`, `commit`, `run_id` and `generation`)
-are read whole, each entry with every field the script or the entrypoint writes, and printed; they
-refuse nothing, since the script's run exits 0 with them. `hold set` records each render in its
-`done` entry as `minters_render.<i>`, beside the allowances.
+are read whole, each entry with every field the script or the entrypoint writes, and printed on
+stderr, as the allowances are; they refuse nothing, since the script's run exits 0 with them.
+`hold set` records each render in its `done` entry as `minters_render.<i>`, beside the
+allowances.
 
 ### Rotating the hold signing key
 
@@ -142,7 +179,9 @@ again, verify-only, and run the restore again.
    token is verified first as the auth service verifies it, against the published keys of the
    issuer it names, and the intent records the identity it proved (the admitted-probe record): the
    token's issuer, the subject the verifier answers, its audiences, and the sha256 of the whole
-   token as read from the probe's credential file (never the token) with its expiry.
+   token as read from the probe's credential file (never the token) with its expiry. Last, before
+   the intent, the serving broker's read (above): every running pod of the selected Deployment at
+   `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
 3. The writer census: complete listings, literal destinations, push consumers, sources and message
    schedules. A listing that is not whole is UNKNOWN, with one exception: in a `selection-recovery`
@@ -166,7 +205,7 @@ the one-command lock and writes a new intent before it restarts anything, then r
 again, and its done entry follows that intent. A buckets or streams command given `--hold` of a
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
 first, and that set runs the minter auditor from `--minters-job` as `hold set` does, printing each
-allowance and recording it in its done entry.
+allowance on stderr and recording it in its done entry.
 
 ### Every exit after an intent writes its stop
 

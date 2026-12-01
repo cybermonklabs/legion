@@ -163,7 +163,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 	if o.breakGlass {
 		return breakGlassCreate(ctx, stdout, stderr, o)
 	}
-	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
+	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, stderr, deps))
 }
 
 // parse reads args into options, or answers the exit code of a usage error or of --help.
@@ -319,8 +319,8 @@ func (o options) usageProblem(given []string) string {
 	return strings.Join(problems, "; ")
 }
 
-// run runs a held command, or a backup.
-func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps) error {
+// run runs a held command, or a backup. The minter reading of the set it runs goes to stderr.
+func run(ctx context.Context, o options, stdout, stderr io.Writer, deps writerhold.Deps) error {
 	var manifest *Manifest
 	if o.action == "restore" {
 		// The archive is validated before the hold's preflight, so a hold is set only for a
@@ -403,7 +403,7 @@ func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps)
 	if err != nil {
 		return err
 	}
-	_, err = writerhold.RunHeld(ctx, records, op, c, deps.Clock(), stdout)
+	_, err = writerhold.RunHeld(ctx, records, op, c, deps.Clock(), stdout, stderr)
 	return err
 }
 

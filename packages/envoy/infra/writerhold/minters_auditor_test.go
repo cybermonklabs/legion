@@ -445,14 +445,14 @@ func TestHoldRunsTheMinterAuditor(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(h.report, report, 0o600))
 		var pod map[string]any
-		code, stdout, stderr, calls := set(t, func(run map[string]any) []map[string]any {
+		code, _, stderr, calls := set(t, func(run map[string]any) []map[string]any {
 			pod = run
 			return []map[string]any{run}
 		})
 		require.Zero(t, code, "hold set on the admissible pod: %s", stderr)
 		require.Equal(t, holdtest.MintersAuditorNode, runPodSpec(pod)["nodeName"], "the run pod is not bound to a node")
-		// The log is the report: its allowance is printed and recorded.
-		require.Contains(t, stdout, "the minter report's run was given --fleet none")
+		// The log is the report: its allowance is printed, on stderr, and recorded.
+		require.Contains(t, stderr, "the minter report's run was given --fleet none")
 		done, ok := h.journal(h.row().HoldID).Latest(holdrecord.CommandSet, holdrecord.StateDone)
 		require.True(t, ok, "hold set wrote no done entry")
 		require.Equal(t, "--fleet none", done.Outputs["minters_allowance.0"])

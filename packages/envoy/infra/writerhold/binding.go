@@ -241,13 +241,24 @@ func runningDigest(p *corev1.Pod) (string, error) {
 		if s.Name != natsContainer {
 			continue
 		}
-		at := strings.LastIndex(s.ImageID, "@")
-		if at < 0 || !imageDigest.MatchString(s.ImageID[at+1:]) {
+		digest, ok := repositoryDigest(s.ImageID)
+		if !ok {
 			return "", unknownf(StepProof, nil, "pod %s's nats container reports imageID %q, which names no sha256 repository digest", p.Name, s.ImageID)
 		}
-		return s.ImageID[at+1:], nil
+		return digest, nil
 	}
 	return "", unknownf(StepProof, nil, "pod %s reports no status of its nats container", p.Name)
+}
+
+// repositoryDigest is the sha256 digest a container status's imageID names after its last "@"
+// (<repository>@sha256:<hex>, which a docker runtime prefixes with docker-pullable://), and
+// whether it names one.
+func repositoryDigest(imageID string) (string, bool) {
+	at := strings.LastIndex(imageID, "@")
+	if at < 0 || !imageDigest.MatchString(imageID[at+1:]) {
+		return "", false
+	}
+	return imageID[at+1:], true
 }
 
 // CheckReload stops the hold, at step, when pod's server read config_digest at after other than

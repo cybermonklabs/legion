@@ -28,8 +28,8 @@ import (
 // heldStack is a command row's surrounding: holdtest's whole stack (the broker's real hold routes
 // on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
 // Kubernetes objects with the chart's render), the minter auditor's namespace on holdtest's fake
-// API server, the Operator a run of `envoy-infra hold` reaches both through, the disks behind the
-// claims, and the Deps that hand both to a run.
+// API server, the serving broker's two clusters, the Operator a run of `envoy-infra hold` reaches
+// both through, the disks behind the claims, and the Deps that hand both to a run.
 type heldStack struct {
 	t       *testing.T
 	s       *holdtest.Stack
@@ -43,6 +43,12 @@ type heldStack struct {
 	report string
 	// jobs counts the minter auditor Jobs the runs named (mintersJob).
 	jobs int
+	// brokers are the serving broker's clusters: cluster-a, where the operator's Job runs (d's
+	// ServingBroker reads it), with the old broker's two pods, and cluster-b with the new broker's,
+	// each at the checked digest. broker is the selection `hold set` and `hold broker-check` are
+	// run with: the old broker, serving.
+	brokers brokerClusters
+	broker  BrokerSelection
 }
 
 // mintersJob is the name of a new minter auditor Job, for a run's --minters-job.
@@ -108,15 +114,18 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },
 		RestartLimit: 3 * time.Minute,
 	}
-	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: &memoryKeys{versions: map[string][][]byte{}}}
+	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: &memoryKeys{versions: map[string][][]byte{}},
+		brokers: twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, checkedDigest}),
+		broker:  selected(brokerClusterA, oldBroker)}
 	h.auditor = holdtest.NewMintersAuditor(func() ([]byte, error) { return os.ReadFile(h.report) })
 	t.Cleanup(h.auditor.Close)
 	op.Auditor = h.auditor.Client()
 	h.d = Deps{
-		Records:  func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return s.Broker.Client(t), nil },
-		Keys:     func(context.Context) (KeyStore, error) { return h.keys, nil },
-		Operator: func(context.Context, HubFlags) (*Operator, error) { return op, nil },
-		Now:      time.Now,
+		Records:       func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return s.Broker.Client(t), nil },
+		Keys:          func(context.Context) (KeyStore, error) { return h.keys, nil },
+		Operator:      func(context.Context, HubFlags) (*Operator, error) { return op, nil },
+		Now:           time.Now,
+		ServingBroker: h.brokers.route(brokerClusterA).Read,
 	}
 	h.acceptMinters(t)
 	return h
@@ -142,8 +151,9 @@ func (h *heldStack) acceptMinters(t *testing.T) {
 var commonArgs = []string{"--broker-url", "https://broker.holdtest", "--token-file", "/dev/null",
 	"--verify-keys", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--signing-key-secret", "projects/holdtest/secrets/" + SigningKeySecret}
 
-// run runs `envoy-infra hold <args>` in the stack, with the common flags and, for prepare and set,
-// a new minter auditor Job (mintersJob), and returns its exit code and output.
+// run runs `envoy-infra hold <args>` in the stack, with the common flags, for prepare and set, a
+// new minter auditor Job (mintersJob), and for set and broker-check, the serving broker's selection
+// (broker), and returns its exit code and output.
 func (h *heldStack) run(args ...string) (int, string, string) {
 	h.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
@@ -152,6 +162,9 @@ func (h *heldStack) run(args ...string) (int, string, string) {
 	}
 	if args[0] == actionSet || args[0] == actionProve {
 		full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
+	}
+	if args[0] == actionSet || args[0] == actionBrokerCheck {
+		full = append(full, brokerArgs(h.broker)...)
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), full, &stdout, &stderr, h.d)

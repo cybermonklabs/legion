@@ -83,8 +83,8 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			run     func(context.Context, []string, io.Writer, io.Writer, Deps) int
 			args    []string
 		}{
-			{"envoy-infra hold set", CommandOn, []string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a reason",
-				"--minters-job", "minters-run", "--probe-token-file", "/dev/null"}},
+			{"envoy-infra hold set", CommandOn, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a reason",
+				"--minters-job", "minters-run", "--probe-token-file", "/dev/null"}, brokerArgs(selected(brokerClusterA, oldBroker))...)},
 			{"envoy-infra streams update", StreamsCommandOn, []string{"update", "--family", "session", "--reason", "a reason",
 				"--minters-job", "minters-run", "--probe-token-file", "/dev/null", "--replicas", "3"}},
 		} {

@@ -49,15 +49,15 @@ type HeldCommand struct {
 // c's workflow and sets it (Set), its preflight recording c's targets as expected absence; with one
 // whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold prepare` made or
 // `hold set`'s rerun. Every set it runs runs the minter auditor and checks its report first, as
-// `hold set` does (PreflightMinters), printing each allowance, credit and residual and recording
-// each allowance in the set's done entry. Then, on
+// `hold set` does (PreflightMinters), printing each allowance, credit, residual and render on
+// stderr and recording each allowance and render in the set's done entry. Then, on
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
 // did, and its done entry. A step after the intent that fails writes a stop entry naming why when
 // the command is Stoppable, and else leaves its intent pending; either way the command's rerun is
 // admitted. The hold stays set: `envoy-infra hold release` ends it.
-func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c HeldCommand, now func() time.Time, stdout io.Writer) (string, error) {
+func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c HeldCommand, now func() time.Time, stdout, stderr io.Writer) (string, error) {
 	op.ExpectedAbsent = c.Absent
 	id := c.HoldID
 	if id == "" && c.Workflow == "" {
@@ -72,7 +72,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		if err != nil {
 			return err
 		}
-		printMinterReading(stdout, minters)
+		printMinterReading(stderr, minters)
 		recorded, checked = minterOutputs(minters), true
 		return nil
 	}
@@ -99,7 +99,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 				return id, err
 			}
 		}
-		reading, err := Set(ctx, records, op, id, c.Reason, nil, recorded)
+		reading, err := Set(ctx, records, op, id, c.Reason, nil, recorded, nil)
 		if err != nil {
 			return id, err
 		}

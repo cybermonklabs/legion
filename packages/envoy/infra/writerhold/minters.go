@@ -233,22 +233,23 @@ func checkMinterReport(ctx context.Context, client kubernetes.Interface, source 
 	return reading, nil
 }
 
-// printMinterReading prints, for the operator, each allowance the minter run was given, each grant
-// it credited to the broker's pod fence, each residual it named and each render it read.
-func printMinterReading(stdout io.Writer, r MinterReading) {
+// printMinterReading prints, for the operator, on stderr, so a command's stdout holds its own
+// answer alone (`hold prepare`'s hold id), each allowance the minter run was given, each grant it
+// credited to the broker's pod fence, each residual it named and each render it read.
+func printMinterReading(stderr io.Writer, r MinterReading) {
 	for _, a := range r.Allowances {
-		fmt.Fprintf(stdout, "the minter report's run was given %s\n", a)
+		fmt.Fprintf(stderr, "the minter report's run was given %s\n", a)
 	}
 	for _, c := range r.Credited {
-		fmt.Fprintf(stdout, "the minter report credits %s's %s on %s (%s) to the broker's pod fence: %s refuses its use on the broker's pods (declared %s; live %s)\n",
+		fmt.Fprintf(stderr, "the minter report credits %s's %s on %s (%s) to the broker's pod fence: %s refuses its use on the broker's pods (declared %s; live %s)\n",
 			c.Principal, c.Right, c.Resource, c.GrantedAt, c.Policy, c.Declared, c.Live)
 	}
 	for _, res := range r.Residuals {
-		fmt.Fprintf(stdout, "the minter report's residual of %s's %s on %s (%s): %s (tracked by %s)\n",
+		fmt.Fprintf(stderr, "the minter report's residual of %s's %s on %s (%s): %s (tracked by %s)\n",
 			res.Principal, res.Right, res.Resource, res.GrantedAt, res.Residual, res.TrackedBy)
 	}
 	for _, render := range r.Renders {
-		fmt.Fprintf(stdout, "the minter report's run read the render %s\n", render)
+		fmt.Fprintf(stderr, "the minter report's run read the render %s\n", render)
 	}
 }
 
