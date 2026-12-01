@@ -44,9 +44,10 @@ interface TypedText {
  * This plugin is a workaround, to be deleted once a `prosemirror-view` release names the fix, or
  * once Chromium stops leaving the caret there. No release from 1.42.4 to 1.42.9 names it; the
  * nearest entries are 1.42.9's two about the selection around focus. Chromium leaves the caret
- * in front of the character only when no frame falls between the Enter and the character, so
- * the row "a word typed into a block the reader has just made is stored as typed" of
- * `packages/dispatch/e2e/build-typing.e2e.ts` is no control for this fault:
+ * in front of the character only when no frame falls between the Enter and the character, and
+ * not on every such keystroke. The row "a word typed into a block the reader has just made is
+ * stored as typed" of `packages/dispatch/e2e/build-typing.e2e.ts` puts no frame between them,
+ * and still passes on some runs without this plugin, so it is no control for this fault:
  * `tests/caret-after-typing.test.ts` is.
  */
 export const caretAfterTypingPlugin = $prose(() => {

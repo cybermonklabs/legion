@@ -555,9 +555,9 @@ interface HeldBuild {
 interface HeldBuildOptions {
   /** The awareness the editor draws its peer cursors from, for a build that has them. */
   readonly awareness?: Awareness;
-  /** Run with the editor's root after each batch from the second on, right after the build has
-   *  set its hand-back's timer (`endOfTask`): a 0 ms timer set here runs after the task the next
-   *  batch lands in. */
+  /** Run with the editor's root after each batch from the second to the one before the last,
+   *  right after the build has set its hand-back's timer (`endOfTask`): a 0 ms timer set here
+   *  runs after the task the next batch lands in. */
   readonly behindEachHandBack?: (root: HTMLElement) => void;
   readonly onBatch: CreateProofEditorOptions["onBatch"];
   /** What the hold resumes the build on, made of `released`, the promise that `letGo` settles:
@@ -989,11 +989,11 @@ describe("an act of the reader the browser has not reported, at each write of th
         reports.letThrough();
         expect(
           reader.view.dom.ownerDocument.getSelection()?.focusOffset,
-          "their change put the caret back where it stood before the reader's key"
+          "once the browser's report arrived after the adoption, the caret on the page is not where End put it"
         ).toBe(atEnd);
         expect(
           reader.view.state.selection.head,
-          "the editor holds the caret before the reader's key"
+          "once the browser's report arrived after the adoption, the editor's caret is not where End put it"
         ).toBe(1 + atEnd);
         expect(
           reader.view.state.doc.firstChild?.textContent,
