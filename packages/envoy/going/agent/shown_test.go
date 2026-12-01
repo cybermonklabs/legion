@@ -279,3 +279,105 @@ func TestTheModelReadsEachPriorityAndTimeAsThePageShowsIt(t *testing.T) {
 		t.Errorf("a block over the saved list counts %s, want each issue counted at the priority it works at, %s", rows, want)
 	}
 }
+
+// TestTheModelIsGivenATextReadWithoutUnsettledFalse: a document's text read (dispatch_doc_read)
+// answers "unsettled": false where its text is a stored version's own, which its version already
+// says, and the chat model's content filter refuses some calls that carry that member. The model is
+// given the read without the member, so the call is answered, and the step saves the read as the
+// server answered it, the member kept, which ReadSavedResult reads. The member is left out of the
+// body's outermost object with the comma that joins it, whether it stands last, first or alone,
+// and each value of the body is still followed by its words; a member that is true stays, and so
+// does one in an object inside the body. A body given only as its first bytes loses the member
+// too, stays within modelResultLimit, and its note names how far into the answer the bytes given
+// reach.
+func TestTheModelIsGivenATextReadWithoutUnsettledFalse(t *testing.T) {
+	const (
+		tool  = "dispatch_doc_read"
+		text  = `{"markdown":"# Rollout\n\nShip it on Monday.\n","token":"sha256:5f1d0c","unsettled":false,"version":1}`
+		shown = `{"markdown":"# Rollout\n\nShip it on Monday.\n","token":"sha256:5f1d0c","version":1}`
+	)
+	fake := agenttest.New(t, func(request *agenttest.Request) agenttest.Reply {
+		results := strings.Join(request.ToolResults(), "\n")
+		switch {
+		case results == "":
+			return agenttest.Reply{Calls: []agenttest.Call{{Name: toolCallTool, Arguments: map[string]any{"tool": tool, "arguments": map[string]any{"issue": "DEMO-1"}}}}}
+		case strings.Contains(results, `"unsettled":false`):
+			return agenttest.Reply{Status: http.StatusBadRequest, Error: agenttest.FilterRefusal}
+		}
+		return agenttest.Reply{Text: "The spec of DEMO-1 says to ship it on Monday."}
+	})
+	server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer {
+		return agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(text + "\n")}
+	})
+	workRun(t, fake.Model(), client, "what does the spec of DEMO-1 say?")
+	if end, _ := server.end(t); end.State != agentwire.StateDone {
+		t.Errorf("the run ended %s with %q, want done", end.State, end.Reason)
+	}
+	requests := stepRequests(fake)
+	if len(requests) < 2 {
+		t.Fatalf("the run made %d model calls, want 2: the read and the answer", len(requests))
+	}
+	if told := strings.Join(requests[1].ToolResults(), "\n"); !strings.Contains(told, shown) || strings.Contains(told, `"unsettled"`) {
+		t.Errorf("the model is given the read %q, want it to hold %s, the answer without its unsettled member", told, shown)
+	}
+	if len(requests) != 2 {
+		t.Errorf("the run made %d model calls, want 2: the read and the answer", len(requests))
+	}
+	server.mu.Lock()
+	var saved []agentwire.StepRequest
+	for _, step := range server.steps {
+		if step.Kind == agentwire.StepTool {
+			saved = append(saved, step)
+		}
+	}
+	server.mu.Unlock()
+	if len(saved) != 1 {
+		t.Fatalf("the run saved %d tool steps, want the read's", len(saved))
+	}
+	if result, err := ReadSavedResult(saved[0].Body); err != nil || result.Tool != tool || string(result.Body) != text+"\n" {
+		t.Errorf("the saved step holds %s (%v), want the read as the server answered it, its unsettled member kept", saved[0].Body, err)
+	}
+
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	call := agentwire.CallRequest{Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: tool, Arguments: json.RawMessage(`{"issue":"DEMO-1"}`)}
+	unsettled := strings.Replace(text, "false", "true", 1)
+	for _, row := range []struct{ body, want string }{
+		{text, shown},
+		{unsettled, unsettled},
+		{`{"unsettled":false,"version":1}`, `{"version":1}`},
+		{`{"unsettled":false}`, `{}`},
+		{`{ "unsettled" : false , "version" : 1 }`, `{ "version" : 1 }`},
+		{`{ "version" : 1 , "unsettled" : false }`, `{ "version" : 1 }`},
+		{`{"updated_at":"2026-11-18T11:00:00Z","unsettled":false,"priority":1}`, `{"updated_at":"2026-11-18T11:00:00Z","updated_at_shown":"1 hour ago","priority":1,"priority_shown":"P1"}`},
+		{`{"documents":[{"slug":"spec","unsettled":false}],"unsettled":false}`, `{"documents":[{"slug":"spec","unsettled":false}]}`},
+	} {
+		answer := agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(row.body + "\n")}
+		result := resultText(call, answer)
+		if got, want := shownResult(result, now), resultText(call, agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(row.want + "\n")}); got != want {
+			t.Errorf("the model is given the read %s as %q, want %q", row.body, got, want)
+		}
+		if saved, err := ReadSavedResult(savedTool(t, tool, result)); err != nil || string(saved.Body) != string(answer.Body) {
+			t.Errorf("the saved step of the read %s reads as %q (%v), want the read as the server answered it", row.body, saved.Body, err)
+		}
+	}
+
+	long := `{"token":"sha256:5f1d0c","unsettled":false,"version":1,"blocks":[` +
+		strings.Repeat(`{"id":"b1","updated_at":"2026-11-18T11:00:00Z"},`, 2*modelResultLimit/48) + `{"id":"b2"}]}`
+	result := resultText(call, agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(long)})
+	if !strings.Contains(result, shortenedPrefix) {
+		t.Fatalf("a body of %d bytes was saved whole", len(long))
+	}
+	given := shownResult(result, now)
+	_, start, _ := readResult(given)
+	body, note, _ := strings.Cut(given[start:], shortenedPrefix)
+	var total, raw int
+	if _, err := fmt.Sscanf(note, "%d bytes and you were given the first %d:", &total, &raw); err != nil {
+		t.Fatalf("the note after the body reads %q: %v", note, err)
+	}
+	stripped := regexp.MustCompile(`,"[a-z_]+_shown":"[^"]*"`).ReplaceAllString(body, "")
+	if len(body) > modelResultLimit || total != len(long) || raw > len(long) || stripped != strings.Replace(long[:raw], `,"unsettled":false`, "", 1) ||
+		strings.Count(body, `"updated_at_shown"`) < strings.Count(stripped, `"updated_at":`)-1 {
+		t.Errorf("a body of %d bytes is given as %d bytes, with a note naming %d of %d, which starts %q, want at most %d bytes without its unsettled member, each time but the last in words, and a note naming how far into the answer they reach",
+			len(long), len(body), raw, total, body[:min(len(body), 80)], modelResultLimit)
+	}
+}

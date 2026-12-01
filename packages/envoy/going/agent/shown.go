@@ -10,7 +10,9 @@ package agent
 // writes a time as a link whose words are these and whose address is that time
 // (dispatch-time:2026-11-18T11:35:00Z), which the page draws with the full date on hover.
 // packages/contracts/fixtures/shown-values.json holds both rules, written by hand from the web's,
-// and a test of the web and one of this package each hold their side to it.
+// and a test of the web and one of this package each hold their side to it. The model is given a
+// result without a member "unsettled": false of its body, which says nothing its version does not
+// (shownResult).
 
 import (
 	"bytes"
@@ -263,25 +265,35 @@ func jsonString(text string) string {
 
 // shownResult is result, a tool result as resultText saved it, as the model is given it: the same
 // text with each value of its body that the issue page writes in words followed by a field of
-// those words (shownMembers), relative to now where it is a time. The body and its words stay
-// within modelResultLimit bytes, and a body the model was given whole stays whole: where the words
-// of each of its values do not fit beside it, the words of its priorities go first, then those of
-// its times, each in the body's order, as many as fit, and each value past them is given as the
-// result holds it. A body given only as its first bytes (shortenedNote) is cut further, so each
-// value it gives is followed by its words, and its note names the bytes now given. A result that
-// holds no call's answer, or no such value, is given as it was saved. The saved step keeps the
-// result as the server answered it, which draw_block and ReadSavedResult read.
+// those words (shownMembers), relative to now where it is a time, and without the member
+// "unsettled": false of the body's outermost object (settledMember). That member, which a
+// document's text read answers, says only that the text is a stored version's own, which the
+// read's version already says, and the chat model's content filter refuses some calls that carry
+// it; a member "unsettled": true stays. The body and its words stay within modelResultLimit
+// bytes, and a body the model was given whole stays whole: where the words of each of its values
+// do not fit beside it, the words of its priorities go first, then those of its times, each in
+// the body's order, as many as fit, and each value past them is given as the result holds it. A
+// body given only as its first bytes (shortenedNote) is cut further, so each value it gives is
+// followed by its words, and its note names how far into the answer the bytes now given reach. A
+// result that holds no call's answer, or neither such a value nor such a member, is given as it
+// was saved. The saved step keeps the result as the server answered it, which draw_block and
+// ReadSavedResult read.
 func shownResult(result string, now time.Time) string {
 	saved, start, answered := readResult(result)
 	if !answered {
 		return result
 	}
-	members := shownMembers(saved.Body, now)
-	if len(members) == 0 {
-		return result
-	}
 	body := saved.Body
 	tail := result[start+len(body):]
+	from, to, settled := settledMember(body)
+	if settled {
+		// The body is readResult's own copy of the saved text, so it is cut in place.
+		body = slices.Delete(body, from, to)
+	}
+	members := shownMembers(body, now)
+	if len(members) == 0 && !settled {
+		return result
+	}
 	var out strings.Builder
 	out.Grow(len(result) + modelResultLimit - len(body) + len(shortenedNote))
 	out.WriteString(result[:start])
@@ -305,10 +317,16 @@ func shownResult(result string, now time.Time) string {
 		cut--
 	}
 	writeMembers(&out, body[:cut], members[:kept])
+	// reach is how far into the answer the bytes given go: past the member left out where it
+	// stood before the cut.
+	reach := cut
+	if settled && from < cut {
+		reach += to - from
+	}
 	if sizes := shortenedStart.FindStringSubmatch(tail); sizes != nil {
 		total, _ := strconv.Atoi(sizes[1])
 		given, _ := strconv.Atoi(sizes[2])
-		fmt.Fprintf(&out, shortenedNote, total, cut)
+		fmt.Fprintf(&out, shortenedNote, total, reach)
 		tail = strings.TrimPrefix(tail, fmt.Sprintf(shortenedNote, total, given))
 	}
 	out.WriteString(tail)
@@ -349,4 +367,60 @@ func writeMembers(out *strings.Builder, body []byte, members []shownMember) {
 		from = member.at
 	}
 	out.Write(body[from:])
+}
+
+// settledKey names the member settledMember finds.
+const settledKey = "unsettled"
+
+// settledMember is where body, a tool result's JSON, holds the member "unsettled": false in its
+// outermost object: the bytes from from to to, which hold the member and the comma that joins it
+// to the member before it, or, where it is the object's first member, to the member after it,
+// each with the space before it, so body without them is the same JSON less that member. It is
+// false where body is no object, or its object holds no such member before body ends or stops
+// being JSON.
+func settledMember(body []byte) (from, to int, found bool) {
+	if !bytes.Contains(body, []byte(`"`+settledKey+`"`)) {
+		return 0, 0, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return 0, 0, false
+	}
+	// A member starts where the object's { ends, or the value before it does: from is read before
+	// More, which reads past the space after it.
+	from = int(decoder.InputOffset())
+	for first := true; decoder.More(); first = false {
+		key, err := decoder.Token()
+		if err != nil {
+			return 0, 0, false
+		}
+		value, err := decoder.Token()
+		if err != nil {
+			return 0, 0, false
+		}
+		if key == settledKey && value == false {
+			to = int(decoder.InputOffset())
+			if rest := bytes.TrimLeft(body[to:], " \t\r\n"); first && len(rest) > 0 && rest[0] == ',' {
+				to = len(body) - len(rest) + 1
+			}
+			return from, to, true
+		}
+		// A value that is an object or a list is read to its end.
+		for depth := 0; ; {
+			switch value {
+			case json.Delim('{'), json.Delim('['):
+				depth++
+			case json.Delim('}'), json.Delim(']'):
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+			if value, err = decoder.Token(); err != nil {
+				return 0, 0, false
+			}
+		}
+		from = int(decoder.InputOffset())
+	}
+	return 0, 0, false
 }
