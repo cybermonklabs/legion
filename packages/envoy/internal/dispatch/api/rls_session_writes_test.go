@@ -4,8 +4,10 @@ package api
 // TestOutboxAndRoutesWithholdFromHiddenSessions: a write that gives a session work of an issue,
 // or sends it an item, is refused 403 SESSION_OUTSIDE_PROJECT when the session does not see the
 // issue's project, and 503 ENVOY_UNAVAILABLE when the verdict depends on a listener list that has
-// expired and the listener does not answer the refresh. The outbox's rows of the same test name
-// are package outbox's (rls_withhold_test.go).
+// expired and the listener does not answer the refresh. The rows' writer sees each session they
+// name (placeSessions): a write naming a session its writer cannot see is refused nothing
+// (TestAWriteJudgedWhenItIsSentIsRefusedNothing). The outbox's rows of the same test name are
+// package outbox's (rls_withhold_test.go).
 
 import (
 	"context"
@@ -116,7 +118,8 @@ type writesWorld struct {
 
 // newWritesWorld builds the write rows' world: with public, the deployment with no private
 // project and no limited member (rlsOwner and rlsMember, rlsOpen), and otherwise the people of
-// rls_world_test.go with rlsOpen and rlsHush, rlsHush private. writesOutside is tied to rlsMember.
+// rls_world_test.go with rlsOpen and rlsHush, rlsHush private. writesOutside is tied to rlsMember,
+// and it and writesListed have acted in rlsOpen, so rlsOwner sees both (placeSessions).
 func newWritesWorld(t *testing.T, public bool) *writesWorld {
 	t.Helper()
 	database := storetest.Open(t)
@@ -131,11 +134,26 @@ func newWritesWorld(t *testing.T, public bool) *writesWorld {
 		t.Fatalf("tie %s to %s: %v", writesOutside, rlsMember, err)
 	}
 	world := newWritesServer(t, database, rlsServerConfig{}, projects...)
+	placeSessions(t, database, rlsOpen, writesOutside, writesListed)
 	if !public {
 		makeRLSPrivate(t, database, world.deps.Events, rlsHush)
 	}
 	world.awaitWork(t)
 	return world
+}
+
+// placeSessions records each of sessions as one that acted in project (a session_projects pair),
+// as its proved write there would, so that a viewer who sees project sees the session
+// (access.SessionClause, with the pairs filled): the write rows' writer, rlsOwner, sees every
+// session they name, and a refusal of one shows nothing the writer could not see already.
+func placeSessions(t *testing.T, database *store.Store, project string, sessions ...string) {
+	t.Helper()
+	for _, session := range sessions {
+		if _, err := database.Pool.Exec(context.Background(),
+			`insert into session_projects (session_id, project_key) values ($1, $2)`, session, project); err != nil {
+			t.Fatalf("place %s in %s: %v", session, project, err)
+		}
+	}
 }
 
 // newWritesServer is a write rows' server on database, built with config and the stand-in
@@ -407,14 +425,14 @@ func (w *writesWorld) requireMade(t *testing.T, write sessionWrite, session, see
 
 // TestOutboxAndRoutesWithholdFromHiddenSessions: a write that routes an issue to a session, adds
 // it to an ask's followers, claims in its name, mentions it or a role it holds, or sends it a
-// targeted message, is refused 403 SESSION_OUTSIDE_PROJECT when the session does not see the
-// issue's project, and 503 ENVOY_UNAVAILABLE when that depends on a listener list the listener
-// does not renew; with no private project and no limited member every such write is made as on
-// main (W6). A broker-issued token's requests tie its session to the person the token names,
-// which bounds what the session sees by that person's sight (W7), and record the token's project
-// list for its session, a token that expires later replacing an earlier one's, which decides the
-// private projects a session the listener does not list sees (W8). The outbox's rows of this name
-// are package outbox's.
+// targeted message, naming a session its writer sees, is refused 403 SESSION_OUTSIDE_PROJECT when
+// the session does not see the issue's project, and 503 ENVOY_UNAVAILABLE when that depends on a
+// listener list the listener does not renew; with no private project and no limited member every
+// such write is made as on main (W6). A broker-issued token's requests tie its session to the
+// person the token names, which bounds what the session sees by that person's sight (W7), and
+// record the token's project list for its session, a token that expires later replacing an
+// earlier one's, which decides the private projects a session the listener does not list sees
+// (W8). The outbox's rows of this name are package outbox's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	t.Parallel()
 	t.Run("W1_route_to_a_session_outside_priv_is_refused", func(t *testing.T) {
@@ -505,7 +523,9 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		// list of its latest-expiring token decides which private projects it sees. After a
 		// request under a token listing rlsOpen alone, a route of rlsHush's issue to it is refused
 		// with nothing written; after one under a token listing rlsHush, which expires later and
-		// whose list replaces the first, the same route is made, the control.
+		// whose list replaces the first, the same route is made, the control. The session has acted
+		// in rlsOpen, so the writer sees it (placeSessions).
+		placeSessions(t, w.database, rlsOpen, writesTokenListed)
 		w.whoamiUnder(t, world.caller, world.says("a-broker-token-of-bobs-listing-open", writesTokenListed, rlsMember, time.Hour, rlsOpen))
 		w.requireRefused(t, route, writesTokenListed, rlsHush)
 		w.whoamiUnder(t, world.caller, world.says("a-broker-token-of-bobs-listing-hush", writesTokenListed, rlsMember, 2*time.Hour, rlsHush))

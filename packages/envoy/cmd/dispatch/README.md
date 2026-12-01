@@ -6520,6 +6520,7 @@ Each item below names a path with its method and identity, then its purpose.
   No `id`, more than 100, a value that is no session id, or one longer than 2048 bytes is `400 INVALID_QUERY` naming `id`; a parameter it does not take is read by nothing.
   2048 bytes is `text.MaxTargetBytes`, the bound on every reference's target id, and a session reference's target id is the session id itself, so no reference in text names a longer one.
   It admits exactly the callers `GET /api/v1/agents/{session_id}/messages` admits, and reads `session` as that route and every person route do: the session the request acts for, which a credential that proved another session is refused (`403 ACTOR_SESSION_MISMATCH`).
+  It answers only the sessions the caller sees, as `GET /api/v1/agents` does (`access.SessionClause`): a session the caller cannot see gets no row, as one with no record gets none.
 
 - `/api/v1/agents/{session_id}/answers?since=&max_chars=` (GET; cookie, trusted header, or bearer)
 
@@ -8786,11 +8787,12 @@ Each item below names a status and code, then its meaning.
   A session with neither list, such as one that never presented a broker-issued token and that the listener does not list, sees only the public projects.
   The message names the session, the project and what proves a session's sight of it; nothing of the write is stored and nothing is sent.
   Each such write is on an issue, an ask or a document the writer reads, read as the writer reads it, so the project it names is one the writer sees; one the writer does not see gets the route's answer for one that does not exist.
+  Only a session the writer sees (`access.SessionClause`, the rule `GET /api/v1/agents` keeps) is refused: a session the writer cannot see is refused nothing, since a refusal would show the writer that it exists, and the write is made and its sends are judged when they are made, as below.
   Where the verdict rests on the session's token list and the stored listener record has expired, Dispatch asks the listener again first; when the listener does not answer, the write is `503 ENVOY_UNAVAILABLE`, naming the session and the project, and nothing is written.
   With no private project and no limited member every session sees every project, so no write is refused and the listener is not asked.
-  A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, and the send to a role's holder the send's resolution names, go only to a session that sees the project:
+  A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, the send to a role's holder the send's resolution names (a reply that takes its thread's role target, a message to a role nobody held when it was written), and the copy Dispatch queues for a session no listener knows, go only to a session that sees the project:
   any other attempt settles failed with a reason that starts `withheld: `, which no later try outlasts;
-  one whose session's sight Dispatch could not read settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, which a later try outlasts.
+  a send whose session's sight Dispatch could not read sends nothing and is tried again, and settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, only once its tries have run out.
 
 ## Tests
 

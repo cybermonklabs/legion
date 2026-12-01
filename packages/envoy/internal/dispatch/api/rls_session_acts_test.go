@@ -176,6 +176,30 @@ func (w *actsWorld) requireAgents(t *testing.T, version, after string, holds, la
 	}
 }
 
+// requireKnown fails t unless the viewer's GET /api/v1/agents/known, asked about each of holds and
+// lacks, answers each of holds and none of lacks, after what names.
+func (w *actsWorld) requireKnown(t *testing.T, after string, holds, lacks []string) {
+	t.Helper()
+	answered := w.serve(t, w.caller.presenting(t, http.MethodGet, knownSessionsPath(slices.Concat(holds, lacks)...), w.viewer, nil))
+	if answered.Code != http.StatusOK {
+		t.Fatalf("the viewer's GET /api/v1/agents/known: %d %s, want 200", answered.Code, cutBody(answered.Body.String()))
+	}
+	known := []string{}
+	for _, session := range decodeBody[knownSessions](t, answered).Sessions {
+		known = append(known, session.SessionID)
+	}
+	for _, session := range holds {
+		if !slices.Contains(known, session) {
+			t.Errorf("%s, the viewer's GET /api/v1/agents/known answers %v, which leaves out %s", after, known, session)
+		}
+	}
+	for _, session := range lacks {
+		if slices.Contains(known, session) {
+			t.Errorf("%s, the viewer's GET /api/v1/agents/known answers %v, which holds %s", after, known, session)
+		}
+	}
+}
+
 // requireOnlyOwn fails t unless the viewer's agents list holds its own session alone.
 func (w *actsWorld) requireOnlyOwn(t *testing.T, after string) {
 	t.Helper()
@@ -239,8 +263,8 @@ func actsFill(t *testing.T, database *store.Store) int64 {
 // reads the proven mark: a marked act, a session's or a person's act's session, records its pair,
 // an unmarked one records it where the mark may not yet have been written - before the first
 // marked event plus the rollout's margin, or anywhere when no event carries the mark - and not
-// after that line (P6). Both versions of the agents list keep only the sessions
-// access.SessionClause passes for the viewer (P7).
+// after that line (P6). Both versions of the agents list, and GET /api/v1/agents/known, keep only
+// the sessions access.SessionClause passes for the viewer (P7).
 func TestSessionActsAreRecordedAndFilled(t *testing.T) {
 	t.Parallel()
 	t.Run("P1_before_the_fill_only_the_viewers_own_session", func(t *testing.T) {
@@ -459,5 +483,8 @@ func TestSessionActsAreRecordedAndFilled(t *testing.T) {
 		for _, version := range []string{"v1", "v2"} {
 			w.requireAgents(t, version, "with the pairs filled", []string{actsViewer, actsListedOpen}, []string{actsListedHush})
 		}
+		// The agents list has stored the listener's answer, which lists all three, so each is a
+		// session Dispatch holds a record of: only the session rule leaves actsListedHush out.
+		w.requireKnown(t, "with the pairs filled", []string{actsViewer, actsListedOpen}, []string{actsListedHush})
 	})
 }

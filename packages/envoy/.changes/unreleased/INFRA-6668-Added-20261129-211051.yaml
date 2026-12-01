@@ -9,8 +9,12 @@ body: |-
   adds it to an ask's followers, claims in its name, mentions it or a role it holds, or sends it a
   targeted message is refused
   `403 SESSION_OUTSIDE_PROJECT` with nothing written or sent, and `503 ENVOY_UNAVAILABLE` where
-  the verdict rests on a listener list the listener does not renew; a later send of a mention or a
-  message to such a session settles failed under `withheld:`. A request under a broker-issued
+  the verdict rests on a listener list the listener does not renew, when the writer sees that
+  session; a session the writer cannot see is refused nothing, so no refusal shows that it exists.
+  Every later send of a mention or a message to such a session, by its lane, a Retry, the delivery
+  sweep or the copy Dispatch queues for a session no listener knows, settles failed under
+  `withheld:`, and a send whose sight Dispatch could not read sends nothing and is tried again. A
+  request under a broker-issued
   token that names a person ties the token's session to that person, once in each Dispatch
   process, so a limited member's session is shown only the projects that person sees; a token
   that names no person ties its session to nobody. Every broker-issued token except an
@@ -39,9 +43,10 @@ body: |-
   the heartbeat); the document socket answers a hidden room as one nobody holds and closes a socket
   that lost its room with 4412. Dispatch records each project a session acts in under a
   broker-issued token that proved it, as itself or for its person, fills those records once at
-  start from the stored events (logging the pairs at Info), and `GET /api/v1/agents` and
-  `GET /api/v2/agents` list only the sessions the session rule lets the viewer see: while a
-  project is private and before the fill has committed, only the viewer's own. With no private
+  start from the stored events (logging the pairs at Info), and `GET /api/v1/agents`,
+  `GET /api/v2/agents` and `GET /api/v1/agents/known` answer only the sessions the session rule
+  lets the viewer see: while a project is private and before the fill has committed, only the
+  viewer's own. With no private
   project and no limited member every delivery, write, proxy read, agents list and socket frame
   answers as before.
 time: 2026-11-29T21:10:51Z

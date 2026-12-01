@@ -47,13 +47,18 @@ type latestTokenWorld struct {
 }
 
 // newLatestTokenWorld builds the world with processes servers, the first of which made the
-// projects and their issues.
+// projects and their issues. The sessions the rows name have acted in rlsOpen, so rlsOwner, the
+// rows' writer, sees each of them (placeSessions): a write naming a session its writer cannot see
+// is refused nothing (TestAWriteJudgedWhenItIsSentIsRefusedNothing). A pair in a public project
+// decides nothing the rows judge: the session's sight does not read session_projects
+// (access.SessionSeesProjectClause), and the content rule is bounded by the reach of rlsHush.
 func newLatestTokenWorld(t *testing.T, processes int) *latestTokenWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	seedRLSPeople(t, database)
 	broker := ciphertokentest.NewStubBroker(t)
 	first := newWritesServer(t, database, rlsServerConfig{broker: broker}, rlsOpen, rlsHush)
+	placeSessions(t, database, rlsOpen, writesTokenListed, tokenUndatedMember, tokenUndatedLimited)
 	makeRLSPrivate(t, database, first.deps.Events, rlsHush)
 	listOnProject(t, database, rlsHush, "person", rlsMember)
 	first.awaitWork(t)

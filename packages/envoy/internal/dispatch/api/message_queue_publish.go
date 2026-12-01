@@ -60,7 +60,9 @@ func (s *server) mayQueueForUnknownSession(
 // not a second copy.
 //
 // A session that does not see the message's project, its issue's, has nothing queued: the
-// attempt settles failed with why (withheldFromSession), as a send to it does.
+// attempt settles failed with why (withheldFromSession), as a send to it does. One whose sight
+// Dispatch could not judge has nothing queued on that read either, and its sender queues it
+// again on a take-over window of its own (deliverMessageWith).
 //
 // A publish that fails queues nothing: the attempt then settles failed with failure and the
 // publish's own error, so the person can retry it.

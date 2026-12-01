@@ -109,18 +109,34 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
-// agentSessionsSeenQuery keeps, of $1 the listed sessions' ids, each one access.SessionClause
-// passes for the request's viewer, whose settings the request store sent (dispatch_viewer()).
-// With no private project an open viewer passes every session in the clause's own SQL and reads no
-// row, so the list is as before a project could be private.
+// agentSessionSeen is the session rule every read of the agents a caller sees keeps
+// (access.SessionClause) for the session idExpr names and the request's viewer, whose settings
+// the request store sent (dispatch_viewer()): the agents list (agentSessionsSeenQuery) and the
+// known-sessions read (knownSessionsStatement). With no private project an open viewer passes
+// every session in the clause's own SQL and reads no row, so each read is as before a project
+// could be private.
+func agentSessionSeen(idExpr string) string {
+	return access.SessionClause(idExpr, "(select dispatch_viewer())")
+}
+
+// agentSessionsSeenQuery keeps, of $1 the listed sessions' ids, each one the session rule passes
+// for the request's viewer (agentSessionSeen).
 var agentSessionsSeenQuery = `
 		select listed.id
 		from unnest($1::text[]) as listed (id)
-		where ` + access.SessionClause("listed.id", "(select dispatch_viewer())")
+		where ` + agentSessionSeen("listed.id")
 
-// agentSessionsSeen is the set of sessionIDs the request's viewer may see (agentSessionsSeenQuery).
+// agentSessionsSeen is the set of sessionIDs the request's viewer may see (agentSessionsSeenQuery),
+// read on the request store: the agents list of both versions (agentRows).
 func (s *server) agentSessionsSeen(ctx context.Context, sessionIDs []string) (map[string]bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, agentSessionsSeenQuery, sessionIDs)
+	return sessionsSeenThrough(ctx, s.deps.Store.Pool, sessionIDs)
+}
+
+// sessionsSeenThrough is agentSessionsSeen read through q, which sends the request's viewer
+// (dispatch_viewer()): the request store's pool, or a write's own transaction, which a write that
+// judges a session's sight asks whether its writer sees that session (refusalOfSeenSession).
+func sessionsSeenThrough(ctx context.Context, q queryer, sessionIDs []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, agentSessionsSeenQuery, sessionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query the agents the viewer sees: %w", err)
 	}

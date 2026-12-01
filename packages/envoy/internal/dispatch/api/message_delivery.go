@@ -856,7 +856,10 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // Each try, and the copy Dispatch queues, is made only to a session that sees the message's
 // project, its issue's (withheldFromDelivery, queueForUnknownSession): a session that does not is
 // sent nothing, and the attempt settles failed under projectWithheldPrefix, which no later try
-// outlasts. The role's holder a renewed resolution names is judged so too.
+// outlasts. The role's holder a renewed resolution names is judged so too. A try or a queue whose
+// session's sight Dispatch could not judge - a read that failed (sightUnreadPrefix), or a list
+// the listener did not renew - sends nothing and is tried again: a try on the take-over pacing,
+// and a queue on a take-over window of its own once the tries have spent theirs.
 //
 // judged is a resolution of the message's target its caller made before the message was written
 // (judgeMessageTarget), which the first resolution here takes as its own while the route it would
@@ -960,7 +963,32 @@ func (s *server) deliverMessageWith(
 			return model.MessageDelivery{}, err
 		}
 		if held {
-			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
+			// A queue whose session's sight could not be judged publishes nothing and is tried
+			// again, renewing the claim first as every try does. A queue that published, one that
+			// was withheld, and one whose publish failed (queueFailure, which keeps the last try's
+			// "no live session" in front) end the tries and settle as they stand.
+			unknown := outcome.failure
+			queue := s.newTakeoverRetry()
+			err = queue.retry(ctx,
+				func() string {
+					outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, unknown)
+					if strings.HasPrefix(outcome.failure, noLiveSessionPrefix) {
+						return ""
+					}
+					return outcome.failure
+				},
+				func() (bool, error) {
+					renewed, stillHeld, err := s.holdMessageDeliveryClaim(ctx, message, pending, pending)
+					if stillHeld {
+						pending = renewed
+					}
+					held = stillHeld
+					return stillHeld, err
+				},
+			)
+			if err != nil {
+				return model.MessageDelivery{}, err
+			}
 		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)

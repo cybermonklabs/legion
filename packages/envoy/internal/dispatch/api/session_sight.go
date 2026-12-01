@@ -26,10 +26,13 @@ import (
 // (claimIssueAs, both versions' claim), a comment's mention of a session, or of a role whose holder
 // the mention resolves to a session, on an issue or a document (writeComment), and a targeted
 // issue message to a session, to a role whose holder is a session, or a person's reply that
-// inherits its thread's session target (createStoredMessage). It refuses unconditionally: every
-// such write is on an issue, an ask or a document the writer reads, read as the writer reads it
-// (projectSeenByWriter, askProjectSeenByWriter), so the refusal names a project the writer sees,
-// and the session it names is the one the writer named.
+// inherits its thread's session target (createStoredMessage). Every such write is on an issue, an
+// ask or a document the writer reads, read as the writer reads it (projectSeenByWriter,
+// askProjectSeenByWriter), so the refusal names a project the writer sees, and the session it
+// names is the one the writer named. It refuses only a session the writer sees
+// (access.SessionClause, refusalOfSeenSession): a refusal of one the writer cannot see would show
+// the writer that the session exists, so such a write is refused nothing and made, and its copies
+// are judged when they are sent, as below.
 //
 // The session's sight is the session's, never the writer's: it is read as the server, on the
 // system store before the write's transaction opens (readSight), or as the owner inside it where
@@ -42,10 +45,12 @@ import (
 //
 // What no writer asks for at the moment of the send - a mention's or a message's send made after
 // its write, by its sender's lane, a Retry or the delivery sweep, a role whose holder the send's
-// resolution names, or a copy Dispatch queues for a session the listener does not know - is
-// judged again at the send itself (withheldFromDelivery, withheldFromSession): such a session is
-// sent nothing, and the attempt settles failed with why, which is what its card shows the person
-// who wrote it.
+// resolution names (a reply that takes its thread's role target, a message to a role no session
+// held when it was written), a session the writer could not see, or a copy Dispatch queues for a
+// session the listener does not know - is judged again at the send itself (withheldFromDelivery,
+// withheldFromSession): such a session is sent nothing, and the attempt settles failed with why,
+// which is what its card shows the person who wrote it. A sight Dispatch could not judge sends
+// nothing on that read and is tried again.
 //
 // A write or a delivery of no project - a direct message, a file of an agent's conversation - is
 // judged by nothing here. With no private project and no limited member every session sees every
@@ -235,11 +240,34 @@ func (s *server) sightRefusal(sight access.SessionSight, session, project, what 
 	return errorf(apicode.SessionOutsideProject, sessionOutsideProjectText, session, project, what, project, project)
 }
 
+// refusalOfSeenSession is refusal, a write's refusal by session's sight (sightRefusal), where the
+// writer sees session by the rule the agents list keeps (access.SessionClause, read through q
+// under the request's viewer: sessionsSeenThrough), and nil where the writer does not or refusal
+// is nil. A refusal names the session, 403 SESSION_OUTSIDE_PROJECT and 503 ENVOY_UNAVAILABLE
+// alike, so a refusal of a session the writer cannot see would show the writer that the session
+// exists: such a write is refused nothing and made, and each of its copies is judged when it is
+// sent (withheldFromDelivery, withheldFromSession, and the outbox's destinations.withheld).
+// Whether the writer sees the session is read only for a session the rule refuses.
+func refusalOfSeenSession(ctx context.Context, q queryer, refusal error, session string) error {
+	if refusal == nil {
+		return nil
+	}
+	seen, err := sessionsSeenThrough(ctx, q, []string{session})
+	if err != nil {
+		return err
+	}
+	if !seen[session] {
+		return nil
+	}
+	return refusal
+}
+
 // refuseSessionsOutsideProject refuses, before the write's transaction opens, a write that gives
 // each of sessions work of project, or sends it one of project's items (what), for the first of
-// them that does not see project (readSight, sightRefusal). project is one the writer reads, ""
-// for a write of no project or on an issue or a document the writer does not see, which the write
-// answers itself: such a write, and one that names no session, reads nothing here.
+// them that does not see project (readSight, sightRefusal) and that the writer sees
+// (refusalOfSeenSession, read on the request store under the writer's viewer). project is one the
+// writer reads, "" for a write of no project or on an issue or a document the writer does not see,
+// which the write answers itself: such a write, and one that names no session, reads nothing here.
 func (s *server) refuseSessionsOutsideProject(ctx context.Context, sessions []string, project, what string) error {
 	if project == "" || len(sessions) == 0 {
 		return nil
@@ -249,7 +277,15 @@ func (s *server) refuseSessionsOutsideProject(ctx context.Context, sessions []st
 		return err
 	}
 	for _, session := range sessions {
-		if err := s.sightRefusal(sight, session, project, what); err != nil {
+		refusal := s.sightRefusal(sight, session, project, what)
+		if refusal == nil {
+			continue
+		}
+		pool, err := s.readyPool()
+		if err != nil {
+			return err
+		}
+		if err := refusalOfSeenSession(ctx, pool, refusal, session); err != nil {
 			return err
 		}
 	}
@@ -271,9 +307,10 @@ func (s *server) refuseSessionOutsideIssue(ctx context.Context, key, session, wh
 // refuseSessionOutsideProjectIn is the refusal of sightRefusal judged inside the write's
 // transaction tx, for a session the write knows only there, a reply's inherited target: the
 // session's ties and the listener record are read as the owner (store.AsOwner), never under the
-// writer's row security. It refreshes nothing, so the write refreshes the record before tx opens
-// (refreshBeforeSightInTransaction), and a verdict that still depends on an expired list is 503
-// ENVOY_UNAVAILABLE.
+// writer's row security, and whether the writer sees the session under the writer's viewer, on tx
+// itself (refusalOfSeenSession). It refreshes nothing, so the write refreshes the record before tx
+// opens (refreshBeforeSightInTransaction), and a verdict that still depends on an expired list is
+// 503 ENVOY_UNAVAILABLE.
 func (s *server) refuseSessionOutsideProjectIn(ctx context.Context, tx pgx.Tx, session, project, what string) error {
 	if project == "" {
 		return nil
@@ -286,7 +323,7 @@ func (s *server) refuseSessionOutsideProjectIn(ctx context.Context, tx pgx.Tx, s
 	}); err != nil {
 		return err
 	}
-	return s.sightRefusal(sight, session, project, what)
+	return refusalOfSeenSession(ctx, tx, s.sightRefusal(sight, session, project, what), session)
 }
 
 // sessionTargets is the session each of targets names (session:<id>), in order; a role names none
