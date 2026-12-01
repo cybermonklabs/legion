@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import after from "../fixtures/live/after.json";
 import agent from "../fixtures/live/agent.json";
-import subscribeBacklinkCount from "../fixtures/live/backlink-count-subscribe.json";
 import backlinkCount from "../fixtures/live/backlink-count.json";
+import subscribeBacklinkCount from "../fixtures/live/backlink-count-subscribe.json";
 import delta from "../fixtures/live/delta.json";
 import ended from "../fixtures/live/ended.json";
 import error from "../fixtures/live/error.json";
