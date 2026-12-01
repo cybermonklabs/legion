@@ -934,6 +934,8 @@ var nestedKeys = []memberGroup{
 	{Path: answersKey, Members: []member{
 		{Name: "routes_file", Default: "none: a block that names a provider and no routes file is refused", RequiredBy: "when `providers` names a provider",
 			Description: "The Oh My Pi model-routes file (`models.yml`) the deployment's agents read, a relative path resolved against this file's directory and an absolute one kept as written. The loader reads it, `legion config check` included, for the names of its providers, the keys of its top-level `providers` mapping, and refuses a file it cannot read or parse or that holds no such mapping. The answer engine uses it to build its routes."},
+		{Name: "runner_socket", Default: "none: Oh My Pi runs on the daemon's host", RequiredBy: "no",
+			Description: "Absolute path of the answer runner's Unix socket. When set, the daemon waits for the runner to answer at boot, then runs each answer's Oh My Pi in the runner through that socket."},
 		{Name: "providers", Default: "none: the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when the answer loop is to run: it names each model provider the loop may call",
 			Description: "The model providers the loop may call, each keyed by the name `routes_file` gives it, whatever API it uses (`anthropic-messages`, `openai-responses`, `openai-completions`), with the endpoint it is called at and its key; a provider of the routes file with no entry here is one the loop does not call, and a key the routes file does not name is refused."},
 		{Name: "prices", Default: "none: a block that names a provider and prices no model is refused", RequiredBy: "when `providers` names a provider",

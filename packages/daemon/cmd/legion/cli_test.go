@@ -82,6 +82,7 @@ var legionCommands = [][]string{
 // to. Each sets Hidden, so neither help nor completion offers it, its group's included.
 var legionHidden = [][]string{
 	{"worker-shim"},
+	{"answer-runner"}, {"answer-relay"},
 	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},

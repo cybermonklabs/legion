@@ -310,6 +310,22 @@ github_apps:
   review:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
+
+# To enable answers, run `legion answer-runner --socket /run/legion-answers/runner.sock`
+# in a native sidecar (initContainers with restartPolicy: Always). Use the daemon's image and UID.
+# Mount an emptyDir named answer-runner at /run/legion-answers in both containers.
+# Set sizeLimit: 2Gi and omit medium: Memory so the volume uses the node's disk.
+# Mount the sessions DSN file and each provider's api_key_file at the same paths in both containers.
+# Set the sidecar's memory request and limit to 4Gi each.
+# answers:
+#   runner_socket: /run/legion-answers/runner.sock
+#   routes_file: /etc/legion/models.yml
+#   conversation_store:
+#     dsn_file: /etc/legion/session-dsn
+#   providers:
+#     openai: {base_url: https://gateway.example.com/openai, api_key_file: /etc/legion/openai-key}
+#   prices:
+#     openai/gpt-6.1: {input: 1, output: 1, cache_write: 1, cache_read: 1}
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
 #   implementer: claude                # merger) on omp, the default, or claude: Claude Code under
 #                                      # `legion claude-bridge`, which runs under either runtime. In a pod,

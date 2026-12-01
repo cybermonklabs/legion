@@ -1,0 +1,197 @@
+package answerrunner
+
+import (
+	"bytes"
+	"context"
+	"encoding/gob"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/subreaper"
+)
+
+// handshakeTimeout bounds the first frame of a connection that has not asked to run a command yet.
+const handshakeTimeout = 5 * time.Second
+
+// Serve listens on socket until ctx ends, then closes all connections and waits for their command
+// groups. It holds its direct children in subreaper.Guard so their waits keep their own statuses.
+func Serve(ctx context.Context, socket string, logf func(string, ...any)) error {
+	guard := subreaper.NewGuard()
+	stopReaping, err := guard.Serve(logf)
+	if err != nil {
+		return err
+	}
+	defer stopReaping()
+	listener, err := listen(socket)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	serving, cancel := context.WithCancel(ctx)
+	var connections sync.WaitGroup
+	defer func() { cancel(); connections.Wait() }()
+	stopListening := context.AfterFunc(serving, func() { _ = listener.Close() })
+	defer stopListening()
+	for {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			if serving.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		connections.Go(func() { serveCommand(serving, conn, guard.Starter()) })
+	}
+}
+
+// listen replaces a stale socket but leaves any other file at socket alone. Only the sidecar's
+// own user can connect to the socket, which must live in a directory both containers can read.
+func listen(socket string) (*net.UnixListener, error) {
+	if !filepath.IsAbs(socket) {
+		return nil, fmt.Errorf("--socket must name an absolute path")
+	}
+	if info, err := os.Lstat(socket); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("%s is not a socket", socket)
+		}
+		if err := os.Remove(socket); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	// The runner is a dedicated process starting its only listener. Block other users at bind,
+	// then restore the inherited mask before any command can start.
+	mask := syscall.Umask(0o177)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	syscall.Umask(mask)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(socket, 0o600); err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	return listener, nil
+}
+
+// serveCommand answers a ping or starts one command and sends its exit after its output. Closing
+// the connection ends the command's context, so procgroup.Configure stops its entire group.
+func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.Starter) {
+	defer conn.Close()
+	stopClosing := context.AfterFunc(parent, func() { _ = conn.Close() })
+	defer stopClosing()
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	kind, body, err := readFrame(conn, maxInvocation, nil)
+	if err != nil {
+		return
+	}
+	frames := &frameWriter{out: conn}
+	if kind == framePing && len(body) == 0 {
+		_ = frames.send(framePong, nil)
+		return
+	}
+	if kind != frameRun {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+	fail := func(err error) {
+		_, _ = frames.stream(frameStderr, fmt.Appendf(nil, "answer runner: %v\n", err))
+		_ = frames.send(frameExit, []byte{1})
+	}
+	var req invocation
+	if err := gob.NewDecoder(bytes.NewReader(body)).Decode(&req); err != nil {
+		fail(err)
+		return
+	}
+	if len(req.Argv) == 0 || !filepath.IsAbs(req.Argv[0]) || !filepath.IsAbs(req.Dir) {
+		fail(fmt.Errorf("the command needs an absolute executable path and working directory"))
+		return
+	}
+	stdin, feed, err := os.Pipe()
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer feed.Close()
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, req.Argv[0], req.Argv[1:]...)
+	cmd.Dir, cmd.Env = req.Dir, req.Env
+	if cmd.Env == nil {
+		cmd.Env = []string{} // exec must not inherit the runner's environment.
+	}
+	cmd.Stdin = stdin
+	cmd.Stdout, cmd.Stderr = output{frames, frameStdout}, output{frames, frameStderr}
+	procgroup.Configure(cmd)
+	done, err := start(cmd)
+	_ = stdin.Close()
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer done()
+	input := make(chan []byte, 1)
+	var streams sync.WaitGroup
+	streams.Go(func() {
+		defer cancel()
+		defer conn.Close()
+		defer close(input)
+		readStdin(conn, input)
+	})
+	streams.Go(func() { feedStdin(feed, frames, input) })
+	defer func() { _ = conn.Close(); _ = feed.Close(); streams.Wait() }()
+	if err := cmd.Wait(); ctx.Err() == nil {
+		if cmd.ProcessState == nil {
+			fail(err)
+		} else if err == nil || procgroup.Ended(err).Exited != nil {
+			_ = frames.send(frameExit, []byte{byte(cmd.ProcessState.ExitCode())})
+		} else if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			_ = frames.send(frameExit, []byte{128 + byte(status.Signal())})
+		} else {
+			fail(err)
+		}
+	}
+}
+
+// readStdin detects a disconnect even if feedStdin is blocked. It refuses frames sent after EOF
+// or sent faster than the relay's acknowledgement rule allows.
+func readStdin(conn io.Reader, input chan<- []byte) {
+	eof := false
+	for {
+		kind, body, err := readFrame(conn, streamChunk, nil)
+		if err != nil || kind != frameStdin || eof {
+			return
+		}
+		eof = len(body) == 0
+		select {
+		case input <- body:
+		default:
+			return
+		}
+	}
+}
+
+// feedStdin writes the pending frame before acknowledging it. A child can close its stdin early;
+// later input is discarded in that case, but its output and status still belong to the relay.
+func feedStdin(pipe *os.File, frames *frameWriter, input <-chan []byte) {
+	for body := range input {
+		if len(body) == 0 {
+			_ = pipe.Close()
+			return
+		}
+		_, _ = pipe.Write(body)
+		if err := frames.send(frameStdinAck, nil); err != nil {
+			return
+		}
+	}
+}

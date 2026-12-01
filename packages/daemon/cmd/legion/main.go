@@ -365,6 +365,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, ok := daemon.AnswersOMPLine(context.Background(), cfg, os.Getenv); ok {
 		fmt.Fprintln(stdout, line)
 	}
+	if line, ok := daemon.AnswersMemoryLine(context.Background(), cfg); ok {
+		fmt.Fprintln(stdout, line)
+	}
 	if line, ok := daemon.AnswersToolsLine(cfg, os.LookupEnv); ok {
 		fmt.Fprintln(stdout, line)
 	}

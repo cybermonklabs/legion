@@ -263,6 +263,7 @@ var settingsExcluded = map[string]string{
 	// and no other daemon code reads yet.
 	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Answers.RoutesFile":             "not shown yet: answers.routes_file, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.RunnerSocket":           "not shown yet: answers.runner_socket, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Answers.Providers":              "not shown yet: answers.providers, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Answers.Prices":                 "not shown yet: answers.prices, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Answers.ConversationStore":      "not shown yet: answers.conversation_store, part of the answers block, which the settings leave out whole (Config.Answers)",

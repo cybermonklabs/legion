@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -40,30 +39,40 @@ type answering struct {
 	handoffs *intake.Handoffs
 	loop     *answerloop.Loop
 	host     answer.HostOMP
-	engine   *answer.Engine
-	runMu    sync.Mutex
-	closed   bool
-	ctx      context.Context
-	cancel   context.CancelFunc
+	// start is the starter checkAnswersHost used for the release and attachAnswers gives the engine.
+	start  procgroup.Starter
+	engine *answer.Engine
+	runMu  sync.Mutex
+	closed bool
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-// checkAnswersHost runs after the image probe and before any consumer or machine starts.
-func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Config, getenv func(string) string, report bootprobe.ImageReport) {
+// checkAnswersHost chooses the starter and checks the release after the image probe, before any
+// consumer or machine starts. A failed check leaves no answer loop.
+func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Config, getenv func(string) string, report bootprobe.ImageReport, options answerLaunchOptions) {
 	if cfg.Answers == nil {
 		return
 	}
+	start, why, err := options.starter(ctx, *cfg.Answers)
+	if err != nil {
+		w.log.Warn("answers: off", "why", err.Error())
+		return
+	}
+	if why != "" {
+		w.log.Warn(answerMemoryShared, "why", why)
+	}
 	var host answer.HostOMP
-	var err error
 	if cfg.Runtime.Name == "kubernetes" {
-		host, err = answer.CheckHost(ctx, cfg.OmpInvocation, getenv, procgroup.NoReaper, report.OmpVersion)
+		host, err = answer.CheckHost(ctx, cfg.OmpInvocation, getenv, start, report.OmpVersion)
 	} else {
-		host, err = answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, procgroup.NoReaper)
+		host, err = answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, start)
 	}
 	if err != nil {
 		w.log.Warn("answers: off", "why", err.Error())
 		return
 	}
-	w.answers = &answering{host: host}
+	w.answers = &answering{host: host, start: start}
 }
 
 func (a *answering) run(ctx context.Context, connError func(error) error) error {
@@ -111,7 +120,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 	if !ok {
 		return nil, fmt.Errorf("the answer loop: the daemon's Dispatch client (%T) cannot post in an agent's name", w.dispatch)
 	}
-	dir, err := filepath.Abs(filepath.Join(cfg.StateDir, "answers"))
+	dir, err := answerEngineDir(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the answer engine's directory: %w", err)
 	}
@@ -120,7 +129,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 		return nil, fmt.Errorf("the answer loop: %w", err)
 	}
 	a := w.answers
-	engine, err := answer.New(answer.Config{OMP: a.host, Dir: dir, Answers: *cfg.Answers, Environ: environ, Start: procgroup.NoReaper, Log: w.log})
+	engine, err := answer.New(answer.Config{OMP: a.host, Dir: dir, Answers: *cfg.Answers, Environ: environ, Start: a.start, Log: w.log})
 	if err != nil {
 		stopTools()
 		return nil, fmt.Errorf("the answer loop: %w", err)

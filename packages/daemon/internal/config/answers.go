@@ -54,6 +54,9 @@ type Answers struct {
 	// file was named by a relative path. The loader read it for the names of its providers, which
 	// Providers is keyed by. The answer engine reads it to build its own model routes.
 	RoutesFile string
+	// RunnerSocket is the absolute path of the sidecar socket the daemon relays Oh My Pi to.
+	// An empty path leaves Oh My Pi on the daemon's host.
+	RunnerSocket string
 	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
 	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
 	Providers map[AnswerProvider]AnswerEndpoint
@@ -189,7 +192,9 @@ func defaultAnswerBounds() AnswerBounds {
 // `answers.providers` in the file's order, one written with no value among them, each of which
 // the routes file must name.
 type answersFile struct {
-	routesFile   string
+	routesFile string
+	// runnerSocket is the optional absolute path read by readAnswers without opening the socket.
+	runnerSocket string
 	providers    map[AnswerProvider]AnswerEndpoint
 	providerKeys []providerKey
 	prices       map[string]AnswerPrice
@@ -226,6 +231,12 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	read := &answersFile{}
 	if read.routesFile, err = optionalString(fields["routes_file"], key+".routes_file"); err != nil {
 		return nil, err
+	}
+	if read.runnerSocket, err = optionalString(fields["runner_socket"], key+".runner_socket"); err != nil {
+		return nil, err
+	}
+	if read.runnerSocket != "" && !filepath.IsAbs(read.runnerSocket) {
+		return nil, fmt.Errorf("%s.runner_socket must be an absolute path", key)
 	}
 	if read.providers, read.providerKeys, err = readAnswerProviders(fields["providers"], key+".providers"); err != nil {
 		return nil, err
@@ -598,6 +609,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	answers := &Answers{
 		RoutesFile:        routesFile,
+		RunnerSocket:      read.runnerSocket,
 		Providers:         make(map[AnswerProvider]AnswerEndpoint, len(read.providers)),
 		Prices:            read.prices,
 		ConversationStore: store,

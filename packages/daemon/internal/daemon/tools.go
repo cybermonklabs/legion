@@ -281,11 +281,14 @@ func AnswersToolsLine(cfg config.Config, lookup func(string) (string, bool)) (st
 	return loopToolsOf(answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall), *cfg.Answers).String(), true
 }
 
-// AnswersOMPLine reports the host release. Config check has no worker image
-// probe, so Kubernetes defers the release comparison to boot.
+// AnswersOMPLine reports the host release. Config check leaves the runner wait and the Kubernetes
+// worker image probe to boot, which checks the runner without ever running Oh My Pi locally.
 func AnswersOMPLine(ctx context.Context, cfg config.Config, getenv func(string) string) (string, bool) {
 	if cfg.Answers == nil {
 		return "", false
+	}
+	if socket := cfg.Answers.RunnerSocket; socket != "" {
+		return fmt.Sprintf("answers: boot checks Oh My Pi in the answer runner at %s", socket), true
 	}
 	host, err := answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, procgroup.NoReaper)
 	if err != nil {

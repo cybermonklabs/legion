@@ -186,6 +186,8 @@ type overrides struct {
 	// nkey seed is read from when the configuration names no file; nil is the process's.
 	environ                []string
 	startConversationProxy startConversationProxy // nil starts a real Cloud SQL proxy
+	// answerLaunch supplies the boot wait and relay executable. A zero value uses both defaults.
+	answerLaunch answerLaunchOptions
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
@@ -791,7 +793,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return value
 			}
 		}
-		workflow.checkAnswersHost(ctx, cfg, getenv, s.imageReport)
+		workflow.checkAnswersHost(ctx, cfg, getenv, s.imageReport, o.answerLaunch)
 		if workflow.answers != nil {
 			var err error
 			cfg, plan.answers.backfillDSN, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)

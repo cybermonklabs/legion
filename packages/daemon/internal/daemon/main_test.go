@@ -73,6 +73,9 @@ var processDSN string
 // takes neither template nor build directory, and it is told of no database either: the rig's
 // launchers run without TestPostgres, so testPGEnv takes LEGION_TEST_PG_DSN out of the child.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 3 && os.Args[1] == answerProcessTest && os.Args[2] == "--" {
+		os.Exit(m.Run())
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)

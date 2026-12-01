@@ -92,15 +92,15 @@ func (h *conversationHistory) start(ctx context.Context) (stop func()) {
 
 type startConversationProxy func(context.Context, sessionproxy.Config) (io.Closer, error)
 
-// openCloudSQLConversations starts the daemon's own proxy. The engine reads the
-// agent URL from a private file. Go uses the client URL only for the backfill.
-func openCloudSQLConversations(ctx context.Context, stateDir string, database ompsessions.Database, start startConversationProxy) (file, clientURL string, stop func(), err error) {
+// openCloudSQLConversations starts the daemon's own proxy under parent. The engine reads the agent
+// URL from a private file beside the socket. Go uses the client URL only for backfill.
+func openCloudSQLConversations(ctx context.Context, parent string, database ompsessions.Database, start startConversationProxy) (file, clientURL string, stop func(), err error) {
 	if start == nil {
 		start = func(ctx context.Context, cfg sessionproxy.Config) (io.Closer, error) {
 			return sessionproxy.Start(ctx, cfg)
 		}
 	}
-	dir, err := os.MkdirTemp(stateDir, "conv-")
+	dir, err := os.MkdirTemp(parent, "conv-")
 	if err != nil {
 		return "", "", nil, fmt.Errorf("make the conversation store proxy's directory: %w", err)
 	}
@@ -129,11 +129,16 @@ func answerConversationStore(ctx context.Context, cfg config.Config, backfillDSN
 	if database == (ompsessions.Database{}) {
 		return cfg, backfillDSN, func() {}, nil
 	}
-	stateDir, err := filepath.Abs(cfg.StateDir)
-	if err != nil {
-		return cfg, "", nil, fmt.Errorf("resolve the conversation store proxy's state directory: %w", err)
+	parent := cfg.StateDir
+	if socket := cfg.Answers.RunnerSocket; socket != "" {
+		// The runner reads both the DSN file and the socket it names under the shared volume.
+		parent = filepath.Dir(socket)
 	}
-	file, clientURL, stop, err := openCloudSQLConversations(ctx, stateDir, database, start)
+	parent, err := filepath.Abs(parent)
+	if err != nil {
+		return cfg, "", nil, fmt.Errorf("resolve the conversation store proxy's parent directory: %w", err)
+	}
+	file, clientURL, stop, err := openCloudSQLConversations(ctx, parent, database, start)
 	if err != nil {
 		return cfg, "", nil, err
 	}

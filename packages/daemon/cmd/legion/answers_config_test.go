@@ -12,8 +12,28 @@ import (
 )
 
 func TestConfigCheckSaysTheLoopIsOffWithNoOhMyPiOnTheHost(t *testing.T) {
+	// Not parallel: the fixture sets the process's environment for config check.
+	path, omp := runnerCheckConfig(t)
+	check := func(want string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", path}, &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), want) {
+			t.Fatalf("config check = %d, stdout %q, stderr %q; want %q with exit 0", code, out.String(), errOut.String(), want)
+		}
+	}
+	check("answers: off: ")
+	if err := os.WriteFile(omp, []byte("#!/bin/sh\n[ \"$1\" = --version ] && printf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("answers: Oh My Pi 17.2.3-cli-fixture (")
+}
+
+// runnerCheckConfig stages a config check with an answers block and no Oh My Pi executable yet.
+func runnerCheckConfig(t *testing.T) (path, omp string) {
+	t.Helper()
 	legionState(t)
-	path := kubernetesCheckConfig(t, `leak_check:
+	path = kubernetesCheckConfig(t, `leak_check:
   repository: example-org/deployment
   manifest_sha256: `+strings.Repeat("5e", 32)+`
 answers:
@@ -41,19 +61,36 @@ answers:
 	}
 	t.Setenv("LEGION_GH_PATH", filepath.Join(dir, "gh"))
 	t.Setenv(leakguard.TagVariable, "leak-check-v15")
-	omp := filepath.Join(dir, "test-omp")
+	omp = filepath.Join(dir, "test-omp")
 	t.Setenv("LEGION_OMP_PATH", omp)
-	check := func(want string) {
-		t.Helper()
-		var out, errOut bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", path}, &out, &errOut)
-		if code != 0 || !strings.Contains(out.String(), want) {
-			t.Fatalf("config check = %d, stdout %q, stderr %q; want %q with exit 0", code, out.String(), errOut.String(), want)
-		}
-	}
-	check("answers: off: ")
-	if err := os.WriteFile(omp, []byte("#!/bin/sh\n[ \"$1\" = --version ] && printf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
+	return path, omp
+}
+
+// TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo drives the public config
+// check command for the same failed and ineffective probes as internal/daemon's boot test.
+func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *testing.T) {
+	// Not parallel: the fixture puts its systemd-run command on the process's PATH.
+	path, omp := runnerCheckConfig(t)
+	if err := os.WriteFile(omp, []byte("#!/bin/sh\nprintf '%s\\n' '17.2.3-cli-fixture'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	check("answers: Oh My Pi 17.2.3-cli-fixture (")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, row := range []struct{ name, probe, why string }{
+		{"fails", "echo 'fixture: no user manager' >&2; exit 12", "fixture: no user manager"},
+		{"max", "echo max", `memory.max is "max"`},
+		{"another_number", "echo 3145728", `memory.max is "3145728"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte("#!/bin/sh\n"+row.probe+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"legion", "config", "check", "--config", path}, &stdout, &stderr)
+			const line = "answers: each answer's Oh My Pi shares the daemon's memory: "
+			if text := stdout.String(); code != 0 || strings.Count(text, line) != 1 || !strings.Contains(text, row.why) {
+				t.Fatalf("config check = %d, stdout %q, stderr %q; want one %q with %q", code, text, stderr.String(), line, row.why)
+			}
+		})
+	}
 }
