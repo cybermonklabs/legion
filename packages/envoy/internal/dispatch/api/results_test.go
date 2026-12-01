@@ -1076,6 +1076,8 @@ type linkedGitHub struct {
 	// pull requests of a commit (GET /repos/{owner}/{repo}/commits/{sha}/pulls), and compares
 	// the compare reads, by repository.
 	stateReads, readThroughs, compares map[string]int
+	// served is every request the server has been sent, as `METHOD path`, in the order it came.
+	served []string
 }
 
 // linkedMerge is a merged pull request as GitHub answers its read in full (linkedGitHub.merged): its
@@ -1117,6 +1119,13 @@ func (g *linkedGitHub) compareReads(repo string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.compares[repo]
+}
+
+// requests is a copy of every request the server has been sent so far, as `METHOD path`, in order.
+func (g *linkedGitHub) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.served)
 }
 
 // rateLimitWait is the Retry-After linkedGitHub's rate-limited answer names.
@@ -1261,7 +1270,11 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 			fmt.Fprint(w, `{"status":"diverged"}`)
 		}
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP, Record: func(r *http.Request) {
+		linked.mu.Lock()
+		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
+		linked.mu.Unlock()
+	}})
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
@@ -2351,12 +2364,12 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 }
 
 // The same case at the surface a reviewer reads: a pull request of acme/gadgets whose title
-// names acme/widgets' issue before its own. The attribution walks every candidate the five
-// sources name (delivery's attributionCandidates) and takes the first one held to the pull
-// request's own repository (attributionHeld), so the head the read-through learns is
-// attributed to the check's own issue and the result stands at it, although the title names
-// another repository's issue first. Judged through the route, which is where a reviewer's
-// approval condition is actually read.
+// names acme/widgets' issue before its own. The attribution takes the first held candidate of
+// the first source that names an issue (delivery's attributionCandidates and attributionHeld), and
+// both keys are in the title, one source, so the head the read-through learns is attributed to
+// the check's own issue and the result stands at it, although the title names another
+// repository's issue first. Judged through the route, which is where a reviewer's approval
+// condition is actually read.
 func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsAtIt(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

@@ -84,7 +84,9 @@ const (
 // oracles are what the package's equality tests are held to. The newest event's before text is
 // main's, which priority_newest_event_test.go holds as its oracle in the same way.
 func TestStatementTimings(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its assertion compares two timings. Each pair fails unless the after text's
+	// median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it
+	// (PairWithin), and a reading taken beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 
@@ -634,7 +636,12 @@ const newestEventWalkCTE = "CTE members_spread"
 // inside that subplan alone: the statement reads issues outside the walk for other parts too -
 // the first fault's scan of the open issues in flight, issueAdvancesTerms' climb from the listed
 // rows of the second fault and that fault's own climb (priorityBacklogTerms) - and none of those
-// is a member's row. Where memberIssueSubplan is empty (main's text and the keyed walks), every
+// is a member's row. The read's walk steps through the children term
+// (priorityMemberChildrenCTE), a CTE beside the walk whose only reader is the walk's own CTE
+// Scan, so that term's one scan of issues runs under the walk and its buffers are counted in
+// the walk's share here; what the share leaves out of the walk is each member's own issues row,
+// which is counted beside it.
+// Where memberIssueSubplan is empty (main's text and the keyed walks), every
 // read of issues outside the walk reads a member's row: in the keyed walk the probes through
 // issues_pkey, and in main's walk its join to issues. A node's buffers count every node under it,
 // so a CTE's are its own top node's. A plan with no one plan of the walk, or with no one plan of
@@ -777,7 +784,10 @@ func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
 // DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL: a person runs it on a quiet
 // machine, and CI never does.
 func TestRelatedTermsRefreshTiming(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its assertion compares two timings, the rounds' medians against the pass with
+	// no change, and a reading taken beside another test's work is that test's reading too. It runs
+	// only where DISPATCH_BENCH_TIMING is set, which CI never sets, and the marker holds all the
+	// same: the rule is about what the test does when it runs, not how often it does.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	project := runner.Subjects().Project

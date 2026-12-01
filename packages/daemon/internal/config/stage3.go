@@ -125,7 +125,7 @@ type Project struct {
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
 	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
-	// a token's run in any case (tokenShapedInAnyCase), since the project key's grammar takes
+	// a token's run in any case (tokenShaped), since the project key's grammar takes
 	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
 	// readProjects sets it, and every refusal names the project through projectField.
 	place string
@@ -227,7 +227,7 @@ func CheckProjectKey(project string) error {
 
 // readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
 // order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused. A project whose key holds a token's run in any case (tokenShapedInAnyCase) is named by
+// refused. A project whose key holds a token's run in any case (tokenShaped) is named by
 // its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
 // and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
@@ -253,7 +253,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 			return nil, nil, fmt.Errorf(`%s key %q must match %s`, key, name, claim.ProjectKeyPattern)
 		}
 		place := ""
-		if tokenShapedInAnyCase(name) {
+		if tokenShaped(name) {
 			place = fmt.Sprintf("[%d]", index/2)
 		}
 		if earlier, exists := projects[name]; exists {
@@ -272,7 +272,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 		for entry, channel := range project.SlackChannels {
 			owner, taken := channelOwner[channel]
 			switch {
-			case taken && tokenShapedInAnyCase(channel):
+			case taken && tokenShaped(channel):
 				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
 					field, entry+1, owner.field, owner.index+1)
 			case taken:
@@ -445,7 +445,7 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
 		}
 		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
-			if tokenShapedInAnyCase(channel) {
+			if tokenShaped(channel) {
 				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
 			}
 			return nil, fmt.Errorf("%s names %q twice", key, channel)
@@ -760,27 +760,14 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
-// keyCommandHexRun and keyCommandAlphanumericRun are the two runs tokenShaped reads (keyHexRun,
-// keyAlphanumericRun), matched in any case: a command and the program it runs take capitals.
-var (
-	keyCommandHexRun          = regexp.MustCompile(`(?i)` + keyHexRun.String())
-	keyCommandAlphanumericRun = regexp.MustCompile(`(?i)` + keyAlphanumericRun.String())
-)
-
-// keyCommandRunsScrubbed is text with every token's run tokenShapedInAnyCase finds replaced by
-// keyCommandRunShown, wherever it stands: a run of 10 or more letters and digits that holds a digit,
-// and a run of 8 or more hex digits, each in any case. The text is read whole, never split into
-// words first, so a run inside a longer word (`app/<run>`, `--name=<run>`) is found as one written
-// alone is; a run the program printed of its own, the key's value or a part of it among them, is
-// found as one the command wrote is.
+// keyCommandRunsScrubbed is text with every token's run tokenShaped finds replaced by
+// keyCommandRunShown, wherever it stands and in any case (redact.TokenRunsShown): a run of 8 or
+// more hex digits, and a run of 10 or more letters and digits that holds a digit or is 16 long. The
+// text is read whole, never split into words first, so a run inside a longer word (`app/<run>`,
+// `--name=<run>`) is found as one written alone is; a run the program printed of its own, the
+// key's value or a part of it among them, is found as one the command wrote is.
 func keyCommandRunsScrubbed(text string) string {
-	text = keyCommandAlphanumericRun.ReplaceAllStringFunc(text, func(run string) string {
-		if strings.ContainsAny(run, "0123456789") {
-			return keyCommandRunShown
-		}
-		return run
-	})
-	return keyCommandHexRun.ReplaceAllString(text, keyCommandRunShown)
+	return redact.TokenRunsShown(text, keyCommandRunShown)
 }
 
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
@@ -1060,7 +1047,7 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		case len(cfg.NatsURLs) == 0:
 			return errors.New("nats_urls is required when dispatch_url is configured: the workflow's intake reads Envoy's notification stream")
 		case !ok:
-			if tokenShapedInAnyCase(cfg.Project) {
+			if tokenShaped(cfg.Project) {
 				return errors.New("projects must configure the project the key project names, the daemon's own")
 			}
 			return fmt.Errorf("projects must configure %s, the daemon's own project", cfg.Project)

@@ -582,11 +582,12 @@ func acceptedEntry(row record.PhaseRow) bool {
 //   - The start raises a new phase entry (enter, through start), not a resend of the entry the
 //     wait stopped (restart), and marks it as a move back's out of awaiting_children
 //     (record.PhaseRow.EntryMovedBack, record.PhaseRow.EntryFrom): the return asks for the
-//     phase's work to be done again now that the children's work is in, so the completion
-//     route's entry fence refuses a completion of an entry from before the wait whatever head it
-//     names, the head the record holds among them (api/handoff.go, HANDOFF_STALE_ENTRY), and
-//     leftItsPhase refuses one of a phase the issue has left. The starting role's handoff is
-//     cleared, as a transition clears it (clearHandoff).
+//     phase's work to be done again now that the children's work is in, so the entry fence
+//     (intake.EntryFence, which the completion route judges and the workflow's handoff again)
+//     refuses a completion of an entry from before the wait whatever head it names, the head the
+//     record holds among them (HANDOFF_STALE_ENTRY), and leftItsPhase refuses one of a phase the
+//     issue has left. The starting role's handoff is cleared, as a transition clears it
+//     (clearHandoff).
 //   - The held start goes with the phase (record.Issue.ChildrenWait), and the moment of the last
 //     wait stays (record.Issue.ChildrenWaitedAt), which leftItsPhase reads after the return.
 //   - News of the approved design reaches the return as it reaches every move into a phase. The
@@ -635,8 +636,13 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	role := RoleFor(back.Phase)
 	starts := role != "" && role != claim.RoleArchitect
+	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
+	// agent of the step would get, as a worker's start is given its own (start,
+	// tellOwnersAcceptance): the held task, which holdForChildren built for the place of the
+	// acceptance, with the children that merged during the wait.
+	tells := back.Phase == phase.Accepting
 	work := ""
-	if starts {
+	if starts || tells {
 		at, err := e.standingPart(ctx, tx, back, w)
 		if err != nil {
 			return err

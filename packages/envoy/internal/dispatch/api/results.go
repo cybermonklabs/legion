@@ -708,7 +708,9 @@ type issueCheckResults struct {
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
 // The only read of GitHub it leaves is the check runs of a check CI proves, read at each open pull
 // request head as on every read: the derived result of each is that head's, and stands at the named
-// commit only where that commit is the head.
+// commit only where that commit is the head. The check's `ci` is the read at the head the named
+// commit is, and where it is no such head, no result there for the case not_derived_at, which
+// names each head the check is derived at (ciAt).
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
@@ -1076,7 +1078,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 	// The index holds the block, so the live document has it too unless a write landed between
 	// the two reads; such a block carries the schema's defaults alone, `when` before_merge.
 	attributes := docs.CheckAttributes{When: docs.CheckWhenBeforeMerge}
-	err := s.typedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id, _ string) {
+	err := s.typedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ typedBlockTree) {
 		if id == blockID {
 			attributes = docs.CheckAttributesOf(node)
 		}
@@ -1122,17 +1124,21 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 // two halves, typedBlockMarkdown and visitTypedBlocks, one at a time, so that a read at a cut
 // parses a stored version with the second) and the requirements of a spec (requirementBlocksIn).
 //
-// When trees is true, visit is handed as content the markdown the block's text_tree is read
-// from, and "" otherwise. That markdown is blockTextContent of the block's text as the block
-// index stores it: the block's slice of the document's markdown, between the byte range the
-// document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
-// cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets have only that stored
-// text to read a block's tree from, so the coverage and the results reads take the same text
-// through the same rule, and one block answers one tree in all three reads, the whole stored text
-// of a typed block in a quote included. The ranges come with the markdown from that one read,
-// which serves both from the read cache without a render where it can (typedBlockMarkdown); a
-// block the read gives no range for answers the block's own content (blockContent).
-func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id, content string)) error {
+// When trees is true, visit is handed what the block's text_tree is read from (typedBlockTree),
+// and the zero typedBlockTree otherwise. The markdown is blockTextContent of the block's text as
+// the block index stores it: the block's slice of the document's markdown, between the byte range
+// the document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
+// cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets read a block's tree
+// from that stored text, so the coverage and the results reads take the same text through the
+// same rule. The source's labels are the footnotes the block's node calls that the document
+// defines outside it (pmdoc.CalledFootnoteLabels), which each of the three reads registers the
+// markdown with (registerBlockTree): one block answers one tree in all three reads, a typed block
+// in a quote included, whose content is cut once the prefix its closing fence carries, the
+// quote's `>`, is taken off its lines (fencePrefix), and a call of such a footnote reads in it as
+// the reference the document holds. The ranges come with the markdown from that one read, which
+// serves both from the read cache without a render where it can (typedBlockMarkdown); a block the
+// read gives no range for answers the block's own content (blockContent).
+func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
 	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
 	if err != nil {
 		return err
@@ -1142,9 +1148,9 @@ func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string
 
 // visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
 // of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
-// block, by id, which visit is handed the tree's content of when trees is true; a block it holds
-// no text for answers its own content.
-func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id, content string)) error {
+// block, by id, which the content visit is handed when trees is true is cut from
+// (typedBlockTree); a block it holds no text for answers its own content.
+func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
@@ -1162,18 +1168,29 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 			return true
 		}
 		seen[id] = struct{}{}
-		content := ""
+		var blockTree typedBlockTree
 		if trees {
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node)}
+			var content string
 			if whole, held := texts[id]; held {
-				content = blockTextContent(whole, true)
+				content = blockTextContent(whole, true, fencePrefix(whole))
 			} else {
 				content = blockContent(node)
 			}
+			blockTree = typedBlockTree{markdown: content, source: source}
 		}
-		visit(node, id, content)
+		visit(node, id, blockTree)
 		return true
 	})
 	return nil
+}
+
+// typedBlockTree is what typedBlocksIn hands visit for the text_tree of one typed block, which its
+// caller registers once its rows stop growing (registerBlockTree): markdown, the content the tree
+// is read from, and source, what the tree is read with beside that content (blockTreeSource).
+type typedBlockTree struct {
+	markdown string
+	source   blockTreeSource
 }
 
 // typedBlockMarkdown is the live markdown of one document and, when trees is true, the text the
@@ -1211,9 +1228,10 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 // and the references its `serves` attribute names (docs.CheckBlockOf), and its words
 // (typedBlocksIn). trees is the request's own reader, nil for a caller that asked for no tree:
 // each check registers with it, as its text_tree, the markdown typedBlocksIn reads the block's
-// tree from (the rule GET /api/v1/reference-targets and GET /api/v2/reference-targets read the
-// same block by), once the slice has stopped growing, since what is registered is a pointer into
-// the row.
+// tree from with the footnotes the block calls that the document defines outside it
+// (registerBlockTree, the rule GET /api/v1/reference-targets and GET /api/v2/reference-targets
+// read the same block by), once the slice has stopped growing, since what is registered is a
+// pointer into the row.
 func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
 	if err != nil {
@@ -1226,20 +1244,20 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *di
 // texts the text the block index stores for each block, by id (visitTypedBlocks).
 func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	var checks []model.CheckBlock
-	var contents []string
-	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _, content string) {
+	var typedTrees []typedBlockTree
+	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
 		checks = append(checks, check)
 		if trees != nil {
-			contents = append(contents, content)
+			typedTrees = append(typedTrees, tree)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	for index, content := range contents {
-		trees.text(&checks[index].TextTree, content)
+	for index, tree := range typedTrees {
+		registerBlockTree(trees, &checks[index].TextTree, tree.markdown, tree.source)
 	}
 	return checks, nil
 }
@@ -1304,14 +1322,17 @@ func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
 // blockWords is a block's text as a reader sees it: every text node under it, joined by single
 // blanks. A markdown link keeps its text and loses only its target, which is a mark's attribute
 // and no text at all, so `[the link text](https://example.com)` reads `the link text`; a word
-// holding `://` (holdsLink) - a bare URL, an autolink, a dispatch:// reference - is dropped
-// wherever it stands, so a check's text and a requirement's carry no link target and no Dispatch
-// host (dispatch://INFRA-2946/spec R9.2, R10 of dispatch://INFRA-4071/spec). Dispatch reads the
-// markdown as GFM does, so a bare `www.` address is link text and stays, as a host written with
-// neither a scheme nor `www.`, such as `example.com/logs`, does
+// that writes a URL with a scheme outside every dispatch:// address in it (holdsURL) - a bare URL,
+// an autolink to one - is dropped wherever it stands, so a check's text and a requirement's carry
+// no link target and no host. A dispatch:// address names an item of this Dispatch and no host,
+// so it stays as written, bare or as an autolink's words. A sentence that names an issue still
+// names it in the check text printed by `dispatch results` and in the Spec tab's requirement text.
+// Dispatch reads the markdown as GFM does, so a bare `www.` address is link text and stays, as a
+// host written with neither a scheme nor `www.`, such as `example.com/logs`, does
 // (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a check's or a requirement's
-// `text`, and the line of a check CI proves keeps a check's words by lineWords (ciVerdictLine).
-// blockContent is the same block with every link target and reference kept.
+// `text`, and the line of a check CI proves keeps a check's words by lineWords (ciVerdictLine),
+// which drops a dispatch:// address too. blockContent is the same block with every link target
+// and reference kept.
 func blockWords(node *pmdoc.Node) string {
 	var words []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
@@ -1319,7 +1340,7 @@ func blockWords(node *pmdoc.Node) string {
 			return true
 		}
 		for _, word := range strings.Fields(child.Text) {
-			if holdsLink(word) {
+			if holdsURL(word) {
 				continue
 			}
 			words = append(words, word)
@@ -1329,9 +1350,33 @@ func blockWords(node *pmdoc.Node) string {
 	return strings.Join(words, " ")
 }
 
+// holdsURL reports whether word holds `://` (holdsLink) anywhere but at the scheme of each
+// dispatch:// address in it, where text reads one (text.DispatchSpans): a URL written with a
+// scheme and a host, which blockWords drops, whether it stands beside an address or runs on inside
+// one's span, as `dispatch://CORE-1,https://example.com/x` does. The bare Dispatch scheme is
+// prose, not an external URL.
+func holdsURL(word string) bool {
+	if !holdsLink(word) {
+		return false
+	}
+	const scheme = "dispatch://"
+	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
+		return false
+	}
+	at := 0
+	for _, span := range text.DispatchSpans(word) {
+		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
+			return true
+		}
+		at = span[1]
+	}
+	return holdsLink(word[at:])
+}
+
 // holdsLink reports whether a word holds `://`, which a dispatch:// reference and every URL written
 // with a scheme and a host carry; a link written another way, such as GitHub's `www.` autolink,
-// holds none. blockWords and lineWords drop such a word by this one rule.
+// holds none. lineWords drops such a word by this rule, and blockWords each such word holdsURL
+// finds beside its dispatch:// addresses.
 func holdsLink(word string) bool {
 	return strings.Contains(word, "://")
 }
