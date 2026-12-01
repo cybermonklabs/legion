@@ -121,6 +121,7 @@ func readCorpus(t *testing.T) corpus {
 // TestTheWireCorpusHoldsThisClient drives this client through every exchange the corpus names and
 // asserts the request it made and the answer it took, whole.
 func TestTheWireCorpusHoldsThisClient(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through metadataSource
 	read := readCorpus(t)
 	for _, exchange := range read.Exchanges {
 		t.Run(exchange.Name, func(t *testing.T) {
@@ -166,6 +167,7 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 }
 
 func TestTheClientRefusesAMalformedApproveRequest(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		request map[string]any
@@ -190,6 +192,7 @@ func TestTheClientRefusesAMalformedApproveRequest(t *testing.T) {
 				BrokerURL: broker.Address(),
 				Key:       testKey(t),
 				Subject:   &scriptedSource{token: "person.google.identity.token", tokenType: oauthwire.SubjectTokenTypePerson},
+				HTTP:      &http.Client{Transport: ownTransport(t)},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -474,6 +477,7 @@ func asRefused(err error, target **RefusedError) bool {
 // TestTheCorpusNamesEveryFieldAClientReads checks that the fields in Token and expect.token
 // match across the corpus, so neither client reads a field that the other knows nothing about.
 func TestTheCorpusNamesEveryFieldAClientReads(t *testing.T) {
+	t.Parallel()
 	read := readCorpus(t)
 	named := map[string]bool{}
 	for _, exchange := range read.Exchanges {
