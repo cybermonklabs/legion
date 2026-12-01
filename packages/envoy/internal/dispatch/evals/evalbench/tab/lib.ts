@@ -2359,12 +2359,78 @@ export function frameKey(socket: number, index: number): string {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The first payload's views
+
+/** The facets that narrow an evals view: a view whose query sets one is `narrowed`. */
+const FACET_KEYS = [
+  "parent_agent",
+  "session",
+  "issue",
+  "priority",
+  "component",
+  "author",
+  "rework",
+  "deployed",
+  "q",
+];
+
+/** The class of a view a page subscribed, by which paint.ts counts its first snapshot
+ *  (`payload_frames`): `evals`, an evals view of no facet; `narrowed`, one that a facet narrows;
+ *  `evals-layout`, a layout view, the small answer of one evals view that the boxes are sized from
+ *  while the large evals view is held (dispatch://INFRA-2918); `items` and `other-items`, an items
+ *  view of pr-ci's job lists and any other; `legion-read`; and `other`. */
+export function classOf(view: View): string {
+  const viewQuery = queryOf(view);
+  if (view.kind === "evals")
+    return FACET_KEYS.some((key) => viewQuery.has(key)) ? "narrowed" : "evals";
+  if (view.kind === "evals-layout") return "evals-layout";
+  if (view.kind === "items") return view.slug === "pr-ci" ? "items" : "other-items";
+  if (view.kind === "legion-read") return "legion-read";
+  return "other";
+}
+
+/** The classes whose first snapshots the first payload's bytes on the wire count against its
+ *  budget (`payload_wire_bytes`): the evals views', the layout views', which are sent with them
+ *  before the first paint, the CI job lists' items views' and the header's legion-read view's. The
+ *  narrowed evals view and every other view the page hears by then are counted beside them. */
+export const BUDGETED: readonly string[] = ["evals", "evals-layout", "items", "legion-read"];
+
+/** `<class>.<eval kind>` of an evals or layout view with the query `viewQuery`, `all` where it
+ *  names no kind, and `@<offset>` after it for a page past the first. */
+function evalsNameOf(kind: string, viewQuery: URLSearchParams): string {
+  const offset = viewQuery.get("offset");
+  return `${kind}.${viewQuery.get("kind") ?? "all"}${offset === null ? "" : `@${offset}`}`;
+}
+
+/** A view's name in paint.ts's split (`evals.<kind>`, `narrowed.<kind>`, `items.<sort>`,
+ *  `legion-read`, an evals view of a page past the first with `@<offset>` after it), none for any
+ *  other view, a layout view included (`payloadViewOf` names that one for the payload split): the
+ *  split's timings and its profile's cuts stay those of the evals, items and legion-read views. */
+export function nameOf(view: View): string | null {
+  const kind = classOf(view);
+  const viewQuery = queryOf(view);
+  if (kind === "evals" || kind === "narrowed") return evalsNameOf(kind, viewQuery);
+  if (kind === "items") return `items.${viewQuery.get("sort") ?? "rows"}`;
+  return kind === "legion-read" ? kind : null;
+}
+
+/** The name a frame of the first payload goes by in the payload split (PayloadFrame's `view`):
+ *  its name in the split (`nameOf`); for a layout view `evals-layout.<eval kind>`, as an evals
+ *  view's is by its eval kind; else its class. */
+export function payloadViewOf(view: View): string {
+  const named = nameOf(view);
+  if (named !== null) return named;
+  const kind = classOf(view);
+  return kind === "evals-layout" ? evalsNameOf(kind, queryOf(view)) : kind;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The first payload's split
 
-/** One frame of the first payload: its kind (paint.ts's classOf: `evals`, `items`,
- *  `legion-read`), the view it answers by its name in paint.ts's split (`evals.<eval kind>`,
- *  `items.<sort>`, `legion-read`), its sub, and its text as the page received it, the text the
- *  payload line counts. */
+/** One frame of the first payload: its kind (`classOf`: `evals`, `evals-layout`, `items`,
+ *  `legion-read`), the view it answers by its name in the payload split (`payloadViewOf`:
+ *  `evals.<eval kind>`, `evals-layout.<eval kind>`, `items.<sort>`, `legion-read`), its sub, and
+ *  its text as the page received it, the text the payload line counts. */
 export interface PayloadFrame {
   kind: string;
   view: string;

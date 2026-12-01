@@ -115,8 +115,8 @@
 // task of the page from the navigation to the paint, its start and its length. The server's times
 // are its debug lines (lib.ts's LOGGED), which only a split run's server writes, in the log
 // --server-log names. Beside it a
-// `RESULT tab paint recomputes` line lists every recompute in that window of a view no frame of
-// the first payload answers, the narrowed view's among them, each
+// `RESULT tab paint recomputes` line lists every recompute in that window of a view the lines
+// above do not time, the narrowed view's and a layout view's among them, each
 // `<view>:<evals_kind>:<cause>:<read_ms>:<began_ms>`, with `:narrowed` where a facet narrows it
 // (lib.ts's otherRecomputes).
 //
@@ -171,21 +171,28 @@
 // case counts (lib.ts's deflateWire and wireOf). A gzip of the text counts neither: zlib's level 1,
 // as Bun runs it, is another encoder than Go's BestSpeed and sends about a quarter more bytes (on
 // packages/contracts' OpenAPI document, 235 KB against 186 KB). The headers of the WebSocket frames
-// a message is sent in are not counted. The payload line gives the budgeted frames' bytes on the
-// wire (`payload_wire_bytes`, which the 300 KB budget judges) and raw (`payload_raw_bytes`), and
-// each kind's frames and bytes on the wire (`payload_frames`, `<kind>:<frames>:<bytes>`).
+// a message is sent in are not counted. The budgeted frames are the first snapshot of each of the
+// classes lib.ts's BUDGETED lists: the unnarrowed evals views (`evals`), the layout views
+// (`evals-layout`: the small answers the boxes are sized from while the large evals views of their
+// kinds are held, which Dispatch sends with those views before the first paint), the CI section's
+// two items views (`items`) and the header's legion-read view (`legion-read`). The payload line
+// gives their bytes on the wire (`payload_wire_bytes`, which the 300 KB budget judges) and raw
+// (`payload_raw_bytes`), and each class's frames and bytes on the wire (`payload_frames`,
+// `<class>:<frames>:<bytes>`), with the classes of the views counted beside them, outside the
+// budget (`narrowed`, `other-items`, `other`). The timings above are of the views lib.ts's nameOf
+// names, which a layout view is not: its frame is counted here and named in the payload split.
 //
 // Each case's `RESULT tab payload split` lines split the first payload its payload line counts,
 // from the same frames' text (plan D25 step 1, lib.ts's splitPayload), on the wire at level 1
 // (`wire_l1_bytes`) and at level 6 (`deflate_l6_bytes`), what a higher level would send, beside
-// the UTF-8 bytes (`raw_bytes`): a `frame` line for each frame (its kind, its view, an evals view's
-// by its eval kind, and its sub); an `item` line for each eval item of an evals frame, by its slug,
-// compressed alone; a `member` line for each member of an evals frame's list items, summed over its
-// items (each top-level key of an item; in its series `days`, `compare_days`, `window`, `compare`,
-// `change` and the rest; and `days` and `compare_days` by the series' role), the bytes its entries
-// take raw and the frame's bytes on the wire without it, so the difference is what dropping it
-// saves on the wire; and a `total` line, the frames summed, whose raw and wire bytes are the
-// payload line's.
+// the UTF-8 bytes (`raw_bytes`): a `frame` line for each frame (its kind, its view, an evals or a
+// layout view's by its eval kind, and its sub); an `item` line for each eval item of an evals
+// frame, by its slug, compressed alone; a `member` line for each member of an evals frame's list
+// items, summed over its items (each top-level key of an item; in its series `days`,
+// `compare_days`, `window`, `compare`, `change` and the rest; and `days` and `compare_days` by the
+// series' role), the bytes its entries take raw and the frame's bytes on the wire without it, so
+// the difference is what dropping it saves on the wire; and a `total` line, the frames summed,
+// whose raw and wire bytes are the payload line's. A layout frame has its `frame` line alone.
 //
 // At its end the step prints the server's warnings and errors its span wrote, in every run: the
 // log --server-log names (run.sh names it in every run, one file for every server process of the
@@ -272,6 +279,7 @@ import {
   apiReadsBefore,
   type Browser,
   type BrowserContext,
+  BUDGETED,
   benchmarkIndex,
   boxChange,
   busyIn,
@@ -281,6 +289,7 @@ import {
   type CpuProfile,
   type CpuSpan,
   chromiumAtLeast,
+  classOf,
   counted,
   cpuSpan,
   cpuThrottled,
@@ -314,6 +323,7 @@ import {
   MODULE_CACHE_CHROMIUM,
   mark,
   ms,
+  nameOf,
   need,
   numberOf,
   OWN,
@@ -322,6 +332,7 @@ import {
   partsText,
   payloadSplitLines,
   payloadTexts,
+  payloadViewOf,
   printServerWarnings,
   profileLines,
   profileOf,
@@ -948,30 +959,12 @@ const failedSections = Object.entries(record.sections)
   .filter(([, one]) => one.state === "failed")
   .map(([id]) => id);
 
-// The first payload: the first snapshot of each of the tab's unnarrowed evals views, of the CI
+// The first payload: the first snapshot of each of the tab's unnarrowed evals views, of its layout
+// views (`evals-layout`, which Dispatch sends with the evals view each follows), of the CI
 // section's two items views (pr-ci's job lists) and of the header's legion-read view (plan D23),
-// heard before every section was drawn. A snapshot of another view heard by then (the narrowed
-// delivery view, a declared eval's items view) is counted beside it, outside the budget.
-const FACET_KEYS = [
-  "parent_agent",
-  "session",
-  "issue",
-  "priority",
-  "component",
-  "author",
-  "rework",
-  "deployed",
-  "q",
-];
-const classOf = (view: View): string => {
-  const viewQuery = queryOf(view);
-  if (view.kind === "evals")
-    return FACET_KEYS.some((key) => viewQuery.has(key)) ? "narrowed" : "evals";
-  if (view.kind === "items") return view.slug === "pr-ci" ? "items" : "other-items";
-  if (view.kind === "legion-read") return "legion-read";
-  return "other";
-};
-const BUDGETED = ["evals", "items", "legion-read"];
+// heard before every section was drawn (lib.ts's BUDGETED). A snapshot of another view heard by
+// then (the narrowed delivery view, a declared eval's items view) is counted beside it, outside
+// the budget.
 /** The first snapshot of each view the page heard by the paint, in the order heard, each with its
  *  kind (classOf). */
 const heardFirst: { kind: string; sub: string; view: View; text: string }[] = [];
@@ -994,19 +987,8 @@ const total = (rows: Counted[]) => rows.reduce((n, one) => n + one.ms, 0);
 const dbMs = total(own(atPaint));
 
 // The split's views: the first snapshot the page heard of each subscription it holds, with the view
-// it answers and its name in the split (`evals.<kind>`, `narrowed.<kind>`, `items.<sort>`,
-// `legion-read`, an evals view of a page past the first with `@<offset>` after it), none for any
-// other view; and the server's debug lines since the navigation.
-const nameOf = (view: View): string | null => {
-  const kind = classOf(view);
-  const viewQuery = queryOf(view);
-  if (kind === "evals" || kind === "narrowed") {
-    const offset = viewQuery.get("offset");
-    return `${kind}.${viewQuery.get("kind") ?? "all"}${offset === null ? "" : `@${offset}`}`;
-  }
-  if (kind === "items") return `items.${viewQuery.get("sort") ?? "rows"}`;
-  return kind === "legion-read" ? kind : null;
-};
+// it answers and its name in the split (lib.ts's nameOf), none for any other view; and the
+// server's debug lines since the navigation.
 type Snapshot = { name: string; sub: string; view: View; frame: Frame };
 const snapshots: Snapshot[] = [];
 for (const frame of live.frames) {
@@ -1028,7 +1010,7 @@ const payloadSplit = splitPayload(
     .filter((one) => BUDGETED.includes(one.kind))
     .map((one) => ({
       kind: one.kind,
-      view: nameOf(one.view) ?? one.kind,
+      view: payloadViewOf(one.view),
       sub: one.sub,
       text: one.text,
     }))

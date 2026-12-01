@@ -26,6 +26,7 @@ import {
   apiReadsBefore,
   appFunctions,
   type BrowserContext,
+  BUDGETED,
   boxChange,
   busyIn,
   type CallFrame,
@@ -33,6 +34,7 @@ import {
   type Counted,
   type CpuProfile,
   chromiumAtLeast,
+  classOf,
   codeCacheOf,
   cpuOf,
   cpuSpan,
@@ -58,6 +60,7 @@ import {
   type MeasureWire,
   MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
+  nameOf,
   otherRecomputes,
   type Page,
   type PayloadFrame,
@@ -66,6 +69,7 @@ import {
   passPartsText,
   payloadSplitLines,
   payloadTexts,
+  payloadViewOf,
   printServerWarnings,
   profileLines,
   profileOf,
@@ -713,6 +717,94 @@ describe("splitPayload", () => {
     expect(lines.at(-1)).toBe(
       `tab payload split total ${head} frames=3 raw_bytes=4327 wire_l1_bytes=1015 deflate_l6_bytes=813`
     );
+  });
+});
+
+describe("the first payload's views", () => {
+  const layout = (query: string): View => ({ kind: "evals-layout", query });
+
+  test("a view is of the class its kind and its query give it", () => {
+    const cases: [View, string][] = [
+      [{ kind: "evals", query: "kind=delivery&limit=200" }, "evals"],
+      [{ kind: "evals", query: "kind=delivery&author=alice" }, "narrowed"],
+      [{ kind: "evals-layout", query: "kind=legion&limit=200" }, "evals-layout"],
+      [{ kind: "items", slug: "pr-ci", query: "sort=median" }, "items"],
+      [{ kind: "items", slug: "pr-size" }, "other-items"],
+      [{ kind: "legion-read" }, "legion-read"],
+      [{ kind: "inbox" }, "other"],
+    ];
+    expect(cases.map(([view]) => classOf(view))).toEqual(cases.map(([, kind]) => kind));
+  });
+
+  test("a layout view's snapshot counts in the first payload's budget, beside the evals views'", () => {
+    expect(BUDGETED).toEqual(["evals", "evals-layout", "items", "legion-read"]);
+    // A narrowed evals view, and the views no class names, stay outside it.
+    expect(BUDGETED).not.toContain("narrowed");
+    expect(BUDGETED).not.toContain("other-items");
+    expect(BUDGETED).not.toContain("other");
+  });
+
+  test("a view is named in the split by its class and its eval kind, none for a layout view's", () => {
+    expect(nameOf({ kind: "evals", query: "kind=experiment&offset=200" })).toBe(
+      "evals.experiment@200"
+    );
+    expect(nameOf({ kind: "evals", query: "author=alice" })).toBe("narrowed.all");
+    expect(nameOf({ kind: "items", slug: "pr-ci", query: "sort=median" })).toBe("items.median");
+    expect(nameOf({ kind: "legion-read" })).toBe("legion-read");
+    // The split's timings are the evals views' alone: a layout view is named in the payload
+    // split only (payloadViewOf).
+    expect(nameOf(layout("kind=legion"))).toBeNull();
+  });
+
+  test("a frame of the payload goes by its view's name, a layout view's by its eval kind", () => {
+    expect(payloadViewOf({ kind: "evals", query: "kind=ci" })).toBe("evals.ci");
+    expect(payloadViewOf({ kind: "items", slug: "pr-ci", query: "sort=rows" })).toBe("items.rows");
+    expect(payloadViewOf({ kind: "legion-read" })).toBe("legion-read");
+    expect(payloadViewOf(layout("kind=legion&limit=200&card=legion-work-time"))).toBe(
+      "evals-layout.legion"
+    );
+    expect(payloadViewOf(layout("kind=experiment&limit=200"))).toBe("evals-layout.experiment");
+    expect(payloadViewOf(layout("kind=experiment&limit=200&offset=200"))).toBe(
+      "evals-layout.experiment@200"
+    );
+    expect(payloadViewOf(layout("limit=200"))).toBe("evals-layout.all");
+  });
+
+  test("a layout frame's frame line names its eval kind, as an evals frame's does", () => {
+    const views: [string, View][] = [
+      ["evals-1", { kind: "evals", query: "kind=legion&limit=200" }],
+      ["layout-1", layout("kind=legion&limit=200&card=legion-work-time")],
+      ["layout-2", layout("kind=experiment&limit=200")],
+    ];
+    const text = (sub: string) =>
+      JSON.stringify({
+        type: "snapshot",
+        sub,
+        body: { items: [], total: 0, limit: 200, offset: 0 },
+      });
+    const frames: PayloadFrame[] = views.map(([sub, view]) => ({
+      kind: classOf(view),
+      view: payloadViewOf(view),
+      sub,
+      text: text(sub),
+    }));
+    expect(frames.map((frame) => frame.kind)).toEqual(["evals", "evals-layout", "evals-layout"]);
+    const lines = payloadSplitLines(
+      "case=84d-compare rate=stated",
+      splitPayload(frames),
+      (one) => ({ raw: Buffer.byteLength(one), wire: 7, deflate6: 6 })
+    );
+    const frameLines = lines.filter((line) => line.startsWith("tab payload split frame "));
+    expect(frameLines.map((line) => line.split(" ").slice(6, 10).join(" "))).toEqual([
+      "frame=1 kind=evals view=evals.legion sub=evals-1",
+      "frame=2 kind=evals-layout view=evals-layout.legion sub=layout-1",
+      "frame=3 kind=evals-layout view=evals-layout.experiment sub=layout-2",
+    ]);
+    // A layout frame is split by frame alone: no item and no member line.
+    expect(
+      lines.filter((line) => line.includes("kind=evals-layout") && !line.includes(" frame "))
+    ).toEqual([]);
+    expect(lines.at(-1)).toContain("frames=3 ");
   });
 });
 
