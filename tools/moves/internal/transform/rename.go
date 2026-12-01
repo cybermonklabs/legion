@@ -161,6 +161,8 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 
 	treePaths := func(p string) bool { _, ok := byPath[p]; return ok }
 	newOID := map[string]string{}
+	var rewritten []string
+	var rewrites [][]byte
 	for p := range changing {
 		original := contents[byPath[p].OID]
 		content := original
@@ -177,11 +179,15 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		if bytes.Equal(content, original) {
 			continue
 		}
-		oid, err := r.HashBlob(ctx, content)
-		if err != nil {
-			return "", err
-		}
-		newOID[p] = oid
+		rewritten = append(rewritten, p)
+		rewrites = append(rewrites, content)
+	}
+	hashed, err := r.HashBlobs(ctx, rewrites)
+	if err != nil {
+		return "", err
+	}
+	for i, p := range rewritten {
+		newOID[p] = hashed[i]
 	}
 
 	// The tree the move gives, path by path, refusing a destination the tree already holds with
@@ -277,10 +283,7 @@ func importPaths(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry
 
 func importPath(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry, dir string) (string, string, error) {
 	for d := dir; ; d = path.Dir(d) {
-		modFile := "go.mod"
-		if d != "." {
-			modFile = d + "/go.mod"
-		}
+		modFile := path.Join(d, "go.mod")
 		if e, ok := byPath[modFile]; ok {
 			data, err := r.Blob(ctx, e.OID)
 			if err != nil {
@@ -389,7 +392,7 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 	slices.SortFunc(replacements, func(a, b replacement) int { return b.start - a.start })
 	out := slices.Clone(src)
 	for _, rep := range replacements {
-		out = slices.Concat(out[:rep.start], []byte(rep.text), out[rep.end:])
+		out = slices.Replace(out, rep.start, rep.end, []byte(rep.text)...)
 	}
 	if formatted, err := format.Source(src); err == nil && bytes.Equal(formatted, src) {
 		if formatted, err := format.Source(out); err == nil {

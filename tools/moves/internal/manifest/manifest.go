@@ -162,7 +162,7 @@ func checkPath(p string) error {
 // Read reads and parses the map id from rev's tree.
 func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Manifest, error) {
 	file := RegistryDir + "/" + id + "/manifest.json"
-	data, err := r.Run(ctx, nil, "cat-file", "blob", rev+":"+file)
+	data, err := r.Blob(ctx, rev+":"+file)
 	if err != nil {
 		return Manifest{}, &refuse.Refusal{Kind: "no-move-map", Subject: file, Reason: fmt.Sprintf("%s holds no %s: %v", rev, file, err),
 			Next: "commit the map at " + file + " and run the command again"}
@@ -327,7 +327,7 @@ func unordered(commit string, ids []string, why string) error {
 // it, but not that directory itself.
 func Match(pattern, p string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
-		return p == pattern || strings.HasPrefix(p, pattern+"/")
+		return under(p, pattern)
 	}
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }

@@ -45,7 +45,7 @@ type Checkout interface {
 	Refuse(ctx context.Context) error
 	// Head is the branch head H: git's HEAD, or the parent of jj's empty working-copy commit.
 	Head(ctx context.Context) (string, error)
-	// Heads is H and the commit target names (the default target where target is empty).
+	// Heads is H and the commit target names.
 	Heads(ctx context.Context, target string) (head, upstream string, err error)
 	// WriteTree puts tree into the working copy (and git's index) as uncommitted changes on H.
 	WriteTree(ctx context.Context, tree string) error
@@ -76,11 +76,7 @@ type Conflict struct {
 // Detect finds the innermost checkout that holds dir (gitx.Open): a jj workspace, colocated or
 // not, or a git checkout, a git worktree nested in a jj workspace included.
 func Detect(ctx context.Context, dir string) (Checkout, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	repo, err := gitx.Open(ctx, abs)
+	repo, err := gitx.Open(ctx, dir)
 	if err != nil {
 		return nil, err
 	}

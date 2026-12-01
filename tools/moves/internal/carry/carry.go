@@ -53,11 +53,7 @@ func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (Result, erro
 }
 
 func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
-	dir := o.Dir
-	if dir == "" {
-		dir = "."
-	}
-	co, err := vcs.Detect(ctx, dir)
+	co, err := vcs.Detect(ctx, o.Dir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -73,7 +69,7 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		return Result{}, err
 	}
 	r := co.Repo()
-	base, err := mergeBase(ctx, co, o.Base, head, upstream)
+	base, err := mergeBase(ctx, r, o.Base, head, upstream)
 	if err != nil {
 		return Result{}, err
 	}
@@ -152,8 +148,7 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 // H's first-parent history adds at least one commit (a stacked branch whose parent squash-merged
 // names the parent's last head it holds), else the one merge base of H and U. A criss-cross
 // history's several merge bases are refused: choosing one can silently drop changes.
-func mergeBase(ctx context.Context, co vcs.Checkout, explicit, head, upstream string) (string, error) {
-	r := co.Repo()
+func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream string) (string, error) {
 	if explicit != "" {
 		base, err := r.Commit(ctx, explicit)
 		if err != nil {

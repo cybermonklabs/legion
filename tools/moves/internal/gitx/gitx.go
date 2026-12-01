@@ -290,6 +290,38 @@ func (r *Repo) HashBlob(ctx context.Context, data []byte) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// HashBlobs writes each of contents into the store as a blob in one git process and returns their
+// ids in the same order: each is written to a file of a temporary directory, and git
+// hash-object --stdin-paths reads them with --no-filters, so the ids are HashBlob's.
+func (r *Repo) HashBlobs(ctx context.Context, contents [][]byte) ([]string, error) {
+	if len(contents) == 0 {
+		return nil, nil
+	}
+	scratch, err := os.MkdirTemp("", "legion-carry-blobs-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	var paths bytes.Buffer
+	for i, content := range contents {
+		file := filepath.Join(scratch, strconv.Itoa(i))
+		if err := os.WriteFile(file, content, 0o600); err != nil {
+			return nil, err
+		}
+		paths.WriteString(file)
+		paths.WriteByte('\n')
+	}
+	out, err := r.Run(ctx, paths.Bytes(), "hash-object", "-w", "--no-filters", "--stdin-paths")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) != len(contents) {
+		return nil, fmt.Errorf("git hash-object --stdin-paths named %d objects for %d files", len(ids), len(contents))
+	}
+	return ids, nil
+}
+
 // Edit is one change to a tree's entry: Delete removes Path, otherwise Path is set to the object
 // OID with mode Mode.
 type Edit struct {
