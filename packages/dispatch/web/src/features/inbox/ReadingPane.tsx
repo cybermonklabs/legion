@@ -416,8 +416,7 @@ function ApprovalDocument({
   // of a plan task, `:::plan_task{`, does not. `VersionView` reads the server's read only for an
   // ask block of that version.
   const issueKey = artifact?.issue_key ?? null;
-  const readsAsks =
-    settled && artifact !== undefined && read?.markdown.includes(":ask{") === true;
+  const readsAsks = settled && artifact !== undefined && read?.markdown.includes(":ask{") === true;
   const asksQuery = useQuery({
     ...ownerAsksQueryOptions(artifactId, issueKey),
     enabled: readsAsks,

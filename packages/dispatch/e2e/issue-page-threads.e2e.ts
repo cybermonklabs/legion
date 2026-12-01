@@ -1280,9 +1280,9 @@ test.skip("an opened thread draws each reply under the entry it answers, with on
 // Row 7
 // =============================================================================================
 
-// SLOW(>=2s): the whole seed, then the open ask opened, answered in its ask body, and read until
+// SLOW(>=2s): the whole seed, then the open ask opened, answered in its card, and read until
 // the server holds it settled.
-test("an open ask opened in Threads draws the ask body, its replies and one box", async ({
+test("an open ask opened in Threads is the ask card, with its thread and its one box", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -1296,16 +1296,33 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     await openRow(page, key, ask);
-    const body = openedRecord(page).locator("[data-ask-body]");
+    // The record of a question is the one ask card and nothing else (dispatch://INFRA-6758,
+    // the design's 9.1 and 17.7): its head, its ask body, and its own thread where the record
+    // drew entries of its own before.
+    const card = openedRecord(page).locator(`[data-ask-card="${ask}"]`);
+    await expect(card, "the open ask is drawn by other than one ask card").toHaveCount(1);
+    await expect(
+      card.locator("[data-ask-card-head]"),
+      "the card draws other than one head"
+    ).toHaveCount(1);
+    const body = card.locator("[data-ask-body]");
     await expect(body, "the open ask is drawn by no ask body").toHaveCount(1);
-    await expectEntriesDrawn(page, record, "the open ask");
+    await expect(
+      openedRecord(page).locator(SELECTORS.entry),
+      "the record draws an entry of its own beside the card's thread"
+    ).toHaveCount(0);
+    // Each reply of the thread stands once, in the card's thread.
+    for (const entry of record.entries.slice(1)) {
+      await expect(
+        card.locator("[data-reply]").filter({ hasText: entry.body }),
+        `the card's thread draws the reply ${entry.id} other than once`
+      ).toHaveCount(1);
+    }
     await expect(
       openedRecord(page).locator(`${SELECTORS.box}, [data-ask-answer]`),
       "the open ask draws other than one box"
     ).toHaveCount(1);
-    await expect(body.locator("[data-ask-answer]"), "the ask body draws no answer box").toHaveCount(
-      1
-    );
+    await expect(card.locator("[data-ask-answer]"), "the card draws no answer box").toHaveCount(1);
     await expectLoadSettled(reads);
     expect(
       reads.requests.filter(
@@ -1316,19 +1333,23 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       "the open ask's replies are read through GET /api/v1/asks/{id}"
     ).toEqual([]);
 
-    // Answered in the ask body, the ask settles, and its record's foot draws a reply box.
-    await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
-    await body.getByRole("button", { exact: true, name: "Answer" }).click();
+    // Answered in the card, the ask settles, and the card draws its reply box in the answer
+    // controls' place: the record still draws no box of its own.
+    await card.locator("[data-ask-answer]").fill("Yes, leave them out.");
+    await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
       .poll(async () => (await getAsk(ask)).ask.state, {
         message: "the answer did not settle the ask",
       })
       .not.toBe("open");
     await expect(
-      recordBox(page, "foot"),
-      "the settled ask's record draws no box at its foot"
+      card.getByRole("textbox", { exact: true, name: "Reply" }),
+      "the settled ask's card draws no reply box"
     ).toHaveCount(1);
-    await expect(openedRecord(page).locator(SELECTORS.box)).toHaveCount(1);
+    await expect(
+      openedRecord(page).locator(SELECTORS.box),
+      "the settled ask's record draws a box of its own"
+    ).toHaveCount(0);
   });
 });
 
@@ -2450,8 +2471,8 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
 
-    // In Threads: a reply to the reader's remark from its foot, and one to the reader's reply in
-    // the open ask's thread from that entry's reply control.
+    // In Threads: a reply to the reader's remark from its foot, and one in the open ask's
+    // thread from the card's Ask back.
     await openRow(page, key, seed.comments.remark);
     const toRemark = await sendFromBox(
       page,
@@ -2466,21 +2487,19 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     ).toBe(seed.comments.remark);
     await page.goBack();
     await openRow(page, key, seed.asks.open);
-    await recordEntry(page, seed.asks.openReply)
-      .getByRole("button", { exact: true, name: REPLY })
-      .click();
-    const inAsk = await sendFromBox(
-      page,
-      recordBox(page, seed.asks.openReply),
-      "A reply from Threads in the open ask.",
-      `/api/v1/issues/${key}/comments`
-    );
-    const askReply = (await getComment(inAsk.id)).comment;
+    // A question's record is the ask card, whose Ask back writes the reply on the ask itself
+    // (`inbox/useAskAnswerForm.ts`), where the record's own reply control wrote it under the
+    // entry it answered (dispatch://INFRA-6758, the design's 9.1).
+    const card = openedRecord(page).locator(`[data-ask-card="${seed.asks.open}"]`);
+    await card.locator("[data-ask-answer]").fill("A reply from Threads in the open ask.");
+    const sentInAsk = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    await card.getByRole("button", { exact: true, name: "Ask back" }).click();
+    const sentReply = await sentInAsk;
+    expect(sentReply.status(), `Ask back answered ${sentReply.status()}`).toBe(201);
+    const inAsk = await createdId(sentReply);
+    const askReply = (await getComment(inAsk)).comment;
     expect(askReply.ask_id, "the reply in the open ask is stored on another ask").toBe(
       seed.asks.open
-    );
-    expect(askReply.answers, "the reply in the open ask answers another entry").toBe(
-      seed.asks.openReply
     );
 
     // In Conversation, each under its entry. The outline folds a thread's replies into its
@@ -2490,7 +2509,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     await unfoldEveryBranch(page);
     for (const [reply, parent] of [
       [toRemark.id, seed.comments.remark],
-      [inAsk.id, seed.asks.openReply],
+      [inAsk, seed.asks.open],
     ] as const) {
       await expect(
         nodeRow(page, reply).first(),

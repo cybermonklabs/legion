@@ -55,6 +55,11 @@ export interface AskCardHead {
   onSnoozeLive?: (askId: string, live: boolean) => void;
   /** Where "Open page" in the menu goes, which `o` follows (`data-inbox-owner`). */
   openPage?: string;
+  /** Whether the host draws this question alone, at the question's own address: its "⋯" is
+   *  then named the plain "More", since no second card's menu stands beside it to be told
+   *  apart from (Threads' record of a question). Every list of cards leaves it unset, and each
+   *  menu there says which question it opens. */
+  oneQuestion?: boolean;
   /** What a host knows of the ask's issue that the ask's own read does not carry: a Reply row's
    *  issue and its priority (`ThreadBody`). An Inbox row carries both itself. */
   issue?: { readonly key: string; readonly status?: string; readonly title: string };
@@ -210,18 +215,24 @@ export function IssueUnit({
 /** The "⋯" menu: Assign to me where the head's line has no room for it, Open page, and the copy
  *  handles that stood on a line of their own under the body - the reference, and a session's id,
  *  title and tmux target. It is drawn closed as `hidden`, so the Inbox's `o` and `y` still find
- *  Open page and the copy control in it. It is named after the question it belongs to, as Snooze
- *  and every other control of a row is (`useControlName`): the phone's reading view draws its own
- *  More beside this one, and two controls called "More" would name the same thing twice. */
+ *  Open page and the copy control in it. Where several cards stand together it is named after
+ *  the question it belongs to, as Snooze and every other control of a row is
+ *  (`useControlName`): the phone's reading view draws its own More beside this one, and two
+ *  controls called "More" would name the same thing twice. A host that draws one question
+ *  alone, at that question's own address, draws the plain "More" (`AskCardHead.oneQuestion`):
+ *  there is no second question for it to be told apart from. */
 function MoreMenu({
   assign,
   label,
+  namesQuestion,
   openPage,
   reference,
   sessionAuthor,
 }: {
   assign: ReactNode;
   label: string;
+  /** Whether the menu's name says which question it opens. */
+  namesQuestion: boolean;
   openPage: string | undefined;
   reference: DispatchReferenceRoute | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
@@ -258,16 +269,17 @@ function MoreMenu({
   ) {
     return null;
   }
+  const name = namesQuestion ? `More for ${label}` : "More";
   return (
     <span className="relative inline-flex" ref={box}>
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        aria-label={`More for ${label}`}
+        aria-label={name}
         className={dsGhostControl}
         data-ask-more=""
         onClick={() => setOpen((was) => !was)}
-        title={tooltips ? `More for ${label}` : undefined}
+        title={tooltips ? name : undefined}
         type="button"
       >
         <MoreIcon />
@@ -447,6 +459,7 @@ export function AskFrameHead({
     <MoreMenu
       assign={inReadingView ? assign : null}
       label={label}
+      namesQuestion={head.oneQuestion !== true}
       openPage={head.openPage}
       reference={reference}
       sessionAuthor={sessionAuthor}

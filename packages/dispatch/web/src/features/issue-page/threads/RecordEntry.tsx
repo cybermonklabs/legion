@@ -27,8 +27,8 @@ export function depthStyle(depth: number): CSSProperties {
   return { "--row-depth": depth } as CSSProperties;
 }
 
-/** A control of an entry: Reply, Edit, and the ask's own Reply in its record. */
-export const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
+/** A control of an entry: its Reply and its Edit. */
+const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
 
 /** The one pixel at the foot of the record's newest entry that the read mark watches
  *  (`useMarkThreadRead`), as the outline's `ThreadReadMark` does: an entry taller than the screen

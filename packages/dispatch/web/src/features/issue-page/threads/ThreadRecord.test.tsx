@@ -22,12 +22,11 @@ import {
   inputClasses,
   pageHairBorder,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pagePaneBg,
   pagePaperBg,
 } from "../../../theme/classes";
-import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
+import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
@@ -79,6 +78,10 @@ function newestOf(thread: (typeof COMMENTS)[number]): string {
 const opened = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) =>
   document.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`) ?? undefined;
+/** The ask card a question's record is drawn as (`inbox/AskCard.tsx`, the design's 9.1), once
+ *  the page's read of the issue's asks with their threads has answered. */
+const askCard = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-ask-card="${id}"]`) ?? undefined;
 const box = (which: string) =>
   document.querySelector<HTMLElement>(`[data-thread-box="${which}"]`) ?? undefined;
 const replyField = (which: string) =>
@@ -525,70 +528,41 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a reply under an ask's reply and an edit of an ask's reply both refresh the ask pages", async () => {
+  test("a clarification sent in a question's card reads the issue's ask pages again", async () => {
     const window = stubWindow(1440);
     const sent = answerThreads();
     const user = userEvent.setup();
-    const plannerReply = SETTLED?.thread.replies[0];
-    const readerReply = SETTLED?.thread.replies[1];
     const create = spyOn(api, "createComment").mockResolvedValue({
-      ...(readerReply ?? {}),
-      body: "Under the ask's reply.",
-      id: "ask-sub-reply",
+      ...(OPEN_ASK?.thread.replies[0] ?? {}),
+      body: "The ones its session begins.",
+      id: "ask-clarification",
     } as never);
-    const edit = spyOn(api, "editComment").mockResolvedValue({
-      ...(readerReply ?? {}),
-      body: "Thank you very much.",
-    } as never);
-    const drawn = drawThreads(threadsAt(SETTLED?.id));
+    const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
     try {
-      await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
+      // The record is the card, so the reader writes in the card's own box and sends with its
+      // Ask back: a clarification reads the ask's owner's lists again
+      // (`inbox/owner-reads.ts`), the Threads list's ask pages among them, so the row of the
+      // record the reader wrote in counts the write.
+      const card = await waitFor(() => {
+        const found = askCard(OPEN_ASK?.id ?? "");
+        expect(found, "the question's record draws no card").toBeTruthy();
+        return found as HTMLElement;
+      });
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
-      const asksBeforeReply = sent.asks;
-      await user.click(
-        within(entry(plannerReply?.id ?? "") as HTMLElement).getByRole("button", {
-          name: CONTROL_LABELS.reply,
-        })
-      );
-      await user.click(replyField(plannerReply?.id ?? ""));
-      await user.paste("Under the ask's reply.");
-      await user.click(
-        within(box(plannerReply?.id ?? "") as HTMLElement).getByRole("button", {
-          name: CONTROL_LABELS.send,
-        })
-      );
+      const asksBefore = sent.asks;
+      const field = card.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      expect(field, "the card draws no answer box").toBeTruthy();
+      await user.click(field as HTMLTextAreaElement);
+      await user.paste("The ones its session begins.");
+      await user.click(within(card).getByRole("button", { name: ASK_FORM_WORDS.ask_back }));
       await waitFor(() =>
         expect(
           sent.asks,
-          "replying under an ask's reply did not read the ask pages again"
-        ).toBeGreaterThan(asksBeforeReply)
-      );
-      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
-      const asksBeforeEdit = sent.asks;
-      await user.click(
-        within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
-          name: CONTROL_LABELS.edit,
-        })
-      );
-      const field = within(
-        entry(readerReply?.id ?? "") as HTMLElement
-      ).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit comment" });
-      await user.click(field);
-      await user.paste(" Very much.");
-      await user.click(
-        within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
-          name: "Save",
-        })
-      );
-      await waitFor(() =>
-        expect(
-          sent.asks,
-          "editing a comment inside an ask thread did not read the ask pages again"
-        ).toBeGreaterThan(asksBeforeEdit)
+          "a clarification sent in the card did not read the ask pages again"
+        ).toBeGreaterThan(asksBefore)
       );
     } finally {
       create.mockRestore();
-      edit.mockRestore();
       drawn.done();
       window.restore();
     }
@@ -685,7 +659,7 @@ describe("the new page's palette (R9, root R42)", () => {
     const drawn = drawThreads(threadsAt(SETTLED?.id));
     try {
       const record = await waitFor(() => {
-        const found = entry(SETTLED?.id ?? "")?.querySelector<HTMLElement>(
+        const found = askCard(SETTLED?.id ?? "")?.querySelector<HTMLElement>(
           `[data-testid="ask-${SETTLED?.id}"]`
         );
         expect(found, "the settled ask draws no record").toBeTruthy();
@@ -717,7 +691,7 @@ describe("the new page's palette (R9, root R42)", () => {
     const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
     try {
       const decline = await waitFor(() =>
-        within(entry(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
+        within(askCard(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
           name: ASK_DECLINE_WORDS.decline,
         })
       );

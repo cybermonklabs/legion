@@ -164,6 +164,53 @@ async function headSpace(page: Page, askId: string): Promise<number> {
   }, askId);
 }
 
+/** The card's head, first line: from the top of the head to the foot of the row of controls the
+ *  kind stands on - the kind, the urgency, the priority, Snooze and "⋯". It is what ruling 3
+ *  holds Threads' record to ("within 1 px of the card's head in the Inbox at that width"): the
+ *  Inbox's head draws the issue under that line (the design's 9.2 row 2) and the head in Threads
+ *  draws none, since the page is that issue (9.1), so the whole heads differ by the issue's line
+ *  and this is the line both hosts draw
+ *  (dispatch://INFRA-6758/comment/626396e7-3106-499c-8ce4-3347092eea6c). */
+async function headFirstLine(page: Page, askId: string): Promise<number> {
+  return page.evaluate((id) => {
+    const head = document.querySelector(`[data-ask-card="${id}"] [data-ask-card-head]`);
+    if (head === null) return Number.NaN;
+    const boxes = [...head.children].map((child) => child.getBoundingClientRect());
+    const first = boxes[0];
+    if (first === undefined) return Number.NaN;
+    // The head wraps, so its first line is every child whose top is the first child's.
+    const line = boxes.filter((box) => Math.abs(box.top - first.top) <= 1);
+    return Math.max(...line.map((box) => box.bottom)) - head.getBoundingClientRect().top;
+  }, askId);
+}
+
+/** The card's own head, wherever the card stands: from the top of the card's frame to the top
+ *  of its ask body, with nothing of the surface above the frame counted. */
+async function cardHeadSpace(page: Page, askId: string): Promise<number> {
+  return page.evaluate((id) => {
+    const card = document.querySelector(`[data-ask-card="${id}"]`);
+    const body = card?.querySelector("[data-ask-body]") ?? null;
+    if (card === null || body === null) return Number.NaN;
+    return body.getBoundingClientRect().top - card.getBoundingClientRect().top;
+  }, askId);
+}
+
+/** What the issue's line costs the card's head where the head draws it on a line of its own:
+ *  the box of the head's child that holds the issue unit, with the row gap the head sets above
+ *  it. Zero where the issue stands on the head's first line, and zero where the head draws no
+ *  issue at all, as the head in Threads does not (the design's 9.1). */
+async function headIssueLine(page: Page, askId: string): Promise<number> {
+  return page.evaluate((id) => {
+    const head = document.querySelector(`[data-ask-card="${id}"] [data-ask-card-head]`);
+    const unit = head?.querySelector("[data-issue-unit]") ?? null;
+    if (head === null || unit === null) return 0;
+    const first = head.children[0]?.getBoundingClientRect();
+    const own = [...head.children].find((child) => child.contains(unit))?.getBoundingClientRect();
+    if (first === undefined || own === undefined || Math.abs(own.top - first.top) <= 1) return 0;
+    return own.height + (Number.parseFloat(getComputedStyle(head).rowGap) || 0);
+  }, askId);
+}
+
 /** The space the phone's reading view leaves above the card's body: its 44 px strip, the card's
  *  one 36 px head line and the 12 px between that head and the body (the design's Part 5, 21.2
  *  rule 2; INFRA-6758's architect, Verification v25). `main`'s 52 px at that width was measured
@@ -176,6 +223,9 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
   // constants").
   const seed = await seedOpenAsk({ replies: 0 });
   const inboxHead: Partial<Record<(typeof WIDTHS)[number], number>> = {};
+  const inboxHeadLine: Partial<Record<(typeof WIDTHS)[number], number>> = {};
+  const inboxCardHead: Partial<Record<(typeof WIDTHS)[number], number>> = {};
+  const inboxIssueLine: Partial<Record<(typeof WIDTHS)[number], number>> = {};
   for (const width of widths()) {
     await at(page, width);
     await openInboxItem(page, seed.askId);
@@ -191,12 +241,21 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
     // width: the head holds a line of controls, and a head under one of them hides it.
     expect(head, `the head at ${width} px`).toBeGreaterThanOrEqual(controlHeight(width));
     inboxHead[width] = head;
+    inboxHeadLine[width] = await headFirstLine(page, seed.askId);
+    inboxCardHead[width] = await cardHeadSpace(page, seed.askId);
+    inboxIssueLine[width] = await headIssueLine(page, seed.askId);
   }
   // Threads, which the owner named the worst, at 1440 and 1024 px (ruling 3,
-  // dispatch://INFRA-6758/comment/626396e7-3106-499c-8ce4-3347092eea6c): build (b) draws a
-  // question's record as the card, whose head - from the top of the record to the top of the
-  // card's ask body - is below main's Inbox head at the same width and within 1 px of the card's
-  // head in the Inbox at that width. The phone project reads no Threads.
+  // dispatch://INFRA-6758/comment/626396e7-3106-499c-8ce4-3347092eea6c; Verification v32,
+  // dispatch://INFRA-6758/comment/7fbf3ab4-da3a-45bc-b89e-14d54aa169a8): build (b) draws a
+  // question's record as the card, whose head - from the top of the record, which is the top of
+  // the card, to the top of the card's ask body - is below main's Inbox head at the same width,
+  // whose first line of controls is within 1 px of that line in the Inbox at that width
+  // (`headFirstLine`), and which is itself within 1 px of the Inbox card's head less the line
+  // the Inbox's head gives the issue (`cardHeadSpace` less `headIssueLine`, both read in this
+  // run). The whole heads are not read against each other as they stand: the Inbox's draws the
+  // issue on a line under the controls (the design's 9.2 row 2) and the record's draws none,
+  // since the page is that issue (9.1). The phone project reads no Threads.
   for (const width of widths().filter((each) => each !== 390)) {
     await at(page, width);
     await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
@@ -210,9 +269,16 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
         (element.closest("[data-thread-record]")?.getBoundingClientRect().top ?? 0)
     );
     expect(threadsHead, `the Threads head at ${width} px`).toBeLessThan(MAIN.head[width]);
+    const threadsLine = await headFirstLine(page, seed.askId);
     expect(
-      Math.abs(threadsHead - (inboxHead[width] ?? Number.NaN)),
-      `the Threads head at ${width} px, beside the Inbox's ${inboxHead[width]} px`
+      Math.abs(threadsLine - (inboxHeadLine[width] ?? Number.NaN)),
+      `the Threads head's first line at ${width} px, beside the Inbox's ${inboxHeadLine[width]} px`
+    ).toBeLessThanOrEqual(1);
+    const withoutIssueLine =
+      (inboxCardHead[width] ?? Number.NaN) - (inboxIssueLine[width] ?? Number.NaN);
+    expect(
+      Math.abs(threadsHead - withoutIssueLine),
+      `the Threads head at ${width} px, beside the Inbox card's head of ${inboxCardHead[width]} px less its issue line of ${inboxIssueLine[width]} px`
     ).toBeLessThanOrEqual(1);
   }
 });
