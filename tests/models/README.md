@@ -88,7 +88,7 @@ A Go package that cannot build and a selected top-level Go test that skips or do
 
 ## Replay a Quint model against Go
 
-Use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate Informal Trace Format (ITF) traces with a fixed seed and explicit bounds.
+Use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate Informal Trace Format (ITF) traces with a fixed seed and explicit bounds.
 The helper fails the test if Quint or its pinned evaluator is missing, or if it cannot read the generated traces.
 Use `modelreplay.Replay` with an adapter that applies each recorded action and compares Go with the resulting model state.
 The adapter can read the state index, action, nondeterministic picks and decoded model variables.

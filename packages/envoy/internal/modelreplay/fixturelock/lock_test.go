@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/modelreplay"
 	"github.com/sjawhar/envoy/internal/modelreplay/fixturelock"
+	"github.com/sjawhar/envoy/modelreplay"
 )
 
 func TestTheLockAgreesWithTheFixtureModel(t *testing.T) {
