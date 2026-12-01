@@ -13,14 +13,13 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// mergeBase is the one merge base of head and main.
+// mergeBase is the one merge base of head and main. Where it cannot read exactly one, its error
+// says whether the history is shallow, which a one-commit-deep CI checkout is.
 func mergeBase(ctx context.Context, r *gitx.Repo, head, main string) (string, error) {
 	bases, err := r.MergeBases(ctx, head, main)
-	if err != nil {
-		return "", err
-	}
-	if len(bases) != 1 {
-		return "", fmt.Errorf("%s and %s have %d merge bases (%s), not one", head, main, len(bases), strings.Join(bases, ", "))
+	if err != nil || len(bases) != 1 {
+		shallow, _ := r.Line(ctx, "rev-parse", "--is-shallow-repository")
+		return "", fmt.Errorf("cannot read one merge base of %s and %s (merge bases %v, shallow history: %s): %v", head, main, bases, shallow, err)
 	}
 	return bases[0], nil
 }

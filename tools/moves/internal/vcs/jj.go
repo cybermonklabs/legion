@@ -20,10 +20,10 @@ import (
 // every way out. A conflict is left as jj's own first-class conflict, which jj git push refuses,
 // never as marker text, which it would push.
 type jjCheckout struct {
-	root, target, head string
-	repo               *gitx.Repo
-	colocated          bool
-	made               []string
+	root      string
+	repo      *gitx.Repo
+	colocated bool
+	made      []string
 }
 
 func (j *jjCheckout) Root() string          { return j.root }
@@ -78,7 +78,7 @@ func (j *jjCheckout) Refuse(ctx context.Context) error {
 	case len(parents) > 1:
 		return &refuse.Refusal{Kind: "merge-in-progress", Subject: j.root,
 			Reason: "the working-copy commit @ is a merge already, and the carry makes the merge itself",
-			Next:   fmt.Sprintf("`jj -R %s abandon @`, then `jj -R %s new %s`, and run legion-carry again", root, root, short(parents[0]))}
+			Next:   fmt.Sprintf("`jj -R %s abandon @`, then `jj -R %s new %s`, and run legion-carry again", root, root, gitx.Short(parents[0]))}
 	case !empty:
 		changed, err := j.jj(ctx, "diff", "--summary", "-r", "@")
 		if err != nil {
@@ -91,7 +91,7 @@ func (j *jjCheckout) Refuse(ctx context.Context) error {
 	if headConflict, err := j.one(ctx, "@-", "conflict"); err != nil {
 		return err
 	} else if headConflict == "true" {
-		return &refuse.Refusal{Kind: "conflicted-head", Subject: short(parents[0]),
+		return &refuse.Refusal{Kind: "conflicted-head", Subject: gitx.Short(parents[0]),
 			Reason: "the branch head @- holds a conflict, and its tree is not the branch's content",
 			Next:   fmt.Sprintf("resolve it (`jj -R %s resolve --list -r @-`), then run legion-carry again", root)}
 	}
@@ -99,15 +99,10 @@ func (j *jjCheckout) Refuse(ctx context.Context) error {
 }
 
 func (j *jjCheckout) Head(ctx context.Context) (string, error) {
-	head, err := j.one(ctx, "@-", "commit_id")
-	if err == nil {
-		j.head = head
-	}
-	return head, err
+	return j.one(ctx, "@-", "commit_id")
 }
 
 func (j *jjCheckout) Heads(ctx context.Context, target string) (string, string, error) {
-	j.target = target
 	head, err := j.Head(ctx)
 	if err != nil {
 		return "", "", err
@@ -224,8 +219,8 @@ func (j *jjCheckout) failed(ctx context.Context, what string, err error, commits
 // leave is how to return the workspace after a failure once @ moved to the carry's merge: the
 // carry began on an empty commit on the branch head. The merge is the carry's own commit, so its
 // abandon ignores the person's immutable_heads().
-func (j *jjCheckout) leave(merge string) string {
-	return fmt.Sprintf("`jj -R %s abandon --ignore-immutable %s`, then `jj -R %s new %s`", j.quotedRoot(), short(merge), j.quotedRoot(), short(j.head))
+func (j *jjCheckout) leave(merge, head string) string {
+	return fmt.Sprintf("`jj -R %s abandon --ignore-immutable %s`, then `jj -R %s new %s`", j.quotedRoot(), gitx.Short(merge), j.quotedRoot(), gitx.Short(head))
 }
 
 func (j *jjCheckout) sameHead(ctx context.Context, head string) error {
@@ -234,17 +229,14 @@ func (j *jjCheckout) sameHead(ctx context.Context, head string) error {
 		return err
 	}
 	if current != head {
-		return fmt.Errorf("@- moved from %s to %s while the carry ran, so its merge is no longer of this branch; nothing was written", short(head), short(current))
+		return fmt.Errorf("@- moved from %s to %s while the carry ran, so its merge is no longer of this branch; nothing was written", gitx.Short(head), gitx.Short(current))
 	}
 	return nil
 }
 
-func (j *jjCheckout) message(upstream string) string {
-	target := j.target
-	if target == "" {
-		target = short(upstream)
-	}
-	return fmt.Sprintf("Merge %s into the branch\n\nCarried by legion-carry: %s is %s.\n", target, target, upstream)
+// message is the description of m's merge commit.
+func message(m Merge) string {
+	return fmt.Sprintf("Merge %s into the branch\n\nCarried by legion-carry: %s is %s.\n", m.Target, m.Target, m.Upstream)
 }
 
 // WriteTree restores tree into the empty working-copy commit @, from a helper commit of it on
@@ -275,17 +267,17 @@ func (j *jjCheckout) WriteTree(ctx context.Context, tree string) error {
 	return nil
 }
 
-// WriteClean makes the merge with git commit-tree, parents [head, upstream], and puts the
+// WriteClean makes m's merge with git commit-tree, parents [m.Head, m.Upstream], and puts the
 // workspace on it: a new empty @ on the merge, or with noCommit the merge itself as @.
-func (j *jjCheckout) WriteClean(ctx context.Context, tree, head, upstream string, noCommit bool) error {
-	if err := j.sameHead(ctx, head); err != nil {
+func (j *jjCheckout) WriteClean(ctx context.Context, m Merge, noCommit bool) error {
+	if err := j.sameHead(ctx, m.Head); err != nil {
 		return err
 	}
 	env, err := j.identity(ctx)
 	if err != nil {
 		return err
 	}
-	merge, err := j.repo.CommitTree(ctx, env, tree, []string{head, upstream}, j.message(upstream))
+	merge, err := j.repo.CommitTree(ctx, env, m.Tree, []string{m.Head, m.Upstream}, message(m))
 	if err != nil {
 		return err
 	}
@@ -313,139 +305,47 @@ func filesetPath(p string) string {
 }
 
 // WriteConflict makes jj hold exactly the paths merge-tree left conflicted, and lets jj's merge
-// decide no path's content. Helper commits b, h (parent b) and u (parent b) hold merge-tree's tree
-// with each conflicted path at a side's version: b the base (merge-tree's stage 1), h the branch
-// (stage 3, since the merge runs U then T(H)) and u the target (stage 2), a missing stage a
-// missing file: git's own versions at the path git put the conflict, which a rename can make a
-// path the base or a side never held. `jj new h u` merges them. Where that merge comes out clean
-// on a conflicted path (one side alone holds the file, as for a file-location entry with one
-// stage, or jj's merge of the three versions resolves what git would not), that path's base is
-// rebuilt as a sentinel file whose content differs from both sides', so jj records an add/add or
-// modify/delete conflict between git's two sides; an empty base would equal an empty side and lose
-// it. The carry's merge, parents [H, U], is merge-tree's tree with each conflicted path at the
-// branch's version, so no commit holding marker text exists at any point; @ moves onto it, each
-// conflicted path is restored from jj's merge, which carries the conflict into @, and @'s
-// conflicted paths must then be exactly merge-tree's.
-func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
-	if err := j.sameHead(ctx, c.Head); err != nil {
+// decide no path's content. jj merges helper commits holding conflictTrees: b the base, h the
+// branch (parent b) and u the target (parent b). Where that merge comes out clean on a conflicted
+// path, a second round rebuilds the base with that path at a sentinel, so jj records the conflict.
+// The carry's merge, parents [H, U], is m.Tree with each conflicted path at the branch's
+// version, so no commit holding marker text exists at any point; @ moves onto it, each conflicted
+// path is restored from jj's merge, which carries the conflict into @, and @'s conflicted paths
+// must then be exactly merge-tree's.
+func (j *jjCheckout) WriteConflict(ctx context.Context, m Merge) error {
+	if err := j.sameHead(ctx, m.Head); err != nil {
 		return err
 	}
 	env, err := j.identity(ctx)
 	if err != nil {
 		return err
 	}
-	var paths []string
-	versions := map[string]*[3]*gitx.Stage{}
-	for i := range c.Stages {
-		s := &c.Stages[i]
-		if versions[s.Path] == nil {
-			versions[s.Path] = &[3]*gitx.Stage{}
-			paths = append(paths, s.Path)
-		}
-		versions[s.Path][s.Number-1] = s
-	}
-	sentinels := map[string]string{}
-	// sentinel is a blob for p's forced base whose object differs from both sides' objects.
-	sentinel := func(p string) (string, error) {
-		if oid, ok := sentinels[p]; ok {
-			return oid, nil
-		}
-		for n := 0; ; n++ {
-			oid, err := j.repo.HashBlob(ctx, fmt.Appendf(nil, "legion-carry: no common base for %s (%d)\n", p, n))
-			if err != nil {
-				return "", err
-			}
-			if !slices.ContainsFunc(versions[p][1:], func(s *gitx.Stage) bool { return s != nil && s.OID == oid }) {
-				sentinels[p] = oid
-				return oid, nil
-			}
-		}
-	}
-	// treeAt is merge-tree's tree with each conflicted path at its version of stage n, and each
-	// path of forced at its sentinel where n is the base.
-	treeAt := func(n int, forced []string) (string, error) {
-		var edits []gitx.Edit
-		for _, p := range paths {
-			switch s := versions[p][n-1]; {
-			case n == 1 && slices.Contains(forced, p):
-				oid, err := sentinel(p)
-				if err != nil {
-					return "", err
-				}
-				edits = append(edits, gitx.Edit{Path: p, Mode: "100644", OID: oid})
-			case s != nil:
-				edits = append(edits, gitx.Edit{Path: p, Mode: s.Mode, OID: s.OID})
-			default:
-				edits = append(edits, gitx.Edit{Path: p, Delete: true})
-			}
-		}
-		return j.repo.EditTree(ctx, c.Tree, edits)
-	}
-	branchTree, err := treeAt(3, nil)
+	paths := m.Paths()
+	base, branch, target, err := conflictTrees(ctx, j.repo, m, nil)
 	if err != nil {
 		return err
 	}
-	merge, err := j.repo.CommitTree(ctx, env, branchTree, []string{c.Head, c.Upstream}, j.message(c.Upstream))
+	merge, err := j.repo.CommitTree(ctx, env, branch, []string{m.Head, m.Upstream}, message(m))
 	if err != nil {
 		return err
-	}
-	var helpers []string
-	// The branch and target trees do not depend on forced, which changes only the base: each is
-	// built once.
-	sides := map[int]string{3: branchTree}
-	// merged makes the helper commits over a base whose paths of forced are sentinels, has jj
-	// merge them, and returns jj's merge and the conflicted paths jj merged clean.
-	merged := func(forced []string) (string, []string, error) {
-		var commits [3]string
-		for i, n := range []int{1, 3, 2} {
-			var err error
-			tree, built := sides[n]
-			if !built {
-				if tree, err = treeAt(n, forced); err != nil {
-					return "", nil, err
-				}
-				if n != 1 {
-					sides[n] = tree
-				}
-			}
-			parents, message := []string{commits[0]}, []string{"legion-carry: the merge base with the moves applied", branchLabel, j.targetLabel()}[i]
-			if i == 0 {
-				parents = nil
-			}
-			if commits[i], err = j.repo.CommitTree(ctx, env, tree, parents, message+"\n"); err != nil {
-				return "", nil, err
-			}
-		}
-		helpers = append(helpers, commits[:]...)
-		if err := j.visible(ctx, commits[:]...); err != nil {
-			return "", nil, err
-		}
-		if _, err := j.jj(ctx, "new", "--no-edit", commits[1], commits[2]); err != nil {
-			return "", nil, err
-		}
-		jjMerge, err := j.one(ctx, "children("+commits[1]+") & children("+commits[2]+")", "commit_id")
-		if err != nil {
-			return "", nil, err
-		}
-		helpers = append(helpers, jjMerge)
-		jjConflicts, err := j.conflicted(ctx, jjMerge)
-		if err != nil {
-			return "", nil, err
-		}
-		var clean []string
-		for _, p := range paths {
-			if !slices.Contains(jjConflicts, p) {
-				clean = append(clean, p)
-			}
-		}
-		return jjMerge, clean, nil
 	}
 	if err := j.visible(ctx, merge); err != nil {
 		return j.failed(ctx, "show the merge to jj", err, []string{merge})
 	}
-	jjMerge, clean, err := merged(nil)
+	jjMerge, helpers, err := j.mergeSides(ctx, env, m, base, branch, target)
+	var clean []string
+	if err == nil {
+		clean, err = j.mergedClean(ctx, jjMerge, paths)
+	}
 	if err == nil && len(clean) > 0 {
-		jjMerge, clean, err = merged(clean)
+		if base, err = conflictTree(ctx, j.repo, m, stageBase, clean); err == nil {
+			var made []string
+			jjMerge, made, err = j.mergeSides(ctx, env, m, base, branch, target)
+			helpers = append(helpers, made...)
+		}
+		if err == nil {
+			clean, err = j.mergedClean(ctx, jjMerge, paths)
+		}
 	}
 	if err == nil && len(clean) > 0 {
 		err = fmt.Errorf("jj merges %s clean even over a base that differs from both sides, so it cannot hold the conflict git found there: carry this branch in a git checkout of the same store", strings.Join(clean, ", "))
@@ -463,7 +363,7 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 		restore = append(restore, filesetPath(p))
 	}
 	if _, err := j.jj(ctx, restore...); err != nil {
-		return &refuse.Failure{What: "carry jj's conflicts into @", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
+		return &refuse.Failure{What: "carry jj's conflicts into @", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge, m.Head)}
 	}
 	if err := j.cleanup(ctx, helpers); err != nil {
 		return &refuse.Failure{What: "remove the carry's helper commits and refs", Err: err,
@@ -471,9 +371,54 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 	}
 	held, err := j.conflicted(ctx, "@")
 	if want := slices.Sorted(slices.Values(paths)); err != nil || !slices.Equal(held, want) {
-		return &refuse.Failure{What: "check that @ holds exactly merge-tree's conflicts", Err: fmt.Errorf("@ holds jj conflicts at %v and merge-tree conflicted at %v: %v", held, want, err), Next: j.leave(merge)}
+		return &refuse.Failure{What: "check that @ holds exactly merge-tree's conflicts", Err: fmt.Errorf("@ holds jj conflicts at %v and merge-tree conflicted at %v: %v", held, want, err), Next: j.leave(merge, m.Head)}
 	}
 	return nil
+}
+
+// mergeSides commits the trees base, branch (on base) and target (on base), shows them to jj and
+// has jj merge the branch and target commits. It returns jj's merge and every commit it made that
+// jj sees, jj's merge among them, also on an error, for the caller's cleanup.
+func (j *jjCheckout) mergeSides(ctx context.Context, env []string, m Merge, base, branch, target string) (string, []string, error) {
+	b, err := j.repo.CommitTree(ctx, env, base, nil, "legion-carry: the merge base with the moves applied\n")
+	if err != nil {
+		return "", nil, err
+	}
+	h, err := j.repo.CommitTree(ctx, env, branch, []string{b}, branchLabel+"\n")
+	if err != nil {
+		return "", nil, err
+	}
+	u, err := j.repo.CommitTree(ctx, env, target, []string{b}, targetLabel(m)+"\n")
+	if err != nil {
+		return "", nil, err
+	}
+	made := []string{b, h, u}
+	if err := j.visible(ctx, made...); err != nil {
+		return "", made, err
+	}
+	if _, err := j.jj(ctx, "new", "--no-edit", h, u); err != nil {
+		return "", made, err
+	}
+	jjMerge, err := j.one(ctx, "children("+h+") & children("+u+")", "commit_id")
+	if err != nil {
+		return "", made, err
+	}
+	return jjMerge, append(made, jjMerge), nil
+}
+
+// mergedClean lists the paths of paths that jj's merge jjMerge does not hold conflicted.
+func (j *jjCheckout) mergedClean(ctx context.Context, jjMerge string, paths []string) ([]string, error) {
+	conflicts, err := j.conflicted(ctx, jjMerge)
+	if err != nil {
+		return nil, err
+	}
+	var clean []string
+	for _, p := range paths {
+		if !slices.Contains(conflicts, p) {
+			clean = append(clean, p)
+		}
+	}
+	return clean, nil
 }
 
 // conflicted lists the paths jj holds conflicted in revision rev, sorted.
@@ -492,7 +437,7 @@ func (j *jjCheckout) conflicted(ctx context.Context, rev string) ([]string, erro
 	return paths, nil
 }
 
-func (j *jjCheckout) Next(o Outcome, paths []string) string {
+func (j *jjCheckout) Next(o Outcome, m Merge) string {
 	root := j.quotedRoot()
 	switch o {
 	case Committed:
@@ -500,12 +445,13 @@ func (j *jjCheckout) Next(o Outcome, paths []string) string {
 	case Staged:
 		return fmt.Sprintf("the merge is @, the working-copy commit: change it as you need, then `jj -R %s new`, set your bookmark to it and push it", root)
 	case Conflicted:
+		paths := m.Paths()
 		quoted := make([]string, len(paths))
 		for i, p := range paths {
 			quoted[i] = strconv.Quote(p)
 		}
 		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
-			strings.Join(quoted, ", "), j.targetLabel(), branchLabel, j.mergeTitle(), root, root, root, root, root, short(j.head))
+			strings.Join(quoted, ", "), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	}
@@ -518,12 +464,12 @@ const branchLabel = "legion-carry: your branch with the moves applied"
 
 // targetLabel describes the helper commit holding the target's side: jj keeps it as that side's
 // label in the markers of the conflict restored into @.
-func (j *jjCheckout) targetLabel() string {
-	return "legion-carry: the target, " + j.target
+func targetLabel(m Merge) string {
+	return "legion-carry: the target, " + m.Target
 }
 
-// mergeTitle is the first line of the carry's merge commit's description.
-func (j *jjCheckout) mergeTitle() string {
-	title, _, _ := strings.Cut(j.message(""), "\n")
+// mergeTitle is the first line of m's merge commit's description.
+func mergeTitle(m Merge) string {
+	title, _, _ := strings.Cut(message(m), "\n")
 	return title
 }

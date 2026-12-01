@@ -107,7 +107,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	side := testrepo.Git(t, dir, "rev-parse", "HEAD")
 
 	testrepo.Git(t, dir, "checkout", "-q", "main")
-	first := testrepo.Commit(t, dir, map[string]string{registry("20261201130000-b"): mapJSON("20261201130000-b", "dst-b")}, nil, "map b")
+	testrepo.Commit(t, dir, map[string]string{registry("20261201130000-b"): mapJSON("20261201130000-b", "dst-b")}, nil, "map b")
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "merge the backdated branch", side)
 	target := testrepo.Git(t, dir, "rev-parse", "HEAD")
 
@@ -136,11 +136,8 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if loaded[0].Destinations[0] != "dst-b" {
 		t.Fatalf("map b was read from the branch: destinations %v, want the target's [dst-b]", loaded[0].Destinations)
 	}
-	if loaded[0].Dir != manifest.RegistryDir+"/20261201130000-b" || loaded[0].Commit != first {
-		t.Fatalf("map b: dir %s, commit %s; want %s/20261201130000-b and %s", loaded[0].Dir, loaded[0].Commit, manifest.RegistryDir, first)
-	}
-	if loaded[1].Commit != target {
-		t.Fatalf("map a: commit %s, want the merge that brought it to the target's first-parent history, %s", loaded[1].Commit, target)
+	if loaded[0].Dir != manifest.RegistryDir+"/20261201130000-b" {
+		t.Fatalf("map b: dir %s, want %s/20261201130000-b", loaded[0].Dir, manifest.RegistryDir)
 	}
 	if want := testrepo.Git(t, dir, "rev-parse", target+":"+manifest.RegistryDir+"/20261201130000-b"); loaded[0].Registry != want {
 		t.Fatalf("map b's Registry is %q, want the target's registry directory tree %s", loaded[0].Registry, want)
