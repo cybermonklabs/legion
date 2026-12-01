@@ -501,6 +501,18 @@ type DispatchArgs struct {
 	// so is allowed only beside existingCluster: the component's own cluster runs on that
 	// subnetwork, and false without existingCluster is refused rather than leaving it none.
 	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
+	// RbacSecurityGroup is the security group of Google Groups for RBAC,
+	// gke-security-groups@<domain>, that the cluster the component makes names as its
+	// authenticatorGroupsConfig.securityGroup, so that a RoleBinding whose Group subject names a
+	// Google group nested in that security group resolves to the group's members. Unsetting it on
+	// a cluster that names a security group keeps that group: the provider's field is computed, so
+	// a later apply leaves it, and no value of this input clears it. It is refused beside
+	// existingCluster, a cluster the component neither makes nor changes, and for any value other
+	// than gke-security-groups@ followed by a lowercase domain name, since GKE takes no other
+	// group name. Set on a stack whose cluster exists, it updates that cluster in place. It is
+	// plain because the consumer's configuration knows it before the program runs, and clusterOnly
+	// keeps it live: it configures the cluster, which both modes make.
+	RbacSecurityGroup *string `pulumi:"rbacSecurityGroup,optional"`
 	// CallerOwnsNetworkAdmissionAndSeedIam, false by default, leaves out what admits the
 	// component's network to the internet and to Google's services, and the NATS seed secret's IAM,
 	// for a deployment whose other program owns them: the Cloud Router and its Cloud NAT, Router and
@@ -535,9 +547,11 @@ type DispatchArgs struct {
 	// Kubernetes object is registered, and the component requires no random provider. Every input
 	// that configures Dispatch rather than the cluster is refused by name, existingCluster and
 	// existingDatabaseInstance among them, since this mode always makes its own cluster and uses
-	// no database. So only region, hostname, deletionProtection and regionalNetwork come with it:
-	// regionalNetwork shapes the network half both modes build, and since this mode always makes
-	// its own cluster on that subnetwork, true (or unset) changes nothing and false is refused.
+	// no database. So only region, hostname, deletionProtection, regionalNetwork and
+	// rbacSecurityGroup come with it: regionalNetwork shapes the network half both modes build,
+	// and since this mode always makes its own cluster on that subnetwork, true (or unset) changes
+	// nothing and false is refused; rbacSecurityGroup configures the cluster, which both modes
+	// make.
 	// clusterName, kubeconfig and serviceAccountIssuer carry the cluster's own values and url,
 	// databaseInstance, principal, agentToken, serviceAccountSubject, serviceAccountUid and
 	// listenerServiceAccountUid are "".
@@ -811,6 +825,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.DatabaseAvailabilityType != nil && bus.HoldsSeed(*args.DatabaseAvailabilityType) {
 		return "databaseAvailabilityType", true
 	}
+	if args.RbacSecurityGroup != nil && bus.HoldsSeed(*args.RbacSecurityGroup) {
+		return "rbacSecurityGroup", true
+	}
 	if args.AppCpu != nil && bus.HoldsSeed(*args.AppCpu) {
 		return "appCpu", true
 	}
@@ -925,9 +942,9 @@ type Dispatch struct {
 
 // dispatchSettings are the plain inputs, validated, with the defaults applied, so they are known at
 // preview. images.tools is frontDoorToolsImage. With clusterOnly set only hostname, region,
-// deletionProtection and regionalNetwork are resolved, regionalNetwork because it shapes the
-// network half both modes build: no other field is read by the cluster and the network the mode
-// builds.
+// deletionProtection, regionalNetwork and rbacSecurityGroup are resolved, regionalNetwork because
+// it shapes the network half both modes build and rbacSecurityGroup because it configures the
+// cluster both modes make: no other field is read by the cluster and the network the mode builds.
 // natsReplicas, streamMaxBytes, senderMessagesPerMinute and senderMessageBurst are 0 when their
 // inputs are unset, where the component renders none of those settings, consumerNames is "" when
 // its input is unset, where it renders no ENVOY_CONSUMER_NAMES, and signingKeyGenerations is the
@@ -963,6 +980,8 @@ type Dispatch struct {
 // connection name itself is a Pulumi Input, judged once it resolves, and so no field here.
 // regionalNetwork is true unless the input of that name is false, which both resolvers allow only
 // beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
+// rbacSecurityGroup is the input of that name, "" when it is unset
+// (resolveDispatchRbacSecurityGroup).
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
@@ -1015,6 +1034,7 @@ type dispatchSettings struct {
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	regionalNetwork                             bool
+	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
 	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
@@ -1334,12 +1354,13 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 }
 
 // dispatchClusterOnlyRefusals is every pulumi-tagged input of DispatchArgs that configures
-// Dispatch rather than the cluster, which clusterOnly refuses by name. Only the five inputs both
+// Dispatch rather than the cluster, which clusterOnly refuses by name. Only the six inputs both
 // modes use are absent: clusterOnly itself, region and hostname, which name every cloud resource,
 // deletionProtection, which guards the cluster this mode makes as it guards whatever else the
-// component makes (dispatchDeletionProtection), and regionalNetwork, which shapes the network half
-// both modes build; newDispatchClusterOnlySettings refuses it false by a rule of its own, since
-// true is the only value that leaves the cluster this mode makes a subnetwork. existingCluster and
+// component makes (dispatchDeletionProtection), regionalNetwork, which shapes the network half
+// both modes build (newDispatchClusterOnlySettings refuses it false by a rule of its own, since
+// true is the only value that leaves the cluster this mode makes a subnetwork), and
+// rbacSecurityGroup, which configures the cluster both modes make. existingCluster and
 // existingDatabaseInstance are among the refused: one names the cluster Dispatch runs in and the
 // other the database instance it uses, and clusterOnly runs no Dispatch, always makes its own
 // cluster and uses no database. The nine inputs of the two groups, the tailnet group's two
@@ -1749,18 +1770,24 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 // Dispatch holds DISPATCH_SIGNIN_DOMAIN and each DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry's A-labels
 // to, with maxDispatchDomainLength, the longest DNS name in its dotted text form. The domains
 // Dispatch takes and refuses are packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json,
-// which this package's tests and Dispatch's read alike.
+// which this package's tests and Dispatch's read alike. resolveDispatchRbacSecurityGroup also
+// holds the domain of rbacSecurityGroup to it, untrimmed (dispatchDomainShaped).
 var dispatchDomainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 const maxDispatchDomainLength = 253
+
+// dispatchDomainShaped reports whether domain, as it is written and untrimmed, is of
+// dispatchDomainShape and at most maxDispatchDomainLength characters.
+func dispatchDomainShaped(domain string) bool {
+	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
+}
 
 // dispatchDomainName reports whether domain is one Dispatch takes as DISPATCH_SIGNIN_DOMAIN, under
 // Google sign-in and under IAP alike: once trimmed of surrounding whitespace (strings.TrimSpace),
 // as Dispatch's boot trims the setting before it checks it, in ASCII, of dispatchDomainShape and
 // at most maxDispatchDomainLength characters. The component renders the trimmed value.
 func dispatchDomainName(domain string) bool {
-	domain = strings.TrimSpace(domain)
-	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
+	return dispatchDomainShaped(strings.TrimSpace(domain))
 }
 
 // workspaceDomainRule reports whether entry is one Dispatch takes in DISPATCH_SIGNIN_WORKSPACE_DOMAINS:
@@ -1980,6 +2007,34 @@ func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, e
 	return cluster, nil
 }
 
+// rbacSecurityGroupPrefix is how the one security group GKE takes for Google Groups for RBAC is
+// named: gke-security-groups@, then the domain whose groups it holds.
+const rbacSecurityGroupPrefix = "gke-security-groups@"
+
+// resolveDispatchRbacSecurityGroup resolves rbacSecurityGroup: "" when it is unset, and otherwise
+// the input itself, once it is rbacSecurityGroupPrefix followed by a domain that
+// dispatchDomainShaped takes. The value is judged as it is written, untrimmed, since it reaches
+// the cluster as written. The input configures the cluster the component makes, so it is refused
+// beside existingCluster, which replaces that cluster with one the component neither makes nor
+// changes, rather than dropped. Each refusal is a core.InputError naming rbacSecurityGroup;
+// dispatchSeededInput has refused a seed in it already, so the refusal may quote its value.
+func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
+	if args.RbacSecurityGroup == nil {
+		return "", nil
+	}
+	if args.ExistingCluster != nil {
+		return "", core.InputErrorf("rbacSecurityGroup",
+			"rbacSecurityGroup configures the cluster the component makes, which existingCluster replaces with a cluster the component does not make: set the security group in the program that makes that cluster, or unset rbacSecurityGroup")
+	}
+	group := *args.RbacSecurityGroup
+	domain, ok := strings.CutPrefix(group, rbacSecurityGroupPrefix)
+	if !ok || !dispatchDomainShaped(domain) {
+		return "", core.InputErrorf("rbacSecurityGroup",
+			"rbacSecurityGroup %q must be gke-security-groups@ followed by a lowercase domain name of two labels or more, such as gke-security-groups@example.com: GKE takes only the group named gke-security-groups", group)
+	}
+	return group, nil
+}
+
 // newDispatchExistingDatabaseInstance resolves existingDatabaseInstance: false when it is unset,
 // where the component makes a Cloud SQL instance of its own, and otherwise true, with each of the
 // four inputs that configure that instance (dispatchDatabaseInputs) refused when it is set, in that
@@ -2021,12 +2076,14 @@ func dispatchRegionalNetwork(value *bool) bool {
 }
 
 // newDispatchClusterOnlySettings resolves the inputs clusterOnly leaves live, hostname, region,
-// deletionProtection and regionalNetwork, each as the full resolver resolves it, and refuses every
-// input that configures Dispatch, which this mode does not build. regionalNetwork is live because
-// it shapes the network half both modes build, but this mode always makes its own cluster on the
-// subnetwork false would drop, and refuses existingCluster, so true (or unset) changes nothing and
-// false is refused, as a core.InputError naming it. It validates nothing else and applies no other
-// default: no other value reaches a resource here.
+// deletionProtection, regionalNetwork and rbacSecurityGroup, each as the full resolver resolves
+// it, and refuses every input that configures Dispatch, which this mode does not build.
+// regionalNetwork is live because it shapes the network half both modes build, but this mode
+// always makes its own cluster on the subnetwork false would drop, and refuses existingCluster,
+// so true (or unset) changes nothing and false is refused, as a core.InputError naming it.
+// rbacSecurityGroup is live because it configures the cluster both modes make; it is resolved
+// after the refusals, so existingCluster beside it is refused as an input this mode does not take.
+// It validates nothing else and applies no other default: no other value reaches a resource here.
 func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
@@ -2048,6 +2105,11 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 			return dispatchSettings{}, core.InputErrorf(in.input, "%s configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly", in.input)
 		}
 	}
+	rbacSecurityGroup, err := resolveDispatchRbacSecurityGroup(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	s.rbacSecurityGroup = rbacSecurityGroup
 	return s, nil
 }
 
@@ -2224,6 +2286,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, core.InputErrorf("regionalNetwork",
 			"regionalNetwork false leaves the component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork")
 	}
+	rbacSecurityGroup, err := resolveDispatchRbacSecurityGroup(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	existingDatabaseInstance, err := newDispatchExistingDatabaseInstance(args)
 	if err != nil {
 		return dispatchSettings{}, err
@@ -2337,6 +2403,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.existingDatabaseInstance = existingDatabaseInstance
 	s.regionalNetwork = regionalNetwork
+	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
 	s.images.tailscale = args.TailscaleImage
 	s.images.proxy = args.CloudSqlProxyImage
