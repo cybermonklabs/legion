@@ -805,7 +805,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
 		publishDeadLetter:   client.PublishStoredAs,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
-		keepPublish:         client.PublishStoredAck,
+		keepPublish:         client.PublishStoredAckWithHeader,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
 		now:                 time.Now,

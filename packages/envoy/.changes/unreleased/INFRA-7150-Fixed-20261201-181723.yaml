@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The listener keeps a message's `"handoff": false` opt-out when it stores or copies the message.
+  A stored message that opted out no longer goes to a Legion daemon when its wait for a stopped session ends.
+time: 2026-12-01T18:17:23Z
+custom:
+    Issue: INFRA-7150

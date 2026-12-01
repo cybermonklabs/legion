@@ -1005,6 +1005,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
+		optedOut := optedOutOfHandoff(body)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			// A stopped Legion agent whose daemon answers for it takes the message through that
 			// daemon (handOffToLegion), ahead of the known-session record below: that record
@@ -1017,7 +1018,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// in the agent's place is not the agent connected.
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
+				optedOut: optedOut || request.ConnectedOnly,
 			}, record, senderOf(r, item), &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
@@ -1104,7 +1105,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, messagePublish(d.client, optedOut), record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -1604,7 +1605,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(sendRequestBudget))
 		defer cancel()
 		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, messagePublish(d.client, optedOutOfHandoff(request.MessageBody)), record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return

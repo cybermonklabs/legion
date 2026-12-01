@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // legionAgentEntry is the registry's entry for a phase worker of the Legion project infra.
@@ -129,6 +131,167 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 	notAnswering.requireAnswer(t, "a send to the stopped Legion agent of a project that said answering: false", sessionStateStopped, session.Gone)
 	requireHandoffs(1, "the send to a project that does not answer")
 	requireStored(2, "the send to a project that does not answer")
+}
+
+func TestAStoredSendThatOptedOutIsNotHandedOffAfterItsWait(t *testing.T) {
+	t.Parallel()
+	testStoredSendHandoff(t, true)
+}
+
+func TestAStoredSendWithoutAnOptOutIsHandedOffAfterItsWait(t *testing.T) {
+	t.Parallel()
+	testStoredSendHandoff(t, false)
+}
+
+func testStoredSendHandoff(t *testing.T, optedOut bool) {
+	t.Helper()
+	rig := newKnownSessionRig(t)
+	const target = "ses_waiting_legion_agent"
+	agents := withLegionAgent(t, rig.deps, legionAgentEntry(target, "INFRA-204", "implementer"))
+	rig.register(t, target, nil)
+	rig.stop(t, target)
+	rig.record(t, target)
+
+	var fields map[string]any
+	if optedOut {
+		fields = map[string]any{"handoff": false}
+	} else {
+		// Store the same send without an opt-out by having the project start
+		// answering only after the HTTP request. At the durable both projects answer.
+		stateAnswering(t, agents, false)
+	}
+	answer := rig.send(t, target, fields)
+	answer.requireAnswer(t, "the send before the listener's durable decides it", sessionStateStopped, session.Gone)
+	if !optedOut {
+		stateAnswering(t, agents, true)
+	}
+	requireStoredAgentDecision(t, rig.harness, *rig.deps.delivery, target, answer.EventID, !optedOut)
+}
+
+func TestAKeptRoleMarkedSendThatOptedOutIsNotHandedOffAfterItsWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		extra map[string]any
+		want  bool
+	}{
+		{name: "explicit opt-out", extra: map[string]any{"handoff": false}, want: false},
+		{name: "absent opt-out", want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKnownSessionRig(t)
+			const target = "ses_waiting_legion_role"
+			const principal = "system:serviceaccount:dispatch:example-dispatch"
+			useDispatchPrincipal(rig.deps, principal)
+			entry := legionAgentEntry(target, "INFRA-204", "implementer")
+			agents := withLegionAgent(t, rig.deps, entry)
+			if row.want {
+				stateAnswering(t, agents, false)
+			}
+			fields := map[string]any{"role": entry.RoleToken, "source": "dispatch"}
+			for k, v := range row.extra {
+				fields[k] = v
+			}
+			request := sendRequest(t, target, fields)
+			request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
+			recorder := httptest.NewRecorder()
+			rig.mux.ServeHTTP(recorder, request)
+			answer := readSendAnswer(t, recorder)
+			if answer.status != http.StatusAccepted {
+				t.Fatalf("the role-marked send answered %d %s, want 202 kept", answer.status, answer.raw)
+			}
+			assertStoredHandoffHeader(t, rig.deps.client, bus.KeptRoleSubject(entry.RoleToken), !row.want)
+
+			claimRoleFor(t, rig.deps.registry, rig.deps.sessions, target, entry.RoleToken, nil)
+			cfg := *rig.deps.delivery
+			if err := drainKeptRole(testwait.Context(t), cfg, entry.RoleToken, cfg.now); err != nil {
+				t.Fatalf("forward the kept role-marked send: %v", err)
+			}
+			testwait.Eventually(t, "the kept message to reach the target's subject and the drain to finish", func() bool {
+				return cfg.roleKeepDrains.idle(entry.RoleToken) && rig.storedOn(t, contracts.LegacyAgentSubject(target)) == 1
+			})
+			rig.stop(t, target)
+			if row.want {
+				stateAnswering(t, agents, true)
+			}
+			// Another listener can decide the stored forward: it has not cached the drain's
+			// delivery outcome. Both read the hand-off opt-out from the stored message alone.
+			observer := newListenerDeliveryHarnessOn(t, rig.deps.client)
+			observer.config.handoff = cfg.handoff
+			requireStoredAgentDecision(t, observer, observer.config, target, answer.EventID, row.want)
+		})
+	}
+}
+
+// requireStoredAgentDecision waits for the real durable to acknowledge the message and
+// requires exactly one NAK before the decision. It checks the daemon's subject and the
+// decision log, not the header.
+func requireStoredAgentDecision(t *testing.T, harness listenerDeliveryHarness, cfg listenerDeliveryHandlerConfig, target, eventID string, wantHandoff bool) {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(target)
+	client := harness.client
+	stored, err := client.LastStoredMessage(testwait.Context(t), subject)
+	if err != nil {
+		t.Fatalf("read the copy stored for %s: %v", target, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil || item.EventID != eventID {
+		t.Fatalf("the stream stored event %q for %s (%v), want %q", item.EventID, target, err, eventID)
+	}
+	if count, _ := handoffs(t, client, target); count != 0 {
+		t.Fatalf("the stream holds %d hand-offs before the durable decides the stored send", count)
+	}
+
+	handoff := *cfg.handoff
+	handoff.logger = cfg.logger
+	cfg.handoff = &handoff
+	const agentWait = 100 * time.Millisecond
+	cfg.unplaceableRetryWindow = agentWait
+	cfg.deferredUnplaceable = newUnplaceableDeferrals(agentWait)
+	consumer := startUnplaceableDurable(t, harness, jetStreamDeliveryHandler(cfg), target, subject)
+	awaitDurableState(t, client, consumer, 0, stored.Sequence)
+	logs := harness.logs.String()
+	if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != 1 {
+		t.Fatalf("the durable sent the message back %d times, want its one wait:\n%s", got, logs)
+	}
+	const handoffLine = "listener handed a message to its legion daemon"
+	handed := recordsFor(deliveryRecords(t, logs, handoffLine), target)
+	count, data := handoffs(t, client, target)
+	if wantHandoff {
+		if count != 1 || len(handed) != 1 || handed[0].EventID != eventID {
+			t.Fatalf("after its wait the stored send produced %d hand-offs and %d hand-off lines, want one of each for %s:\n%s", count, len(handed), eventID, logs)
+		}
+		wire := decodeHandoff(t, data)
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(wire.Envelope, &envelope); err != nil || envelope.EventID != eventID || wire.TargetSession != target {
+			t.Fatalf("the daemon got %s (%v), want event %s for %s", data, err, eventID, target)
+		}
+		return
+	}
+	if count != 0 || len(handed) != 0 {
+		t.Fatalf("after its wait the stored opt-out send was handed off: %d daemon messages, %d %q lines\n%s", count, len(handed), handoffLine, logs)
+	}
+	wakes := recordsFor(deliveryRecords(t, logs, "listener agent wake reported"), target)
+	if len(wakes) != 1 || wakes[0].EventID != eventID {
+		t.Fatalf("the durable did not report one wake for %s after its wait:\n%s", eventID, logs)
+	}
+}
+
+func assertStoredHandoffHeader(t *testing.T, client *bus.Client, subject string, optedOut bool) bus.StoredMessage {
+	t.Helper()
+	msg, err := client.LastStoredMessage(testwait.Context(t), subject)
+	if err != nil {
+		t.Fatalf("read %s: %v", subject, err)
+	}
+	var want string
+	if optedOut {
+		want = "false"
+	}
+	if got := msg.Header.Get("Envoy-Handoff"); got != want {
+		t.Fatalf("the stored copy on %s has Envoy-Handoff %q, want %q", subject, got, want)
+	}
+	return msg
 }
 
 // markedSendAnswer is one marked send's answer as the tests below read it: the status and raw

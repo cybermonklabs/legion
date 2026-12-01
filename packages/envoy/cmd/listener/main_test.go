@@ -4053,7 +4053,7 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAck,
+		keepPublish:           client.PublishStoredAckWithHeader,
 		// The handler refuses a config without its set of held-back agent messages or its
 		// kept-lane drain guards, as main.go's always has both; the harness's two handlers share
 		// these as main.go's do. The harness sets no agent wait, so its set is built for none. The
@@ -4172,8 +4172,8 @@ func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID,
 
 // inlineForward is a role forward seam (listenerDeliveryHandlerConfig.forwardRole) whose publish
 // always succeeds and whose wait is forward: a test that stands in for the stream's answer.
-func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) func(string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) storedRoleForward {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bool) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, forward(subject, item, msgID, timeout) }, nil
 	}
 }

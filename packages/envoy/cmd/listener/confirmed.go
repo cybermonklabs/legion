@@ -108,8 +108,8 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
 // copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window)
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, optedOut bool) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(subject, item, msgID, window, optedOut)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -287,7 +287,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 }
 
 // heldCopy reads back the forward the stream holds at seq on recipient's agent subject
-// (readStoredFrame), with the time the stream stored it, and reports whether it read it. A copy
+// (readStoredFrame), with its stored metadata, and reports whether it read it. A copy
 // that cannot be read, a sequence of 0 among them, is answered as a refused forward is (refused):
 // the 503 refuseBusUnavailable writes for errStoredCopyUnread, marking the charge with nothing
 // more than the forward already did. After a forward of this send that failed with no refusal
@@ -299,10 +299,10 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 // scope shows (edgeScope.namesHolderConfirmed), and otherwise answered in the listener's own words
 // (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
 // shownHolder does.
-func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, time.Time, bool) {
-	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
+	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err == nil {
-		return held, storedAt, true
+		return held, stored, true
 	}
 	if s.unanswered {
 		err = mayBeOwnUnread{err}
@@ -317,7 +317,7 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 		}
 	}
 	s.refused(err)
-	return contracts.Envelope{}, time.Time{}, false
+	return contracts.Envelope{}, bus.StoredMessage{}, false
 }
 
 // deliveredCopy answers held, a forward the stream holds for this send's key as heldCopy read it
@@ -508,7 +508,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if keepable {
 		if tellsNobody {
 			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
+		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.optedOut); err == nil {
 			s.kept(result, kept)
 			return
 		} else if notSent(err) {
@@ -772,7 +772,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if !recorded {
 			return false
 		}
-		held, withdrawn, answered := s.standing(ctx, seq)
+		held, _, withdrawn, answered := s.standing(ctx, seq)
 		if answered {
 			return true
 		}
@@ -801,10 +801,9 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-// sendToRole delivers a role message through the publish route, answering through record. request
-// is the body the route read, and its keep, handoff and expects_reply fields, which are this
-// send's own and travel on no copy the listener forwards or keeps, are read here. The first
-// resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
+// sendToRole delivers a role message through the publish route, answering through record.
+// The request's hand-off opt-out travels with stored copies as a header, not in the envelope.
+// The first resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
 // sendRequestBudget of arrived as GET /v1/roles/<role> reads it, and gives that route's answers: a
 // role with no live holder - no claim, or a claim whose holder is not live - is kept for the
 // role's next live holder and answered 202 while the request's keep field asks for it, true when
@@ -910,8 +909,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
-			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window)
+			attempt, msgID, optedOut := past.forward(forwarded, send.holder, subject, send.optedOut)
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, optedOut)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
@@ -920,11 +919,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				held := attempt
 				if ack.Duplicate {
 					var withdrawn, answered bool
-					if held, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
+					if held, optedOut, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence)}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), optedOut: optedOut}
 						continue
 					}
 				}

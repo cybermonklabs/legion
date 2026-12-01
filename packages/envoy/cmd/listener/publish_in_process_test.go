@@ -395,13 +395,13 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	first := make(chan ended, 1)
 	var forwards atomic.Int32
 	forward := rig.d.delivery.forwardRole
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, optedOut bool) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout)
+			return forward(subject, item, msgID, timeout, optedOut)
 		}
 		started := time.Now()
-		wait, err := forward(subject, item, msgID, inProcessForwardWindow)
+		wait, err := forward(subject, item, msgID, inProcessForwardWindow, optedOut)
 		if err != nil {
 			first <- ended{err, time.Since(started)}
 			return nil, err
@@ -578,16 +578,16 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	const seq = 7
 	cfg := harness.config
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, header natsgo.Header) (bus.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
 			return bus.StoredAck{}, inProcess
 		}
-		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
+		return harness.client.PublishStoredAckWithHeader(ctx, subject, envelope, msgID, header)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
 	defer cancel()
-	if _, err := keepTakenRoleFrame(ctx, cfg, role, item, seq); err != nil {
+	if _, err := keepTakenRoleFrame(ctx, cfg, role, item, seq, false); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
 	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)

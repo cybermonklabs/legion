@@ -22,13 +22,14 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
-// subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
-// published under (empty for one published under none).
+// subject it was published on, when the stream stored it, its body, and its NATS headers.
+// MsgID is the Nats-Msg-Id from those headers, empty for a message published under none.
 type StoredMessage struct {
 	Sequence uint64
 	Subject  string
 	Time     time.Time
 	Data     []byte
+	Header   nats.Header
 	MsgID    string
 }
 
@@ -236,6 +237,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
 	if len(response.Message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(response.Message.Header); err == nil {
+			stored.Header = header
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 		}
 	}

@@ -153,13 +153,14 @@ func TestAForwardPastAWithdrawnFrameKeepsTheFramesEventID(t *testing.T) {
 	const a, b, role = "ses_lateretry_unread_a", "ses_lateretry_unread_b", "lateretry-unread"
 	const message = "a withdrawn forward its holder still holds unread"
 	rig.relayed(b, answerDone)
-	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	withdrawn, retry := withdrawOptedOutForward(t, rig, a, b, role, message)
 	rig.claim(rig.away, a, role)
 
-	answer := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+	answer := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", retry), a)
 	if answer.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the withdrawn forward's, %s", answer.EventID, withdrawn.eventID)
 	}
+	assertStoredHandoffHeader(t, rig.deps.client, contracts.LegacyAgentSubject(a), true)
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
 	got := framesOf(crashAwaitEvents(t, back, []string{withdrawn.eventID}, nil, a+", from its own consumer"), message)
@@ -186,7 +187,8 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	toB := rig.relayed(b, answerDone)
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
-	body := keyedRoleMessage(t, role, crashSender, message)
+	retryBody := keyedRoleMessage(t, role, crashSender, message)
+	body := optOutOfHandoffInBody(t, retryBody)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(r string, _ uint64) {
 		if r == role {
 			rig.sweep(rig.cfg(), role)
@@ -204,10 +206,12 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 		testwait.Receive(t, "the held publish's answer once its forward was released", answered), a)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
 	heardOnce(t, toB, b+", from the takeover's copy", message, first.EventID)
+	assertStoredHandoffHeader(t, rig.deps.client, bus.KeptRoleSubject(role), true)
+	assertStoredHandoffHeader(t, rig.deps.client, contracts.LegacyAgentSubject(b), true)
 	agent := contracts.LegacyAgentSubject(a)
 	back := comeBack(t, rig, a, role, message, rig.awaitStored(agent, first.EventID, "the late forward on "+a+"'s own subject").seq, true)
 
-	retry := requireAnswered(t, "the retry", rig.send(rig.routesOf(listenerURL, "another-machine"), http.MethodPost, "/v1/messages/publish", body), a)
+	retry := requireAnswered(t, "the retry", rig.send(rig.routesOf(listenerURL, "another-machine"), http.MethodPost, "/v1/messages/publish", retryBody), a)
 	if retry.EventID != first.EventID {
 		t.Fatalf("the retry's 200 names event %s, the copied forward's is %s", retry.EventID, first.EventID)
 	}
@@ -500,8 +504,8 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, role = "ses_lateretry_kept_a", "lateretry-kept"
 	const message = "a kept retry whose forward id a withdrawn frame holds"
-	withdrawn := withdrawLateForwardTo(t, rig, a, "", role, message)
-	kept := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body)
+	withdrawn, retry := withdrawOptedOutForward(t, rig, a, "", role, message)
+	kept := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", retry)
 	var answer listenerwire.PublishResponse
 	if err := json.Unmarshal(kept.Body.Bytes(), &answer); err != nil || kept.Code != http.StatusAccepted || !answer.Kept {
 		t.Fatalf("the retry, with no live holder, answered %d %s, want 202 kept", kept.Code, kept.Body.String())
@@ -513,6 +517,29 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want the drain's one", a, n)
 	}
+	assertStoredHandoffHeader(t, rig.deps.client, contracts.LegacyAgentSubject(a), true)
+}
+
+// The retry omits the flag. When a withdrawal causes it to copy the earlier message,
+// the copied opt-out must come from that earlier message rather than the retry.
+func withdrawOptedOutForward(t *testing.T, rig *crashRig, a, b, role, message string) (lateWithdrawal, string) {
+	t.Helper()
+	retry := keyedRoleMessage(t, role, crashSender, message)
+	return withdrawLateForwardWithBody(t, rig, a, b, role, message, optOutOfHandoffInBody(t, retry)), retry
+}
+
+func optOutOfHandoffInBody(t *testing.T, body string) string {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["handoff"] = false
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }
 
 func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
@@ -747,7 +774,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
 		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
 	send.hold(roles.Resolution{State: roles.Live, Holder: a})
-	if _, _, answered := send.standing(t.Context(), frame.seq); !answered {
+	if _, _, _, answered := send.standing(t.Context(), frame.seq); !answered {
 		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
 	}
 	var refusal listenerwire.APIError

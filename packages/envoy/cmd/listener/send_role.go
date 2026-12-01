@@ -169,10 +169,11 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		}
 		result, holder = resolved, resolved.Holder
 	}
+	optedOut := optedOutOfHandoff(request.MessageBody)
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			optedOut: optedOut,
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -195,7 +196,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 	}
 	reportRoleWake(d, d.delivery.logger, item.Role)
 	charge.woke()
-	keepRoleSend(w, d, record, charge, item, sender, target, holder, request.ExpectsReply)
+	keepRoleSend(w, d, record, charge, item, sender, target, holder, request.ExpectsReply, optedOut)
 }
 
 // keepRoleSend keeps item, a send marked with its role whose claim names holder rather than the
@@ -215,8 +216,8 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // deployed stream, as the listener's client last read its subjects, does not capture the role's
 // kept lane (bus.ErrSubjectNotDeployed), is the not-sent 503 recorded subject_not_deployed, and
 // costs nothing, the wake reported before it included (senderCharge.published).
-func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item)
+func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, optedOut bool) {
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, optedOut)
 	if err != nil {
 		charge.published(bus.StoredAck{}, err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -32,7 +34,7 @@ func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			cfg := harness.config
 			calls := 0
-			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, nats.Header) (bus.StoredAck, error) {
 				calls++
 				return bus.StoredAck{}, row.err
 			}

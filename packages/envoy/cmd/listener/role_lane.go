@@ -37,6 +37,7 @@ type roleForward struct {
 	item       contracts.Envelope
 	sessionID  string
 	resolvedAt time.Time
+	optedOut   bool
 }
 
 // roleForwarder runs the role lane's forwards off its NATS handler, so a forward the stream is slow
@@ -147,7 +148,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout)
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout, forward.optedOut)
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -189,7 +190,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.optedOut)
 }
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to
@@ -219,8 +220,10 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 	return f.pending.wait(ctx)
 }
 
+type storedRoleForward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, optedOut bool) (func() (bus.StoredAck, error), error)
+
 // startRoleForward is forwardRole over client: every forward is stored-only
-// (bus.Client.StartRequestStoredTo), so it counts as delivered once the stream acknowledges
+// (bus.Client.StartRequestStoredToWithHeader), so it counts as delivered once the stream acknowledges
 // storing it. No session holds a core subscription any more, so no holder answers a receipt: the
 // stream's copy on the holder's agent subject is how the forward reaches it, from its session
 // consumer, with acknowledgement and redelivery (roleForwardCopyDelivery). msgID is the forward's
@@ -233,10 +236,11 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // so every caller - a role send, a role-lane delivery and a kept-lane walk - takes that refusal
 // one way, as one forward, and none counts it a forward that failed. The pause between those sends
 // is waited on the real clock (clock.Real), on which the forward's own window already runs.
-func startRoleForward(client *bus.Client) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func startRoleForward(client *bus.Client) storedRoleForward {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, optedOut bool) (func() (bus.StoredAck, error), error) {
 		deadline := time.Now().Add(timeout)
-		forward, err := client.StartRequestStoredTo(subject, item, msgID, timeout)
+		header := handoffHeaders(optedOut)
+		forward, err := client.StartRequestStoredToWithHeader(subject, item, msgID, timeout, header)
 		if err != nil {
 			return nil, err
 		}
@@ -246,7 +250,7 @@ func startRoleForward(client *bus.Client) func(subject string, item contracts.En
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredTo(subject, item, msgID, time.Until(deadline)); err != nil {
+					if forward, err = client.StartRequestStoredToWithHeader(subject, item, msgID, time.Until(deadline), header); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}

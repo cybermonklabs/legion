@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -61,6 +62,69 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 	if _, err := client.NextStoredMessage(ctx, "notifications.agent.ses_a", 1); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("read without the stream = %v, want nats.ErrStreamNotFound", err)
+	}
+}
+
+func TestStoredPublishHeadersSurviveReadbackWithoutChangingTheMessageID(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	item := contracts.AgentSendEnvelope("ses_header", "header-key", contracts.Message{
+		Source: "dispatch", SourceSession: "ses_sender", Text: "stored message headers",
+	})
+	const headerName = "Envoy-Test"
+	for _, row := range []struct {
+		name, subject, msgID string
+		publish              func(nats.Header) (StoredAck, error)
+	}{
+		{
+			name: "on the envelope topic", subject: item.Topic, msgID: ForwardMsgID(item.DedupeKey, item.Topic),
+			publish: func(header nats.Header) (StoredAck, error) { return client.PublishAckWithHeader(ctx, item, header) },
+		},
+		{
+			name: "on another stored subject", subject: KeptRoleSubject("header-test"), msgID: "keep-header",
+			publish: func(header nats.Header) (StoredAck, error) {
+				return client.PublishStoredAckWithHeader(ctx, KeptRoleSubject("header-test"), item, "keep-header", header)
+			},
+		},
+		{
+			name: "on a forward", subject: contracts.LegacyAgentSubject("ses_header_forward"), msgID: "forward-header",
+			publish: func(header nats.Header) (StoredAck, error) {
+				forward, err := client.StartRequestStoredToWithHeader(contracts.LegacyAgentSubject("ses_header_forward"), item, "forward-header", time.Minute, header)
+				if err != nil {
+					return StoredAck{}, err
+				}
+				return forward.Wait()
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			header := nats.Header{headerName: []string{"first"}}
+			first, err := row.publish(header)
+			if err != nil || first.Duplicate {
+				t.Fatalf("first publish: %+v, %v", first, err)
+			}
+			if header.Get(nats.MsgIdHdr) != "" {
+				t.Fatalf("the publisher changed the caller's headers: %v", header)
+			}
+			repeat, err := row.publish(nil)
+			if err != nil || !repeat.Duplicate || repeat.Sequence != first.Sequence {
+				t.Fatalf("repeat without the header: %+v, %v; want duplicate of %+v", repeat, err, first)
+			}
+			stored, err := client.NextStoredMessage(ctx, row.subject, first.Sequence)
+			if err != nil || stored.MsgID != row.msgID || stored.Header.Get(headerName) != "first" {
+				t.Fatalf("stored copy: %+v, %v; want %s: first and Nats-Msg-Id %q", stored, err, headerName, row.msgID)
+			}
+			data, err := json.Marshal(item)
+			if err != nil || string(stored.Data) != string(data) {
+				t.Fatalf("stored body %s, want %s (%v)", stored.Data, data, err)
+			}
+		})
 	}
 }
 

@@ -108,7 +108,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAck,
+		keepPublish:         d.client.PublishStoredAckWithHeader,
 		roleKeepDrains:      newRoleKeepGuards(),
 		now:                 time.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at

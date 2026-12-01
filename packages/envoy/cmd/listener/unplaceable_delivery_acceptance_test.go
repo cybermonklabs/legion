@@ -333,6 +333,15 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	}
 	time.Sleep(soak)
 
+	consumer := startUnplaceableDurable(t, harness, handler, target, subject)
+	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer}
+}
+
+// startUnplaceableDurable runs the listener's handler on a durable filtered to the stored
+// messages the test wants it to decide. It also takes messages stored before it binds.
+func startUnplaceableDurable(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string) string {
+	t.Helper()
+
 	inbox := natsgo.NewInbox()
 	subscription, err := harness.client.Conn.Subscribe(inbox, handler)
 	if err != nil {
@@ -356,7 +365,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
 	t.Cleanup(func() { _ = harness.client.JS().DeleteConsumer(bus.Stream, consumer) })
-	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer}
+	return consumer
 }
 
 // agentWakesFor counts the agent wake reports for sessionID that reach subscription, a core

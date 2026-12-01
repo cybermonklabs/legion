@@ -218,6 +218,11 @@ attempt:
 | Any other publish failure | `503` with the prefix `envoy: the message bus did not answer` and `Retry-After: 1`, carrying the bus's own reason |
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
 
+A send or publish with `"handoff": false` cannot go to a Legion daemon, even if the listener stores it and later decides it again.
+The listener stores the opt-out in the NATS message header `Envoy-Handoff: false`, not in the envelope, and preserves it when forwarding, keeping or copying the message.
+A stored message without the header is eligible for hand-off as before.
+An older listener ignores the header and decides the message as it did before.
+
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
 only a target with no entry within the gone horizon and no known-session record; it reports that
@@ -1245,28 +1250,21 @@ whether the session needs a wake report. A message to a session with a record, `
 `unresponsive`, is acknowledged and counted `skipped`, whatever the session's consumer holds: that
 consumer delivers it, or the consumer of the session's next registration does. A message whose
 session's interest row names another listener is that listener's to decide, and this one
-acknowledges it. A message to a session with no record, or with a record past the gone horizon,
-waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60 s),
-counted from that delivery and not from the message's age in the stream, so a session that is
-only restarting registers again and gets the message from its consumer with no wake. When the
-session still has no record at the next delivery, the listener decides the message
-(`decideNoRecordAgentMessage`) and first offers it to the session's Legion daemon
-(`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
-names the session, its project last said it answers, and the session bucket's leader holds no
-record of the session within the gone horizon). The offer publishes a hand-off
-(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. A message
-handed off logs INFO `listener agent handed off to its legion daemon`, counts `handed_off`,
-reports no wake, and is
-acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
-counts `failed`, and reports no wake; so does a hand-off refused because the deployed stream, as
-the listener's client last read its subjects, does not capture the hand-off subject
-(`bus.ErrSubjectNotDeployed`). Below the stream's 20th and last delivery the
-message is sent back to be decided again; at that last delivery, after which the stream delivers
-it no more, and on a core delivery, which nothing delivers again, it ends with that ERROR line
-alone. A
-message no daemon took gets one wake
-report on `notifications.legion.wake`, and the listener waits up to 2 s for the stream to store
-it. A stored report logs INFO `listener agent wake reported`, counts `wake_reported`, and the
+acknowledges it.
+A message to a session with no record, or with a record past the gone horizon, waits once.
+The listener sends back the first delivery for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60 s).
+That wait starts at the first delivery, not at the time the stream stored the message, so a session that is only restarting can register again and get the message from its consumer with no wake.
+When the session still has no record at the next delivery, the listener decides the message (`decideNoRecordAgentMessage`).
+Unless the stored message opted out with `Envoy-Handoff: false`, the listener first offers it to the session's Legion daemon (`offerAgentDeliveryToLegion`).
+The offer requires the Legion agent registry to name the session, its project to have last said it answers, and the session bucket's leader to hold no record of the session within the gone horizon (`handOffToLegion`).
+The offer publishes a hand-off (`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`.
+A message handed off logs INFO `listener agent handed off to its legion daemon`, counts `handed_off`, reports no wake, and is acknowledged.
+A failed hand-off logs ERROR `listener legion hand-off failed`, counts `failed`, and reports no wake.
+The same happens when the deployed stream does not capture the hand-off subject (`bus.ErrSubjectNotDeployed`), as last read by the listener's client.
+Below the stream's 20th and last delivery, the listener sends the message back to be decided again.
+On the last delivery or on a core delivery, which will not come back, the ERROR line is the only outcome.
+A message no daemon took gets one wake report on `notifications.legion.wake`, and the listener waits up to 2 s for the stream to store it.
+A stored report logs INFO `listener agent wake reported`, counts `wake_reported`, and the
 message is acknowledged. A report the stream did not store sends the message back for the same
 wait, and at the stream's 20th and last delivery the listener logs WARN `listener agent wake not
 stored` and acknowledges the message. A read of the record that does not answer is neither a

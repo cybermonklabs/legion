@@ -30,7 +30,7 @@ func TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind(t *test
 			const role, holder = "kept-sweep-sessions-behind", "ses_kept_sweep_sessions_behind"
 			claimant, observer := trailingListeners(t)
 			claimRoleFor(t, claimant.registry, claimant.sessions, holder, role, nil)
-			kept, err := keepRoleMessage(*observer.delivery, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-sweep-sessions-behind-00"))
+			kept, err := keepRoleMessage(*observer.delivery, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-sweep-sessions-behind-00"), false)
 			if err != nil {
 				t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 			}
