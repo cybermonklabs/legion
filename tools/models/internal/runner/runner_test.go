@@ -326,8 +326,10 @@ func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s.results.Models = []selection.Model{model}
 	s.model(t.Context(), model, nil)
 	rows := s.results.Rows
-	if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
-		rows[1].Verdict.Status != verdict.Fail || s.results.ExitCode() != 1 {
+	// The Quint fault's property is checked by no selected stage, so it reports NOTRUN.
+	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
+		rows[1].Verdict.Status != verdict.Fail || rows[2].Fault != "break-mutex" ||
+		rows[2].Verdict.Status != verdict.NotRun || rows[2].Verdict.Detail != "fault requires exhaustive" || s.results.ExitCode() != 1 {
 		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
 	}
 	const line = "FAIL fixture agrees fault break-agreement go-tests: fault escaped:"

@@ -253,7 +253,9 @@ type searchStages struct {
 	simulatedDone         chan struct{}
 }
 
-// quintSearch prepares the stages, or returns nil when neither has a check to run.
+// quintSearch prepares the stages, or returns nil when the run selects no property of the model.
+// Where it selects properties but no stage searches them, the stages run no check and need no
+// scratch tree, but they still report each selected property and route each selected fault.
 func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth) (*searchStages, error) {
 	var props []manifest.Property
 	for _, p := range m.Properties {
@@ -278,18 +280,18 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 			return nil, err
 		}
 	}
-	if sim == nil && tlc == nil {
-		return nil, nil
-	}
-	tree, err := s.quintTree(ctx, m.Model, treeOptions{})
-	if err != nil {
-		return nil, err
-	}
 	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
 	if sim != nil {
 		sim.backed = backed
 	}
-	return &searchStages{model: m, props: props, sim: sim, tlc: tlc, tree: tree, simulatedDone: make(chan struct{}), backed: backed}, nil
+	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, simulatedDone: make(chan struct{}), backed: backed}
+	if sim == nil && tlc == nil {
+		return st, nil
+	}
+	if st.tree, err = s.quintTree(ctx, m.Model, treeOptions{}); err != nil {
+		return nil, err
+	}
+	return st, nil
 }
 
 // simulationDecides reports a check that a passing simulation may decide, so TLC waits for it.

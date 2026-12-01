@@ -149,6 +149,7 @@ Without `--stage`, `run` selects every stage of each selected model.
 | Lean | `fuzz` | Properties whose Go tests name a fuzz target, for the chosen depth's `fuzz` duration. |
 
 A planted fault is selected only if its property and a stage that checks the fault are selected.
+A selected fault that no selected stage can run reports `NOTRUN`, also when the run's `--stage` leaves the model no search at all.
 Quint `typecheck` and `test` give results for the model, not for individual properties.
 At `ci`, `quint run` uses `simulate.seed`. At `sim`, it uses `--seed`.
 Quint `test` uses the depth's simulation sample count, or 10,000 if the depth lacks a `simulate` entry.

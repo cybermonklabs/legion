@@ -124,8 +124,12 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 }
 
 // removeTree removes a scratch tree and the TLA+ transpiled from it. Every check on the tree has
-// ended by then, and a later tree that reuses the path must transpile its own text.
+// ended by then, and a later tree that reuses the path must transpile its own text. A stage that
+// ran no check has no tree, and removes nothing.
 func (s *session) removeTree(tree string) {
+	if tree == "" {
+		return
+	}
 	cache := s.transpiles()
 	cache.mu.Lock()
 	for key, m := range cache.modules {
