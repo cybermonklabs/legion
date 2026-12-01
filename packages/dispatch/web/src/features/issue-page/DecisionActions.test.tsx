@@ -598,6 +598,10 @@ test("a Change whose document read fails names no place, and its refusal keeps t
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
     const alert = await screen.findByRole("alert");
     expect(text).toHaveBeenCalledTimes(1);
+    expect(
+      text,
+      "the Change read another document's text than its decision's"
+    ).toHaveBeenCalledWith(document_.id);
     expect(createComment).toHaveBeenCalledTimes(1);
     const anchor = createComment.mock.calls[0]?.[1]?.anchor;
     expect(anchor?.quote).toBe("Draw it once.");
