@@ -7297,27 +7297,39 @@ reviewer, merger):
      A lock file is not a loose ref, and a pass with nothing to pack starts no git.
 
    - The command.
-     It is `git --git-dir=<clone>/.git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_LAZY_FETCH=1`, run in the clone (`workspace.PackRefsCommand`).
+     It is `git --git-dir=<clone>/.git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sharedRepository=false -c core.packedRefsTimeout=1000 -c core.filesRefLockTimeout=100 pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_LAZY_FETCH=1`, run in the clone (`workspace.PackRefsCommand`).
      So no hook runs, git reads no global or system configuration, and the layout check of the sweep holds the clone again right before each start.
-     With `GIT_NO_LAZY_FETCH=1` git fetches no object the clone lacks, because the clone's own configuration is every role's to write, and a lazy fetch through a promisor remote it names would run a program it names in the launcher.
+     With `GIT_NO_LAZY_FETCH=1` git fetches no object the clone lacks, because the clone's own configuration is every role's to write, and a lazy fetch through a promisor remote it names would run a program it names.
      With `--no-pager` git starts no pager, whatever the clone's configuration names (`pager.pack-refs`, or `core.pager` where `pager.pack-refs` is true), even where a caller gives git a terminal for its standard output.
+     With `core.sharedRepository=false` git changes no mode of a file it creates by its path, where a link a role swapped in would carry the change outside the clone; the two lock timeouts are git's own defaults, so a role's setting of either to -1 makes git wait no longer for a lock than 1 s and 100 ms.
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
-     The pack does not start while a path that git resolves for it leads outside the clone's git directory, or would make git wait: a symlink at `.git`, `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj`; a `packed-refs`, `HEAD`, `config` or `objects/info/alternates` that is there and is not a regular file; a `commondir` of any kind; or a configuration that names a ref storage other than `files`.
+
+   - Where git runs.
+     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in a user, mount, PID and IPC namespace of its own, built over the cover a role's own namespace is built over (`RoleCover`), as the cache trimmer's deleter is.
+     There each role's private, state and agent-secrets directories, the pod's shared config home and the container's own temporary directories are empty, and `/legion`, where the clone is, is as the container mounted it.
+     So what git reads through a path a role planted in the clone is a file that role could read itself, whatever git reads and whatever release of git the image carries: git prints part of what it reads in its errors, and the pack's line carries them into the container's log, which every role reads.
+     That process is the namespace's init, and git is its child in a process group of its own: the init passes the stop's SIGTERM on to git once and reports git's own end to the launcher, which reads how git ended from that report (`packEnd`).
+     A git that was the init itself would not die by the SIGTERM it re-raises from its handler, and the cleanup after the stop reads ownership from that death.
+     The launcher starts the init through its `pidGuard`, so the orphan reaper leaves its exit to the pack's own wait, and the memory guard does not choose it.
+
+   - What stops the pack before it starts.
+     The pack does not start while a path that git resolves for a write or a removal leads outside the clone's git directory: a symlink at `.git`, `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj`; a `packed-refs` that is there and is not a regular file; a `commondir` of any kind; or a configuration that names a ref storage other than `files`.
      Through a symlinked directory under `refs`, git's prune deletes each ref-like file it packed there, outside the clone; through a symlinked `packed-refs`, git writes the new file where the link points; with a `commondir`, git reads and prunes the refs of the directory it names; and with the reftable store, git rewrites the tables under `reftable/`, which can be a link.
-     git waits on a FIFO at `HEAD`, `config`, `packed-refs` or `objects/info/alternates` until the pack's bound ends it.
-     The launcher reads the configuration for that setting through an open that follows no link and cannot block, and it refuses any line that names `refstorage` other than git's own `refstorage = files`.
+     It also does not start while `HEAD`, `config` or `objects/info/alternates` is there and is not a regular file: every git command opens `HEAD` and `alternates`, and the launcher must read `config` for the ref-storage rule, through an open that follows no link and cannot block, which refuses any line that names `refstorage` other than git's own `refstorage = files`.
      The pass writes its line, and the next pass reads the clone again.
+     git's other waits, on a FIFO a role put where git opens a file (a loose object, a pack index, `shallow` under a later git), end at the pack's bound, and the launcher stops the pack as below: which files git opens depends on its release, so no list of refusals can end them.
+
+   - The dot-file.
      Before each pack, the launcher writes `.git/refs/jj/keep/.keep` again where it is missing (`workspace.KeepPackDirectories`), with no link followed and through an open that cannot block.
      After it packs every keep ref, git's prune removes `refs/jj/keep`, which is then empty, though not `refs/jj`.
      jj makes that directory again before it writes a keep ref there, but the prune can remove it between jj's making of it and jj's creation of its lock file in it.
      On 2026-12-01, with one pack each 0.05 s beside 239 jj and git commands, 3 of 8 runs without the dot-file had a `jj new` fail with `Another IO error occurred while obtaining the lock`, and 4 runs with it had no failure.
      With the dot-file the directory never empties; git and jj read no ref whose name begins with a dot, and the launcher counts none.
-     The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
 
    - Its bound and its lines.
      The first pass's pack runs under that pass's bound of 30 s, and does not start when the pass has used all of the bound.
      Every other pack runs under a bound of its own, 30 s.
-     At the bound, or at the container's stop, the launcher sends SIGTERM to the pack's process group, and SIGKILL 1 s later if the pack has not ended.
+     At the bound, or at the container's stop, the launcher sends SIGTERM to the pack's process group, whose init passes it on to git, and SIGKILL 1 s later if the pack has not ended, which ends git with the namespace.
      The launcher writes a line for each pack that packed refs, with the loose counts before and after and the time it took.
      It writes one line, once in a row, for a pack that ended with exit 0 and left the count as it was, for example over a broken ref.
      It writes a line for each pack that did not start, exited with an error (with the end of what git printed) or was stopped, and the line says why.

@@ -172,14 +172,13 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 // configuration is on the issue's volume, which every role writes, and a lazy fetch through a
 // promisor remote it names would run a program that configuration names (an ssh command, a
 // credential helper, an upload-pack, a transport helper) outside every role's namespaces. It is a
-// fresh slice on each call,
-// the caller's to append to.
+// fresh slice on each call, the caller's to append to.
 //
 // It answers only once the layout guard has held the workspace and its clone to the directories
-// Location names (guardWorkspace, refuseSymlinkedLayout) and every path git resolves for the pack
-// is held inside the clone's git directory, none of them one git would wait on (guardPackClone):
-// git follows --git-dir wherever it points, and a pack removes every loose ref it packed. So it
-// refuses, each for its own reason:
+// Location names (guardWorkspace, refuseSymlinkedLayout) and no path git resolves for a write or a
+// removal of the pack leads outside the clone's git directory (guardPackClone): git follows
+// --git-dir wherever it points, and a pack removes every loose ref it packed. So it refuses, each
+// for its own reason:
 //
 //   - a .git that is a symlink, which git never creates, or no directory (as GitLocksOf's walk
 //     refuses one, gitWorktreeEntries);
@@ -187,19 +186,26 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 //     follows a symlinked directory under refs while it reads the loose refs, and as it prunes it
 //     deletes each ref-like file it packed, so a link a role put there would point that deletion
 //     at files outside the clone;
-//   - a packed-refs, HEAD, config or objects/info/alternates that is there and no regular file
-//     (refusePackFiles): through a symlinked packed-refs git writes the new file where the link
-//     points, and git waits on a fifo at any of the four until the pack's bound ends it;
+//   - a packed-refs that is there and no regular file (refusePackFiles): through a symlinked
+//     packed-refs git writes the new file where the link points;
 //   - a commondir of any kind (refusePackFiles): with one, git reads and prunes the refs of the
 //     directory it names;
 //   - a configuration that names a ref storage other than files (refusePackRefStorage): with the
-//     reftable store, git rewrites the tables under reftable/, which can be a link.
+//     reftable store, git rewrites the tables under reftable/, which can be a link;
+//   - a HEAD or objects/info/alternates that is there and no regular file, since every git command
+//     opens both; and a config that is, since this guard reads config for the ref-storage rule
+//     through an open that follows no link and cannot wait, so a config it cannot read that way is
+//     one it cannot clear (refusePackFiles).
 //
-// This is the only way to the command, for the reason GitLocksOf is the only way to the walk, and
-// the launcher asks here right before each start, so the guard holds the path at that start and
-// not only at its pass's walk. What is left open runs from this guard to git's own opens, the
-// limit GitLocksOf names: a link, a fifo or a configuration line made after this check and before
-// git opens what it names.
+// The rest of what git reads and waits on is not this guard's: the files git opens depend on its
+// release, and the object store holds one for each object, so no list of refusals has an end.
+// git's reads run where each role's private directories are covered (the launcher runs it in a
+// namespace built over RoleCover), and a wait of git's on a fifo a role put where git opens a file
+// ends at the pack's bound. This is the only way to the command, for the reason GitLocksOf is the
+// only way to the walk, and the launcher asks here right before each start, so the guard holds the
+// path at that start and not only at its pass's walk. What is left open runs from this guard to
+// git's own opens, the limit GitLocksOf names: a link, a fifo or a configuration line made after
+// this check and before git opens what it names.
 func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err error) {
 	gitDir, err := guardPackClone(workspace)
 	if err != nil {
@@ -273,18 +279,18 @@ func KeepPackDirectories(workspace Workspace) error {
 	return file.Close()
 }
 
-// guardPackClone is the clone's git directory once every path git resolves for the pack is held
-// inside it and none is one git would wait on, or a refusal naming the first that is not. Each
-// check reads without following a link at what it reads and without an open that can wait, and
-// they run in this order: the layout guard holds the workspace and its clone to the directories
-// Location names (guardWorkspace); the git directory is a directory that is no symlink, since git
-// follows --git-dir wherever it points; HEAD, config, packed-refs and objects/info/alternates are
-// each missing or a regular file, since git writes packed-refs through a link there and waits on a
-// fifo at any of them, and there is no commondir, through which git would take the refs of another
-// directory (refusePackFiles); the configuration names no ref storage but files, since git would
-// rewrite a reftable store's tables wherever reftable/ points (refusePackRefStorage); and no
-// symlink stands at refs, refs/jj or under refs/jj, through which git's prune would delete files
-// outside the clone (refusePackLinks).
+// guardPackClone is the clone's git directory once no path git resolves for a write or a removal
+// of the pack leads outside it, or a refusal naming the first that does. Each check reads without
+// following a link at what it reads and without an open that can wait, and they run in this order:
+// the layout guard holds the workspace and its clone to the directories Location names
+// (guardWorkspace); the git directory is a directory that is no symlink, since git follows
+// --git-dir wherever it points; packed-refs is missing or a regular file, since git writes
+// packed-refs through a link there, and so are HEAD and objects/info/alternates, which every git
+// command opens, and config, which the next check must read; there is no commondir, through which
+// git would take the refs of another directory (refusePackFiles); the configuration names no ref
+// storage but files, since git would rewrite a reftable store's tables wherever reftable/ points
+// (refusePackRefStorage); and no symlink stands at refs, refs/jj or under refs/jj, through which
+// git's prune would delete files outside the clone (refusePackLinks).
 func guardPackClone(workspace Workspace) (string, error) {
 	if workspace.Dir == "" || workspace.Clone == "" {
 		return "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
@@ -316,16 +322,17 @@ func guardPackClone(workspace Workspace) (string, error) {
 
 // refusePackFiles is a refusal naming the first of gitDir's HEAD, config, packed-refs and
 // objects/info/alternates that is there and no regular file, or gitDir's commondir, whatever it
-// is, or nil where there is none of them. git waits on a fifo at any of the four until the pack's
-// bound ends it, and through a symlinked packed-refs it writes the new packed-refs where the link
-// points (both measured with git 2.47.3). A clone git made holds each of them as a regular file,
-// so the pack takes nothing else there: a symlink, a fifo, a directory, a socket or a device. git
-// writes a commondir only in a worktree's git directory, and with one it takes refs and
-// packed-refs from the directory the commondir names, prunes the loose refs there and writes its
-// packed-refs there, so one in a clone's own git directory is refused whatever it is. Each is read
-// with os.Lstat, which follows no link at the name and opens nothing, so a fifo is named rather
-// than waited on. A missing one is no refusal; any other read that fails is one, naming what it
-// read.
+// is, or nil where there is none of them. Through a symlinked packed-refs git writes the new
+// packed-refs where the link points (measured with git 2.47.3); every git command opens HEAD and
+// alternates; and refusePackRefStorage must read config through an open that follows no link and
+// cannot wait, so a config that is no regular file is one it cannot clear. A clone git made holds
+// each of them as a regular file, so the pack takes nothing else there: a symlink, a fifo, a
+// directory, a socket or a device. git writes a commondir only in a worktree's git directory, and
+// with one it takes refs and packed-refs from the directory the commondir names, prunes the loose
+// refs there and writes its packed-refs there, so one in a clone's own git directory is refused
+// whatever it is. Each is read with os.Lstat, which follows no link at the name and opens nothing,
+// so a fifo is named rather than waited on. A missing one is no refusal; any other read that fails
+// is one, naming what it read.
 func refusePackFiles(clone, gitDir string) error {
 	for _, name := range []string{"HEAD", "config", "packed-refs", filepath.Join("objects", "info", "alternates")} {
 		path := filepath.Join(gitDir, name)
