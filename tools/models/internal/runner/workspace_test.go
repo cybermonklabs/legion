@@ -20,7 +20,8 @@ func replacementFixture(t *testing.T) (*session, manifest.Model) {
 	file(t, s.Root, "mod/go.mod", "module example.com/checks\n\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace (\n example.com/lib => ../lib\n example.com/remote => example.com/fork v1.0.0\n)\n")
 	file(t, s.Root, "lib/go.mod", "module example.com/lib\n\ngo 1.23\n")
 	file(t, s.Root, "lib/lib.go", "package lib\nfunc Value() int { return 1 }\n")
-	file(t, s.Root, "go.work", "go 1.27.3\nuse (\n ./mod\n ./lib\n)\n")
+	// A module the workspace used would stand over the replacements these tests follow.
+	file(t, s.Root, "go.work", "go 1.27.3\nuse ./mod\n")
 	file(t, s.Root, "go.work.sum", "")
 	file(t, s.Root, "mod/checks/main_test.go", `package checks
 import("testing";"example.com/lib")
@@ -67,6 +68,21 @@ func TestTreeCopiesEachLocalReplacementAndOwnWorkspace(t *testing.T) {
 	rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, row)
 	if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
 		t.Fatalf("patched replacement not caught: %+v", rows)
+	}
+}
+
+// Go applies a go.work replacement over a go.mod replacement of the same
+// module, so the scratch tree runs the Go test against the module the real
+// build uses, not the one go.mod names.
+func TestTreeTestsTheModuleTheWorkspaceReplacementNames(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "lib/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	file(t, s.Root, "fork/go.mod", "module example.com/lib\ngo 1.23\n")
+	file(t, s.Root, "fork/lib.go", "package lib\nfunc Value() int { return 1 }\n")
+	file(t, s.Root, "go.work", "go 1.27.3\n\nuse ./mod\n\nreplace example.com/lib => ./fork\n")
+	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || row.Verdict.Status != verdict.Pass {
+		t.Fatalf("the scratch tree did not build against the go.work replacement: %+v %v", row, err)
 	}
 }
 

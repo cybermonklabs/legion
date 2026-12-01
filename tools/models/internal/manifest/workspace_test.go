@@ -56,6 +56,42 @@ func TestWorkspaceBoundaryAndClosureControls(t *testing.T) {
 	}
 }
 
+// The root go.work is part of the build: a module it uses reaches the closure
+// although no go.mod replaces it, and its replacement stands over the go.mod
+// replacement of the same module, as Go applies it.
+func TestWorkspaceReadsGoWorkUseAndReplace(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	put(t, root, "fork/go.mod", "module example.com/forked\ngo 1.25\n")
+	put(t, root, "other/go.mod", "module example.com/other\ngo 1.24\n")
+	put(t, root, "go.work", "go 1.23\n\nuse (\n\t./app\n\t./other\n)\n\nreplace example.com/lib => ./fork\n")
+	w, err := Workspace(t.Context(), root, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"app", "other", "fork"}; !slices.Equal(w.Directories, want) || w.Go != "1.25" {
+		t.Fatalf("closure %v at go %s, want %v at the highest version 1.25", w.Directories, w.Go, want)
+	}
+	tree := t.TempDir()
+	if err := w.Write(tree, "/scratch"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(tree, "go.work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"\"/scratch/app\"", "\"/scratch/other\"", "\"/scratch/fork\"", "replace \"example.com/lib\" => \"/scratch/fork\""} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the scratch workspace lacks %s:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "/scratch/lib") {
+		t.Errorf("the scratch workspace keeps the replacement the go.work stands over:\n%s", text)
+	}
+}
+
 func TestWorkspaceCopiesImmediateLinkTargets(t *testing.T) {
 	f := newFixture(t)
 	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")

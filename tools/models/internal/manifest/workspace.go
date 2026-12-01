@@ -23,7 +23,8 @@ type GoWorkspace struct {
 	Directories  []string
 	Inputs       []string
 	Go           string
-	replacements []goReplacement
+	replacements []goReplacement // from the go.mod files of the closure
+	workReplaces []goReplacement // from the root go.work, which Go applies over those
 	modulePaths  map[string]string
 	links        map[string]string
 	left         map[string]bool // directories a ".." in link text goes up from
@@ -31,8 +32,23 @@ type GoWorkspace struct {
 	roots        []string
 }
 
+// modVersion is Go's JSON shape for a module path and version.
+type modVersion struct{ Path, Version string }
+
 type goReplacement struct {
-	path, version, directory string
+	path, version string     // the module replaced; an empty version replaces every version
+	directory     string     // the repository-local directory it is replaced by, if any
+	module        modVersion // the module version it is replaced by, when not local
+}
+
+func (r goReplacement) key() string { return r.path + "\x00" + r.version }
+
+// target names what the replacement resolves to, for conflict reports.
+func (r goReplacement) target() string {
+	if r.directory != "" {
+		return r.directory
+	}
+	return r.module.Path + "@" + r.module.Version
 }
 
 func goJSON(ctx context.Context, dir string, args []string, value any) error {
@@ -192,15 +208,77 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			result.Go = v
 		}
 	}
+	var work struct {
+		Go      string
+		Use     []struct{ DiskPath string }
+		Replace []struct{ Old, New modVersion }
+	}
 	if RegularFile(filepath.Join(root, "go.work")) {
-		var work struct{ Go string }
 		if err := goJSON(ctx, root, []string{"work", "edit", "-json", filepath.Join(root, "go.work")}, &work); err != nil {
 			return result, err
 		}
 		newest(work.Go)
 	}
+	// Go reads a go.mod replacement of a module the go.work replaces with the
+	// same path and version only from the go.work, so the go.mod's target is
+	// neither read nor copied.
+	overridden := map[string]bool{}
+	for _, replace := range work.Replace {
+		overridden[replace.Old.Path+"\x00"+replace.Old.Version] = true
+	}
+	type goMod struct {
+		Module  struct{ Path string }
+		Go      string
+		Replace []struct{ Old, New modVersion }
+	}
+	mods := map[string]goMod{}
+	readMod := func(resolved string) (goMod, error) {
+		if mod, ok := mods[resolved]; ok {
+			return mod, nil
+		}
+		var mod goMod
+		if err := goJSON(ctx, resolved, []string{"mod", "edit", "-json"}, &mod); err != nil {
+			return mod, err
+		}
+		mods[resolved] = mod
+		return mod, nil
+	}
+	// A module the workspace uses stands over every go.mod replacement of its
+	// path, which Go then leaves unread, so the used paths are read before the
+	// walk follows a replacement.
+	used := map[string]bool{}
+	for _, use := range work.Use {
+		full := use.DiskPath
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(root, full)
+		}
+		resolved, err := resolve(full)
+		if err != nil {
+			return result, err
+		}
+		mod, err := readMod(resolved)
+		if err != nil {
+			return result, err
+		}
+		used[mod.Module.Path] = true
+	}
 	seen := map[string]bool{}
 	var visit func(string) (string, error)
+	// replaced reads the directory a replacement names, from the directory of
+	// the file that declares it, and records the declared path as an input.
+	replaced := func(from, path string) (string, error) {
+		target := path
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(from, target)
+		}
+		target, err := relocate(target)
+		if err != nil {
+			return "", err
+		}
+		declared, _ := filepath.Rel(root, target)
+		result.Inputs = append(result.Inputs, declared)
+		return visit(target)
+	}
 	visit = func(directory string) (string, error) {
 		full := directory
 		if !filepath.IsAbs(full) {
@@ -218,38 +296,22 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			return local, nil
 		}
 		seen[local] = true
-		var mod struct {
-			Module  struct{ Path string }
-			Go      string
-			Replace []struct {
-				Old, New struct{ Path, Version string }
-			}
-		}
-		if err := goJSON(ctx, resolved, []string{"mod", "edit", "-json"}, &mod); err != nil {
+		mod, err := readMod(resolved)
+		if err != nil {
 			return "", err
 		}
 		newest(mod.Go)
 		result.Directories = append(result.Directories, local)
 		result.modulePaths[local] = mod.Module.Path
 		for _, replace := range mod.Replace {
-			if replace.New.Version != "" {
+			if replace.New.Version != "" || overridden[replace.Old.Path+"\x00"+replace.Old.Version] || used[replace.Old.Path] {
 				continue
 			}
-			target := replace.New.Path
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(resolved, target)
-			}
-			target, err = relocate(target)
+			directory, err := replaced(resolved, replace.New.Path)
 			if err != nil {
 				return "", err
 			}
-			declared, _ := filepath.Rel(root, target)
-			result.Inputs = append(result.Inputs, declared)
-			directory, err := visit(target)
-			if err != nil {
-				return "", err
-			}
-			result.replacements = append(result.replacements, goReplacement{replace.Old.Path, replace.Old.Version, directory})
+			result.replacements = append(result.replacements, goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: directory})
 		}
 		return local, nil
 	}
@@ -257,6 +319,24 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 		if _, err := visit(module); err != nil {
 			return result, err
 		}
+	}
+	// The root workspace's own modules come after the requested ones, so
+	// Directories[0] stays the module the caller named.
+	for _, use := range work.Use {
+		if _, err := visit(use.DiskPath); err != nil {
+			return result, err
+		}
+	}
+	for _, replace := range work.Replace {
+		entry := goReplacement{path: replace.Old.Path, version: replace.Old.Version, module: replace.New}
+		if replace.New.Version == "" {
+			directory, err := replaced(root, replace.New.Path)
+			if err != nil {
+				return result, err
+			}
+			entry = goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: directory}
+		}
+		result.workReplaces = append(result.workReplaces, entry)
 	}
 	if result.Go == "" {
 		result.Go = "1.21"
@@ -346,23 +426,37 @@ func (w GoWorkspace) Write(tree, base string) error {
 	}
 	text.WriteString(")\n")
 	replaced := map[string]string{}
-	for _, replace := range w.replacements {
-		if w.modulePaths[replace.directory] == replace.path {
-			continue // Workspace membership already resolves this identity locally.
-		}
-		key := replace.path + "\x00" + replace.version
-		if previous, ok := replaced[key]; ok {
-			if previous != replace.directory {
-				return fmt.Errorf("conflicting local replacements for %s %s", replace.path, replace.version)
+	write := func(replacements []goReplacement) error {
+		for _, replace := range replacements {
+			if replace.directory != "" && w.modulePaths[replace.directory] == replace.path {
+				continue // Workspace membership already resolves this identity locally.
 			}
-			continue
+			if previous, ok := replaced[replace.key()]; ok {
+				if previous != replace.target() {
+					return fmt.Errorf("conflicting local replacements for %s %s", replace.path, replace.version)
+				}
+				continue
+			}
+			replaced[replace.key()] = replace.target()
+			fmt.Fprintf(&text, "\nreplace %s", strconv.Quote(replace.path))
+			if replace.version != "" {
+				fmt.Fprintf(&text, " %s", replace.version)
+			}
+			if replace.directory == "" {
+				fmt.Fprintf(&text, " => %s %s\n", strconv.Quote(replace.module.Path), replace.module.Version)
+				continue
+			}
+			fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
 		}
-		replaced[key] = replace.directory
-		fmt.Fprintf(&text, "\nreplace %s", strconv.Quote(replace.path))
-		if replace.version != "" {
-			fmt.Fprintf(&text, " %s", replace.version)
-		}
-		fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
+		return nil
+	}
+	// A go.work replacement stands over a go.mod replacement of the same
+	// module and version, as Go applies it, so it is written first.
+	if err := write(w.workReplaces); err != nil {
+		return err
+	}
+	if err := write(w.replacements); err != nil {
+		return err
 	}
 	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
 }
