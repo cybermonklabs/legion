@@ -27,6 +27,14 @@ export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 export type MessageDeliveryMode = DeliveryCapability;
 
 /**
+ * The most files and images one `GET /api/v1/agents/{session_id}/artifacts` lists: a
+ * conversation's newest, each with its versions. An older file is still read by its slug. Generated
+ * into Go as `contracts.AgentArtifactsListMax`, the server's bound, so the route and the tool that
+ * describes it name one number.
+ */
+export const AGENT_ARTIFACTS_LIST_MAX = 100;
+
+/**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
  * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
  * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries

@@ -1,11 +1,11 @@
 import {
-  AGENT_ARTIFACTS_LIST_MAX,
   DELIVERY_CAPABILITIES,
   ISSUE_TITLE_MAX,
   KNOWN_SESSIONS_MAX,
   MAX_BROADCAST_RECIPIENTS,
   REFERENCE_TARGETS_MAX,
 } from "./dispatch-api-constants";
+import { AGENT_ARTIFACTS_LIST_MAX } from "./dispatch-api-limits";
 import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
 

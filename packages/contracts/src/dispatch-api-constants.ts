@@ -375,14 +375,6 @@ export const MAX_BROADCAST_RECIPIENTS = 100;
 export const KNOWN_SESSIONS_MAX = 100;
 
 /**
- * The most files and images one `GET /api/v1/agents/{session_id}/artifacts` lists: a
- * conversation's newest, each with its versions. An older file is still read by its slug. Generated
- * into Go as `contracts.AgentArtifactsListMax`, the server's bound, so the route and the tool that
- * describes it name one number.
- */
-export const AGENT_ARTIFACTS_LIST_MAX = 100;
-
-/**
  * The most references one `GET /api/v1/reference-targets` may name, one `ref` each; past it the
  * server answers `400 CAP_EXCEEDED`. It is set above the heaviest set a page was seen to name:
  * 247 distinct references, measured on 2026-11-05 on the issue the new issue page was designed
