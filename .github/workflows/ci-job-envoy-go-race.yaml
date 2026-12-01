@@ -67,10 +67,12 @@ jobs:
     # makes 102 in all, under 105. "Test forced-order.sh's refusals" took 6 s at head d3598391 in
     # run 46117989670 (job 140896159680), against 3 s at main c1ab2b6f in run 46117567959.
     # Delivery's held-write test adds a step on each nats-server to the last leg, on one copy, an R1
-    # cluster and R3: on a dev box at a load of 900 to 1,250, each step with an empty build cache as
-    # CI's is, they took 371 s on the linked v2.15.1 and 120 s on v2.10.29, compile included
-    # (2026-11-22), 491 s together.
-    timeout-minutes: 105
+    # cluster and R3: each compiles a hooked nats-server and delivery's race test binary against it,
+    # up to 5 minutes, and runs the one test, which took 75 s on the linked server and 69 s on
+    # v2.10.29 in CI (run 45057610590), so 6 minutes each and 12 together; on a dev box at a load of
+    # 900 to 1,250, with an empty build cache as CI's is, the two took 371 s and 120 s, compile
+    # included (2026-11-22). So 114 in all, under 117.
+    timeout-minutes: 117
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -92,7 +94,7 @@ jobs:
     # (internal/cipher/natscallout), which read the broker's hold row from Postgres and skip
     # without it; a unit leg of envoy-go runs the package again to count those skips.
     env:
-      JOB_TIMEOUT_MINUTES: 105 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 117 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:

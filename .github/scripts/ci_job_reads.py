@@ -917,6 +917,10 @@ ENVOY_FORCED_ORDER_PKGS = {
     "": ["./internal/testnats/hooktest/", "./internal/bus/", "./consumernames/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/", "./consumernames/"],
 }
+# Delivery's held-write test runs in a step of its own on each of those servers, after the step
+# above it in the last leg: it names one test by -run, so its own step holds its time, and
+# internal/dispatch/delivery runs in no other forced-order step.
+ENVOY_HELD_WRITE_PKGS = ["./internal/dispatch/delivery/"]
 DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
 DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
 # The harness runs ten cases before envoy-go-race's forced-order steps: six refusals, a summary
@@ -933,6 +937,13 @@ def envoy_forced_order_step(server):
     on the version the workspace links."""
     return f"Forced-order tests on the hooked nats-server v{server}" if server else \
         "Forced-order tests on the hooked nats-server the module links"
+
+
+def envoy_held_write_step(server):
+    """The envoy-go-race step that runs delivery's held-write forced-order test on nats-server
+    `server`, or, for "", on the version the workspace links."""
+    return f"Delivery's held-write forced-order test on the hooked nats-server v{server}" if server else \
+        "Delivery's held-write forced-order test on the hooked nats-server the module links"
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):
