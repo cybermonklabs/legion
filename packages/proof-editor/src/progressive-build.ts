@@ -203,6 +203,24 @@ function isTheDocumentsOwn(tr: Transaction): boolean {
   return meta?.isChangeOrigin === true;
 }
 
+/** The two members of `prosemirror-view`'s `DOMObserver` that `change` uses. */
+interface DOMObserver {
+  /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
+  readonly queue: readonly unknown[];
+  /** Reads those changes, and the page's selection where the editor has not read it yet, and
+   *  dispatches what it finds. */
+  flush(): void;
+}
+
+/** `view`'s DOM observer: ProseMirror's own reader of the page, which reads each DOM change and
+ *  each move of the selection the browser reports, and dispatches what it finds. `EditorView`
+ *  keeps it in a `domObserver` field its declarations leave out, and prosemirror-view exports
+ *  neither the class nor a type for it, so it is read through a cast to the members used here. */
+function domObserverOf(view: EditorView): DOMObserver {
+  const observed = view as unknown as { domObserver: DOMObserver };
+  return observed.domObserver;
+}
+
 /** Where the editor's top-level block `index` starts. */
 function startOf(doc: ProseMirrorNode, index: number): number {
   return doc.resolve(0).posAtIndex(index);
@@ -298,7 +316,28 @@ export async function buildTheDocumentInBatches({
    * Puts a change of the document's own in the editor: never undoable, marked as
    * `_forceRerender`'s own transaction is, so no plugin reads it as a reader's edit and
    * nothing writes it back to the Yjs document it came from, and leaving the reader's
-   * selection exactly where they left it.
+   * selection exactly where they left it on the page, which it has ProseMirror read first.
+   * While a DOM change still waits to be read, it leaves the selection the editor holds.
+   *
+   * Why the page is read first. A key the browser moves the caret with - End, Home, an arrow -
+   * moves the page's selection at once, and ProseMirror reads the move only when the browser
+   * reports it, with a `selectionchange` a task later (`prosemirror-view`'s
+   * `DOMObserver.onSelectionChange`). A change made in between would carry the selection from
+   * before the key, and ProseMirror would write it over the page's (`selectionToDOM`, from
+   * `EditorView.updateState`): the key's move would be lost. The DOM observer's `flush` reads
+   * that move now, as the `selectionchange` would have, and dispatches it in a transaction
+   * that changes no document and that the write path passes over; the selection this change
+   * carries is then the page's.
+   *
+   * The page is not read while a DOM change waits in the observer's `queue`, which ProseMirror
+   * leaves there for a timer of its own: when it stops observing before its
+   * `MutationObserver` has delivered a change (`DOMObserver.stop`), and when it puts a read
+   * off on purpose (`flushSoon`). Read here, that change would be written wrong or not at
+   * all. `place` has moved the frontier past its batch before it calls this, so the window is
+   * a batch wider than the editor, and the write would delete that batch's blocks from the
+   * fragment; `applyTheirChange` has set `writing`, so the write path would leave it out of
+   * the fragment. ProseMirror reads it in a task of its own, as it would without this read,
+   * and the selection carried is then the one the editor holds.
    *
    * Why the selection is carried by hand. A transaction maps the selection through its own
    * steps with a forward bias (`Transaction.selection`, `StepMap.map` with `assoc` 1), which
@@ -318,6 +357,8 @@ export async function buildTheDocumentInBatches({
    * transaction's own mapping, which keeps it a node selection.
    */
   const change = (edit: (tr: Transaction) => void): void => {
+    const observer = domObserverOf(view);
+    if (observer.queue.length === 0) observer.flush();
     const tr = view.state.tr;
     const kept = view.state.selection;
     edit(tr);
