@@ -210,8 +210,12 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 			}
 			content := testrepo.Read(t, ws, path)
 			label := "legion-carry: the target, main@origin"
-			if !strings.Contains(content, label) || !strings.Contains(o.stdout, "the side labelled \""+label+"\" is the target and the other side is your branch") {
-				t.Fatalf("the target's side label %q is not both in %s's markers and named as the target in the report:\n%s\nreport:\n%s", label, path, content, o.stdout)
+			if !strings.Contains(o.stdout, "the target is the side labelled \""+label+"\"") || !strings.Contains(o.stdout, "your branch with the moves applied is the snapshot side (+++++++)") {
+				t.Fatalf("the jj report does not describe jj's sides:\n%s", o.stdout)
+			}
+			snapshot, branch, diff := strings.Index(content, "\n+++++++ "), strings.Index(content, "settled by the branch"), strings.Index(content, "\n%%%%%%% ")
+			if snapshot < 0 || branch < snapshot || diff < branch || !strings.Contains(content[diff:], label) {
+				t.Fatalf("%s's markers are not as the report describes them (the branch in the +++++++ snapshot, the target the %%%%%%%%%%%%%% diff labelled %q):\n%s", path, label, content)
 			}
 			if strings.Contains(o.stdout, "(<<<<<<<) is") {
 				t.Fatalf("the jj report claims which side git's <<<<<<< marker holds:\n%s", o.stdout)
@@ -311,6 +315,14 @@ func TestCarryJJConflictsWhereGitDoes(t *testing.T) {
 			return dirRenamedOnMain(t, "internal/other", "internal/elsewhere", "p.go", true)
 		}, []string{"internal/dispatch/modules/asks/settle.go", "internal/elsewhere/p.go"}, map[string]string{newDir + "/settle.go": "settled by the branch"}},
 		{"a conflict through a rename", renamedWithEdit, []string{"api/renamed.go"}, map[string]string{"api/renamed.go": "2 * asks.Followers()"}},
+		{"an empty .gitkeep the branch adds under a directory main renamed", func(t *testing.T) rename {
+			h := newRename(t, map[string]string{"internal/other/.gitkeep": ""})
+			testrepo.Git(t, h.dir, "checkout", "-q", "main")
+			testrepo.Git(t, h.dir, "mv", "internal/other", "internal/elsewhere")
+			h.upstream = testrepo.Commit(t, h.dir, nil, nil, "main renames internal/other")
+			testrepo.Git(t, h.dir, "checkout", "-q", "branch")
+			return h
+		}, []string{"internal/elsewhere/.gitkeep"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.history(t)

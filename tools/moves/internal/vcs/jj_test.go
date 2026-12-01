@@ -48,6 +48,12 @@ func jjHistory(t *testing.T, colocate bool) history {
 // old/c.txt, as jjHistory stands. With content, both sides also edit line 2 of f.txt.
 func dirRenameHistory(t *testing.T, colocate, content bool) history {
 	t.Helper()
+	return dirRenameHistoryAdding(t, colocate, content, "c.txt", "c by the branch\n")
+}
+
+// dirRenameHistoryAdding is dirRenameHistory with the branch adding old/<name> holding added.
+func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added string) history {
+	t.Helper()
 	dir := t.TempDir()
 	mode := "--no-colocate"
 	if colocate {
@@ -70,7 +76,7 @@ func dirRenameHistory(t *testing.T, colocate, content bool) history {
 	upstream := id()
 	testrepo.JJ(t, dir, "bookmark", "create", "main", "-r", "@")
 	testrepo.JJ(t, dir, "new", base)
-	testrepo.Write(t, dir, map[string]string{"old/c.txt": "c by the branch\n"})
+	testrepo.Write(t, dir, map[string]string{"old/" + name: added})
 	if content {
 		testrepo.Write(t, dir, map[string]string{"f.txt": "l1\nH\nl3\n"})
 	}
@@ -277,6 +283,52 @@ func TestJJAdapter(t *testing.T) {
 					noCarryLeftovers(t, h.dir)
 				})
 			}
+
+			// The branch adds an empty old/.gitkeep under the directory the target renames: one
+			// stage at new/.gitkeep, an empty file. A forced base that were empty too would equal
+			// the branch's side and lose the file with no conflict.
+			t.Run("WriteConflict holds a one-stage empty file as a conflict", func(t *testing.T) {
+				h := dirRenameHistoryAdding(t, colocate, false, ".gitkeep", "")
+				co, _ := vcs.Detect(ctx, h.dir)
+				if _, _, err := co.Heads(ctx, "main"); err != nil {
+					t.Fatal(err)
+				}
+				c := conflictOf(t, co, h)
+				if len(c.Stages) != 1 || c.Stages[0].Path != "new/.gitkeep" {
+					t.Fatalf("merge-tree did not report new/.gitkeep alone, so this case shows nothing: %+v", c.Stages)
+				}
+				if err := co.WriteConflict(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if got := testrepo.JJ(t, h.dir, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != "new/.gitkeep" {
+					t.Fatalf("@'s conflicted paths are %q, want new/.gitkeep", got)
+				}
+				noCarryLeftovers(t, h.dir)
+			})
+
+			// Three stages, one side empty: the branch empties f.txt and the target edits its line 2.
+			t.Run("WriteConflict holds a three-stage conflict with one empty side", func(t *testing.T) {
+				h := jjHistory(t, colocate)
+				testrepo.JJ(t, h.dir, "edit", h.head)
+				testrepo.Write(t, h.dir, map[string]string{"f.txt": ""})
+				testrepo.JJ(t, h.dir, "new")
+				h.head = testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+				co, _ := vcs.Detect(ctx, h.dir)
+				if _, _, err := co.Heads(ctx, "main"); err != nil {
+					t.Fatal(err)
+				}
+				c := conflictOf(t, co, h)
+				if len(c.Stages) != 3 || c.Stages[0].Path != "f.txt" {
+					t.Fatalf("merge-tree did not report three stages of f.txt, so this case shows nothing: %+v", c.Stages)
+				}
+				if err := co.WriteConflict(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if got := testrepo.JJ(t, h.dir, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != "f.txt" {
+					t.Fatalf("@'s conflicted paths are %q, want f.txt", got)
+				}
+				noCarryLeftovers(t, h.dir)
+			})
 
 			t.Run("WriteTree puts a tree in @", func(t *testing.T) {
 				h := jjHistory(t, colocate)
