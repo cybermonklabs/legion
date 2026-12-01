@@ -546,6 +546,20 @@ func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testin
 			if _, err := js.CreateKeyValue(createCtx, SessionBucketConfig(replicas)); err != nil {
 				t.Fatal(err)
 			}
+			// The create's answer does not say the first write has a responder. The member that conn
+			// is on routes a write by the subscription the stream's leader holds on the bucket's
+			// subjects, and that subscription reaches the member over the cluster's routes on a
+			// clock of its own, apart from the create's answer (testnats.Cluster.AwaitBucket): a
+			// write sent as the create answers can be answered "no responders" by a stream that is
+			// already led, its copies settled. So the write waits for both: the stream holds its
+			// copies under a leader that takes writes (AwaitStreamCopies), and every member routes
+			// the bucket's subjects (AwaitBucket).
+			streams, err := conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			testnats.AwaitStreamCopies(t, streams, "KV_"+SessionBucket, replicas)
+			cluster.AwaitBucket(t, SessionBucket)
 			store := NewKVStore(ConnRequester{conn})
 			first, err := store.Write(ctx, "ses-1", Record{Start: 1}, 0)
 			if err != nil {
