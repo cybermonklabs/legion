@@ -24,4 +24,4 @@
 | ask-card-26-quote-comment | 51848 | 4.00% |  |
 | ask-card-27-quote-append | 18555 | 1.43% |  |
 | ask-card-28-quote-message | 50300 | 3.88% |  |
-| ask-card-29-quote-answered-thread | 32339 | 2.50% |  |
+| ask-card-29-quote-answered-thread | 61068 | 4.71% |  |
