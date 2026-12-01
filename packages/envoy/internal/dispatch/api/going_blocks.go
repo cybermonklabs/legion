@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -68,18 +70,19 @@ func (g *goingReadRun) block(ctx context.Context, final *going.Final, words stri
 // its call was given where the step keeps it in its column whole, though the model was given only
 // its first bytes (goingRunResults), and runs its chain over their rows (going.RunBlock.Draw). It
 // answers the block it drew, which the agent shows as the step's block frame, so every number the
-// block shows is the server's. A spec it refuses, or results that are not whole or hold no rows -
-// a result the server cut, which names a narrower read of its tool whose answer fits, a step that
-// keeps only the first bytes the model was given, a list whose last page no named step read - are
-// refused BLOCK_REFUSED with what to read or write instead.
+// block shows is the server's. A spec it refuses, steps whose whole answers pass what one block
+// reads, or results that are not whole or hold no rows - a result the server cut, which names a
+// narrower read of its tool, which answers fewer rows, a step that keeps only the first bytes the
+// model was given, a list whose last page no named step read - are refused BLOCK_REFUSED with
+// what to read or write instead.
 func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	block, err := going.ParseRunBlock(request.Block)
 	if err != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBlockRefused, "%v", err)
 	}
-	results, err := a.s.goingRunResults(ctx, request.Run, block.StepNumbers())
-	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)
+	results, refusal := a.s.goingRunResults(ctx, request.Run, block.StepNumbers())
+	if refusal != nil {
+		return agentwire.CallAnswer{}, refusal
 	}
 	drawn, err := block.Draw(results)
 	if err != nil {
@@ -96,36 +99,68 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 // (agent.ReadSavedResult): the whole answer of its call where the step keeps it, and otherwise
 // what the model was told of it. A step keeps that whole answer in its column whole, which no
 // other read names, and its body without it, so the read puts it back in the body as the agent
-// sent it, its member whole. A result the server cut is not whole, and names the narrower read of
-// its tool whose answer fits (agent.NarrowerRead); nor is one whose step keeps only the first
-// bytes the model was given. A step that holds no call's answer is a result saying why, and a
-// step the run did not save is none.
-func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, error) {
+// sent it, its member whole. The whole answers of steps hold at most agentwire.CallBodyLimit
+// bytes in all, counted as Postgres gives them back, as JSON text: the statement adds up their
+// sizes before it gives one back, and past the limit it gives back each body without its whole
+// answer, and the read refuses the block BLOCK_REFUSED, naming a narrower read of each tool whose
+// step keeps one, which answers fewer rows (agent.NarrowerRead). So a block holds at most that
+// many bytes of whole answers, and the calls the server answers at once hold at most that many
+// each. A result the server cut is not whole, and names the narrower read of its tool, which
+// answers fewer rows; nor is one whose step keeps only the first bytes the model was given. A
+// step that holds no call's answer is a result saying why, and a step the run did not save is
+// none. A read that fails is refused as the server's own failure.
+func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select step, case when whole is null then body else body || jsonb_build_object('whole', whole) end
-		from going_run_steps where run_id = $1::uuid and kind = $2 and step = any($3::int[]) order by step
-	`, run, agentwire.StepTool, steps)
+		with named as (
+			select step, body, whole, coalesce(sum(octet_length(whole::text)) over (), 0) as wholes
+			from going_run_steps where run_id = $1::uuid and kind = $2 and step = any($3::int[])
+		)
+		select step, whole is not null, wholes,
+		  case when whole is null or wholes > $4 then body else body || jsonb_build_object('whole', whole) end
+		from named order by step
+	`, run, agentwire.StepTool, steps, agentwire.CallBodyLimit)
 	if err != nil {
-		return nil, fmt.Errorf("read the saved tool steps of run %s: %w", run, err)
+		return nil, goingAgentFailed(agentwire.CallCall, fmt.Errorf("read the saved tool steps of run %s: %w", run, err))
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.Result, error) {
+	// wholes is the size of the steps' whole answers in all, which every row gives, and kept the
+	// tool of each step that keeps one, each once, in the steps' order.
+	var wholes int64
+	var kept []string
+	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.Result, error) {
 		var step int
+		var keeps bool
 		var body []byte
-		if err := row.Scan(&step, &body); err != nil {
+		if err := row.Scan(&step, &keeps, &wholes, &body); err != nil {
 			return going.Result{}, err
 		}
 		saved, err := agent.ReadSavedResult(body)
 		if err != nil {
 			return going.Result{Step: step, Call: 1, Unread: err.Error()}, nil
 		}
+		if keeps && !slices.Contains(kept, saved.Tool) {
+			kept = append(kept, saved.Tool)
+		}
 		result := going.Result{Step: step, Call: saved.Call, Tool: saved.Tool, Arguments: saved.Arguments, Status: saved.Status, Body: saved.Body}
 		switch {
 		case saved.Cut:
-			result.NotWhole = fmt.Sprintf("was cut by the server at %d bytes, and what it held past them is not saved; a narrower read whose answer fits is %s",
+			result.NotWhole = fmt.Sprintf("was cut by the server at %d bytes, and what it held past them is not saved; a narrower read, which answers fewer rows, is %s",
 				agentwire.CallBodyLimit, agent.NarrowerRead(saved.Tool))
 		case saved.Shortened:
 			result.NotWhole = "holds only the first bytes of it you were given, which is all the step saved"
 		}
 		return result, nil
 	})
+	if err != nil {
+		return nil, goingAgentFailed(agentwire.CallCall, err)
+	}
+	if wholes > agentwire.CallBodyLimit {
+		narrower := make([]string, len(kept))
+		for i, tool := range kept {
+			narrower[i] = agent.NarrowerRead(tool)
+		}
+		return nil, goingAgentRefusal(agentwire.CodeBlockRefused,
+			"the whole answers of the steps this block names hold %d bytes, past the %d bytes one block reads, so it reads none of them. Read fewer rows and ask for the block again naming those steps; a narrower read, which answers fewer rows, is %s",
+			wholes, agentwire.CallBodyLimit, strings.Join(narrower, "; or "))
+	}
+	return results, nil
 }

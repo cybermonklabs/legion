@@ -791,8 +791,8 @@ func (rig goingAgentRig) blockFrames(t *testing.T, run string) []going.BlockData
 // none, and the server draws the block from the whole answer, every issue counted. The same step
 // without the whole answer, as a build before it saved every step, is refused as not whole, in
 // the words it was refused with before. An answer the server cut at 1 MiB is refused as not
-// whole, and the refusal names a narrower read of dispatch_issues that fits: the tool filtered by
-// its filters, or in pages.
+// whole, and the refusal names a narrower read of dispatch_issues, which answers fewer rows: the
+// tool filtered by its filters, or in pages.
 func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
@@ -881,9 +881,87 @@ func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 			t.Errorf("%d steps keep a whole answer of the cut read, want none", kept)
 		}
 		for _, want := range []string{agentwire.CodeBlockRefused, "the data was not whole", "cut by the server at 1048576 bytes",
-			"a narrower read whose answer fits is dispatch_issues filtered by", "priority", "in pages with limit and offset"} {
+			"a narrower read, which answers fewer rows, is dispatch_issues filtered by", "priority", "in pages with limit and offset"} {
 			if !strings.Contains(results[1], want) {
 				t.Errorf("the draw over the cut read was told %q, which does not hold %q", results[1], want)
+			}
+		}
+		if len(blocks) != 0 {
+			t.Errorf("the run's events hold %d block frames, want none", len(blocks))
+		}
+	})
+}
+
+// TestOneBlockReadsAtMostCallBodyLimitOfWholeAnswers: a run's model reads DEMO's issues twice in
+// one model call, each answer past the 32 KiB the model is given and within the 1 MiB the server
+// carries, so each step keeps its whole answer in its column whole, and asks for a block that
+// counts the rows of both steps. Two answers of 400 KiB, whose whole answers hold less than
+// agentwire.CallBodyLimit bytes in all, draw the block, every issue of both counted. Two answers of
+// 600 KiB hold more than that in all, so the block is refused BLOCK_REFUSED, saying so and naming a
+// narrower read of dispatch_issues, which answers fewer rows, and draws nothing, though both steps
+// keep their whole answers.
+func TestOneBlockReadsAtMostCallBodyLimitOfWholeAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newGoingAgentRig(t, nil)
+	loop := newGoingLoop(t, rig)
+	read := agenttest.Call{Name: "call_tool", Arguments: map[string]any{"tool": "dispatch_issues", "arguments": map[string]any{"project": "DEMO"}}}
+	spec := map[string]any{"tool": "draw_block", "arguments": map[string]any{
+		"kind": "metric", "title": "The issues of DEMO", "steps": []map[string]any{{"step": 2, "call": 1}, {"step": 3, "call": 1}},
+		"chain": []map[string]any{{"op": "count"}}, "field": "count",
+	}}
+	// work answers GET /api/v1/issues with a list of DEMO's issues of at least size bytes, works a
+	// run of words whose first model call reads DEMO's issues twice, as steps 2 and 3, then draws
+	// the block over both, and answers; it answers the run, what the model was told of each tool
+	// call, in order, its block frames, and how many issues the list holds.
+	work := func(t *testing.T, words string, size int) (string, []string, []going.BlockData, int) {
+		t.Helper()
+		list, issues := goingIssueListOf(size)
+		rig.hooks.set(t, http.MethodGet, "/api/v1/issues", func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(list)
+		})
+		loop.script.set(words, func(n int) agenttest.Reply {
+			switch n {
+			case 1:
+				return agenttest.Reply{Calls: []agenttest.Call{read, read}}
+			case 2:
+				return toolCall("call_tool", spec)
+			}
+			return answered("DEMO's issues are read.")
+		})
+		run := rig.begin(t, goingLoopRun{login: "alice", words: words})
+		if record := rig.ended(t, run, time.Minute); record.state != "done" {
+			t.Fatalf("the run ended %s with %q, want done", record.state, record.reason)
+		}
+		results := rig.toolResults(t, run)
+		if len(results) != 3 || !strings.Contains(results[0], "step 2, call 1: status 200") || !strings.Contains(results[1], "step 3, call 1: status 200") {
+			t.Fatalf("the run saved the tool results %.500q, want the two list reads as steps 2 and 3, then the draw", results)
+		}
+		if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and step in (2, 3) and whole is not null`, run); kept != 2 {
+			t.Fatalf("%d of the two list reads keep their whole answers, want both", kept)
+		}
+		return run, results, rig.blockFrames(t, run), issues
+	}
+
+	t.Run("whole answers under the limit in all draw the block", func(t *testing.T) {
+		_, results, blocks, issues := work(t, "count the issues of DEMO's two long lists", 400<<10)
+		if strings.Contains(results[2], agentwire.CodeBlockRefused) {
+			t.Fatalf("the draw was told %q, want the block drawn", results[2])
+		}
+		if want := fmt.Sprintf(`[{"count":%d}]`, 2*issues); len(blocks) != 1 {
+			t.Fatalf("the run's events hold %d block frames, want the one the server drew, %s", len(blocks), want)
+		} else if got, _ := json.Marshal(blocks[0].Rows); string(got) != want {
+			t.Errorf("the block counts %s, want each issue of both answers, %s", got, want)
+		}
+	})
+
+	t.Run("whole answers past the limit in all are refused, naming a narrower read", func(t *testing.T) {
+		_, results, blocks, _ := work(t, "count the issues of DEMO's two longer lists", 600<<10)
+		for _, want := range []string{agentwire.CodeBlockRefused, fmt.Sprintf("past the %d bytes one block reads", agentwire.CallBodyLimit),
+			"a narrower read, which answers fewer rows, is dispatch_issues filtered by", "priority", "in pages with limit and offset"} {
+			if !strings.Contains(results[2], want) {
+				t.Errorf("the draw over the two long reads was told %q, which does not hold %q", results[2], want)
 			}
 		}
 		if len(blocks) != 0 {

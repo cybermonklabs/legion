@@ -67,12 +67,18 @@ body: |-
   invites one where it asks the model, where what it names holds none, to say so, or to say that
   Dispatch holds no answer, as the rule of such rows' own does, and as most sentences that ask
   the model to make a read or a search do. So an answer of no answer in reply to such a sentence
-  stands, as to "how many DEMO issues mention the S3 quota?", and one after a sentence that asks
-  for the answer from a read the run made, from rows that name the issue asked about, or without
-  a number no read returned does not. Where the server refuses
-  the reply, the reader is given the server's own sentence in its place, "Dispatch could not
-  check this answer against what it read. Open in panel for the full answer.", after a `replace`
-  frame where some of that reply had streamed, and the answer ends as answered, with no block.
+  stands, as to "how many DEMO issues mention the S3 quota?". After a sentence that asks for the
+  answer from a read the run made, from rows that name the issue asked about, or without a number
+  no read returned, an answer of no answer is held to the rule of such rows as any reply is: it
+  does not stand to words that ask for a chart, a table, a metric or a progress block, or for a
+  count, after a read of the run that fills such a block returned rows, and it stands otherwise,
+  as to "what is the planner doing on DEMO-7?" after rows that name DEMO-7. Where the server
+  refuses the reply, the reader is given the server's own sentence in its place, "Dispatch could
+  not check this answer against what it read. Open in panel for the full answer.", after a
+  `replace` frame where some of that reply had streamed, and the answer ends as answered, with no
+  block. So is a reply to that ask that the service refuses with a 400, or that does not fit the
+  structured answer: once the run has asked again, it never asks for the answer in prose, which
+  no check would read.
   Where a
   refusal asks it to call a read that no block of the answer has the server make, and the
   run has made none of the reads it names, the call that answers must call one of them, so the

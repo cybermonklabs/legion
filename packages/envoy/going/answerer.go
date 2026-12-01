@@ -124,15 +124,8 @@ const uncheckedAnswer = "Dispatch could not check this answer against what it re
 // names no read instead. Where noAnswerBesideKindRows' rule refuses a reply that another rule
 // refuses for something else, a claim of what Dispatch lacks, a number or a chart, the model is
 // asked with both sentences, the other rule's first; a reply another rule refuses for its answer
-// of no answer is asked with that rule's sentence alone.
-//
-// A sentence that asks the model, where what it names holds none, to say so, or to say that
-// Dispatch holds no answer, invites the answer of no answer, and the rule that sends it marks its
-// refusal so (inviting): noAnswerBesideUnread, noCountBesideUnread, noAnswerBesideUnfilled,
-// noAnswerBeforeRead, noAnswerBeforeAnyRead, noAnswerBesideKindRows, noTextBeforeSearch,
-// noSessionBeforeRead, noIssueBeforeRead, noneWithoutRead and countsBeforeRead. The others ask for
-// the answer from a read or rows the run made, for the full answer, or for the answer without a
-// number or a chart, and invite none.
+// of no answer is asked with that rule's sentence alone. Each rule makes its refusal of one of
+// these sentences through refuse or askRead, which mark it by invitingSentences.
 const (
 	// noAnswerBesideRead is an answer of no answer beside a block filled by a read the run made:
 	// it names that read, by its tool and its arguments.
@@ -210,25 +203,41 @@ const (
 	chartWithoutRead = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: write the answer without naming one, and without a number that no read you made in this run returned."
 )
 
-// invitation is a refusal whose sentence invites the answer of no answer (the sentences above):
-// the answer of no answer in reply to it is an answer the run asked for, so the server's own
-// rules of the attempt's last reply do not hold that reply to noAnswerAfterKindRows (lastRules).
-// Its text is the refusal's sentence, and it unwraps to the refusal, so a CallOneOf stays one.
+// invitingSentences are the sentences above that invite the answer of no answer: each asks the
+// model, where what it names holds none, to say so, or to say that Dispatch holds no answer. A
+// sentence invites it by being on this list and nothing else: a refusal made of one is marked so
+// (refuse, askRead). The others ask for the answer from a read or rows the run made, for the full
+// answer, or for the answer without a number or a chart, and invite none.
+var invitingSentences = []string{
+	noAnswerBesideUnread, noCountBesideUnread, noAnswerBesideUnfilled, noAnswerBeforeRead, noAnswerBeforeAnyRead,
+	noAnswerBesideKindRows, noTextBeforeSearch, noSessionBeforeRead, noIssueBeforeRead, noneWithoutRead, countsBeforeRead,
+}
+
+// invitation is a refusal whose sentence invites the answer of no answer (invitingSentences): the
+// answer of no answer in reply to it is an answer the run asked for, so the server's own rules of
+// the attempt's last reply do not hold that reply to noAnswerAfterKindRows (lastRules). Its text
+// is the refusal's sentence, and it unwraps to the refusal, so a CallOneOf stays one.
 type invitation struct{ error }
 
 func (i invitation) Unwrap() error { return i.error }
 
-// inviting marks refusal as one whose sentence invites the answer of no answer (invitation); nil
-// stays nil.
-func inviting(refusal error) error {
-	if refusal == nil {
-		return nil
+// refuse is the refusal whose sentence is format, one of the sentences above, with args, marked
+// by invitingSentences (markInvitation).
+func refuse(format string, args ...any) error {
+	return markInvitation(format, fmt.Errorf(format, args...))
+}
+
+// markInvitation is refusal, whose sentence is made of format, as an invitation where format is
+// among invitingSentences, and as it is otherwise.
+func markInvitation(format string, refusal error) error {
+	if !slices.Contains(invitingSentences, format) {
+		return refusal
 	}
 	return invitation{refusal}
 }
 
-// invitesNoAnswer reports whether refusal's sentence invites the answer of no answer: the rule
-// that refused marked it so (inviting).
+// invitesNoAnswer reports whether refusal's sentence invites the answer of no answer: it was made
+// of a sentence among invitingSentences (markInvitation).
 func invitesNoAnswer(refusal error) bool {
 	_, invites := errors.AsType[invitation](refusal)
 	return invites
@@ -464,8 +473,12 @@ type Request struct {
 // it (beginAgain), so the stream carries the answer the run accepts and never words the model
 // left behind. A service that refuses that request with a 400, or answers it with a reply that
 // does not fit the schema, is asked the same again for prose, whose text frames are the prose
-// itself; the run then has no block, and reports the refusal. However it ends, the run says the
-// time of each of its steps in one log line as it returns (answerSteps.log).
+// itself; the run then has no block, and reports the refusal. But once the check refused a reply
+// and the run asked the model again, such a 400 or such a reply ends the run as a reply the
+// server's own rules refuse does, with the server's sentence beside no block after a replace frame
+// where some of that reply had streamed: prose runs with no check and no rule of a last reply, so
+// the run asks for none (answerRun.refusedAgain). However it ends, the run says the time of each
+// of its steps in one log line as it returns (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{
@@ -532,7 +545,8 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	prose := a.formatRefused.Load()
 	if !prose {
 		result, runErr = run.attempt(answering, call, deadline, calls, filter, true)
-		prose = a.refused(run, result, runErr)
+		again := run.refusedAgain(result, runErr)
+		prose = !again && a.refused(run, result, runErr)
 		switch {
 		case prose:
 		case runErr == nil && result.Fault == "":
@@ -560,6 +574,21 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 			}
 			a.formatAccepted.Store(true)
 			outcome = Outcome{StructuredOutput: StructuredOutputAccepted, Final: &final}
+		case again:
+			// The service refused the reply to the run's ask again, or that reply did not fit,
+			// and no check read it: what streamed of it is void, and the answer is the server's
+			// sentence beside no block, fed from its first byte, as above. The run ends as
+			// answered.
+			if run.answered() {
+				run.restart(filter)
+			}
+			final := Final{Answer: uncheckedAnswer, Block: FinalBlock{Kind: BlockNone}}
+			if err := run.grow(filter, final.Answer); err != nil {
+				return err
+			}
+			a.formatAccepted.Store(true)
+			outcome = Outcome{StructuredOutput: StructuredOutputAccepted, Final: &final}
+			result = agentloop.Result{}
 		case result.Fault == agentloop.FaultMalformed:
 			// The reply did not fit, but its answer had already reached the reader, so the
 			// same call asked again for prose would write the answer twice: the answer that
@@ -620,7 +649,8 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 // alone. A 400 whose detail names the structured output (structuredOutputRefusal) also sets the
 // process's flag so no later run asks; any other 400 - a context too long, a content filter - is
 // this run's alone. Neither is a refusal once the answer had begun to reach the reader: asked
-// again, the answer would be written twice.
+// again, the answer would be written twice. Run calls it only for an attempt that did not ask the
+// model again; one that did ends such a reply with the server's own sentence (refusedAgain).
 func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error) bool {
 	if runErr != nil || run.readErr != nil {
 		return false
@@ -642,6 +672,29 @@ func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error
 		// The fault alone: the detail of a malformed reply quotes the model's own words, which
 		// may echo the question's.
 		slog.Warn("going: the model's reply did not fit the structured answer, so this run answers in prose")
+		return true
+	}
+	return false
+}
+
+// refusedAgain reports whether the structured attempt ended, after the check refused a reply and
+// the run asked the model again (askedAgain), with what refused answers by asking for prose: a
+// 400, or a reply that does not fit the schema, whether or not some of that reply's answer had
+// reached the reader. No check reads the reply to that ask, and a prose attempt runs with no check
+// and no rule of a last reply (lastRules), so a number no read returned could reach the reader:
+// Run gives the server's own sentence in its place (uncheckedAnswer) and asks for no prose.
+func (r *answerRun) refusedAgain(result agentloop.Result, runErr error) bool {
+	if !r.askedAgain || runErr != nil || r.readErr != nil {
+		return false
+	}
+	switch {
+	case (result.Fault == agentloop.FaultProviderError || result.Fault == agentloop.FaultContentFilter) && result.Status == http.StatusBadRequest:
+		slog.Warn("going: the model service refused the run's ask again with a 400, so the run gives its own sentence in place of an answer no check read",
+			"detail", result.Detail)
+		return true
+	case result.Fault == agentloop.FaultMalformed:
+		// The fault alone: the detail of a malformed reply quotes the model's own words.
+		slog.Warn("going: the model's reply to the run's ask again did not fit the structured answer, so the run gives its own sentence in place of an answer no check read")
 		return true
 	}
 	return false
@@ -791,13 +844,16 @@ type answerRun struct {
 	// askAgain is the most times the structured attempt asks again (Answerer.askAgain). accepted
 	// says the check read a reply of that attempt and accepted it, which is then the attempt's
 	// last, so Run does not hold it to the server's own rules of a last reply the check did not
-	// read (lastRules). noAnswerInvited says the sentence the check last asked again with invites
-	// the answer of no answer (invitation): the last rule's own (noAnswerAfterKindRows), or one
-	// of a rule of firstRules that asks the model to say so where what it names holds none, so
-	// lastRules does not hold the reply to that rule. agentloop calls Check on the goroutine that
-	// runs the attempt, which alone reads and writes accepted and noAnswerInvited.
+	// read (lastRules). askedAgain says the check refused a reply of that attempt, so the model
+	// was asked again, and Run asks for no prose after it (refusedAgain). noAnswerInvited says the
+	// sentence the check last asked again with invites the answer of no answer (invitation): the
+	// last rule's own (noAnswerAfterKindRows), or one of a rule of firstRules that asks the model
+	// to say so where what it names holds none, so lastRules does not hold the reply to that rule.
+	// agentloop calls Check on the goroutine that runs the attempt, which alone reads and writes
+	// accepted, askedAgain and noAnswerInvited.
 	askAgain        int
 	accepted        bool
+	askedAgain      bool
 	noAnswerInvited bool
 	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
 	// write on their own (answerNumbers), and aboutLinks whether they ask about the blocks between
@@ -901,6 +957,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1))
 			r.accepted = refusal == nil
 			if refusal != nil {
+				r.askedAgain = true
 				r.steps.refused()
 			}
 			return refusal
@@ -1188,10 +1245,13 @@ func (r *answerRun) restart(filter *answerFilter) {
 // again with invites the answer of no answer (lastRules, noAnswerInvited): the last rule's own,
 // or the sentence of a rule above that asks the model, where the read, the search or the rows it
 // names hold none, to say so. The reply that gives the answer of no answer to such a sentence
-// stands, and one after a sentence that invites none does not, such as a sentence that asks for
-// the answer from a read the run made or from rows that name the issue the words name. Run gives
-// the reader the server's own sentence in the place of a reply these rules refuse
-// (uncheckedAnswer).
+// stands. After a sentence that invites none, such as one that asks for the answer from a read
+// the run made or from rows that name the issue the words name, the last rule holds that answer
+// as it holds any reply: it does not stand where the words name a chart, a table or a kind of
+// block that draws counts and ask about no block between issues, and a read the run made that
+// fills a block of a kind they name returned a row, and it stands otherwise, such as after the
+// sentence of rows that name DEMO-7 to "what is the planner doing on DEMO-7". Run gives the
+// reader the server's own sentence in the place of a reply these rules refuse (uncheckedAnswer).
 //
 // Every rule holds every reply it is given, whether or not some of its answer has reached the
 // filter: withheld keeps the answer of a reply check may refuse from the filter where it can tell
@@ -1207,7 +1267,8 @@ func (r *answerRun) check(value json.RawMessage, last bool) error {
 	if !ofNoAnswer {
 		rows = r.noAnswerAfterKindRows(final.Answer)
 	}
-	r.noAnswerInvited = invitesNoAnswer(rows) || invitesNoAnswer(first)
+	// The last rule's sentence, noAnswerBesideKindRows, invites the answer of no answer.
+	r.noAnswerInvited = rows != nil || invitesNoAnswer(first)
 	switch {
 	case rows == nil:
 		return first
@@ -1225,8 +1286,8 @@ func (r *answerRun) check(value json.RawMessage, last bool) error {
 // them that refuses final, in the order check's doc gives them, and nil where none does.
 // ofNoAnswer says the refusal is of the answer's saying that Dispatch holds no answer, beside
 // the block the reply writes or beside none, which is what the last rule refuses, so check asks
-// with that refusal alone. A rule whose sentence invites the answer of no answer marks its
-// refusal so (inviting), here and in the rules it calls.
+// with that refusal alone. Each refusal is made through refuse or askRead, here and in the rules
+// it calls, so one whose sentence is among invitingSentences is marked so.
 func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswer bool) {
 	if refusal := r.uncoveredDenial(final.Answer, last); refusal != nil {
 		return refusal, false
@@ -1250,9 +1311,9 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 			}
 		case !held || !r.readLeft(last):
 		case noAnswer:
-			return inviting(fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments)), true
+			return refuse(noAnswerBesideUnread, source.tool, source.arguments), true
 		case slices.Contains(countedKinds, block.Kind) && !givesACount(final.Answer, nil):
-			return inviting(fmt.Errorf(noCountBesideUnread, source.tool, source.arguments)), false
+			return refuse(noCountBesideUnread, source.tool, source.arguments), false
 		}
 		// The server fills the block from a read the request holds, and draws none from one it
 		// does not.
@@ -1266,13 +1327,13 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 	case unfilled != nil:
 		why, tables := strings.TrimPrefix(unfilled.Error(), "going: "), readTables(made.answer)
 		if noAnswer {
-			return inviting(fmt.Errorf(noAnswerBesideUnfilled, source.tool, source.arguments, why, tables)), true
+			return refuse(noAnswerBesideUnfilled, source.tool, source.arguments, why, tables), true
 		}
-		return fmt.Errorf(noCountBesideUnfilled, source.tool, source.arguments, why, tables), false
+		return refuse(noCountBesideUnfilled, source.tool, source.arguments, why, tables), false
 	case noAnswer:
-		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments), true
+		return refuse(noAnswerBesideRead, source.tool, source.arguments), true
 	}
-	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments), false
+	return refuse(noCountBesideRead, source.tool, source.arguments), false
 }
 
 // blockRead is the block a reply writes and the read that would fill it, as firstRules and draws
@@ -1376,10 +1437,10 @@ func (r *answerRun) uncoveredDenial(answer string, last bool) error {
 			switch {
 			case r.searches > 1:
 			case last || r.searches >= contracts.GoingSearchMax:
-				return inviting(errors.New(noneWithoutRead))
+				return refuse(noneWithoutRead)
 			default:
 				issue := cmp.Or(issueKeys.FindString(answer), issueKeys.FindString(r.request.Words), "the issue that text is on")
-				return inviting(r.askRead([]string{contracts.GoingSearchTool}, noTextBeforeSearch, contracts.GoingSearchTool, issue))
+				return r.askRead([]string{contracts.GoingSearchTool}, noTextBeforeSearch, contracts.GoingSearchTool, issue)
 			}
 		case deniedIssues:
 			if refusal := r.unread(ReadProgress, noIssueBeforeRead, last); refusal != nil {
@@ -1390,7 +1451,7 @@ func (r *answerRun) uncoveredDenial(answer string, last bool) error {
 				return refusal
 			}
 		case deniedLinks:
-			return errors.New(noLinkRead)
+			return refuse(noLinkRead)
 		}
 	}
 	return nil
@@ -1416,12 +1477,12 @@ func (r *answerRun) linksClaim(answer string) error {
 			start, end = len(sentence), len(sentence)
 		}
 		if claims(sentence[:start]) || claims(sentence[end:]) {
-			return errors.New(noLinkRead)
+			return refuse(noLinkRead)
 		}
 		full = full || ok
 	}
 	if !full {
-		return errors.New(noLinkRead)
+		return refuse(noLinkRead)
 	}
 	return nil
 }
@@ -1435,9 +1496,9 @@ func (r *answerRun) unread(tool, format string, last bool) error {
 		return nil
 	}
 	if _, held := r.request.Reads[tool]; !held || !r.readLeft(last) {
-		return inviting(errors.New(noneWithoutRead))
+		return refuse(noneWithoutRead)
 	}
-	return inviting(r.askRead([]string{tool}, format, tool))
+	return r.askRead([]string{tool}, format, tool)
 }
 
 // noAnswerBesideNoBlock is check's refusal of an answer of no answer beside no block the server
@@ -1470,7 +1531,7 @@ func (r *answerRun) noAnswerAfterNamedRows() error {
 	for _, source := range r.madeSources() {
 		for _, key := range keys {
 			if r.made[source].keys[key] {
-				return fmt.Errorf(noAnswerBesideNamedRows, source.tool, source.arguments, key)
+				return refuse(noAnswerBesideNamedRows, source.tool, source.arguments, key)
 			}
 		}
 	}
@@ -1485,9 +1546,9 @@ func (r *answerRun) noAnswerAfterNamedRows() error {
 // (aboutLinks), where a read the run made that fills a block of a kind among those the words name
 // (heldSources) returned a row (holdsRow). Its sentence names the first such read, in the order
 // madeSources gives them, and asks for the answer from its rows, or, where they hold none, for
-// the answer of no answer again (noAnswerBesideKindRows), which it invites (inviting); it asks
-// for no read, since the run made it. Words that ask about the blocks between issues ask what no
-// read returns, and linksClaim asks for the full answer to them instead. nil otherwise.
+// the answer of no answer again (noAnswerBesideKindRows), which invites it (invitingSentences); it
+// asks for no read, since the run made it. Words that ask about the blocks between issues ask what
+// no read returns, and linksClaim asks for the full answer to them instead. nil otherwise.
 func (r *answerRun) noAnswerAfterKindRows(answer string) error {
 	if r.aboutLinks || !saysNoAnswer(answer) {
 		return nil
@@ -1497,7 +1558,7 @@ func (r *answerRun) noAnswerAfterKindRows(answer string) error {
 	defer r.mu.Unlock()
 	for _, source := range r.madeSources() {
 		if slices.Contains(sources, source.tool) && holdsRow(r.made[source].answer) {
-			return inviting(fmt.Errorf(noAnswerBesideKindRows, source.tool, source.arguments))
+			return refuse(noAnswerBesideKindRows, source.tool, source.arguments)
 		}
 	}
 	return nil
@@ -1539,27 +1600,27 @@ func (r *answerRun) noAnswerBeforeReads(last bool) error {
 		if r.madeOneOf(sources) {
 			return nil
 		}
-		return inviting(r.askRead(sources, noAnswerBeforeRead, strings.Join(OfferedKinds(r.request.Words, r.request.Reads), " or "), strings.Join(sources, " or ")))
+		return r.askRead(sources, noAnswerBeforeRead, strings.Join(OfferedKinds(r.request.Words, r.request.Reads), " or "), strings.Join(sources, " or "))
 	}
 	held := r.heldReads()
 	if r.reads > 0 || len(held) == 0 {
 		return nil
 	}
-	return inviting(r.askRead(held, noAnswerBeforeAnyRead, strings.Join(held, " or ")))
+	return r.askRead(held, noAnswerBeforeAnyRead, strings.Join(held, " or "))
 }
 
 // askRead is a refusal whose sentence, format with args, asks the model to call one of tools, the
-// reads it names. Where the run has made none of those reads, the call that answers it must call
-// one (agentloop.CallOneOf); where it has made one, the model may answer from that read, and the
-// call is sent as any other. A rule asks for a read only where the call that answers may call a
-// tool, which the attempt's last may not (check's last), and sends its sentence that names no read
-// there instead.
+// reads it names, marked by invitingSentences (markInvitation). Where the run has made none of
+// those reads, the call that answers it must call one (agentloop.CallOneOf); where it has made
+// one, the model may answer from that read, and the call is sent as any other. A rule asks for a
+// read only where the call that answers may call a tool, which the attempt's last may not
+// (check's last), and sends its sentence that names no read there instead.
 func (r *answerRun) askRead(tools []string, format string, args ...any) error {
 	sentence := fmt.Sprintf(format, args...)
 	if r.madeOneOf(tools) {
-		return errors.New(sentence)
+		return markInvitation(format, errors.New(sentence))
 	}
-	return agentloop.CallOneOf{Sentence: sentence, Tools: tools}
+	return markInvitation(format, agentloop.CallOneOf{Sentence: sentence, Tools: tools})
 }
 
 // madeOneOf reports whether the run made a read with one of tools.
@@ -1595,13 +1656,13 @@ func (r *answerRun) unbacked(answer string, drawn, last bool) error {
 	readable := len(sources) > 0 && r.readLeft(last)
 	switch {
 	case counts && readable:
-		return inviting(r.askRead(sources, countsBeforeRead, strings.Join(sources, " or ")))
+		return r.askRead(sources, countsBeforeRead, strings.Join(sources, " or "))
 	case counts:
-		return errors.New(countsWithoutRead)
+		return refuse(countsWithoutRead)
 	case readable:
 		return r.askRead(sources, chartBeforeRead, strings.Join(sources, " or "))
 	}
-	return errors.New(chartWithoutRead)
+	return refuse(chartWithoutRead)
 }
 
 // lastRules is the server's own rules of the structured attempt's last reply, which Run holds it

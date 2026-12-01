@@ -11,7 +11,11 @@ body: |-
   reads a whole answer. A step whose request would pass the step's size limit with it is saved
   without it. A step saved before this release, which holds no `whole`, is refused as before. A
   block over a read the server cut at 1 MiB is still refused, and the refusal names a narrower
-  read of the same tool whose answer fits: the tool filtered by the arguments of its spec that
-  filter, or in pages with those that page, such as `dispatch_issues` filtered by priority. A web
+  read of the same tool, which answers fewer rows: the tool filtered by the arguments of its spec
+  that filter, or in pages with those that page, such as `dispatch_issues` filtered by priority.
+  One block reads at most 1 MiB of whole answers in all, over every step it names, counted as
+  Postgres gives them back: past that the server reads none of them and refuses the block, naming
+  that narrower read of each step's tool, so the 16 calls the server runs at once hold at most
+  16 MiB of whole answers. A web
   read's address must still be one the model was told: an address only the kept whole answer
   holds is refused.

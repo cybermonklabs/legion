@@ -3109,6 +3109,97 @@ func TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone(t *tes
 	}
 }
 
+// TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence: the check refuses a reply
+// that writes a number no read returned, which had streamed, and the run asks the model again
+// once. The service answers that ask with a 400, or with a reply that does not fit the schema,
+// whose words had streamed or had not. No check reads the reply to the ask, and a prose attempt
+// runs with no check, so the run asks for no prose: the reader is shown the server's own sentence
+// beside no block, after a replace frame for each refused reply whose words had streamed, and the
+// run ends as answered after the call that answered the ask. The prose the model would have
+// written, the same number again, is never asked for. A 400 or a reply that does not fit on a
+// run that has not asked again still falls back to prose
+// (TestStructuredOutputRefusedByA400FallsBackToProse and the rows after it).
+func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing.T) {
+	t.Parallel()
+	const (
+		chart = "Show a chart of the DEMO project's issues by status."
+		// unreturned writes a count the progress read does not return.
+		unreturned = "DEMO has 42 issues."
+		// unchecked is the server's own sentence, which the reader is given in place of a reply
+		// no check read.
+		unchecked = "Dispatch could not check this answer against what it read. Open in panel for the full answer."
+		// countsToRead is the sentence the run asks again with, for the number no read returned.
+		countsToRead = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
+	)
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	refused := goingtest.Reply{Final: &goingtest.Final{Answer: unreturned}, Chunk: 5}
+	for _, c := range []struct {
+		name string
+		// again is the service's answer to the run's ask again.
+		again goingtest.Reply
+		// replaces is how many refused replies' words had streamed, each of which the run voids.
+		replaces int
+	}{
+		{
+			name: "a refusal, then a 400, is given the server's sentence",
+			again: goingtest.Reply{Status: http.StatusBadRequest,
+				Message: "The response was filtered due to the prompt triggering the content management policy."},
+			replaces: 1,
+		},
+		{
+			name:     "a refusal, then a reply that does not fit and did not stream, is given the server's sentence",
+			again:    goingtest.Reply{Text: unreturned, Chunk: 5},
+			replaces: 1,
+		},
+		{
+			name:     "a refusal, then a reply that does not fit after its words streamed, is replaced and is given the server's sentence",
+			again:    goingtest.Reply{Text: `{"answer":"` + unreturned + `","block":`, Chunk: 5},
+			replaces: 2,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			// The last reply is the prose a prose attempt would be given: the number again.
+			model := goingtest.NewModel(t, read, refused, c.again, goingtest.Reply{Final: &goingtest.Final{Answer: unreturned}})
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(chart, stream)
+			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+				return going.Read{Tables: map[string][]map[string]any{"statuses": {
+					{"status": "in_progress", "count": 8},
+					{"status": "done", "count": 10},
+				}}}, nil
+			}}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != 3 {
+				t.Fatalf("model served %d calls, want 3: the read, the refused reply and the ask again, and no prose call", len(requests))
+			}
+			for i, request := range requests {
+				if !request.Structured() {
+					t.Errorf("call %d asked for prose, want every call structured", i+1)
+				}
+			}
+			askedAgain(t, requests, map[int]string{2: countsToRead})
+			stream.replaces(t, c.replaces)
+			if got, want := stream.answer(), shownAs(unchecked); got != want {
+				t.Errorf("the reader was shown %q as the answer, want the server's sentence alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != unchecked {
+				t.Fatalf("outcome = %+v, want the server's sentence %q", outcome, unchecked)
+			}
+			if none := (going.FinalBlock{Kind: going.BlockNone}); outcome.Final.Block != none {
+				t.Errorf("the outcome's block is %+v, want none beside the server's sentence", outcome.Final.Block)
+			}
+		})
+	}
+}
+
 // assertProseAnswer checks a run that fell back to prose: its text was cleared by the filter as
 // a structured answer's is - the given link kept as its item, the other dropped, punctuation
 // escaped - and its outcome is the refusal, with no reply for the caller to draw a block from.

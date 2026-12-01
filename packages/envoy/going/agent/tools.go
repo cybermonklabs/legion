@@ -1101,10 +1101,11 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 // argument that filters or pages what it answers.
 const narrowerReadless = "a read that answers fewer rows, such as one of each item in place of the whole list"
 
-// NarrowerRead is the read a block's refusal of tool's answer, which the server cut at
-// agentwire.CallBodyLimit, names in its place, whose answer fits: tool again, filtered or in
+// NarrowerRead is the read a block's refusal names in place of tool's answer, which the server
+// cut at agentwire.CallBodyLimit, or which with the other whole answers the block's steps keep
+// passes that limit: a narrower read, which answers fewer rows. It is tool again, filtered or in
 // pages by the arguments of its spec that do either (narrowingArguments), or, for a tool whose
-// spec takes none of them, narrowerReadless.
+// spec takes none of them, narrowerReadless. Nothing checks that the narrower read's answer fits.
 func NarrowerRead(tool string) string {
 	filters, pages := narrowingArguments(tool)
 	var ways []string
