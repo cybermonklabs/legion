@@ -103,6 +103,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 	}
 	if q.tlc() {
 		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, shared)
+		addTranspile(ctx, transpile.Elapsed)
 		if err != nil {
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}

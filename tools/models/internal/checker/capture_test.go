@@ -23,6 +23,21 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
+// A checker's CPU time holds what its children used once it waited for them, and a checker that
+// waits on nothing but the clock uses next to none: the CPU time splits a check's time into work
+// and waiting.
+func TestCaptureMeasuresCPUTimeWithTheChildrenWaitedFor(t *testing.T) {
+	const busy = `i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done`
+	worked := Capture(t.Context(), Command{Args: []string{"sh", "-c", "sh -c '" + busy + "'; wait"}})
+	slept := Capture(t.Context(), Command{Args: []string{"sh", "-c", "sleep 0.5"}})
+	if worked.CPU == nil || slept.CPU == nil || *worked.CPU < 100*time.Millisecond || *slept.CPU > 100*time.Millisecond || *slept.Elapsed < 500*time.Millisecond {
+		t.Fatalf("worked: cpu %v of %v; slept: cpu %v of %v", worked.CPU, worked.Elapsed, slept.CPU, slept.Elapsed)
+	}
+	if missing := Capture(t.Context(), Command{Args: []string{filepath.Join(t.TempDir(), "not-a-checker")}}); missing.CPU != nil {
+		t.Fatalf("a checker that never started has CPU %v", *missing.CPU)
+	}
+}
+
 func TestCaptureStderrAndUTF8(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, stdout, stderr, problem string

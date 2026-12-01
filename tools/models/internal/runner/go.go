@@ -33,16 +33,23 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
-		start := time.Now()
-		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
-		at := since(start)
+		type checked struct {
+			row report.Row
+			err error
+		}
+		result, used := measure(ctx, func(ctx context.Context) checked {
+			row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
+			return checked{row, err}
+		})
+		row, err := result.row, result.err
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		if err != nil {
 			return err
 		}
-		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed, at, row.Go)
+		used.Go = row.Go
+		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed, used)
 		for _, prop := range m.Properties {
 			if prop.GoTest == test.Name {
 				row.Property = prop.Name

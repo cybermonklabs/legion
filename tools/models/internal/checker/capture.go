@@ -23,6 +23,10 @@ type Output struct {
 	Elapsed               *time.Duration
 	Started               time.Time     // When the process started; zero when it never did.
 	Timeout               time.Duration // The command's own timeout, when that timeout stopped it.
+	// The process's user and system CPU time, with that of each child it waited for (wait4's
+	// rusage); nil when it never started. A descendant the process did not wait for, as one a
+	// timeout's kill of the group ends, is not in it.
+	CPU *time.Duration
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
@@ -156,7 +160,8 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	err = cmd.Wait()
 	elapsed := time.Since(started)
-	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
+	cpu := cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started, CPU: &cpu}
 	select {
 	case stop := <-problem:
 		out.Problem, out.Timeout = stop.problem, stop.timeout

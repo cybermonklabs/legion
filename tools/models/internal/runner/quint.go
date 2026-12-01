@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -45,14 +44,14 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 				return err
 			}
 		}
-		start := time.Now()
-		out := s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
-		at := since(start)
+		out, used := measure(ctx, func(ctx context.Context) checker.Output {
+			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		})
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		bounds := "main=" + file
-		s.time(m.ID, "typecheck", bounds, out.Elapsed, at, nil)
+		s.time(m.ID, "typecheck", bounds, out.Elapsed, used)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
 	}
 	return nil
@@ -117,8 +116,8 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		}
 		bounds := "file=" + file + " samples=" + samples
 		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
-	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(_ int, row report.Row, at report.Span) {
-		s.time(m.ID, "test", row.Bounds, row.Elapsed, at, nil)
+	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(_ int, row report.Row, used report.Usage) {
+		s.time(m.ID, "test", row.Bounds, row.Elapsed, used)
 		s.record(row)
 	})
 	return interruptErr(ctx)

@@ -98,6 +98,7 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 		defer s.slots.release(n)
 	}
 	out := s.Capture(ctx, command)
+	addCPU(ctx, out.CPU)
 	if out.Incomplete() {
 		out.Problem = limitDetail(ctx, out.Problem)
 	}

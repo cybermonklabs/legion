@@ -463,8 +463,9 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 		return "", err
 	}
 	backend := "Lean " + strings.TrimSpace(string(toolchain))
+	buildCtx, buildMeter := metered(ctx)
 	start := time.Now()
-	out, baseline, exe, env, err := s.leanBuild(ctx, m, dir)
+	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir)
 	at := since(start)
 	if err := interruptErr(ctx); err != nil {
 		return "", err
@@ -472,7 +473,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	if err != nil {
 		return "", err
 	}
-	s.time(m.ID, "build", "", out.Elapsed, at, nil)
+	s.time(m.ID, "build", "", out.Elapsed, buildMeter.usage(at, nil))
 	if slices.Contains(model.Stages, "build") {
 		recorded := false
 		for _, prop := range m.Properties {
@@ -493,13 +494,12 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 		}
 		var check checker.Output
 		if baseline.Status == verdict.Pass {
-			start := time.Now()
-			check = s.leanAxioms(ctx, m, tree, env)
-			at := since(start)
+			var used report.Usage
+			check, used = measure(ctx, func(ctx context.Context) checker.Output { return s.leanAxioms(ctx, m, tree, env) })
 			if err := interruptErr(ctx); err != nil {
 				return "", err
 			}
-			s.time(m.ID, "axioms", "", check.Elapsed, at, nil)
+			s.time(m.ID, "axioms", "", check.Elapsed, used)
 		}
 		for _, prop := range m.Properties {
 			if prop.Theorem == "" {

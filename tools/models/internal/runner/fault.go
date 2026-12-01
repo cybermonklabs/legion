@@ -31,9 +31,10 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	}
 	runCheckPool(ctx, s.options.Jobs, workers, len(ordered), func(ctx context.Context, i int) []report.Row {
 		return ordered[i](ctx)
-	}, unfinishedRows, func(_ int, rows []report.Row, at report.Span) {
+	}, unfinishedRows, func(_ int, rows []report.Row, used report.Usage) {
 		for _, row := range rows {
-			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed, at, row.Go)
+			used.Go = row.Go
+			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed, used)
 			s.record(row)
 		}
 	})
