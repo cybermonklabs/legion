@@ -94,9 +94,9 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 }
 
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
-// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds its TLC run;
-// the transpile its entry shares has shared, a bound of the entry and not of the check that
-// happens to run it, and its time is charged to that check alone.
+// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds its TLC run.
+// The transpile the entry's checks share has transpileBound, a bound of its own, so which check
+// reaches it first decides nothing; its time is charged to the check that ran it.
 func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
@@ -125,7 +125,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 
 func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.entryBound(kind, own))
+	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.transpileBound())
 }
 
 func parseBound(timeout string) time.Duration {
@@ -133,29 +133,10 @@ func parseBound(timeout string) time.Duration {
 	return bound
 }
 
-// entryBound is the bound of the transpile the checks of one entry share: the largest bound among
-// the checks this run makes on it, so which check reaches the transpile first decides none of
-// them. A fault patches a tree of its own, whose entry no other check reads, so its own bound is
-// the bound of its transpile.
-func (q *search) entryBound(kind, own string) time.Duration {
-	bound := parseBound(q.timeout(kind, own))
-	if kind == "fault" {
-		return bound
-	}
-	for _, p := range q.model.Properties {
-		if p.GoTest != "" || !p.ChecksAt(q.options.Depth) || !p.ChecksStage(q.stage) {
-			continue
-		}
-		if entry := q.bounds.Entry(q.model.Quint, q.stage, p); entry.Main != q.file || entry.Module != q.module {
-			continue
-		}
-		bound = max(bound, parseBound(q.timeout(searchKind(p), p.Timeout)))
-		if p.Kind == "hold" && !p.Temporal {
-			bound = max(bound, parseBound(q.timeout("hold", ""))) // The one run of the combined holds.
-		}
-	}
-	return bound
-}
+// transpileBound is the bound of one entry's transpile: the `transpile` bound of the stage, which
+// defaults to the stage's timeout. It belongs to the entry, not to the check that happens to run
+// it, so the order the checks reach it in decides none of their verdicts.
+func (q *search) transpileBound() time.Duration { return parseBound(q.timeout("transpile", "")) }
 
 func (q *search) forProperty(p manifest.Property) *search {
 	entry := q.bounds.Entry(q.model.Quint, q.stage, p)

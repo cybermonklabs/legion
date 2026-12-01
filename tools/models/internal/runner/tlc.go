@@ -93,12 +93,11 @@ func (q *search) jar() string {
 	return filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "lib", "apalache.jar")
 }
 
-// transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use within
-// limit, the bound of the entry (the largest bound among its checks), so the check that reaches it
-// first decides nothing for the others. The entry is keyed by its tree, so a fault's patched tree is
-// transpiled on its own. The output of the transpile goes to the one check that ran it, whose time
-// includes it. A transpile that reaches the bound ends that check alone: the next check of the entry
-// transpiles it again, within the same bound.
+// transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use
+// within limit, the entry's own bound, so the check that reaches it first decides nothing for the
+// others. The entry is keyed by its tree, so a fault's patched tree is transpiled on its own. The
+// output of the transpile goes to the one check that ran it, whose time includes it; its result,
+// including a transpile that reached the bound, is the result of every check of the entry.
 func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, error) {
 	key, cache := tlaKey{dir, file, module}, s.transpiles()
 	cache.mu.Lock()
@@ -117,9 +116,11 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 		return m, checker.Output{}, m.err
 	}
 	target, ran, err := q.transpile(ctx, dir, file, module, limit)
-	if !ran.TimedOut() {
-		m.done, m.dir, m.err = true, target, err
+	if ran.TimedOut() {
+		// The entry's bound, not this check's: name the field that raises it.
+		err = fmt.Errorf("%s; raise depths.%s.exhaustive.timeouts.transpile", err, s.options.Depth)
 	}
+	m.done, m.dir, m.err = true, target, err
 	return m, ran, err
 }
 

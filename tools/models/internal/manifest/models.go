@@ -158,7 +158,7 @@ type Depth struct {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
-	// Timeouts bounds each exhaustive check: the transpile it runs, if any, and its TLC run.
+	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
 	Timeouts map[string]string
 }
 

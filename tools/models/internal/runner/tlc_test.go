@@ -334,11 +334,11 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 	}
 }
 
-// The transpile an entry's checks share has the entry's largest bound and its TLC run has the whole
-// of its own, so the order the checks reach the transpile in decides no verdict: a check with a
-// short bound passes on a transpile longer than it whichever check ran that transpile, and the
-// transpile is charged to the one that ran it.
-func TestSharedTranspileHasTheEntryBoundWhicheverCheckRunsIt(t *testing.T) {
+// The transpile an entry's checks share has the `transpile` bound of the stage and each check's
+// TLC run has the whole of its own, so the order the checks reach the transpile in decides no
+// verdict: a check with a bound shorter than the transpile passes either way, and the transpile
+// is charged to the check that ran it.
+func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 	// The pool runs the combined hold check first, so each case runs the short-bound check in a
 	// different place in the order.
 	for _, tc := range []struct{ name, hold, violate string }{
@@ -349,6 +349,7 @@ func TestSharedTranspileHasTheEntryBoundWhicheverCheckRunsIt(t *testing.T) {
 			s, m := searchFixture(t)
 			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: tc.violate}}
 			m.Depths["ci"].Exhaustive.Timeouts["hold"] = tc.hold
+			m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "20s"
 			var commands []string
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if c.Args[0] == "git" {
@@ -370,7 +371,7 @@ func TestSharedTranspileHasTheEntryBoundWhicheverCheckRunsIt(t *testing.T) {
 				return checker.Output{Text: tlcOK, Elapsed: new(500 * time.Millisecond)}
 			}
 			s.runSearchForTest(t, *m, []string{"exhaustive"})
-			want := []string{"compile 10s", "q_inv == mutex " + tc.hold, "q_inv == expected " + tc.violate}
+			want := []string{"compile 20s", "q_inv == mutex " + tc.hold, "q_inv == expected " + tc.violate}
 			if !slices.Equal(commands, want) {
 				t.Fatalf("commands %q, want %q", commands, want)
 			}
@@ -384,8 +385,9 @@ func TestSharedTranspileHasTheEntryBoundWhicheverCheckRunsIt(t *testing.T) {
 	}
 }
 
-// A TLC run that reaches its check's bound reports that bound, and the transpile before it is in
-// the check's time without shortening its run.
+// Without a `transpile` bound, the transpile has the stage's timeout, not the bound of the check
+// that runs it; a TLC run that reaches its check's bound reports that bound, and the transpile
+// before it is in the check's time without shortening its run.
 func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
@@ -408,7 +410,7 @@ func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 		return timedOut(c)
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	if want := []string{"compile 1m0s", "q_inv == mutex 1m0s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
+	if want := []string{"compile 30m0s", "q_inv == mutex 1m0s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
 		t.Fatalf("commands %q, want %q", commands, want)
 	}
 	rows := s.results.Rows
@@ -418,12 +420,12 @@ func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	}
 }
 
-// A transpile that reaches the entry's bound is the result of the check that ran it alone: the
-// next check of the entry transpiles it again, within the same bound.
-func TestTranspileThatReachesTheEntryBoundRunsAgainForTheNextCheck(t *testing.T) {
+// A transpile that reaches its own bound is the result of every check of the entry, which names
+// the bound and the field that raises it, and the entry is not transpiled again.
+func TestTranspileThatReachesItsBoundFailsEveryCheckOfTheEntry(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
-	m.Depths["ci"].Exhaustive.Timeouts["hold"] = "1m"
+	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "30s"
 	var commands []string
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		if c.Args[0] == "git" {
@@ -431,21 +433,23 @@ func TestTranspileThatReachesTheEntryBoundRunsAgainForTheNextCheck(t *testing.T)
 		}
 		if isTranspile(c) {
 			commands = append(commands, "compile "+c.Timeout.String())
-			if len(commands) == 1 {
-				return timedOut(c)
-			}
-			return transpiledFrom(t, c)
+			return timedOut(c)
 		}
-		commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
-		return checker.Output{Text: tlcBad, Code: 12}
+		t.Fatalf("TLC ran without a transpiled module: %v", c.Args)
+		return checker.Output{}
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	if want := []string{"compile 1m0s", "compile 1m0s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
+	if want := []string{"compile 30s"}; !slices.Equal(commands, want) {
 		t.Fatalf("commands %q, want %q", commands, want)
 	}
 	rows := s.results.Rows
-	if len(rows) != 2 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "quint compile --target=tlaplus main: timed out after 60s" ||
-		rows[1].Verdict.Status != verdict.Pass {
+	const detail = "quint compile --target=tlaplus main: timed out after 30s; raise depths.ci.exhaustive.timeouts.transpile"
+	if len(rows) != 2 {
 		t.Fatalf("rows: %+v", rows)
+	}
+	for _, row := range rows {
+		if row.Verdict.Status != verdict.NoResult || row.Verdict.Detail != detail {
+			t.Fatalf("%s: %+v, want NORESULT %q", row.Property, row.Verdict, detail)
+		}
 	}
 }
