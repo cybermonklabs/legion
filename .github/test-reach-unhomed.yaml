@@ -404,6 +404,8 @@ unhomed:
     row: "test-value-md 9.11 TestSessionTitlesBootScale, session-titles-scale.sh's boot scale run: tool; INFRA-5796"
   - finding: "variable: packages/daemon/internal/daemon/register_gate_basis_live_test.go: LEGION_E2E_NATS_URL"
     row: "test-value-md 9.13 register-gate-basis.sh's driver, the gate of the same test: delete; INFRA-5797"
+  - finding: "variable: packages/envoy/internal/dispatch/store/storetest/admin_late_test.go: STORETEST_ADMIN_HOLD"
+    row: "test-value-md 9.43 TestALaterAdminConnectionEndsByTheConnectEnd: keep, run as a child under a short timeout; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/store/storetest/pool_hold_test.go: STORETEST_POOL_HOLD"
     row: "test-value-md 9.17 TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool: delete; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/store/storetest/teardown_bound_test.go: STORETEST_TEARDOWN_HOLD"
