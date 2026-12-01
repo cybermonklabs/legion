@@ -106,9 +106,16 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 	})
 }
 
+// holdAsksForTemplateBuild answers a store on an empty database (Empty) migrated through version 1,
+// a session that holds asks in access share mode in an open transaction, and that session's backend
+// pid: version 2 of a template build on the store then waits for that session.
 func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, pgx.Tx, uint32) {
 	t.Helper()
-	database := openEmpty(t)
+	database, err := store.Open(ctx, Empty(t))
+	if err != nil {
+		t.Fatalf("open a store on the empty database: %v", err)
+	}
+	testcleanup.Add(t, database.Pool.Close)
 	// Version 1 creates asks. Version 2 drops its custom column, which requires an
 	// AccessExclusiveLock that conflicts with the holder's ACCESS SHARE lock.
 	if err := database.MigrateThrough(ctx, 1); err != nil {
