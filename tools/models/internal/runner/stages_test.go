@@ -107,6 +107,55 @@ func TestExhaustiveFaultRunsOnlyInExhaustive(t *testing.T) {
 	}
 }
 
+// A fault whose own stage, or the stage its property names, is one the run's --stage leaves out is
+// not part of the run. A selected fault that no selected stage can run still reports NOTRUN.
+func TestFaultOfAStageTheRunLeavesOutIsNotRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, propStage, faultStage string
+		stages                            []string
+		faults                            []string
+		exit                              int
+	}{
+		{"fault bound to simulate", "hold", "", "simulate", []string{"exhaustive"}, nil, 0},
+		{"property bound to simulate", "hold", "simulate", "", []string{"exhaustive"}, nil, 0},
+		{"fault bound to exhaustive", "hold", "", "exhaustive", []string{"simulate"}, nil, 0},
+		{"property bound to exhaustive", "hold", "exhaustive", "", []string{"simulate"}, nil, 0},
+		{"unstaged witness fault without exhaustive", "witness", "", "", []string{"simulate"}, []string{"exhaustive NOTRUN fault requires exhaustive"}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			// "other" keeps a check in the run when the stage mutex names is left out.
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: tc.kind, Stage: tc.propStage}, {Name: "other", Kind: "hold"}}
+			f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+			f.Violates, f.Stage = "mutex", tc.faultStage
+			m.Faults = []manifest.Fault{f}
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				switch {
+				case c.Args[0] == "git":
+					return checker.Capture(ctx, c)
+				case isTranspile(c):
+					return transpiledFrom(t, c)
+				case isTLC(c):
+					return checker.Output{Text: tlcOK}
+				case tc.kind == "witness":
+					return checker.Output{Text: simOK + "mutex was observed in 1 trace(s) out of 30 explored (3.33%)\n"}
+				}
+				return checker.Output{Text: simOK}
+			}
+			s.runSearchForTest(t, *m, tc.stages)
+			var faults []string
+			for _, row := range s.results.Rows {
+				if row.Fault != "" {
+					faults = append(faults, row.Stage+" "+row.Verdict.Status+" "+row.Verdict.Detail)
+				}
+			}
+			if !slices.Equal(faults, tc.faults) || s.results.ExitCode() != tc.exit {
+				t.Fatalf("exit=%d faults=%q, want exit %d and %q; rows: %+v", s.results.ExitCode(), faults, tc.exit, tc.faults, s.results.Rows)
+			}
+		})
+	}
+}
+
 func TestDeferredBaselineDoesNotDropSimulateOnlyFault(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "mutex", Kind: "hold"}}

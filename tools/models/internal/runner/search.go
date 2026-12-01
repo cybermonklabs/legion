@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -335,6 +336,9 @@ func (st *searchStages) faults(s *session, tasks faultTasks) {
 			continue
 		}
 		p := st.props[i]
+		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
+			continue // The run's --stage leaves out the one stage this fault runs in.
+		}
 		var eligible []faultSearch
 		if st.sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
 			eligible = append(eligible, faultSearch{st.sim.forProperty(p), st.simulated[p.Name].Verdict})

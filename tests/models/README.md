@@ -208,6 +208,8 @@ A witness fault needs TLC to establish that no reachable state satisfies the wit
 A witness with a fault cannot be bound to `simulate`, and its fault cannot name `simulate`; validation refuses these combinations even when exhaustive bounds are present.
 A fault that names `simulate` or inherits that binding from its property is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
+A run whose `--stage` leaves out the stage a fault names, or the stage its property names, leaves that fault out, as it leaves out the property.
+A selected fault that no selected stage can run, such as an unstaged fault on a witness or a temporal property when `exhaustive` is not selected, records `NOTRUN` with detail `fault requires exhaustive`.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
