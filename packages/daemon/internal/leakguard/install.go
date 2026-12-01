@@ -389,11 +389,11 @@ func unpackServed(body []byte, dir string) (int, error) {
 		target := filepath.Join(dir, header.Name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := mkdirShared(target); err != nil {
 				return files, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := mkdirShared(filepath.Dir(target)); err != nil {
 				return files, err
 			}
 			// verifyServed runs the launcher member as soon as the unpack ends, so
@@ -410,6 +410,22 @@ func unpackServed(body []byte, dir string) (int, error) {
 			return files, fmt.Errorf("the member %q is neither a directory nor a regular file", header.Name)
 		}
 	}
+}
+
+// mkdirShared makes target and any missing directory above it, each 0755 whatever the umask: a
+// role's shell may run umask 077, under which mkdir's 0755 lands 0700 and no one else could reach
+// the check's files below it. A file or a link in the way fails at os.Mkdir.
+func mkdirShared(target string) error {
+	if info, err := os.Lstat(target); err == nil && info.IsDir() {
+		return nil
+	}
+	if err := mkdirShared(filepath.Dir(target)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(target, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(target, 0o755)
 }
 
 // verifyServed runs the freshly unpacked check once, before anything may use it, in the one shape

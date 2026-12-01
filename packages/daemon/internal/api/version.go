@@ -8,7 +8,12 @@ package api
 // `pod_update_rounds_per_minute`. A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
 // below.
-const DaemonAPIFloor = 293
+//
+// It is the number this build gives the entry of the reviewer's own clone
+// (reviewerOwnCloneContract): a pod an older daemon made runs a role-init that makes no reviewer's
+// clone, so a reviewer starts only in a pod at or above that entry, and every pod below it takes
+// one paced round. No number is written here: the build numbers the entry (entryNumber).
+func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
 // (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
@@ -69,8 +74,10 @@ const DaemonAPIFirstFloor = 293
 // gets it an update round. So a change raises the floor, to its own contract, when a pod made by
 // an older daemon can no longer run a role under this one: for example a break in that pod's
 // launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi
-// loading this daemon's plugin pair. A change that breaks a pod of a daemon before the record
-// raises the floor above the first floor. Every pod below the floor then takes one paced round.
+// loading this daemon's plugin pair. It does so by naming its own entry in DaemonAPIFloor
+// (entryNumber of the entry's constant), never a number. A change that breaks a pod of a daemon
+// before the record raises the floor above the first floor. Every pod below the floor then takes
+// one paced round.
 //
 // 8: secrets broker enrollment -- AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR on an enrolled pod's worker
 // container, and the shim's hello2.
@@ -375,8 +382,9 @@ const DaemonAPIFirstFloor = 293
 // workspace was lost. The controller's pod loses its init container with them, since the sessions
 // directory it made is gone. `runtime.kubernetes.session_store` must name a store that keeps
 // sessions in a database, `postgres` or `cloudsql-iam` — an omitted key is the same refusal as an
-// explicit `pvc` — since a session kept as a file on the pod's disk would die with the pod and the
-// next launch's resume would fail on the missing file, retiring the claim after three failures. A
+// explicit `pvc` — since a session kept as a file on the pod's disk would die with the pod, and the
+// next launch would find no session to resume, so the claim would start a fresh agent without that
+// conversation (internal/supervise's startFresh). A
 // daemon before 37 sets `LEGION_EXPECT_ISSUE_VOLUME=true` on a pod whose `workspace-init` from
 // this commit knows neither that name nor exit 3, so a lost disk is
 // provisioned afresh and reported as provisioned, and that daemon resumes a role onto a session
