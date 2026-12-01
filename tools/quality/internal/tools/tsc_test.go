@@ -28,7 +28,8 @@ import (
 //	  --noImplicitOverride > <name>
 //
 // in a temporary directory, where <npm> is an install of tools/quality/npm; each test names its
-// program and the exit status.
+// program and the exit status. tscFlags gained --noErrorTruncation after they were made; none of
+// them prints a type tsc cuts, so their bytes are the same with it.
 func tscCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "tsc", name))
@@ -319,7 +320,7 @@ func TestIntegrationTsc(t *testing.T) {
 	// but for two interfaces named Seed, so tsc names lib.ts's Seed by its module's absolute path,
 	// which holds the side's root, and the base's root is longer than the head's. That path comes
 	// first, and the long names after it make the printed type longer than tsc's default cut, which
-	// ends a message at a fixed length, so at another character of each side's text after its root.
+	// ends a printed type at a fixed length, so at another character of each side's text after its root.
 	// So the finding is unchanged only where the report reads the whole message, with each root as
 	// tscRootToken.
 	var libProps, typeProps []string

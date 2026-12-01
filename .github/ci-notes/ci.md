@@ -4335,8 +4335,8 @@ stall 77.2 s, the CI-result suite 54.6 s, pi-envoy's stall 32.0 s, the broker cr
 design-gate advice 13.8 s, the keyed resend 12.5 s, the moved-approval advice 11.9 s and the
 result-role suite 9.6 s. Leg 1 holds the six suites that start only test/envoy-stack.ts's
 listener and natsd (the smoke, the three stalls of the client, claude-envoy and pi-envoy, the
-session state rig's first rig and the role topics), which the go-envoy cache builds, so it skips the build of
-the six commands: its four longest fill the runner's four cores and the two others the cores the
+session state rig's first rig and the role topics), which the go-envoy cache builds, so it skips that build, now
+of eight commands: its four longest fill the runner's four cores and the two others the cores the
 shorter free, about 121 s of pool after a rig of about 40 s. Leg 2 holds the eight that start a
 Dispatch server, the NATS auth service or the CI-result stack, and alone pays that build, about
 80 s, before about 60 s of pool. It holds this change's two suites that start a Dispatch server
@@ -4345,7 +4345,9 @@ of job 141848084995, run 46417706833, at cf408b43e309), and the approved-version
 there). `main`'s #6576 added the fixture CI job's suite after those six runs; it starts the
 CI-result stack and builds ./cmd/ci-report and ./cmd/spec-check, so it is in leg 2 too, which
 holds eleven (43.5 s of wall in the pool of `main`'s job 142776185447, at 30788f552). Each suite
-is in exactly one leg, by its step's `if: matrix.leg`, and each leg queues its own longest first.
+is in exactly one leg, by its step's `if: matrix.leg`, and each leg queues its own longest first,
+but for the fixture CI job's suite, queued after the broker credential tests (29.7 s): both are
+among the six that leg 2 starts at once.
 
 The bus-outage rig is queued in leg 2 after the CI-result suite, the one suite of that leg with a
 longer wall, since it waits out the same windows as the first rig, a twenty-second outage and a

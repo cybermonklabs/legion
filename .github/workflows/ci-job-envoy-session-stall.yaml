@@ -121,7 +121,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
+      # hold: the Dispatch server (the ten Dispatch suites), the NATS auth service (the broker
       # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
       # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
       # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
