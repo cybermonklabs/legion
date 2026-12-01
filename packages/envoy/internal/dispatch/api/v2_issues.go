@@ -235,10 +235,14 @@ type projectIssuesV2Query struct {
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
+	// then does not run, so exclude=artifacts with no include reads the issue's row alone
+	// (dispatch://INFRA-7026 R1).
+	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
-// issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields
-// and its artifacts as a /api/v2 read of artifacts answers them,
+// issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields,
+// its artifacts as a /api/v2 read of artifacts answers them unless exclude= names them,
 // and each member include= names.
 // It is a type of its own, so no /api/v1 shape's tags
 // change (dispatch://INFRA-4071/spec R3).
@@ -252,8 +256,11 @@ type issueReadV2 struct {
 	// CommentCount is how many comments GET /api/v2/issues/{key}/comments lists with no artifact=,
 	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as
 	// Blocks does.
-	CommentCount *int         `json:"comment_count,omitempty"`
-	Artifacts    []artifactV2 `json:"artifacts"`
+	CommentCount *int `json:"comment_count,omitempty"`
+	// Artifacts are the issue's artifacts, [] when it holds none. Only exclude=artifacts leaves
+	// them out, which omitzero makes optional in the document: every other read writes the member,
+	// since artifactRowsV2 answers a list that is never nil.
+	Artifacts []artifactV2 `json:"artifacts,omitzero"`
 	// Progress is the spec's task-list items and the direct children, with include=progress.
 	Progress *model.IssueProgress `json:"progress,omitempty"`
 	// OpenAsks are the issue's open asks, oldest first, with include=open_asks.
@@ -691,19 +698,23 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	s.createIssueFrom(w, r, v2Body[createIssueInput](r))
 }
 
-// getIssueV2 answers GET /api/v2/issues/{key}: the issue's row and artifacts, read as GET
-// /api/v1/issues/{key} reads them (readIssueParts), and each member include= names, read only
-// where it names it.
+// getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
+// reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
+// names, each read only where it is answered. exclude=artifacts with no include reads the row
+// alone, in one round trip of the row's statement and its external links' (dispatch://INFRA-7026
+// R1).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
-	include := v2Query[issueReadV2Query](r).Include
-	wants := func(member string) bool { return slices.Contains(include, member) }
+	query := v2Query[issueReadV2Query](r)
+	wants := func(member string) bool { return slices.Contains(query.Include, member) }
+	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		blocks: wants("blocks"), children: wants("children"), commentCount: wants("comment_count"),
-		designGates: wants("design_gates"), referencedByCount: wants("referenced_by_count"),
+		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
+		commentCount: wants("comment_count"), designGates: wants("design_gates"),
+		referencedByCount: wants("referenced_by_count"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -713,12 +724,13 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	artifacts, err := s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	answer := issueReadV2{Issue: parts.issue}
+	if readsArtifacts {
+		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
-	answer := issueReadV2{Issue: parts.issue, Artifacts: artifacts}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
 	}

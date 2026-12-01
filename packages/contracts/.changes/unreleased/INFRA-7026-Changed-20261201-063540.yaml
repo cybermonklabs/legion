@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The `/api/v2` document gives `GET /api/v2/issues/{key}` the query parameter `exclude`, whose
+    one value is `artifacts`, and `IssueReadV2` no longer requires `artifacts`, because that read
+    leaves it out. Every request that the route answered before answers the same body.
+time: 2026-12-01T06:35:40Z
+custom:
+    Issue: INFRA-7026
