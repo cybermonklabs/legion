@@ -14,8 +14,7 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	".github/actions/install-model-tools", ".github/actions/install-elan", ".github/actions/go-test-events-upload",
-	".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
+	".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {
@@ -75,8 +74,14 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 				keys = append(keys, input.GeneratorFiles...)
 			}
 		}
-		if model.Kind == "lean" {
-			keys = append(keys, model.Lean.AxiomsScript)
+		switch model.Kind {
+		case "lean":
+			keys = append(keys, model.Lean.AxiomsScript, ".github/actions/install-elan")
+		case "quint":
+			keys = append(keys, ".github/actions/install-model-tools")
+		}
+		if model.usesPinnedBun {
+			keys = append(keys, ".bun-version", ".github/actions/setup-bun")
 		}
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))

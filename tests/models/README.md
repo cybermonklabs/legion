@@ -244,6 +244,8 @@ Unknown names exit `2`. No matching models print `[]` and exit `0`.
 `select` and `run` both accept `--changed-since <rev>` to compare the named commit with `HEAD`, not with uncommitted changes.
 The comparison also applies to named models.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
+Changes under `.github/actions/install-elan` select Lean models. Changes under `.github/actions/install-model-tools` select Quint models.
+Changes to `.bun-version` or under `.github/actions/setup-bun` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
 Changes under a family's shard directory select its model. Changes to its repository generator program or files named in the generator arguments also select it.
 Changes to a Go test's module pins, package, compiled same-module dependencies or embedded files also select its model.

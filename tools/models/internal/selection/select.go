@@ -26,7 +26,8 @@ type Options struct {
 
 type Model struct {
 	manifest.Model
-	Stages []string
+	Stages        []string
+	usesPinnedBun bool
 }
 
 // CheckDepth checks the profiles the command accepts. Only run accepts sim.
@@ -91,6 +92,8 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 	sim := o.Depth == "sim"
 	var candidates []Model
 	stageNames, propertyNames := map[string]bool{}, map[string]bool{}
+	checkBun := o.ChangedSince != nil || command == "select" && o.Depth == "deep"
+	bunPinned, bunPinChecked := false, false
 	for _, m := range catalog {
 		if !o.All && !slices.Contains(o.Models, m.ID) {
 			continue
@@ -119,7 +122,18 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		}
 		if len(stages) != 0 && len(props) != 0 {
 			m.Properties = props
-			candidates = append(candidates, Model{m, stages})
+			candidate := Model{Model: m, Stages: stages}
+			if checkBun &&
+				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
+					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"
+				}) {
+				if !bunPinChecked {
+					bunPinned = manifest.GeneratorIsTool(root, "bun")
+					bunPinChecked = true
+				}
+				candidate.usesPinnedBun = bunPinned
+			}
+			candidates = append(candidates, candidate)
 		}
 	}
 	for _, filter := range []struct {

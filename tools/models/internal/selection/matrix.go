@@ -40,9 +40,8 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 			leg.Fuzz = leg.Fuzz || fuzz
 			leg.Postgres = leg.Postgres || test.Postgres && (fuzz || slices.Contains(m.Stages, "go-tests"))
 		}
-		leg.Bun = m.RunsFamilies(o.Depth) && slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
-			return in.Family != "" && in.Depth == o.Depth && len(in.Generate) != 0 && in.Generate[0] == "bun" && manifest.GeneratorIsTool(root, "bun")
-		})
+		// The manifest permits families only at deep. The leg needs Bun only if it runs them.
+		leg.Bun = m.usesPinnedBun && m.RunsFamilies(o.Depth)
 		legs = append(legs, leg)
 	}
 	return legs, nil
