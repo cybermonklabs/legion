@@ -73,8 +73,7 @@ import { renderTemplate } from "./text";
 
 // The rule this file's limits follow is docs/testing.md's "A Bun test waits for its fact, and its
 // command sets its one guard": the package's `test` command sets the one guard, its `--timeout`,
-// and a row or hook sets none of its own, but for the one row that still names 30_000, which
-// keeps it until it is carried to the shared wait. A wait for a fact goes through
+// and no row or hook sets one of its own. A wait for a fact goes through
 // `@legion/test-fixtures/wait`, which ends at the row's deadline under that guard, early enough
 // that its own failure prints first. A model call that only the call's stop or the gate's own 90 s
 // default deadline (`GATE_TIMEOUT_MS`) ends is ended by that deadline inside the package's guard,
@@ -3928,6 +3927,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   test("a dry run's group ends with the process that started it, even one killed by SIGKILL", async () => {
     enterRow();
     const pidFile = path.join(work, "dry-run-orphan.pid");
+    childPidFiles.push(pidFile);
     const runner = path.join(work, "dry-run-runner.ts");
     fs.writeFileSync(
       runner,
@@ -3945,22 +3945,13 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       ].join("\n")
     );
     const runs = Bun.spawn([process.execPath, runner], { stderr: "pipe", stdout: "ignore" });
-    await runs.exited;
+    await settled("the runner to end by its own SIGKILL", runs.exited);
     const helper = Number(fs.readFileSync(pidFile, "utf8").trim());
-    try {
-      expect(await new Response(runs.stderr).text()).toBe("");
-      expect(runs.signalCode).toBe("SIGKILL");
-      // The watch ends the group once the kernel has closed the pipe the runner held: its end is
-      // the event, and the per-test timeout is the only bound.
-      await processEnded(helper);
-    } finally {
-      try {
-        process.kill(helper, "SIGKILL");
-      } catch {
-        // Gone, as the test expects.
-      }
-    }
-  }, 30_000);
+    expect(await settled("the runner's stderr", new Response(runs.stderr).text())).toBe("");
+    expect(runs.signalCode).toBe("SIGKILL");
+    // The watch ends the group once the kernel has closed the pipe the runner held.
+    await settled("the script's group to end with the runner", processEnded(helper));
+  });
   test("a subagent's dispatch command is never reviewed or recorded, and gets an argv-only marker", async () => {
     enterRow();
     const g = bind({ env: STUB, cwd: work, kind: "sub" });
