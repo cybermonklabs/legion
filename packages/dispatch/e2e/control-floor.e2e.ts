@@ -25,7 +25,7 @@
  * `:not([role="menu"] *):not([role="dialog"] *)`.
  */
 
-import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { createAsk, createIssue, createProject } from "./api";
@@ -71,11 +71,6 @@ async function seedFloor(): Promise<FloorSeed> {
   return { askId: ask.id, key: issue.key };
 }
 
-/** alice's context, with touch on or off: off is a desktop's mouse alone. */
-function aliceWith(browser: Browser, hasTouch: boolean): Promise<BrowserContext> {
-  return asUser(browser, "alice", { hasTouch });
-}
-
 /** The box of `control`, which must be drawn. */
 async function box(control: Locator, what: string): Promise<{ height: number; width: number }> {
   await expect(control, `${what} is not drawn`).toBeVisible();
@@ -119,7 +114,7 @@ async function inboxLink(page: Page, askId: string, width: number): Promise<Loca
 // SLOW(>=2s): an issue and a question seeded, and each control read at three widths.
 test("with a mouse below 1280 px a control takes its 1280 px height", async ({ browser }) => {
   const seed = await seedFloor();
-  const context = await aliceWith(browser, false);
+  const context = await asUser(browser, "alice", { hasTouch: false });
   try {
     const page = await context.newPage();
     const atDesktop = await box(await inboxLink(page, seed.askId, 1280), "the Inbox link at 1280");
@@ -155,7 +150,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
 test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
-  const context = await aliceWith(browser, true);
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     // Soft, so a run reports every control under the floor, the menu's items after the toggle.
@@ -202,7 +197,7 @@ test("at 1280 px and above nothing changes", async ({ browser }) => {
   const seed = await seedFloor();
   for (const hasTouch of [false, true]) {
     const pointer = hasTouch ? "touch" : "a mouse";
-    const context = await aliceWith(browser, hasTouch);
+    const context = await asUser(browser, "alice", { hasTouch });
     try {
       const page = await context.newPage();
       for (const width of [1280, 1440] as const) {
@@ -335,7 +330,7 @@ function mediaPath(media: readonly string[]): string {
 // SLOW(>=2s): seeds an issue and loads its page to read the built stylesheets.
 test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
   const seed = await seedFloor();
-  const context = await aliceWith(browser, false);
+  const context = await asUser(browser, "alice", { hasTouch: false });
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seed.key}?issue_page=new`);

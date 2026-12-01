@@ -76,10 +76,10 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Browser, expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, test } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, settledPageHeight, settledScrollTop } from "./frames";
 import {
   listedRequests,
   phoneShotRoutes,
@@ -168,26 +168,6 @@ function readVisualSeed(path: string): VisualSeed {
     );
   }
   return { ...seed, readMarks, seededAt };
-}
-
-/** Reads the page height after ten unchanged frames, or returns the last height at the bound.
- *  Like `settledScrollTop`, it gives a delayed frame 100 ms and stops after 200 frames. */
-function settledPageHeight(page: Page): Promise<number> {
-  return page.evaluate(async () => {
-    const needed = 10;
-    const root = document.documentElement;
-    let last = root.scrollHeight;
-    for (let still = 0, frames = 0; still < needed && frames < needed * 20; frames++) {
-      const drawn = Promise.withResolvers<void>();
-      requestAnimationFrame(() => drawn.resolve());
-      setTimeout(drawn.resolve, 100);
-      await drawn.promise;
-      const height = root.scrollHeight;
-      still = height === last ? still + 1 : 0;
-      last = height;
-    }
-    return last;
-  });
 }
 
 /** One row's work, which the desktop and the phone rows share: the project they run in is the
