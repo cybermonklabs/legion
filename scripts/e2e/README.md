@@ -1691,6 +1691,36 @@ Both stage scripts default `LEGION_E2E_WORKER_STREAM_PORT` to `13373`, so two la
 With six admitted ports, a Stage 4a lane takes two and a Stage 4b lane three, so three Stage 4a lanes or two Stage 4b lanes fit at once; more needs the admitted range widened.
 A Claude Code sandbox run under `aws-private-ip` takes all six and names every one of them itself, so it runs while no stage lane does.
 
+## answer-loop.sh
+
+This proof runs the daemon, Envoy, Dispatch and real Oh My Pi panes under tmux.
+The daemon answers for stopped agents on their own sessions, under file and PostgreSQL stores.
+The PostgreSQL pass includes a session written by a pane that the base daemon launched.
+The rig asks the questions in [`answer-loop/questions.json`](answer-loop/questions.json).
+
+Run `theorem-labs/agent-infra`'s `answer-loop-proof.yaml` for the full proof.
+Use a branch head in `cybermonklabs/legion` and the `files postgres` store selection.
+The workflow supplies both Legion App key commands, a second repository owner and the gateway credential.
+The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
+
+| Model sent to the gateway | Route |
+| --- | --- |
+| `claude-sonnet-5-5` | `POST /v1/messages` for ordinary panes, signed thinking, compaction and the daemon's web search |
+| `gpt-6.1-sol` (gateway group `openai/gpt-6.1-sol`) | `POST /v1/responses` for reasoning, cache and the GPT web-search leg |
+| `kimi-k3.1-pro` | `POST /v1/chat/completions` |
+| `gemini-4-neon` | `POST /v1/chat/completions` |
+
+The workflow runs `bash scripts/e2e/answer-loop.sh` and keeps the `answer-loop-evidence` artifact.
+Read `summary.txt` for each store's verdicts, and `model-calls.jsonl` for provider requests and responses.
+The proxy redacts credential headers. Treat the conversation and request evidence as run data.
+Every workflow row must pass. A10 reports each of its five legs in one row. A route refusal fails that leg.
+A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
+The control rows repeat the answering rows' reads after the rig removes the `answers` block.
+
+For debugging, `LEGION_E2E_ANSWER_LOOP_ONLY` selects criteria and `LEGION_E2E_ANSWER_LOOP_STORES` selects stores.
+A narrowed run or a key-file route serving only Anthropic does not prove the full matrix.
+Set `LEGION_E2E_ANSWER_LOOP_EVIDENCE_DIR` to retain the transcript, logs, session snapshots and table.
+
 ## stage4a-sandbox-runtime.sh
 
 ```sh
