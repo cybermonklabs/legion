@@ -11,9 +11,8 @@ import (
 // passMoves is what one admission pass did with the cap's slots, gathered across the whole of
 // promoteHolds — its releases, its grants and every round of its promotion loop — for the one
 // record line the pass writes once its fact commits (logPassMoves; the line's types are
-// record/pass_record.go's). A replay of a recorded window reads the daemon's decisions back from
-// that line: the per-slot lines (logSlot) say which slots moved, and only this one says why and
-// which candidates of the line the pass went past.
+// record/pass_record.go's). The per-slot lines (logSlot) say which slots moved, and only this one
+// says why and which candidates of the line the pass went past.
 type passMoves struct {
 	// slots is the slots in use after the pass's latest move: the count the per-slot line of that
 	// move logged (logSlot), so the record and those lines name one count of the cap's slots.
@@ -73,8 +72,7 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 	})
 }
 
-// PassMovedSlotsLine is the record line of a pass that moved a slot (logPassMoves), which a
-// replay of a recorded window reads the pass's moves from (internal/replay's PassMovedSlots).
+// PassMovedSlotsLine is the record line of a pass that moved a slot (logPassMoves).
 const PassMovedSlotsLine = "admission: a pass moved slots"
 
 // releaseReason is the path of releaseSlots that took issue's slot back, by the term of

@@ -90,10 +90,11 @@ func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 }
 
 // Each choice of a slot rule has a reader whose outcome it moves: for every field of
-// record.SlotRule but its name and its commit, some row of the table above changes that field and
-// gives another outcome under its rule than under the same rule with that field set back to the
-// daemon's own. So a choice added to the rule later fails here until a row reads it, and a row
-// whose reader ignores its choice moves nothing and covers nothing.
+// record.SlotRule but its name, its commit and what a start may take from the cap (Take), some row
+// of the table above changes that field and gives another outcome under its rule than under the
+// same rule with that field set back to the daemon's own. So a choice added to the rule later fails
+// here until a row reads it, and a row whose reader ignores its choice moves nothing and covers
+// nothing.
 //
 // Each row names the fields its rule changes, as data, and the names are held to the rule itself:
 // a row's rule differs from record.MainRule in exactly the fields it names.
@@ -128,11 +129,14 @@ func TestTheChoicesOfARuleAreTheReadersRows(t *testing.T) {
 }
 
 // slotRuleChoices is every field of record.SlotRule that is a choice of the rule, by name: each
-// field but the rule's name and the commit it comes from, in the order the type declares them.
+// field but the rule's name, the commit it comes from and Take, in the order the type declares
+// them. Take is left out because the admission pass reads no take but the daemon's own
+// (record.TakeOwnSlot): its one other value, record.TakeCover, was the cover rule's, whose
+// admission went with that rule, so no row reads a take.
 func slotRuleChoices() []string {
 	var choices []string
 	for field := range reflect.TypeFor[record.SlotRule]().Fields() {
-		if field.Name != "Name" && field.Name != "Commit" {
+		if field.Name != "Name" && field.Name != "Commit" && field.Name != "Take" {
 			choices = append(choices, field.Name)
 		}
 	}
@@ -219,8 +223,7 @@ func statusIn(stands phase.Phase) string {
 }
 
 // slotRuleReaders is the table of the readers of the slot rule, one row for each, but the grace's
-// reader, which has one row for each grace a kept rule names (keptWaitGraces), so each kept rule
-// with a grace finds a row whose choice it makes the row's way.
+// reader, which has one row for each of two graces (waitGraces).
 //
 // "Holds no slot where it stands" is the rule's complement over the working phases
 // (record.SlotRule.InSlotlessPhase), and its two readers are rows here. These and the other rows
@@ -299,7 +302,8 @@ func statusIn(stands phase.Phase) string {
 //   - R10's start outside the cap (record.SlotRule.StartsNow) is read through one seam in record
 //     (record.SlotRule.StartsOutsideCap and record.SlotRule.CapCounted, over record.HoldersOf), by four
 //     readers, each with rows under main, which starts a P0 outside the cap since
-//     cybermonklabs/legion#5488, and under before-p0, the kept rule that changes that choice alone:
+//     cybermonklabs/legion#5488, and under before-p0, record.MainRule with that choice alone
+//     changed (beforeP0Rule):
 //     admit's capLets, in the promotion and in lineCanMove, which lets a P0 entry through under
 //     the P0 bound and no other through but under the cap; promoteHolds, whose count of the
 //     holders leaves a P0 holder out of the cap's and whose line of each start and refusal names
@@ -354,7 +358,7 @@ func slotRuleReaders() []slotRuleReader {
 			why: "a started issue keeps its slot where the rule lets it, with a live binding in the phases that require one",
 		})
 	}
-	for _, grace := range keptWaitGraces() {
+	for _, grace := range waitGraces() {
 		rows = append(rows, slotRuleReader{
 			reader:  "blockers.waitsOf: a wait within a grace of " + grace.String(),
 			changes: []string{"WaitGrace"},
@@ -692,29 +696,6 @@ func slotRuleReaders() []slotRuleReader {
 				"that orders them so, and the slot the waiter gave back goes to the first of them",
 		},
 		slotRuleReader{
-			reader:  "record.Waiting's order of the line: returned work by first slot",
-			changes: []string{"Order"},
-			rule:    ruleWith("main with returned work by first slot", func(rule *record.SlotRule) { rule.Order = record.LineReturnedByFirstSlot }),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const holder, returnedFirst, startedFirst = "ACME-115", "ACME-116", "ACME-117"
-				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
-				acmeRoot(t, pool, returnedFirst, phase.Implementing, "in_progress", "b", nil, nil)
-				oweMemberStart(t, pool, returnedFirst, returnedFirst, phase.Implementing)
-				acmeRoot(t, pool, startedFirst, phase.Implementing, "in_progress", "c", nil, nil)
-				oweMemberStart(t, pool, startedFirst, startedFirst, phase.Implementing)
-				admission := ruledAdmission(t, 2, rule, silent())
-				admission.UseRuleTables(firstSlotTables{returnedFirst: fixedNow.Add(-time.Hour), startedFirst: fixedNow.Add(-3 * time.Hour)})
-				tickThrough(t, pool, admission, "the pass")
-				return slotWord(t, pool, returnedFirst) + "; " + slotWord(t, pool, startedFirst)
-			},
-			main:    "ACME-116 holds a slot; ACME-117 holds no slot",
-			changed: "ACME-116 holds no slot; ACME-117 holds a slot",
-			why: "the issues whose work came back take a free slot in the order their work came back, or by the moment of their " +
-				"first slot under a rule that orders them so",
-		},
-		slotRuleReader{
 			reader:  "record.Waiting's order of the line: work in progress before the trees not yet opened",
 			changes: []string{"Order"},
 			rule:    ruleWith("main with work in progress first", func(rule *record.SlotRule) { rule.Order = record.LineReworkFirst }),
@@ -750,7 +731,7 @@ func slotRuleReaders() []slotRuleReader {
 				oweMemberStart(t, pool, cameBackFirst, cameBackFirst, phase.Implementing)
 				acmeRoot(t, pool, startedFirst, phase.Implementing, "in_progress", "b", nil, nil)
 				oweMemberStart(t, pool, startedFirst, startedFirst, phase.Implementing)
-				line, _, _ := lineUnderTables(t, pool, rule, orderTables{firstSlots: map[string]time.Time{
+				line, _, _ := lineUnderTables(t, pool, rule, &orderTables{firstSlots: map[string]time.Time{
 					cameBackFirst: fixedNow.Add(-time.Hour), startedFirst: fixedNow.Add(-3 * time.Hour)}})
 				return lineWord(line)
 			},
@@ -777,7 +758,7 @@ func slotRuleReaders() []slotRuleReader {
 				approvedGate(t, pool, started)
 				acmeChild(t, pool, laterChild, started, phase.Admitted, "todo", "b")
 				acmeChild(t, pool, earlierChild, started, phase.Admitted, "todo", "c")
-				line, _, _ := lineUnderTables(t, pool, rule, orderTables{
+				line, _, _ := lineUnderTables(t, pool, rule, &orderTables{
 					firstSlots: map[string]time.Time{ranked: fixedNow.Add(-time.Hour), started: fixedNow.Add(-3 * time.Hour)},
 					arrivals: map[string]time.Time{rankedChild: fixedNow.Add(-30 * time.Minute), laterChild: fixedNow.Add(-time.Hour),
 						earlierChild: fixedNow.Add(-2 * time.Hour)}})
@@ -838,7 +819,7 @@ func slotRuleReaders() []slotRuleReader {
 				acmeQueuedRoot(t, pool, earliest, "b")
 				acmeRoot(t, pool, cameBack, phase.Implementing, "in_progress", "c", nil, nil)
 				oweMemberStart(t, pool, cameBack, cameBack, phase.Implementing)
-				line, _, _ := lineUnderTables(t, pool, rule, orderTables{arrivals: map[string]time.Time{
+				line, _, _ := lineUnderTables(t, pool, rule, &orderTables{arrivals: map[string]time.Time{
 					ranked: fixedNow.Add(-time.Hour), earliest: fixedNow.Add(-3 * time.Hour), cameBack: fixedNow.Add(-2 * time.Hour)}})
 				return lineWord(line)
 			},
@@ -846,27 +827,6 @@ func slotRuleReaders() []slotRuleReader {
 			changed: "the line is [ACME-202 ACME-203 ACME-201]",
 			why: "the issues whose work came back stand before every issue that has not started, and those stand by rank, or, " +
 				"under one queue in arrival order, each issue stands by the moment it arrived, whatever its part and its rank",
-		},
-		slotRuleReader{
-			reader:  "admit's capLets in the promotion",
-			changes: []string{"Take"},
-			rule:    ruleWith("main with a cover", func(rule *record.SlotRule) { rule.Take = record.TakeCover }),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const holder, blocker = "ACME-130", "ACME-131"
-				// The holder is a root whose architect writes its design, which keeps its row
-				// whatever it waits on (blockers.waitsOf), so under the daemon's own take the cap
-				// stays full and a cover is the one choice that starts what it waits on.
-				acmeRoot(t, pool, holder, phase.Admitted, "in_progress", "a", []string{blocker}, nil)
-				takeSlot(t, pool, holder)
-				acmeQueuedRoot(t, pool, blocker, "b")
-				tickThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "the pass")
-				return treeWord(t, pool, blocker)
-			},
-			main:    "the tree of ACME-131 is not open",
-			changed: "the tree of ACME-131 is open",
-			why:     "a full cap lets no start through that needs a slot, save one a cover lets start on the slot of a holder that waits on it",
 		},
 		slotRuleReader{
 			reader:         "admit's capLets in lineCanMove",
@@ -1116,7 +1076,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's capLets in the promotion: a P0 starts outside the cap",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1144,7 +1104,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's capLets in lineCanMove: a P0 starts outside the cap",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1172,7 +1132,7 @@ func slotRuleReaders() []slotRuleReader {
 			// a person, and the root that waits in the line is at P1, so only the count decides.
 			reader:  "admit's lineCanMove: the cap counts no P0 holder",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1200,7 +1160,7 @@ func slotRuleReaders() []slotRuleReader {
 			// one under before-p0, and two P0 roots and one at P1 wait, under a bound of two.
 			reader:  "admit's promoteHolds: the cap counts the holders below P0, and the P0 bound the rest",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1232,7 +1192,7 @@ func slotRuleReaders() []slotRuleReader {
 			// line at a cap of one.
 			reader:  "admit's slotFree: a P0 holder and a P0 candidate take none of the cap's slots",
 			changes: []string{"StartsNow"},
-			rule:    keptSlotRule("before-p0"),
+			rule:    beforeP0Rule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -1788,15 +1748,10 @@ func prioritizedAdmission(t *testing.T, cap int, rule record.SlotRule, prioritie
 	return admission
 }
 
-// keptSlotRule is the rule the repository keeps under name (record.SlotRuleNamed), which a row
-// reads its choice under where a kept rule changes that choice alone, and panics where it keeps
-// none, since the table is built before any test runs.
-func keptSlotRule(name string) record.SlotRule {
-	rule, kept := record.SlotRuleNamed(name)
-	if !kept {
-		panic("the repository keeps no slot rule named " + name)
-	}
-	return rule
+// beforeP0Rule is record.MainRule with no issue started outside the cap (StartsNow off), the rule
+// the daemon admitted under before R10, which the rows of R10's start read their choice under.
+func beforeP0Rule() record.SlotRule {
+	return ruleWith("before-p0", func(rule *record.SlotRule) { rule.StartsNow = false })
 }
 
 // p0LinesWord is the lines of R10's starts a pass logged to logged as JSON (P0StartLine,
@@ -1859,16 +1814,15 @@ func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record
 	return lineUnderTables(t, pool, rule, nil)
 }
 
-// lineUnderTables is lineUnder with what a rule the daemon does not run records read in beside the
-// record from tables (RuleTables.ReadRuleFacts), as a pass given those tables reads it; nil tables
-// read nothing, as the daemon's own pass reads nothing.
-func lineUnderTables(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, tables RuleTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
+// lineUnderTables is lineUnder with the moments tables holds added to the facts beside the record
+// (orderTables); nil tables add nothing, as the daemon's own pass adds nothing.
+func lineUnderTables(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, tables *orderTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
 	t.Helper()
 	return lineUnderStore(t, pool, record.NewStore(), rule, tables)
 }
 
 // lineUnderStore is lineUnderTables over the records records reads.
-func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule record.SlotRule, tables RuleTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
+func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule record.SlotRule, tables *orderTables) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
 	t.Helper()
 	var line []record.LineEntry
 	var held []record.HeldIssue
@@ -1887,9 +1841,7 @@ func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if tables != nil {
-			if err := tables.ReadRuleFacts(ctx, tx, issues, &facts); err != nil {
-				t.Fatalf("read what the rule records: %v", err)
-			}
+			facts.FirstSlots, facts.Arrivals = tables.firstSlots, tables.arrivals
 		}
 		if _, facts, line, held, err = blockers.JudgeLine(ctx, tx, records, acmeProject, issues, record.OwnSlots(issues, slots), facts, nil, fixedNow); err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
@@ -1898,22 +1850,13 @@ func lineUnderStore(t *testing.T, pool *pgxpool.Pool, records record.Store, rule
 	return line, held, facts
 }
 
-// orderTables is a replay's rule tables as far as the line's moments go (RuleTables): the moment
-// of each issue's first slot in its generation and of its arrival in the line, by key, held as data
-// and added to the facts of every pass whatever its rule, since a rule that places by neither never
-// reads them (record.LineFacts.FirstSlots, record.LineFacts.Arrivals). The daemon keeps neither; a
-// replay keeps them in tables of its own database (the replay's ruleTables), whose keeping that
-// package's tests read.
+// orderTables is the moments of the line a rule that places issues by them reads, held as data: the
+// moment of each issue's first slot in its generation and of its arrival in the line, by key,
+// added to the facts of a judgement whatever its rule, since a rule that places by neither never
+// reads them (record.LineFacts.FirstSlots, record.LineFacts.Arrivals). The daemon keeps neither.
 type orderTables struct {
 	firstSlots, arrivals map[string]time.Time
 }
-
-func (tables orderTables) ReadRuleFacts(_ context.Context, _ pgx.Tx, _ []record.Issue, facts *record.LineFacts) error {
-	facts.FirstSlots, facts.Arrivals = tables.firstSlots, tables.arrivals
-	return nil
-}
-
-func (orderTables) KeepCovers(context.Context, pgx.Tx, map[string]string) error { return nil }
 
 // phaseMoves is the trigger of each phase move the engine logged, in order, read from the JSON
 // lines it wrote ("workflow: phase changed").
@@ -1978,6 +1921,15 @@ func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
 // lineWord is the keys of a waiting line, in its order.
 func lineWord(line []record.LineEntry) string {
 	return "the line is [" + strings.Join(lineKeys(line), " ") + "]"
+}
+
+// lineKeys is the key of each member of line, in its order.
+func lineKeys(line []record.LineEntry) []string {
+	keys := make([]string, len(line))
+	for i, entry := range line {
+		keys[i] = entry.Issue.Key
+	}
+	return keys
 }
 
 // heldWord is the word the rows a judgement left behind give key: the first row of key, as the

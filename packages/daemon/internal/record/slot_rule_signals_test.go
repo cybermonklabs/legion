@@ -1,38 +1,26 @@
 package record
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// Two rules of the repository admit below P0 by signals, signals and signals-backoff: the daemon's
-// own rule with R10's start of a P0 issue outside the cap and a mode of admission (Signals), and no
-// other choice moved. The daemon's own rule, the zero rule that names none, the rules the recorded
-// windows ran and every other candidate name no mode, so no signal is read for them.
-func TestOnlyTheTwoSignalRulesAdmitBySignals(t *testing.T) {
+// signalRules is the two rules that admit below P0 by signals, as values of the test's own: the
+// daemon's own rule with R10's start of a P0 issue outside the cap and a mode of admission
+// (Signals), signals with the cap as a ceiling and signals-backoff with an allowance.
+func signalRules() (ceiling, backoff SlotRule) {
+	return ruleWith("signals", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling }),
+		ruleWith("signals-backoff", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Backoff })
+}
+
+// The daemon's own rule, and the zero rule that names none, name no mode of admission by signals
+// (Signals), so no signal is read for them unless the caller's snapshot names a mode.
+func TestTheDaemonsRuleNamesNoSignalsMode(t *testing.T) {
 	t.Parallel()
-	want := map[string]signals.Mode{"signals": signals.Ceiling, "signals-backoff": signals.Backoff}
 	if MainRule.Signals != signals.Off || (SlotRule{}).OrMain().Signals != signals.Off {
 		t.Errorf("the daemon's own rule admits by signals (%q), and it reads none", MainRule.Signals)
-	}
-	for _, rule := range SlotRules() {
-		if rule.Signals != want[rule.Name] {
-			t.Errorf("the rule %q admits by signals in the mode %q, want %q", rule.Name, rule.Signals, want[rule.Name])
-		}
-		if _, signalRule := want[rule.Name]; !signalRule {
-			continue
-		}
-		if !rule.StartsNow {
-			t.Errorf("the rule %q starts no P0 issue outside the cap, and R10 holds under it", rule.Name)
-		}
-		plain := rule
-		plain.Name, plain.StartsNow, plain.Signals = MainRule.Name, MainRule.StartsNow, MainRule.Signals
-		if !reflect.DeepEqual(plain, MainRule) {
-			t.Errorf("the rule %q = %+v moves a choice off the daemon's own besides R10's start and its mode: %+v", rule.Name, rule, plain)
-		}
 	}
 }
 
@@ -61,7 +49,7 @@ func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testin
 	kill := signals.Setback{At: now.Add(-30 * time.Minute), Count: 1}
 	later := signals.Setback{At: now.Add(-25 * time.Minute), Count: 1}
 	twoKills := signals.Setback{At: kill.At, Count: 2}
-	ceilingRule, backoffRule := keptRule(t, "signals"), keptRule(t, "signals-backoff")
+	ceilingRule, backoffRule := signalRules()
 	for _, tc := range []struct {
 		name   string
 		rule   SlotRule
@@ -100,21 +88,25 @@ func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testin
 	}
 }
 
-// Only a rule that keeps the owner's direction of 2026-11-24 can be named best by a comparison of
-// rules (the replay's spec, R7), and the rule value says which: R10 above P0, the line's priority
-// order below it and admission by signals with the cap as a ceiling only. Of the rules the
-// repository keeps, signals and signals-backoff keep it, and no other does: the daemon's own rule
-// and the other candidates built on it but before-p0 start a P0 issue outside the cap and admit
-// below it under the cap, before-p0 admits under the cap at every priority, and the recorded
-// windows' rules neither start one outside the cap nor put priority first. A signal rule that loses
-// any one of the three choices keeps it no more, and the zero rule, the daemon's own, does not keep
-// it.
+// Only a rule that keeps the owner's direction of 2026-11-24 keeps it by its value: R10 above P0,
+// the line's priority order below it and admission by signals with the cap as a ceiling only. Of
+// these rules signals and signals-backoff keep it, and no other does: the daemon's own rule starts
+// a P0 issue outside the cap and admits below it under the cap, before-p0 admits under the cap at
+// every priority, and the recorded windows' rules neither start one outside the cap nor put
+// priority first. A signal rule that loses any one of the three choices keeps it no more, and the
+// zero rule, the daemon's own, does not keep it.
 func TestOnlyTheSignalRulesKeepTheOwnersDirection(t *testing.T) {
 	t.Parallel()
-	keep := map[string]bool{"signals": true, "signals-backoff": true}
-	for _, rule := range SlotRules() {
-		if got := rule.KeepsOwnersDirection(); got != keep[rule.Name] {
-			t.Errorf("the rule %q keeps the owner's direction: %t, want %t", rule.Name, got, keep[rule.Name])
+	ceilingRule, backoffRule := signalRules()
+	for _, tc := range []struct {
+		rule SlotRule
+		want bool
+	}{
+		{MainRule, false}, {beforeP0(), false}, {recordedRules()[0], false}, {recordedRules()[1], false}, {recordedRules()[2], false},
+		{ceilingRule, true}, {backoffRule, true},
+	} {
+		if got := tc.rule.KeepsOwnersDirection(); got != tc.want {
+			t.Errorf("the rule %q keeps the owner's direction: %t, want %t", tc.rule.Name, got, tc.want)
 		}
 	}
 	if (SlotRule{}).KeepsOwnersDirection() {
@@ -128,7 +120,7 @@ func TestOnlyTheSignalRulesKeepTheOwnersDirection(t *testing.T) {
 		{"no priority first", func(r *SlotRule) { r.PriorityFirst = false }},
 		{"no admission by signals", func(r *SlotRule) { r.Signals = signals.Off }},
 	} {
-		rule := keptRule(t, "signals")
+		rule, _ := signalRules()
 		broken.change(&rule)
 		if rule.KeepsOwnersDirection() {
 			t.Errorf("signals with %s keeps the owner's direction", broken.name)

@@ -44,8 +44,8 @@ type Admission struct {
 	// config.Project.ExperimentsDeclared), drawn for each unit this admission records: every
 	// tree-unit experiment when it opens a tree for the first time, and every issue-unit
 	// experiment when it first records an issue (drawExperiments), each drawn with the engine's
-	// random source (workflow.Engine's ExperimentSource), the one source of the daemon's draws, and
-	// the one a replay of a recorded window seeds from its run (workflow.Config.ExperimentSource).
+	// random source (workflow.Engine's ExperimentSource), the one source of the daemon's draws
+	// (workflow.Config.ExperimentSource).
 	experiments []config.Experiment
 	// stalledTreeNotice is `stalled_tree_notice_hours` (UseStalledTreeNotice), how long a tree
 	// of this project may be quiet before the pass tells the project's controller once that it
@@ -129,10 +129,10 @@ type Admission struct {
 	// unclassifiedLogged is written.
 	last *passJudgement
 
-	// viewed is the read and the judgement of the last View (View), which the next read of a pass
-	// takes for its own where it is taken in the same transaction and no row a judgement reads was
-	// written since (readPass); each read of a pass takes it once, whatever it answers. Only a
-	// replay takes Views, so in the daemon it is always nil.
+	// viewed is a read and judgement taken before the pass, which the next read of a pass takes
+	// for its own where it is taken in the same transaction and no row a judgement reads was
+	// written since (readPass); each read of a pass takes it once, whatever it answers. Nothing
+	// sets it, so it is always nil and every pass reads the project itself.
 	viewed *passJudgement
 
 	// workerSilence is how long a phase worker's last recorded step may be in the past before
@@ -149,19 +149,10 @@ type Admission struct {
 	workerSilence    time.Duration
 	workerBackground time.Duration
 
-	// tables is where a pass under a rule the daemon does not run reads and keeps what that rule
-	// records beyond the daemon's own tables (UseRuleTables, RuleTables): nil in the daemon.
-	tables RuleTables
-
 	// releasedWakes reads the recorded wakes of released pods that the stranded judgement reads a
 	// released claim by (UseReleasedWakes, workflow.Stranded), for the tick's slots reading; nil
 	// until the daemon registers it, when the tick judges no released claim stranded.
 	releasedWakes func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)
-
-	// observer is handed the view of each pass once its fact commits (UsePassObserver,
-	// observePass): a replay's measure of its own run. nil in the daemon, where a pass gathers no
-	// view.
-	observer func(PassView)
 
 	// p0Configured is legion.yaml's `admission_p0_bound` (UseP0Bound,
 	// config.Config.AdmissionP0Bound): how many P0 issues may hold a slot at once, outside the cap,
@@ -176,8 +167,7 @@ type Admission struct {
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
 
 	// passFacts names more facts the pass rule (Apply) runs the pass on whatever their transaction
-	// wrote, beside passFact's (UsePassFacts): nil in the daemon, which names none; a replay names
-	// its own facts.
+	// wrote, beside passFact's (UsePassFacts): nil in the daemon, which names none.
 	passFacts func(intake.Fact) bool
 
 	// lingerWake is the wake UseLingerWake registers, which queueAdmissionBlock tells, numbering
@@ -255,9 +245,8 @@ func (a *Admission) UseWorkerSilence(silence, background time.Duration) {
 // and every bound it reads. The daemon registers its one clock, the workflow engine's own
 // (workflow.Config.Clock) and the state's read (internal/daemon's source.State), so the
 // architect-stalled arms the state serves are judged at the instant the rest of the state is read
-// at; a replay of a recorded window sets its simulated clock, the one its engine and its store
-// (record.NewStoreWithClock) read, so the pass writes and compares the window's times. Without it
-// the admission reads the wall clock, as every test that builds one by hand leaves it.
+// at. Without it the admission reads the wall clock, as every test that builds one by hand leaves
+// it.
 func (a *Admission) UseClock(clock func() time.Time) {
 	a.now = clock
 }
@@ -272,11 +261,10 @@ func (a *Admission) UseP0Bound(configured *int) {
 }
 
 // UsePassFacts registers runs, which names more facts the pass rule (Apply) runs the pass on
-// whatever their transaction wrote, beside passFact's. A replay names its own facts with it: each
-// stands for a change its daemon made outside any fact (a claim the supervisor settled) or for a
-// pass of its own, as passFact's facts do, and writes no record that would run the pass by itself.
-// The daemon registers none. It is a setter rather than a parameter of New for the reason
-// UseExperiments is.
+// whatever their transaction wrote, beside passFact's: facts that stand for a change made outside
+// any fact (a claim the supervisor settled) or for a pass of their own, as passFact's facts do,
+// and that write no record which would run the pass by itself. The daemon registers none. It is a
+// setter rather than a parameter of New for the reason UseExperiments is.
 func (a *Admission) UsePassFacts(runs func(intake.Fact) bool) {
 	a.passFacts = runs
 }
@@ -318,8 +306,7 @@ func (a *Admission) recordP0BoundChange(ctx context.Context, tx pgx.Tx, change s
 
 // The lines of R10's starts: each start outside the cap (P0StartLine), and each issue that would
 // start outside the cap held at the P0 bound (P0BoundRefusalLine), each with the P0 holders, the
-// other holders, the cap and the bound (boundWords). A replay's log carries them, which a fixture
-// window checks.
+// other holders, the cap and the bound (boundWords).
 const (
 	P0StartLine        = "admission starts a P0 issue outside the cap"
 	P0BoundRefusalLine = "admission holds a P0 issue at the P0 bound"
@@ -488,7 +475,8 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 // made (tickRead), and built whether or not a controller is registered to be told. The tick wakes
 // the controller whatever the slots: with every slot taken, it is the only wake a tree waiting on a
 // refused root claim gets, since only the controller's recheck of that claim moves it, and it is
-// the turn that posts the day's report.
+// the turn that posts the day's report. So a tick whose slots reading failed (tickRead's unread)
+// wakes the controller all the same, with its three lists and no reading.
 func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
@@ -496,11 +484,17 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 	}
 	// The reading is the daemon's own record of each tick's slots as well, one line once the fact
 	// commits whether or not a controller is told, so a window of the log read later says what the
-	// slots were spent on at every tick.
-	reading := read.slots
-	store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
+	// slots were spent on at every tick. A tick whose reading failed writes, in that line's place,
+	// one line that names the failure and gives its error.
+	if read.slots == nil {
+		unread := read.unread
+		store.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
+	} else {
+		reading := *read.slots
+		store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
+	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Silent: read.silent, Slots: &reading}, a.project, a.now())
+		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
 	return err
 }
 
@@ -829,8 +823,7 @@ const todoWakeDelay = 30 * time.Second
 // it, else one judged over the transaction's final records (finalJudgement): the same blocker hold
 // and the same children-first wait, so a slot this says is free is one the pass that acts would
 // fill. It is judged under the pass's own rule (lineFacts) and counted as the promotion counts
-// against the cap (capLets): a candidate a counted waiter offers its slot to under a cover
-// (covers) starts on that slot, which the waiter gives up for it, and takes no free slot.
+// against the cap (capLets).
 //
 // The slot it speaks of is one of the cap's, so it counts the holders the cap counts: under a rule
 // that starts a P0 issue outside the cap (record.SlotRule.StartsNow) a P0 holder takes none of the
@@ -845,7 +838,6 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	}
 	issues, facts := judged.issues, judged.judgedFacts
 	own := record.OwnSlots(issues, judged.slots)
-	lending := coversOf(issues, own, judged.rows, facts)
 	rule := facts.Rule.OrMain()
 	held := record.HoldersOf(issues, own)
 	taking := 0
@@ -853,9 +845,7 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || !slotFor(candidate, facts) || rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
-		if _, covering := lending.take(candidate.Issue.Key); !covering {
-			taking++
-		}
+		taking++
 	}
 	return rule.CapCounted(held)+taking < a.cap
 }
@@ -954,12 +944,14 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 }
 
 // tickReading is what the tick controller notice carries beside the open capabilities: the three
-// lists tickRead reads, and the project's slots reading (slotsReading).
+// lists tickRead reads, and the project's slots reading (slotsReading), nil where a read of the
+// reading failed, with that read's error in unread.
 type tickReading struct {
 	held    []record.HeldIssue
 	blocked []record.BlockedIssue
 	silent  []record.SilentIssue
-	slots   record.SlotsReading
+	slots   *record.SlotsReading
+	unread  error
 }
 
 // tickRead is what the tick controller notice carries beside the open capabilities: every issue
@@ -994,6 +986,15 @@ type tickReading struct {
 // The slots reading beside the three lists is assembled from that same judgement of the line and
 // those same two lists (slotsReading), so the reading the controller is told and the lists it is
 // told beside it are one reading of one record.
+//
+// The reading's reads run under a savepoint of the tick's transaction (tx.Begin), released once
+// they are read. A failed statement aborts the transaction it runs in, so where a read of the
+// reading fails the savepoint is rolled back, which leaves the transaction as the promotion left
+// it, and tickRead answers the three lists with no reading and that error (unread): the tick's
+// promotion, its wake and its fact then commit as they would without the reading. A savepoint
+// that does not open, roll back or release leaves the transaction in a state tickRead cannot tell,
+// so that error is tickRead's own and the fact rolls back, as TransactWith rolls back a
+// transaction whose joined write's savepoint did not end (store's errSavepointNotEnded).
 func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) (tickReading, error) {
 	judged, err := final()
 	if err != nil {
@@ -1005,13 +1006,26 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	}
 	block := judged.admission(a.cap).Block
 	a.logUnclassified(block.Held, judged.issues)
-	reading, err := a.slotsReading(ctx, tx, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
+	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
+	}
+	reading, err := a.slotsReading(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
 		Slots: record.OwnSlots(judged.issues, judged.slots), Rows: judged.rows, Facts: judged.judgedFacts,
 		Line: judged.line, Blocked: block.Blocked, Held: block.Held})
 	if err != nil {
-		return tickReading{}, err
+		if ended := savepoint.Rollback(ctx); ended != nil {
+			return tickReading{}, errors.Join(err, fmt.Errorf("roll back the savepoint of the slots reading that failed: %w", ended))
+		}
+		read.unread = err
+		return read, nil
 	}
-	return tickReading{held: block.Held, blocked: block.Blocked, silent: silent, slots: reading}, nil
+	if err := savepoint.Commit(ctx); err != nil {
+		return tickReading{}, fmt.Errorf("release the savepoint of the slots reading: %w", err)
+	}
+	read.slots = &reading
+	return read, nil
 }
 
 // slotsReading is the project's slots reading over in, the tick's judgement of the line and its
@@ -2877,9 +2891,7 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // It is also every path that moves one of the cap's slots, so it writes the record of the pass
 // (passMoves): each slot the releases take back and the promotion gives out, and each candidate
 // the promotion passes over, in one line once the fact commits where any slot moved
-// (logPassMoves), whichever return ends the pass. A pass that ends with no error hands what it
-// read, judged and moved to the admission's observer once its fact commits (observePass), which
-// only a replay registers.
+// (logPassMoves), whichever return ends the pass.
 func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (int, []string, error) {
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
@@ -3034,26 +3046,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		a.judged(read, rows, facts, line, dropped)
 	}
-	// Under a rule whose start may take a cover, each cover that ended gives its waiter's slot
-	// back and each waiter a started issue can hold the slot of gives it to that issue, after the
-	// releases and the members' return and before the line is promoted, and the records are read
-	// again where a slot or a cover moved (settleCovers). A waiter it covered freed a slot the cap
-	// no longer counts.
-	covered, freed, err := a.settleCovers(ctx, tx, issues, slots, rows, facts, &moves)
-	if err != nil {
-		return 0, released, err
-	}
-	released = append(released, freed...)
-	if covered {
-		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, released, err
-		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
-			return 0, released, err
-		}
-		a.judged(read, rows, facts, line, dropped)
-	}
 	// A deciding approval or a retro just released by childrenWaits may owe a slot. Restore
 	// that slot after the releases and before promotion counts the project's holders.
 	restored, err := a.restoreOwedSlots(ctx, tx, issues, slots, facts, &moves)
@@ -3103,13 +3095,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if a.cap <= 0 {
-		a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, nil, kind)
 		return 0, released, nil
 	}
 	admitted := 0
-	// promoted is each candidate the current round of the loop promoted, which the line the
-	// observer is handed leaves out (observePass).
-	var promoted []string
 	for {
 		own := record.OwnSlots(issues, slots)
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
@@ -3119,13 +3107,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		// counts them all under one that starts none there.
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, own)
-		// The covers of this round under a rule whose start may take a cover: the slots its
-		// counted waiters offer to what they wait on (covers), nothing under every other rule,
-		// the daemon's own among them.
-		lending := coversOf(issues, own, rows, facts)
 		stopped, opened, resumed := false, false, false
 		moves.round()
-		promoted = promoted[:0]
 		for at, candidate := range line {
 			issue := candidate.Issue
 			// The candidate's place in this round's line, counted from 1, which the pass's record
@@ -3166,9 +3149,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			// Legion carrying the phase it ran there opens its tree at once on the row it
 			// brought, and an answered root resumes its architect on the row it kept through
 			// the wait. The phases are the pass's rule's (slotFor, over its facts), and so is
-			// what the cap lets through (capLets, with the slots its holders lend).
+			// what the cap lets through (capLets).
 			takes := slotFor(candidate, facts)
-			if reason := a.capHold(candidate, held, facts, lending, gate); reason != "" {
+			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
 				// A full cap gives no further slot below P0, and the scan goes on. This is not the
 				// hold above and must not be read as one: a hold is an answer for every candidate
 				// behind it, because it says the pass does not yet know what this candidate is;
@@ -3252,24 +3235,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			now := a.now()
 			if takes {
-				// A candidate a counted waiter waits on starts on that waiter's slot where one
-				// is offered, whichever half of the cap let it through (covers.take): the waiter
-				// gives its slot up first, so the candidate takes none of the cap's own, and the
-				// covers that stand are kept with the new one. Under every other rule nothing is
-				// offered.
-				if waiter, covering := lending.take(issue.Key); covering {
-					var err error
-					if slots, _, err = a.cover(ctx, tx, waiter, issue.Key, slots, len(own), facts, &moves); err != nil {
-						return admitted, released, err
-					}
-					own = slices.DeleteFunc(own, func(slot record.Slot) bool { return slot.Issue == waiter })
-					// The waiter holds no slot now, so the holders are counted again without it
-					// (record.HoldersOf).
-					held = record.HoldersOf(issues, own)
-					if err := a.keepCovers(ctx, tx, lending.held); err != nil {
-						return admitted, released, err
-					}
-				}
 				// An entry carries whether its issue held a row when the line was built
 				// (record.LineEntry.Holds), and the line this loop reads holds each issue once,
 				// so no grant here changes the answer slotFor gives a candidate behind it; what
@@ -3434,7 +3399,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			admitted++
-			promoted = append(promoted, issue.Key)
 		}
 		// A resume, or a tree opened above whose design gate already stands open, releases
 		// members of its own tree that stood at admitted on the snapshot this round read and
@@ -3466,7 +3430,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, promoted, kind)
 	return admitted, released, nil
 }
 
@@ -3492,19 +3455,9 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 // (record.ReadLineFactsUnder, workflow.Engine.SlotRule): every read of the facts the pass judges
 // comes through here, so the release, the line, the waits, the held words, the grant and the
 // repair all answer under the one rule the engine runs, and none of them reads the daemon's own in
-// its place. Where the admission was given tables of a rule the daemon does not run
-// (UseRuleTables), what that rule records there is read in beside them: the merger's ready marks,
-// the covers that stand, the first slots and the arrivals (RuleTables.ReadRuleFacts).
+// its place.
 func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, records record.Store, issues []record.Issue) (record.LineFacts, error) {
-	rule := a.engine.SlotRule()
-	facts, err := record.ReadLineFactsUnder(ctx, tx, records, a.project, issues, a.engine.GatedSteps(), rule)
-	if err != nil || a.tables == nil {
-		return facts, err
-	}
-	if err := a.tables.ReadRuleFacts(ctx, tx, issues, &facts); err != nil {
-		return record.LineFacts{}, fmt.Errorf("read what the slot rule %s keeps for %s: %w", rule.Name, a.project, err)
-	}
-	return facts, nil
+	return record.ReadLineFactsUnder(ctx, tx, records, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
 }
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it
@@ -3543,46 +3496,42 @@ func slotFor(entry record.LineEntry, facts record.LineFacts) bool {
 
 // capLets says whether the cap and the P0 bound let the promotion start entry, given held, the
 // project's holders of a slot as the two count them (record.HoldersOf), facts, the pass's own,
-// lending, the covers of the pass (covers), and gate, what the pass read once (passGate): the P0
-// bound in force (p0BoundAt, nil for none) and the signals it admits below P0 by, if any
-// (capHold). An entry that takes no slot (slotFor) starts whatever the cap says, and so does one
-// that a counted waiter that waits on it offers its own slot to, under a rule whose start may
-// take a cover (record.TakeCover), which the waiter gives up for it (covers.take), so the start
-// leaves the count where it stood; a covered waiter holds no row, so held is the count the cap
-// bounds. Under a rule that starts a P0 issue outside the cap (record.SlotRule.StartsOutsideCap:
-// admission reads it as P0, record.Issue.StartsNow, Dispatch's resolved P0 or own P0 with an older
-// Dispatch release, and never by its tree root's), such an entry that takes a slot starts while
-// fewer P0 issues than the bound hold a slot, or always where no bound is set, whatever the
-// number of rows in use, so the slots in use may stand above the cap after it. Any other entry
-// that takes a slot starts only while the holders the cap counts (record.SlotRule.CapCounted: the
-// holders below P0, and every holder under a rule that starts none outside the cap) leave a row
-// of the cap free. A cap that admits nothing lets nothing start, a P0 among it, since the
-// promotion does not run under it. It answers the cap's half alone: what an entry waits on is the
-// other half (blockers.LineWaitsOn), which each reader asks beside this, so every hold on a start
-// but the cap holds a P0 as it holds any other entry.
+// and gate, what the pass read once (passGate): the P0 bound in force (p0BoundAt, nil for none)
+// and the signals it admits below P0 by, if any (capHold). An entry that takes no slot (slotFor)
+// starts whatever the cap says. Under a rule that starts a P0 issue outside the cap
+// (record.SlotRule.StartsOutsideCap: admission reads it as P0, record.Issue.StartsNow, Dispatch's
+// resolved P0 or own P0 with an older Dispatch release, and never by its tree root's), such an
+// entry that takes a slot starts while fewer P0 issues than the bound hold a slot, or always where
+// no bound is set, whatever the number of rows in use, so the slots in use may stand above the cap
+// after it. Any other entry that takes a slot starts only while the holders the cap counts
+// (record.SlotRule.CapCounted: the holders below P0, and every holder under a rule that starts
+// none outside the cap) leave a row of the cap free. A cap that admits nothing lets nothing start,
+// a P0 among it, since the promotion does not run under it. It answers the cap's half alone: what
+// an entry waits on is the other half (blockers.LineWaitsOn), which each reader asks beside this,
+// so every hold on a start but the cap holds a P0 as it holds any other entry.
 //
 // It is the one statement of the cap's half, and two readers ask it: the promotion itself
 // (promoteHolds) and the stall measure's free-slot term (lineCanMove). Read apart, the measure
 // said the cap held a queued root in accepting, retro or merging that the promotion of the same pass started,
 // and told the controller of a stall that was not one.
-func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, lending covers, gate passGate) bool {
-	return a.capHold(entry, held, facts, lending, gate) == ""
+func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) bool {
+	return a.capHold(entry, held, facts, gate) == ""
 }
 
 // capHold is why the cap's half holds entry, the word the pass's record gives for it, and "" where
 // the cap lets it through (capLets). A cap that admits nothing holds every entry. An entry that
-// takes no slot, or starts on a slot a waiter offers, is never held. An entry that starts outside
-// the cap is held by the P0 bound alone, at every kind of pass. Any other entry that takes a slot
-// is decided by the rule's own half of admission by signals (record.SlotRule.SignalsLet) where the
-// pass was given a snapshot (UseSignals), which holds it at a tick's pass (record.PassedTick), by a
-// signal over its limit (record.PassedSignal) or by the holders the cap counts at the ceiling or the
-// allowance (record.PassedCap); without one it starts while the holders the cap counts leave a
-// row free, as before. It gives no slot back: a holder is never judged here.
-func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, lending covers, gate passGate) record.SlotPassedReason {
+// takes no slot is never held. An entry that starts outside the cap is held by the P0 bound
+// alone, at every kind of pass. Any other entry that takes a slot is decided by the rule's own
+// half of admission by signals (record.SlotRule.SignalsLet) where the pass was given a snapshot
+// (UseSignals), which holds it at a tick's pass (record.PassedTick), by a signal over its limit
+// (record.PassedSignal) or by the holders the cap counts at the ceiling or the allowance
+// (record.PassedCap); without one it starts while the holders the cap counts leave a row free, as
+// before. It gives no slot back: a holder is never judged here.
+func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if a.cap <= 0 {
 		return record.PassedCap
 	}
-	if !slotFor(entry, facts) || lending.offers(entry.Issue.Key) {
+	if !slotFor(entry, facts) {
 		return ""
 	}
 	rule := facts.Rule.OrMain()

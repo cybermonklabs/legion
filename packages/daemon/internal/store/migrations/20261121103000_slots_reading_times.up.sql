@@ -22,7 +22,7 @@
 --
 -- issue_holds and slot_waits are tables of their own rather than columns of issues and slots, so
 -- neither of those tables changes shape. Every time is written from the daemon's clock, never by
--- a column default: a replay of a recorded window writes its simulated times there.
+-- a column default.
 --
 -- Every row the tables would hold for a state that began before this release is absent, and every
 -- claim stopped before it holds no stopped_at: a holder in such a state reads its state with no

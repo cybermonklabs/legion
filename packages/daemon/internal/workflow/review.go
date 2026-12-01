@@ -166,9 +166,8 @@ const conflictConfirmWait = time.Minute
 // A line is a read whose fact committed, not every call made to GitHub: a read whose fact rolled
 // back writes none, and its caller reads again; a fact applied again under an event id already
 // applied writes none, since no handler runs for it; a read of a pull request the record does not
-// hold writes none; and a fact minted by something that read no GitHub - a test's, or the replay's
-// made-up conflict (internal/replay's conflictFor) - writes one all the same. The replay's trace
-// reads it, and its collector of git's verdicts reads each read's head and base commit from it.
+// hold writes none; and a fact minted by something that read no GitHub - a test's - writes one all
+// the same.
 const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was read"
 
 // mergeability records what GitHub's last read found for whether the pull request's head can be
@@ -176,7 +175,7 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // acts on a conflict only once a second read has confirmed it and R0's decision says the head
 // must be merged forward now (classify.ConflictNeedsMerge). Each read of a pull request the record
 // holds is logged before anything is decided of it, the reads dropped below included
-// (MergeStateReadLine, the replay's spec, R9).
+// (MergeStateReadLine).
 //
 // A head that conflicts with its base is judged in two reads (dispatch://INFRA-4374 R2). GitHub
 // computes mergeability in a background job and can answer CONFLICTING about a base it has not
@@ -1765,7 +1764,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || pr == nil {
 		return err
 	}
-	owed, err := e.mergeStateOwed(ctx, tx, pr, moved)
+	owed, _, err := e.mergeStateOwed(ctx, tx, pr, moved)
 	if err != nil || !owed {
 		return err
 	}
@@ -1774,23 +1773,23 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-// mergeStateOwed asks for a read when the head or base of an active issue's pull request moves.
-// When a technical review is recorded on the conflicting head but a merge is not yet owed,
-// a new fact such as CI settling can change whether a merge is needed. An approved review
-// can also need an updated merge state to advance.
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, error) {
+// mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
+// if any. A read is owed only when the issue exists and is in the workflow. It is owed when
+// the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
+// or when a review needs an updated merge state to advance.
+func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
-		return false, nil
+		return false, nil, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
-		return false, err
+		return false, issue, err
 	}
 	if !record.InWorkflow(*issue) {
-		return false, nil
+		return false, issue, nil
 	}
 	if moved {
-		return true, nil
+		return true, issue, nil
 	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase
 	// a round can wait on GitHub in already owes one on a head move or a base push. A round the
@@ -1800,13 +1799,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
 	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
 	if err != nil {
-		return false, err
+		return false, issue, err
 	}
 	if e.technicalReviewReadOwed(*issue, reviewer, pr) {
-		return true, nil
+		return true, issue, nil
 	}
 	r := e.reviewRound(*issue, reviewer, pr)
-	return r.waitsOnMergeState || r.outcome == roundApproved, nil
+	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
 // recordPass counts task one more pass through its steps from the one a move back goes to, which

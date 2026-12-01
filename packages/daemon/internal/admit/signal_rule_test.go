@@ -33,6 +33,19 @@ func killsSnapshot(kills, limit float64) signals.Snapshot {
 	}}
 }
 
+// signalsRule is record.MainRule admitting below P0 by signals with the cap as a ceiling
+// (signals.Ceiling), R10's start of a P0 issue outside the cap kept: the rule the rows below name
+// signals.
+func signalsRule() record.SlotRule {
+	return ruleWith("signals", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
+}
+
+// signalsBackoffRule is signalsRule with an allowance in place of the ceiling (signals.Backoff):
+// the rule the rows below name signals-backoff.
+func signalsBackoffRule() record.SlotRule {
+	return ruleWith("signals-backoff", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Backoff })
+}
+
 // signalAdmission is an admission of cap over acmeProject judging by rule, which reads each issue's
 // priority as priorities names it (prioritized), and whose every pass reads snapshot, with
 // admission by signals on.
@@ -81,7 +94,7 @@ func signalRuleReaders() []slotRuleReader {
 		{
 			reader:  "admit's capHold under signals: a signal at its limit holds every start below P0, and a P0 issue still starts",
 			changes: []string{"Signals"},
-			rule:    keptSlotRule("signals"),
+			rule:    signalsRule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -100,7 +113,7 @@ func signalRuleReaders() []slotRuleReader {
 		{
 			reader:  "admit's capHold under signals: a snapshot under every limit starts at an event's and a deadline's pass and not at a tick's",
 			changes: []string{"Signals"},
-			rule:    keptSlotRule("signals"),
+			rule:    signalsRule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				const queued = "ACME-262"
@@ -123,7 +136,7 @@ func signalRuleReaders() []slotRuleReader {
 		{
 			reader:  "admit's capHold under signals-backoff: the allowance holds a start the ceiling lets",
 			changes: []string{"Signals"},
-			rule:    keptSlotRule("signals-backoff"),
+			rule:    signalsBackoffRule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -197,7 +210,7 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 			takeSlot(t, pool, key)
 		}
 		acmeQueuedRoot(t, pool, queued, "d")
-		admission := signalAdmission(t, 3, keptSlotRule("signals"), nil, snapshot.s)
+		admission := signalAdmission(t, 3, signalsRule(), nil, snapshot.s)
 		for _, pass := range passesOfEveryKind() {
 			pass.apply(t, pool, admission)
 			var words []string
@@ -225,7 +238,7 @@ func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) 
 	seedMirrorIn(t, pool, acmeProject, blocker, "in_progress")
 	acmeQueuedRoot(t, pool, ranked, "b")
 	acmeQueuedRoot(t, pool, urgent, "c")
-	admission := signalAdmission(t, 3, keptSlotRule("signals"), map[string]record.Priority{ranked: record.P1, urgent: record.P0}, killsSnapshot(1, 2))
+	admission := signalAdmission(t, 3, signalsRule(), map[string]record.Priority{ranked: record.P1, urgent: record.P0}, killsSnapshot(1, 2))
 	tickThrough(t, pool, admission, "tick")
 	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
 		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
@@ -258,7 +271,7 @@ func TestAnUnrecordedSignalOrAnUnsetLimitHoldsNoStart(t *testing.T) {
 			pool := migratedPool(t)
 			const queued = "ACME-285"
 			acmeQueuedRoot(t, pool, queued, "a")
-			applyThrough(t, pool, signalAdmission(t, 3, keptSlotRule("signals"), nil, tc.snapshot), "pause", "project-resumed", intake.ProjectResumed{})
+			applyThrough(t, pool, signalAdmission(t, 3, signalsRule(), nil, tc.snapshot), "pause", "project-resumed", intake.ProjectResumed{})
 			if got := treeOpenForProject(t, pool, acmeProject, queued); got != tc.starts {
 				t.Errorf("the waiting root's tree is open after the pass of an event: %t, want %t", got, tc.starts)
 			}
@@ -298,7 +311,7 @@ func TestTheBackoffRuleStartsWithinItsAllowance(t *testing.T) {
 			snapshot := killsSnapshot(0, 2)
 			snapshot.Setbacks = tc.setbacks
 			passes := passesOfEveryKind()
-			passes[tc.pass].apply(t, pool, signalAdmission(t, 3, keptSlotRule("signals-backoff"), nil, snapshot))
+			passes[tc.pass].apply(t, pool, signalAdmission(t, 3, signalsBackoffRule(), nil, snapshot))
 			if got := treeOpenForProject(t, pool, acmeProject, queued); got != tc.starts {
 				t.Errorf("the waiting root's tree is open after %s: %t, want %t", passes[tc.pass].name, got, tc.starts)
 			}
@@ -325,7 +338,7 @@ func TestAPassWithNoSignalsOrSignalsOffAdmitsUnderTheCap(t *testing.T) {
 			pool := migratedPool(t)
 			const queued = "ACME-296"
 			acmeQueuedRoot(t, pool, queued, "a")
-			admission := ruledAdmission(t, 3, keptSlotRule("signals"), silent())
+			admission := ruledAdmission(t, 3, signalsRule(), silent())
 			tc.configure(admission)
 			tickThrough(t, pool, admission, "tick")
 			if !treeOpenForProject(t, pool, acmeProject, queued) {
@@ -342,7 +355,7 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	pool := migratedPool(t)
 	const queued = "ACME-297"
 	acmeQueuedRoot(t, pool, queued, "a")
-	admission := ruledAdmission(t, 3, keptSlotRule("signals"), silent())
+	admission := ruledAdmission(t, 3, signalsRule(), silent())
 	unread := errors.New("the signal facts are unreadable")
 	admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 		return signals.Snapshot{}, false, unread
@@ -369,7 +382,7 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 // no other transaction sees until the fact commits.
 func TestTheSignalReaderReadsThroughThePassTransaction(t *testing.T) {
 	pool := migratedPool(t)
-	admission := ruledAdmission(t, 3, keptSlotRule("signals"), silent())
+	admission := ruledAdmission(t, 3, signalsRule(), silent())
 	var read []string
 	admission.UseSignals(func(ctx context.Context, tx pgx.Tx, _ time.Time) (signals.Snapshot, bool, error) {
 		if tx == nil {
@@ -386,20 +399,5 @@ func TestTheSignalReaderReadsThroughThePassTransaction(t *testing.T) {
 	applyThrough(t, pool, admission, "signals", "signal-deadline", intake.SignalDeadline{At: fixedNow})
 	if want := []string{"1 mark of the deadline"}; !slices.Equal(read, want) {
 		t.Errorf("the reader read %q, want %q: the mark the deadline's fact wrote before its pass, through the pass's transaction", read, want)
-	}
-}
-
-// A pass view names the kind of the fact whose pass it is: an event's, a signal's deadline and the
-// tick, which a replay records beside each slot a pass gives out.
-func TestAPassViewNamesTheKindOfItsPass(t *testing.T) {
-	pool := migratedPool(t)
-	admission := ruledAdmission(t, 1, record.MainRule, silent())
-	var kinds []signals.PassKind
-	admission.UsePassObserver(func(view PassView) { kinds = append(kinds, view.Kind) })
-	for _, pass := range passesOfEveryKind() {
-		pass.apply(t, pool, admission)
-	}
-	if want := []signals.PassKind{signals.PassEvent, signals.PassDeadline, signals.PassTick}; !slices.Equal(kinds, want) {
-		t.Errorf("the kinds of the passes viewed = %v, want %v", kinds, want)
 	}
 }

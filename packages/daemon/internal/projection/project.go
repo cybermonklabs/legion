@@ -71,10 +71,9 @@ type Inputs struct {
 	// Now is the instant the held rows are read at (record.Store.HeldRows) and their waits are
 	// measured from.
 	Now time.Time
-	// SlotRule is the slot rule the state is read under (record.SlotRule): the daemon's own, and
-	// a replay's under the rule it replays, so the line, the held words and the answer of `why`
-	// name each issue by the rule that placed it. The zero value is the daemon's own rule
-	// (record.SlotRule.OrMain).
+	// SlotRule is the slot rule the state is read under (record.SlotRule), so the line, the held
+	// words and the answer of `why` name each issue by the rule that placed it. The zero value is
+	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
 	// HolderClaims are the project's claims as a slot holder's state reads them, read by the
 	// caller in this transaction through the statement the admission pass's tick reads them
@@ -439,11 +438,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
 	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
-	// under the rule the state is read under (Inputs.SlotRule, the daemon's own unless a replay
-	// names another), so the line, the held words and the answer of `why` below place each issue by
-	// the rule that placed it in the pass. The line it judged, the mirror rows it judged the links
-	// from and the facts it read are what each issue's view below is read from, so a member's place
-	// and every issue's `why` come from the judgement whose lists the block serves. The block
+	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
+	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
+	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
+	// view below is read from, so a member's place and every issue's `why` come from the judgement
+	// whose lists the block serves. The block
 	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
 	// the number the state gives is the number the pass admitted under.
 	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)

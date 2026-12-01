@@ -1,10 +1,10 @@
 ---
 title: Admission and workflow
 parent: daemon
-paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase]
+paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase, packages/daemon/internal/signals]
 ---
-This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
-`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
+This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, the Go Dispatch client and the definitions of the admission signals:
+`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
@@ -17,10 +17,25 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
+The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), the waits that give a slot back, the order of the line, the start of a P0 issue outside the cap, the path of a conflicting head and the mode of admission by signals.
+Every reader takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
+The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
+It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
+It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
+The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
+The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
+The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
+The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
+The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).
+`internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
+It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
+An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
+The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+
 The admission cap counts an issue from its start until it closes or leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
 A parent in `awaiting_children` gives its slot back also after its approval, since that phase is in no `KeepsSlotIn`, keeps its binding and comes back through the line; a parent held before its retro holds none until its retro starts.
 `record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
-The replay's recorded rules and its candidates keep-past-review, cover and rework-first-keep leave `BindsPastReview` off and read the phase alone, as their releases did.
 The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
 It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
 The engine writes it in the transaction of the `review_approved` transition, and only under a rule with `BindsPastReview`, marking the slot owed (`record.Store.BindSlot`).
@@ -42,6 +57,7 @@ When the daemon publishes the whole set, at boot or again after a refused update
 When a new record or a correction names a repository after boot, the daemon adds that name to the set alone, without the other name of its pair (`hearRecorded`).
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
+The engine's `merged` lists, through the same lookup, the open pull requests on the merged pull request's head branch under the record's name of the repository, and writes a `base-merged` notice on the issue of each whose issue is the daemon's own on that repository and project (`tellBaseMerged`, through `ownPullRequest`), after its guard for a merge that is already recorded, so a redelivered merge writes none, and before the close and the `pr-merged` notice; the notice changes no phase, slot or hold.
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in these passes, which read that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
 It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which a backfill fills: the boot's, or the refresher's while such a record is left (`backfillLater`).
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.

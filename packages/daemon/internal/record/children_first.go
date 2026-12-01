@@ -27,10 +27,10 @@ import (
 // LineFacts.ChildWaits.
 //
 // It is the reader of r's wait that stops the phase under way (SlotRule.WaitStopsPhase), the
-// daemon's own since cybermonklabs/legion#4592: under a rule whose wait stops nothing, the rules
-// the recorded windows ran, it names no issue, so no open child holds a started parent's start or
-// moves it into awaiting_children, and a parent that stands there all the same (one a window's
-// start state places there) has no open child read, so the admission pass takes it back
+// daemon's own since cybermonklabs/legion#4592: under a rule whose wait stops nothing, as under the
+// daemon's releases before it, it names no issue, so no open child holds a started parent's start
+// or moves it into awaiting_children, and a parent that stands there all the same has no open
+// child read, so the admission pass takes it back
 // (admit's childrenWaits). The one exception is a rule whose start may take a cover (TakeCover):
 // its wait stops no phase either, and a started parent's open children are waits a cover reads
 // (blockers.CoverWaits), so it names the started parents as the daemon's own rule does, and their

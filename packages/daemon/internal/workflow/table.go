@@ -140,9 +140,7 @@ func effectsInto(to phase.Phase) []EffectKind {
 // line beside them (movesBackRows). Under the daemon's own rule, whose conflicting head keeps its
 // phase while the base is merged forward, it is TableOf(line) row for row, so an engine running
 // the daemon's rule moves by the table of each issue's line alone and an issue with no plan rows
-// moves by Table (TestAWalkWithNoPlanRowsMovesByTodaysTable). A replay of a recorded window reads
-// the table of the rule it replays through here, so the rows a past release ran are the rule's and
-// never a second table beside the daemon's.
+// moves by Table (TestAWalkWithNoPlanRowsMovesByTodaysTable).
 func TableFor(rule record.SlotRule, line []phase.Phase) []Row {
 	trigger, _ := conflictTrigger(rule)
 	return tableUnder(trigger, line)

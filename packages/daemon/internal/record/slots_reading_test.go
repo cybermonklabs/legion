@@ -37,7 +37,7 @@ func TestTheHoldersBelowTheFirstWaitingIssueAreCountedByItsBandFirst(t *testing.
 		}
 		return keys
 	}
-	unbanded := mainRuleWith("main with the line by no priority", func(rule *SlotRule) { rule.PriorityFirst = false })
+	unbanded := ruleWith("main with the line by no priority", func(rule *SlotRule) { rule.PriorityFirst = false })
 	for _, tc := range []struct {
 		name             string
 		waiting          Priority

@@ -41,33 +41,31 @@ type nowStatement struct {
 // clockRow is the table's answer for one nowStatement. A row of kind (a) runs the statement
 // through a store built with a clock, on data the wall clock answers otherwise, and asserts the
 // clock's answer (check). A row of kind (b) says why the admission pass and the engine never run
-// the statement and the replay does not call it (never). A row is one or the other.
+// the statement (never). A row is one or the other.
 type clockRow struct {
 	statement nowStatement
 	check     func(t *testing.T)
 	never     string
 }
 
-// A replay of a recorded window runs the daemon's own admission pass and engine on a simulated
-// clock, and a statement that reads Postgres's now() reads the moment the replay ran instead: it
-// stamps a time twenty-five years from the window, or compares the window's times with that
-// moment and answers as if every lease had lapsed and every row were years old. The replay's own
-// test (internal/replay's TestReplayWritesNoWallClockTime) finds the stamps, by reading every time
-// column the replay wrote; this test covers the half that writes nothing, the comparisons, and
-// the writes of those statements on data the replay's fixture may not reach.
+// A store built with a clock (NewStoreWithClock, store.Store.UseClock) answers every moment its
+// statements stamp or compare with from that clock, so the admission pass and the engine run on it
+// at a moment of the caller's choosing: a statement that reads Postgres's now() instead stamps the
+// moment the statement ran, or compares the caller's times with that moment and answers as if
+// every lease had lapsed and every row were years old.
 //
-// It lists each string literal naming now() from the record, store, treelifecycle and replay
-// packages and fails for a statement no row answers or a row that names no statement. A row
-// checks the store's injected clock or explains why nothing a replay runs reaches the statement.
+// It lists each string literal naming now() from the record, store and treelifecycle packages and
+// fails for a statement no row answers or a row that names no statement. A row checks the store's
+// injected clock or explains why the admission pass and the engine never reach the statement.
 func TestEveryStatementThatComparesWithNowTakesTheClock(t *testing.T) {
 	module := filepath.Join("..", "..")
-	found := nowStatements(t, module, "internal/record", "internal/store", "internal/treelifecycle", "internal/replay")
+	found := nowStatements(t, module, "internal/record", "internal/store", "internal/treelifecycle")
 	rows := clockRows()
 	answered := make(map[nowStatement]bool, len(rows))
 	for _, row := range rows {
 		answered[row.statement] = true
 		if (row.check == nil) == (row.never == "") {
-			t.Errorf("the row of %s in %s runs a check and gives a reason, or does neither: a row is of kind (a), a check through a store with a clock, or of kind (b), why nothing a replay runs reaches it",
+			t.Errorf("the row of %s in %s runs a check and gives a reason, or does neither: a row is of kind (a), a check through a store with a clock, or of kind (b), why the admission pass and the engine never reach it",
 				row.statement.function, row.statement.file)
 		}
 		if !slices.Contains(found, row.statement) {
@@ -77,7 +75,7 @@ func TestEveryStatementThatComparesWithNowTakesTheClock(t *testing.T) {
 	}
 	for _, statement := range found {
 		if !answered[statement] {
-			t.Errorf("%s in %s holds a statement that reads Postgres's now(), and the table has no row of it: run it through a store built with a clock and assert the clock's answer, or say why the admission pass and the engine never run it and the replay does not call it",
+			t.Errorf("%s in %s holds a statement that reads Postgres's now(), and the table has no row of it: run it through a store built with a clock and assert the clock's answer, or say why the admission pass and the engine never run it",
 				statement.function, statement.file)
 		}
 	}
@@ -147,19 +145,19 @@ func clockRows() []clockRow {
 		{statement: nowStatement{"internal/store/idle.go", "(*Store).ReleaseIdleIssue"}, check: checkReleaseMark},
 		{statement: nowStatement{"internal/store/idle.go", "insertOutboxRow"}, check: checkPauseRows},
 		{statement: nowStatement{"internal/store/tree_lifecycle.go", "(*Store).IssueSandboxHome"},
-			never: "the Sandbox runtime's orphan sweep (internal/runtime/sandbox); a replay runs no runtime"},
+			never: "the Sandbox runtime's orphan sweep (internal/runtime/sandbox), which no admission pass or engine runs"},
 		{statement: nowStatement{"internal/store/wake.go", "CloseOpenResumes"},
-			never: "the close of a pod's open resumes inside the idle release (ReleaseIdleIssue); a replay releases no pod"},
+			never: "the close of a pod's open resumes inside the idle release (ReleaseIdleIssue), which no admission pass or engine runs"},
 		{statement: nowStatement{"internal/store/wake_take.go", "(*PodRecords).ClosePodGoneResume"},
-			never: "reached only through workflow.Config.Pods, the engine's wake of a claim whose pod a release took (workflow's wakeReleased); a replay's engine runs with no Pods, since a replay releases no pod"},
+			never: "reached only through workflow.Config.Pods, the engine's wake of a claim whose pod a release took (workflow's wakeReleased), on the daemon's store, which has no clock"},
 		{statement: nowStatement{"internal/treelifecycle/lifecycle.go", "ReserveCleanup"},
-			never: "the outbox's close of a tree after its fact commits (store.Store.ReserveWorkflowTreeCleanup, ReserveOperatorTreeCleanup); a replay finishes a close row without releasing a tree"},
+			never: "the outbox's close of a tree after its fact commits (store.Store.ReserveWorkflowTreeCleanup, ReserveOperatorTreeCleanup), which no admission pass or engine runs"},
 		{statement: nowStatement{"internal/treelifecycle/lifecycle.go", "ConfirmCleanup"},
-			never: "the outbox's confirmation of a tree's released resources (store.Store.CleanupReservedTree); a replay releases no tree"},
+			never: "the outbox's confirmation of a tree's released resources (store.Store.CleanupReservedTree), which no admission pass or engine runs"},
 		{statement: nowStatement{"internal/store/pod_replacement.go", "(*Store).RecordPodReplacement"},
-			never: "the daemon's replacement of an issue's pod (internal/daemon's podreplace.go); a replay replaces no pod"},
+			never: "the daemon's replacement of an issue's pod (internal/daemon's podreplace.go), which no admission pass or engine runs"},
 		{statement: nowStatement{"internal/store/idle.go", "a package-level declaration"},
-			never: "retroHoldsPod, the pod gate's read of a retro after a close at Postgres's clock (pods.RetroWakeHoldsSQL), which only the daemon's pod reads embed: its idle sweep (UnownedPods, LeftPods), its idle release (ReleaseIdleIssue's view), the outbox's issue_release (IssueRelease) and the cancel of a release (CancelIssueRelease, DeclineIssueRelease); a replay runs no idle sweep or release and finishes each issue_release row without acting"},
+			never: "retroHoldsPod, the pod gate's read of a retro after a close at Postgres's clock (pods.RetroWakeHoldsSQL), which only the daemon's pod reads embed: its idle sweep (UnownedPods, LeftPods), its idle release (ReleaseIdleIssue's view), the outbox's issue_release (IssueRelease) and the cancel of a release (CancelIssueRelease, DeclineIssueRelease), none of which an admission pass or the engine runs"},
 	}
 }
 
@@ -488,9 +486,8 @@ func clockPauseNotice(resumed bool) func(store.Pause) (store.PauseRow, error) {
 }
 
 // A project's pause queues its stop rows and its notice, and its resume its notice, due and
-// created at the store's clock, as a replay pauses the project its record shows paused
-// (internal/replay's driver.pause): a stop row due at the moment the replay ran would never come
-// due inside the window. The check pauses ACME, whose implementer of ACME-7 is live, reads the
+// created at the store's clock: a stop row due at the moment the statement ran would never come
+// due at the clock's moments. The check pauses ACME, whose implementer of ACME-7 is live, reads the
 // stop row and the pause's notice, then resumes ACME and reads the resume's notice.
 func checkPauseRows(t *testing.T) {
 	ctx := context.Background()
@@ -535,9 +532,8 @@ const clockRun = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
 
 // publishingClockStore is a store built with the clock whose state events are on (PublishState),
 // so each write the checks below make queues the state row whose due time it reads with the write.
-// Only the daemon turns the events on, on a store with no clock, so a replay queues none of these
-// rows; the checks hold the due time to the store's clock all the same, so that no statement of a
-// store built with one reads Postgres's.
+// Only the daemon turns the events on, on a store with no clock; the checks hold the due time to
+// the store's clock all the same, so that no statement of a store built with one reads Postgres's.
 func publishingClockStore() *Postgres {
 	records := NewStoreWithClock(clockAt)
 	records.PublishState(clockRun, nil)
@@ -629,7 +625,7 @@ func checkAdmissionBlockDue(t *testing.T) {
 }
 
 // A clear of an issue's generation keeps the clock of its merged pull request in
-// cleared_pull_requests at the store's clock, as a replay's re-admission clears one.
+// cleared_pull_requests at the store's clock, as a re-admission on a store with a clock clears one.
 func checkClearedPullRequestAt(t *testing.T) {
 	ctx := context.Background()
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
