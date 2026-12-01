@@ -704,7 +704,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 		var wrote []string
 		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpConfigureCredential,
-			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": git}},
+			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": theProgramOf(t, git)}},
 			daemon.PaneAnswers{Wrote: func(clone string) { wrote = append(wrote, clone) }})
 		if err != nil {
 			t.Fatalf("the configure-credential op: %v", err)
@@ -915,8 +915,9 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		host := paneSwitchOn(t, account, sudo, legion, environ, "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 		said := filepath.Join(panes, "codegraph-warm-"+filepath.Base(workspaceDir)+".log")
 		t.Cleanup(func() {
-			if body, err := os.ReadFile(said); t.Failed() {
-				t.Logf("the build's own log %s (%v):\n%s", said, err, body)
+			if t.Failed() {
+				read := asThePaneUser(t, context.Background(), host, "cat", said)
+				t.Logf("the build's own log %s (exit %d, %s):\n%s", said, read.Exit, read.Stderr, read.Stdout)
 			}
 		})
 
@@ -928,13 +929,15 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 		// The helper has ended, and the build it started runs on: it takes the lease the Go
 		// code takes for every warm-up of this workspace, reads the index's state and builds it.
+		// The lease is the pane user's own, in a `.codegraph` only that user enters, so it is read
+		// as that user.
 		lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
 		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
 			"the detached build to read the index's state and begin it", func() bool {
 				return slices.Equal(logLines(t, calls), []string{"status --json", "init"})
 			})
-		if _, err := os.Stat(lease); err != nil {
-			t.Errorf("the build the helper started holds no lease at %s: %v", lease, err)
+		if !thePaneUserFinds(t, host, lease) {
+			t.Errorf("the build the helper started holds no lease at %s", lease)
 		}
 		if _, err := os.Stat(said); err != nil {
 			t.Errorf("the build's log file is not under %s: %v", panes, err)
@@ -946,10 +949,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-			"the build to end and let its lease go", func() bool {
-				_, err := os.Stat(lease)
-				return errors.Is(err, os.ErrNotExist)
-			})
+			"the build to end and let its lease go", func() bool { return !thePaneUserFinds(t, host, lease) })
 	})
 
 	t.Run("find-session", func(t *testing.T) {
@@ -1160,6 +1160,54 @@ func paneSwitchOn(t *testing.T, account paneuser.Account, sudo, legion string, e
 	return host
 }
 
+// theProgramOf is the program a test's tool path names, which is the path a helper is handed:
+// fixturegit finds git and jj as the links internal/fixtureenv makes in the test user's own
+// cache, which another user cannot enter, and under the Job's sudo the helper that runs them is
+// the pane user.
+func theProgramOf(t *testing.T, tool string) string {
+	t.Helper()
+	program, err := filepath.EvalSymlinks(tool)
+	if err != nil {
+		t.Fatalf("read the program %s names: %v", tool, err)
+	}
+	return program
+}
+
+// asThePaneUser runs argv through host's run op, as the pane user, and answers what it printed
+// and its status: a file the helper made for itself is that user's, which this test's own user
+// may not read under the Job's sudo. ctx is the caller's, so a cleanup runs it after the test's
+// own context has ended.
+func asThePaneUser(t *testing.T, ctx context.Context, host paneuser.Switch, argv ...string) paneuser.RunAnswer {
+	t.Helper()
+	var got [][]byte
+	collect := func(line []byte) error { got = append(got, slices.Clone(line)); return nil }
+	if err := host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: "/"}, collect); err != nil {
+		t.Fatalf("run %q as the pane user: %v", argv, err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("the run of %q answered %d lines, want one", argv, len(got))
+	}
+	var answer paneuser.RunAnswer
+	if err := json.Unmarshal(got[0], &answer); err != nil {
+		t.Fatalf("read the answer %q: %v", got[0], err)
+	}
+	return answer
+}
+
+// thePaneUserFinds is whether path exists as the pane user sees it (`test -e`).
+func thePaneUserFinds(t *testing.T, host paneuser.Switch, path string) bool {
+	t.Helper()
+	answer := asThePaneUser(t, t.Context(), host, "test", "-e", path)
+	switch answer.Exit {
+	case 0:
+		return true
+	case 1:
+		return false
+	}
+	t.Fatalf("`test -e %s` as the pane user exited %d: %s%s", path, answer.Exit, answer.Error, answer.Stderr)
+	return false
+}
+
 // countingLock is the daemon's store lock as a row hands it over: it counts what the helper took
 // and what it let go of again.
 type countingLock struct {
@@ -1274,12 +1322,12 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 	script := strings.NewReplacer(
 		"@record@", shellprefix.Literal(rig.record),
 		"@minted@", shellprefix.Literal(rig.token),
-		"@git@", shellprefix.Literal(fixturegit.CompiledGit(t)),
+		"@git@", shellprefix.Literal(theProgramOf(t, fixturegit.CompiledGit(t))),
 	).Replace(recordsThenRunsGit)
 	if err := execfile.Write(recording, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rig.tools = map[string]string{"git": recording, "jj": fixturegit.CompiledJJ(t)}
+	rig.tools = map[string]string{"git": recording, "jj": theProgramOf(t, fixturegit.CompiledJJ(t))}
 	rig.host = paneSwitchOn(t, account, sudo, legion, environ, slices.Concat(
 		fixtureenv.Home(home),
 		[]string{

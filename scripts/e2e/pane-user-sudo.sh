@@ -110,13 +110,22 @@ provision_the_box() {
   apt-get update >>"$evidence/logs/apt.log" 2>&1 || fail "apt-get update failed; see $evidence/logs/apt.log"
   # tmux, which the daemon supervises its panes under; sudo, which a pane switches user through;
   # PostgreSQL, the daemon's store, with the client the run makes its own database with; python3,
-  # which the rig's helpers run; jq, which scripts/daemon-contract.sh and the rig read JSON with;
-  # curl, which reads the daemon's health and fetches the two tools below; and procps, for the
-  # `ps` that reads whether the pane user has a process left.
-  apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 jq curl \
-    procps ca-certificates >>"$evidence/logs/apt.log" 2>&1 ||
+  # which the rig's helpers run, with the YAML reader .github/scripts/ci-tools.sh reads its
+  # manifest with; jq, which scripts/daemon-contract.sh and the rig read JSON with; curl, which
+  # reads the daemon's health and fetches the two tools below; and procps, for the `ps` that reads
+  # whether the pane user has a process left.
+  apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 \
+    python3-yaml jq curl procps ca-certificates >>"$evidence/logs/apt.log" 2>&1 ||
     fail "the packages this proof needs did not install; see $evidence/logs/apt.log"
   note "installed $(tmux -V), $(sudo --version | sed -n 1p) and $(psql --version)"
+  # The jj the round-trip row's workspace act runs, as the pane user, at the version CI pins and
+  # held to its digest (.github/ci-tools.yaml, the `jj` row). It goes where every user runs it.
+  (
+    # shellcheck source-path=SCRIPTDIR source=../../.github/scripts/ci-tools.sh
+    source "$root/.github/scripts/ci-tools.sh" && ci_tools_fetch jj /usr/local/bin/jj
+  ) >>"$evidence/logs/jj.log" 2>&1 || fail "the pinned jj did not install; see $evidence/logs/jj.log"
+  chmod 0755 /usr/local/bin/jj
+  note "installed $(jj --version)"
 
   # The cluster the packages above made, named by postgresql-common's own tool rather than read
   # out of /etc/postgresql: it lists the version and the name of every cluster it knows.
@@ -397,8 +406,10 @@ the_daemon_found_it() {
 }
 
 # the_go_row PACKAGE NAME runs one Go row that needs a real second Unix user and a real sudo, and
-# holds it to its own `--- PASS` line. A row that has none is named in go_rows_failed and its
-# status returned, so the caller runs every row before it judges them and one run shows them all.
+# holds it to its exit status and its own top-level `--- PASS` line, which starts the line: a
+# subtest's pass line is indented, and stands in a run whose row failed. A row that has neither
+# is named in go_rows_failed and its status returned, so the caller runs every row before it
+# judges them and one run shows them all.
 the_go_row() {
   local package=$1 name=$2 status=0 log=$evidence/logs/go-$2.log
   GOTMPDIR=$work/gotmp \
@@ -408,12 +419,12 @@ the_go_row() {
     LEGION_TEST_PG_DSN=$LEGION_E2E_PG_DSN \
     go -C "$root/packages/daemon" test -v -count=1 -run "^($name)\$" \
     -exec "$work/open-to-the-pane-user" "./$package/" >"$log" 2>&1 || status=$?
-  if ! grep -q -- "--- PASS: $name" "$log"; then
-    note "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status and printed no --- PASS line for it; see $log"
+  if [ "$status" != 0 ] || ! grep -q "^--- PASS: $name (" "$log"; then
+    note "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status, and a row that passes exits 0 with a --- PASS line of its own; see $log"
     go_rows_failed+=("$name")
     return 1
   fi
-  observed "$(grep -m1 -- "--- PASS: $name" "$log") (go test -v -count=1 -run '^($name)\$' ./$package/)"
+  observed "$(grep -m1 "^--- PASS: $name (" "$log") (go test -v -count=1 -run '^($name)\$' ./$package/)"
 }
 
 # the_run is everything the daemon user does: the rig's daemon under a pane user, its panes, what
@@ -538,7 +549,7 @@ EOF
   the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule || true
   the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
   [ "${#go_rows_failed[@]}" -eq 0 ] ||
-    fail "${#go_rows_failed[@]} of the three Go rows printed no --- PASS line: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
+    fail "${#go_rows_failed[@]} of the three Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 
