@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { GoingContextInput } from "../../api/types";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { issueProject } from "../../lib/issue-key";
 import { borderDefault, card, dangerText } from "../../theme/classes";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -268,7 +268,7 @@ export function SidePanel({ wideInset }: { readonly wideInset?: WideInset }): Re
                   onKeyDown={(event) => {
                     // A key of an input method's composition is the input method's
                     // (`inputMethodKey`): the Enter that confirms a conversion sends nothing.
-                    if (inputMethodKey(event.nativeEvent) || cardKeys(event)) {
+                    if (inputMethodKey(event) || cardKeys(event)) {
                       return;
                     }
                     if (event.key === "Enter" && !event.shiftKey) {

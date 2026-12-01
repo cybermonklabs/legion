@@ -29,7 +29,7 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   backdrop50,
   badgeLow,
@@ -1002,7 +1002,7 @@ function SearchNarrowing({
               onKeyDown={(event) => {
                 // An Enter that ends or moves an input method's composition is the composition's
                 // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event.nativeEvent)) {
+                if (event.key === "Enter" && !inputMethodKey(event)) {
                   event.preventDefault();
                   takeAuthor();
                 }
@@ -1647,7 +1647,7 @@ function PaletteDialog({
   // moves no chip (Tab, Backspace), opens no filters, and the Enter that confirms a conversion
   // opens no row.
   const handleSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (inputMethodKey(event.nativeEvent)) return;
+    if (inputMethodKey(event)) return;
     if (event.key === "Escape" && answerStoppable) {
       // The dialog's own Escape, which closes the bar, never hears this one, and the browser's
       // own Escape in a search box, which empties it, is cancelled: the box keeps its words.

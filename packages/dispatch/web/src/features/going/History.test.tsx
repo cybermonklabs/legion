@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition below, which user-event has no form for
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerRoute } from "../../__tests__/send-answers";
@@ -673,9 +673,8 @@ test("an Enter that confirms an input method's conversion in History's box opens
     await screen.findAllByTestId("going-history-conversation");
     const filter = screen.getByRole("searchbox", { name: "Filter history" });
     await user.type(filter, "split");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(filter, { isComposing: true, key: "Enter" });
-    fireEvent.keyDown(filter, { isComposing: false, key: "Enter", keyCode: 229 });
+    pressInputMethodKey(filter, "Enter", COMPOSING);
+    pressInputMethodKey(filter, "Enter", KEY_CODE_229);
     expect(opened).toBe(0);
     expect(goingState().conversation).toBeUndefined();
     expect(filter).toHaveFocus();

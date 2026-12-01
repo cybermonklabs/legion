@@ -5,7 +5,7 @@ import { goingConversationsQuery } from "../../api/queries";
 import type { GoingConversation } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   surfaceMutedBg,
   surfaceMutedHoverBg,
@@ -307,7 +307,7 @@ export function History({ onOpen }: { readonly onOpen: () => void }): ReactNode 
         onKeyDown={(event) => {
           // A key of an input method's composition is the input method's (`inputMethodKey`): the
           // Enter that confirms a conversion opens no conversation.
-          if (inputMethodKey(event.nativeEvent)) return;
+          if (inputMethodKey(event)) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
             list.current?.querySelector<HTMLElement>("[data-history-row]")?.focus();

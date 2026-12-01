@@ -1,11 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition below, which user-event has no form for
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRoute } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { GoingPlanAnswer, GoingRun } from "../../api/types";
@@ -474,9 +474,8 @@ test("an Enter that confirms an input method's conversion in the panel's box sen
     renderPanel();
     const box = screen.getByRole("textbox", { name: "Ask the command bar" });
     await user.type(box, started.words);
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(box, { isComposing: true, key: "Enter" });
-    fireEvent.keyDown(box, { isComposing: false, key: "Enter", keyCode: 229 });
+    pressInputMethodKey(box, "Enter", COMPOSING);
+    pressInputMethodKey(box, "Enter", KEY_CODE_229);
     expect(box).toHaveValue(started.words);
     expect(goingState().starting).toBeUndefined();
     expect(starts.start).not.toHaveBeenCalled();
