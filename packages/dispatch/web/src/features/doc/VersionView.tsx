@@ -40,7 +40,8 @@ export interface VersionViewProps {
    *  is marked. */
   changeBaseline?: ChangeBaseline;
   createdAt: string | undefined;
-  /** Where the version's words stand, for Define (`documentPlace`); undefined offers no Define. */
+  /** Where the version's words stand, for Define (`documentPlace`), whose definitions name the
+   *  version drawn (`version`); undefined offers no Define. */
   definePlace: DefinitionPlace | undefined;
   highlight: Highlight | undefined;
   /** The issue the document is on, which the version's text is a text of; null for a project
@@ -86,7 +87,12 @@ export function VersionView({
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
-  const { define, popover: definition } = useDocumentDefine(root, definePlace, asks, "d");
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace === undefined ? undefined : { ...definePlace, version },
+    asks,
+    "d"
+  );
   // `d` defines words selected in this version, in the scope of the page it is drawn on.
   useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
   // The signed-in person reaches the editor as their login alone, and the effect below depends

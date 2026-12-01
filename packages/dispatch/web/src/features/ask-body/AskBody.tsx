@@ -70,7 +70,6 @@ import {
   ASK_LINE_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
-import { DeclineControl } from "./DeclineControl";
 import { EarlierApproval } from "./EarlierApproval";
 import { useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -419,9 +418,12 @@ export function AskBody({
   const menu = useAskCardMenu({
     answerFieldRef,
     assignee: ask.issue?.assignee ?? null,
+    decline,
     form,
     formRef,
     marks,
+    onDeclined: onAnswered,
+    palette,
     rewriting,
     root,
     submitHintId,
@@ -433,6 +435,7 @@ export function AskBody({
     actionsRef: menu.actionsRef,
     answerFieldRef,
     define: menu.define,
+    defines: menu.defines,
     form,
     name: quote?.answer,
     root,
@@ -911,19 +914,6 @@ export function AskBody({
           />
         ) : null}
       </form>
-      {/* The person's way out of a question they will not answer, which the menu and `n` open.
-          An approval request has none: it is answered with Approve or Request changes. */}
-      {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
-        <DeclineControl
-          ask={displayedAsk}
-          decline={decline}
-          marks={marks}
-          onDeclined={onAnswered}
-          onOpenChange={menu.setDeclineOpen}
-          open={menu.declineOpen}
-          palette={palette}
-        />
-      ) : null}
       {menu.overlays}
     </>
   );

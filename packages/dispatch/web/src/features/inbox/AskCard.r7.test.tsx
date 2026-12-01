@@ -16,6 +16,7 @@ import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 
@@ -125,6 +126,89 @@ test("an open question's menu holds its other actions in three groups, each with
     );
   } finally {
     view.unmount();
+  }
+});
+
+/** Selects every word under `element`, as a reader's drag over it would. */
+function selectWordsOf(element: Element): void {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+}
+
+// An anchored ask's quote and its document's name are the document's words, not the ask's: a
+// selection of them offers no Define - the menu's item is refused as with nothing selected, `d`
+// defines nothing and the selection bar offers Quote reply alone - and `q` still quotes them into
+// the answer box. Words of the question are defined as on any open ask.
+test("a selection of an anchored ask's quote offers no Define, and q still quotes it", async () => {
+  const user = userEvent.setup();
+  const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  const ask: Ask = {
+    ...openAsk({
+      anchor: {
+        artifact_id: "artifact-design",
+        block_id: "section-1",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "The chosen passage.",
+        version: 1,
+      },
+    }),
+    anchor_artifact: {
+      name: "Design notes",
+      primary: false,
+      project: "CORE",
+      slug: "design-notes",
+    },
+  };
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    await screen.findByRole("radio", { name: /^Ship/ });
+    const chevron = screen.getByRole("button", { name: "More actions" });
+    const defineItem = () => screen.getByRole("menuitem", { name: "Define selected words" });
+    const anchor = view.container.querySelector("[data-ask-anchor]");
+    const quote = anchor?.querySelector("blockquote");
+    const documentLink = anchor?.querySelector("a");
+    if (quote == null || documentLink == null) throw new Error("the card drew no anchor");
+    expect(quote.textContent).toBe("The chosen passage.");
+    expect(documentLink.textContent).toBe("Design notes");
+    for (const anchorWords of [quote, documentLink]) {
+      act(() => chevron.focus());
+      selectWordsOf(anchorWords);
+      await user.click(chevron);
+      expect(defineItem()).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Escape}");
+      await user.keyboard("d");
+      expect(quotableSelection()).not.toBeNull();
+      expect(quotableSelection()?.define).toBeUndefined();
+    }
+    expect(defineWords).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-define-popover]")).toBeNull();
+
+    // Quote reply takes the quote.
+    act(() => chevron.focus());
+    selectWordsOf(quote);
+    await user.keyboard("q");
+    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveValue(
+      "> The chosen passage.\n\n"
+    );
+
+    // The question's words are the ask's own: the menu, the bar and `d` define them.
+    act(() => chevron.focus());
+    selectWordsOf(screen.getByText(ask.question));
+    await user.click(chevron);
+    expect(defineItem()).toHaveAttribute("aria-disabled", "false");
+    await user.keyboard("{Escape}");
+    expect(quotableSelection()?.define).toBeDefined();
+    await user.keyboard("d");
+    expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
+      { ask_id: ask.id, words: [ask.question] },
+    ]);
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
   }
 });
 

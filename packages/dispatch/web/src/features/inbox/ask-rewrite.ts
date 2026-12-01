@@ -43,5 +43,10 @@ export function newerRewrite(
 
 /** Where the words a reader selected stand, as `POST /api/v1/definitions` names it: in an ask,
  *  a decision block's included (`ask_id`), or in a document of an issue or a project, by its id
- *  (`document`), which Dispatch reads at its latest version. */
-export type DefinitionPlace = { readonly ask_id: string } | { readonly document: string };
+ *  (`document`). `version` is the saved version of the document the page draws (`VersionView`),
+ *  at which Dispatch reads the document, and a decision block's question and options; the live
+ *  document names none, and is read at its latest version. */
+export type DefinitionPlace = (
+  | { readonly ask_id: string }
+  | { readonly document: string }
+) & { readonly version?: number };

@@ -60,7 +60,8 @@ import {
 } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { ALT_KEY_LABEL, MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../shell/keymap";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { keyTokens } from "../shell/ShortcutHelp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -93,6 +94,10 @@ import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
+
+/** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
+ *  Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key. */
+const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same
@@ -454,7 +459,9 @@ export function ProofDocument({
   const definable = definePlace !== undefined;
   const defineRetryKey =
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
-      ? `${MOD_KEY_LABEL}+${ALT_KEY_LABEL}+Y`
+      ? keyTokens(DEFINE_IN_EDITOR_KEYS)
+          .map(({ token }) => token)
+          .join(" ")
       : "d";
   const { define, popover: definition } = useDocumentDefine(
     root,
@@ -720,8 +727,7 @@ export function ProofDocument({
           {
             id: "define-selection-in-editor",
             inEditable: true,
-            // Free in browsers, macOS and Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key.
-            keys: "$mod+Alt+y",
+            keys: DEFINE_IN_EDITOR_KEYS,
             label: "Define the selected words",
             run: () => editorRef.current?.defineSelection(),
             when: editingSelection,

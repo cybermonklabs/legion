@@ -1,7 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
@@ -35,7 +34,7 @@ function renderPopover({
   onClose = () => {},
   place = { ask_id: "ask-1" },
   range = document.createRange(),
-  retryKey,
+  retryKey = "d",
 }: {
   onClose?: () => void;
   place?: { readonly ask_id: string } | { readonly document: string };
@@ -73,7 +72,6 @@ test("an ask or read-view error names d as the key to try again", async () => {
   expect(
     await within(dialog).findByText("Dispatch could not define these words. Press d to try again.")
   ).toBeTruthy();
-  expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 test("a document edit-view error names Ctrl+Alt+Y instead of d", async () => {
@@ -90,25 +88,6 @@ test("a document edit-view error names Ctrl+Alt+Y instead of d", async () => {
     )
   ).toBeTruthy();
   expect(dialog.textContent).not.toContain("Press d");
-  expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
-});
-
-test("without a retryKey, a failed definition offers a Try again button that retries", async () => {
-  const user = userEvent.setup();
-  const defineWords = spyOn(api, "defineWords")
-    .mockRejectedValueOnce(new ApiError(422, { code: "DEFINITION_INPUT", error: "Cannot define" }))
-    .mockResolvedValueOnce(definitionOf("lease", "A timed claim on a shard."));
-  restores.push(defineWords);
-
-  renderPopover({ place: { document: "doc-1" } });
-  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
-  expect(await within(dialog).findByText("Dispatch could not define these words.")).toBeTruthy();
-  expect(dialog.textContent).not.toContain("Press ");
-
-  const retry = within(dialog).getByRole("button", { name: "Try again" });
-  await user.click(retry);
-  expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
-  expect(defineWords).toHaveBeenCalledTimes(2);
 });
 
 test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {

@@ -45,14 +45,17 @@ function selectedBlock(root: HTMLElement | null): string | undefined {
  * The editor's `onDefine` for the document drawn under `root`, and the answer it opens. Words in
  * one of the document's decision blocks are words of its ask (`asks`, by `block_id`), which get
  * an ask's definition, the asking agent's answer with it; every other word is the document's.
- * `define` is one function for the view's life, since the editor is built with it: it reads
- * `place` and `asks` as they stand when it is pressed.
+ * Both name the version `place` names, the saved version the page draws, so Dispatch reads the
+ * document and a block's question and options as the reader reads them. `retryKey` is the key
+ * that defines here, which a failed definition names. `define` is one function for the view's
+ * life, since the editor is built with it: it reads `place` and `asks` as they stand when it is
+ * pressed.
  */
 export function useDocumentDefine(
   root: RefObject<HTMLElement | null>,
   place: DefinitionPlace | undefined,
-  asks: readonly Pick<Ask, "block_id" | "id">[] = [],
-  retryKey?: string
+  asks: readonly Pick<Ask, "block_id" | "id">[],
+  retryKey: string
 ): { define: () => void; popover: ReactNode } {
   const [shown, setShown] = useState<
     { readonly place: DefinitionPlace; readonly words: SelectedWords } | undefined
@@ -65,7 +68,16 @@ export function useDocumentDefine(
     if (selected === null || where === undefined) return;
     const block = selectedBlock(root.current);
     const ask = block === undefined ? undefined : current.find((one) => one.block_id === block);
-    setShown({ place: ask === undefined ? where : { ask_id: ask.id }, words: selected });
+    const { version } = where;
+    setShown({
+      place:
+        ask === undefined
+          ? where
+          : version === undefined
+            ? { ask_id: ask.id }
+            : { ask_id: ask.id, version },
+      words: selected,
+    });
   }, [root]);
   return {
     define,

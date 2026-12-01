@@ -1,14 +1,7 @@
-import {
-  type Dispatch,
-  type ReactNode,
-  type RefObject,
-  type SetStateAction,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from "react";
 
+import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { Ask } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import type { MentionFieldHandle } from "../conversation/MentionField";
@@ -21,7 +14,8 @@ import { type AskHandOnWrite, useAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectionBar";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
 import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
-import type { TextMarks } from "./ask-text";
+import type { AskPalette, TextMarks } from "./ask-text";
+import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
 
 /** The card's split button and the actions its menu holds, as `useAskCardMenu` answers them. */
@@ -33,16 +27,17 @@ export interface AskCardMenu {
   readonly actionsRef: RefObject<HTMLDivElement | null>;
   /** Whether the answer box asks a question back rather than answering. */
   readonly askingBack: boolean;
-  /** Whether Decline to answer's dialog is open (`DeclineControl`), which the menu and `n` open. */
-  readonly declineOpen: boolean;
   /** Opens Define on the words selected in the body's question or options; false when none
    *  are. */
   readonly define: () => boolean;
+  /** Whether Define takes the words selected now: words of the body outside any field, none of
+   *  them the anchor's (`AskAnchorHeader`'s `data-ask-anchor`). */
+  readonly defines: () => boolean;
   /** The hand-on write that Hand this question to… makes. */
   readonly handOn: AskHandOnWrite;
-  /** What the menu opens over the card: Hand this question to…'s picker, and Define. */
+  /** What the menu opens over the card: Decline to answer's dialog, Hand this question to…'s
+   *  picker, and Define. */
   readonly overlays: ReactNode;
-  readonly setDeclineOpen: Dispatch<SetStateAction<boolean>>;
   /** The open ask's action, Answer, or Ask back while the reader asks a question back, and the
    *  menu of the card's other actions. */
   readonly splitButton: ReactNode;
@@ -60,9 +55,12 @@ export interface AskCardMenu {
 export function useAskCardMenu({
   answerFieldRef,
   assignee,
+  decline,
   form,
   formRef,
   marks,
+  onDeclined,
+  palette,
   rewriting,
   root,
   submitHintId,
@@ -72,10 +70,16 @@ export function useAskCardMenu({
   answerFieldRef: RefObject<MentionFieldHandle | null>;
   /** The assignee of the ask's own issue, whom the picker lists first. */
   assignee: string | null;
+  /** Decline to answer's write (`DeclineControl`). */
+  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   form: AskAnswerForm;
   /** The answer form, which the card's key sends. */
   formRef: RefObject<HTMLFormElement | null>;
   marks?: TextMarks;
+  /** Called once the server has recorded the reader's decline. */
+  onDeclined?: (id: string) => void;
+  /** The palette Decline to answer's dialog draws in. */
+  palette: AskPalette;
   rewriting: AskRewrite;
   /** The body's root while it draws an ask to answer: Define reads the words selected in it. */
   root: HTMLElement | null;
@@ -139,8 +143,9 @@ export function useAskCardMenu({
   const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? askingBack) : null;
   if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
   const sendsQuestionBack = pressAskedBack ?? askingBack;
-  /** The words the reader selected in the body's question or options, outside any field. */
-  const selectionInCard = () => {
+  /** The words the reader selected in the body, outside any field: the card's `q` and `d` apply
+   *  over them (`hasSelection`), and `q` quotes them. */
+  const wordsInCard = () => {
     const active = document.activeElement;
     if (
       (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
@@ -151,6 +156,16 @@ export function useAskCardMenu({
     }
     return selectedWordsIn(root);
   };
+  /** Those words where Define takes them: none where the selection reaches into the anchor's
+   *  quote or its document link (`AskAnchorHeader`), the words of the document the ask is
+   *  anchored in, which Define is not offered over. */
+  const selectionInCard = () => {
+    const selected = wordsInCard();
+    const anchor = root?.querySelector("[data-ask-anchor]");
+    return selected !== null && anchor != null && selected.range.intersectsNode(anchor)
+      ? null
+      : selected;
+  };
   const openDefine = (picked: SelectedWords | null) => {
     if (picked === null) return false;
     setDefinition(picked);
@@ -158,6 +173,7 @@ export function useAskCardMenu({
     stepAsideFromSelection();
     return true;
   };
+  const define = () => openDefine(selectionInCard());
   const changeMenuOpen = (open: boolean) => {
     if (open) setMenuSelection(selectionInCard());
     setMenuOpen(open);
@@ -169,9 +185,9 @@ export function useAskCardMenu({
       : {
           askBack: isOpen ? startAskBack : undefined,
           decline: declinable ? () => setDeclineOpen(true) : undefined,
-          define: () => openDefine(selectionInCard()),
+          define,
           handOn: isOpen ? () => setHandOnOpen(true) : undefined,
-          hasSelection: () => selectionInCard() !== null,
+          hasSelection: () => wordsInCard() !== null,
           rewrite: isApproval || !isOpen ? undefined : rewriting.start,
           // An answer sent before a pasted picture lands would go without it, so the card's key
           // waits for the upload, as Answer and the answer box's own modified Enter do.
@@ -263,6 +279,19 @@ export function useAskCardMenu({
   );
   const overlays = (
     <>
+      {/* The person's way out of a question they will not answer, which the menu and `n` open.
+          An approval request has none: it is answered with Approve or Request changes. */}
+      {declinable ? (
+        <DeclineControl
+          ask={displayedAsk}
+          decline={decline}
+          marks={marks}
+          onDeclined={onDeclined}
+          onOpenChange={setDeclineOpen}
+          open={declineOpen}
+          palette={palette}
+        />
+      ) : null}
       {handOnOpen ? (
         <PeoplePicker
           anchorRef={actionsRef}
@@ -290,11 +319,10 @@ export function useAskCardMenu({
     actions,
     actionsRef,
     askingBack,
-    declineOpen,
-    define: () => openDefine(selectionInCard()),
+    define,
+    defines: () => selectionInCard() !== null,
     handOn,
     overlays,
-    setDeclineOpen,
     splitButton,
     stopAskingBack,
   };

@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
 import type { Ask, DefineInput, Definition } from "../../api/types";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { useDocumentDefine } from "./document-define";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -19,13 +20,15 @@ afterEach(() => {
 
 function DocumentHost({
   asks,
+  place,
   retryKey,
 }: {
   asks: readonly Pick<Ask, "block_id" | "id">[];
-  retryKey?: string;
+  place: DefinitionPlace;
+  retryKey: string;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { define, popover } = useDocumentDefine(root, { document: "doc-1" }, asks, retryKey);
+  const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
   return (
     <div>
       <button onClick={define} type="button">
@@ -46,7 +49,8 @@ function DocumentHost({
   );
 }
 
-function renderHost(retryKey?: string) {
+/** The document `doc-1` drawn live, or at the saved version `version`. */
+function renderHost(retryKey: string, version?: number) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -58,6 +62,7 @@ function renderHost(retryKey?: string) {
             { block_id: "b-1", id: "ask-1" },
             { block_id: "b-2", id: "ask-2" },
           ]}
+          place={version === undefined ? { document: "doc-1" } : { document: "doc-1", version }}
           retryKey={retryKey}
         />
       </QueryClientProvider>
@@ -141,6 +146,26 @@ test("a selection starting in the document and running into a decision block, or
   expect(calls).toHaveLength(2);
   expect(calls[0]).toMatchObject({ document: "doc-1" });
   expect(calls[1]).toMatchObject({ document: "doc-1" });
+});
+
+// A saved version the page draws names itself, for the document's own words and for a decision
+// block's: Dispatch reads the words where the reader reads them, the block's question as that
+// version holds it, and not the latest version's.
+test("a saved version names its version, for a selection of the document and of a decision block", async () => {
+  const user = userEvent.setup();
+  const { calls } = mockDefinition();
+  renderHost("d", 3);
+  const after = screen.getByTestId("after");
+  selectBetween(after, after);
+  await user.click(screen.getByRole("button", { name: "Define" }));
+  expect(await screen.findByText("Defined.")).toBeTruthy();
+  const block1 = screen.getByTestId("block-1");
+  selectBetween(block1, block1);
+  await user.click(screen.getByRole("button", { name: "Define" }));
+  expect(calls).toEqual([
+    { document: "doc-1", version: 3, words: ["After the block in the document."] },
+    { ask_id: "ask-1", version: 3, words: ["Which shard moves first?"] },
+  ]);
 });
 
 test("useDocumentDefine passes its retryKey to the popover on error", async () => {

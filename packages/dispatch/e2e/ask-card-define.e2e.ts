@@ -6,6 +6,7 @@ import { agentRow, openAgents, setLiveSessions, setSessionState } from "./agents
 import {
   createAgentMessage,
   createProjectDocument,
+  editArtifact,
   getArtifactText,
   getEventLog,
   getIssueEvents,
@@ -16,6 +17,7 @@ import {
 } from "./api";
 import {
   askNow,
+  asTester,
   badgeOf,
   callsOf,
   DEFINE_PROMPT,
@@ -29,6 +31,7 @@ import {
   openSurface,
   PROJECT,
   QUESTION,
+  REF_LINE,
   rewriteRule,
   type Seeded,
   SURFACES,
@@ -419,4 +422,185 @@ test("a definition is its reader's alone, and its words are her words", async ({
   );
   expect(refused).toContain("403");
   expect(refused).toContain("READER_WORDS_FORBIDDEN");
+});
+
+/** The answer to the next `POST /api/v1/definitions` the page sends. */
+function nextDefinition(page: Page) {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/v1/definitions"
+  );
+}
+
+/** The selection bar's actions over the selected words, each as it reads: its name, then its
+ *  key. */
+function barActions(page: Page): Locator {
+  return page.locator("[data-selection-bar] [data-selection-action]");
+}
+
+// An anchored ask's quote is words of the document it is anchored in, not the ask's: the card
+// offers Quote reply over them and no Define.
+// SLOW(>=2s): a seed, a page, the quote selected and pressed, then the question's words defined.
+test("an anchored ask's quote offers no Define and d over it sends no definition, while Quote reply takes it", async ({
+  browser,
+}) => {
+  await seedProject();
+  // The margin's question is anchored to a word of the spec, which its card quotes above the
+  // question on every surface, the reading pane's among them.
+  const seeded = await seedSurface("margin");
+  await setModelRules([defineRule(WORDS, MEANING, [])]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const posted: unknown[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/definitions"
+      ) {
+        posted.push(request.postDataJSON());
+      }
+    });
+    const hand = await openSurface(page, "reading pane", seeded);
+    const quote = hand.card.locator("[data-ask-anchor] blockquote");
+    await expect(quote).toHaveText("mirror");
+
+    // Over the quote the bar offers Quote reply alone, the menu's Define is refused, and d
+    // defines nothing.
+    await hand.grab();
+    await selectWords(quote, "mirror");
+    await expect(barActions(page)).toHaveText(["Quote replyq"]);
+    await hand.card.locator("[data-ask-menu-button]").click();
+    await expect(page.locator('[data-ask-menu] [data-ask-menu-item="define"]')).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-ask-menu]")).toHaveCount(0);
+    await page.keyboard.press("d");
+    await expect(popover(page)).toHaveCount(0);
+
+    // q quotes it into the answer box.
+    await page.keyboard.press("q");
+    await expect(hand.card.locator("[data-ask-answer]")).toHaveValue("> mirror\n\n");
+
+    // Words of the question are the ask's own: the bar offers Define over them, and d defines
+    // them. Theirs is the one definition the page sent.
+    await hand.grab();
+    await selectWords(hand.question, WORDS);
+    await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+    const defined = nextDefinition(page);
+    await page.keyboard.press("d");
+    const response = await defined;
+    expect(response.status(), await response.text()).toBe(201);
+    await expect(popover(page)).toContainText(MEANING);
+    expect(posted).toEqual([{ ask_id: seeded.askId, words: [WORDS] }]);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The title of the issue the question's `Ref:` line names (`REF_LINE`), which the card draws in
+ *  place of the reference, after the issue's key: words the question holds only as it is drawn. */
+const REFERENCED_TITLE = "Mirror cutover";
+
+// SLOW(>=2s): a seed, a page and a definition.
+test("Define of the title a question's reference is drawn as answers beside the words, and the asking agent gets them", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane", { title: REFERENCED_TITLE });
+  // The question's `Ref:` line names the question's own issue.
+  expect(REF_LINE).toBe(`Ref: dispatch://${seeded.issueKey}`);
+  await setLiveSessions([TESTER]);
+  await setModelRules([defineRule(REFERENCED_TITLE, MEANING, [])]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await expect(hand.question).toContainText(`${seeded.issueKey} ${REFERENCED_TITLE}`);
+    const defined = nextDefinition(page);
+    await hand.grab();
+    await selectWords(hand.question, REFERENCED_TITLE);
+    await page.keyboard.press("d");
+    const response = await defined;
+    expect(response.status(), await response.text()).toBe(201);
+    expect(response.request().postDataJSON()).toEqual({
+      ask_id: seeded.askId,
+      words: [REFERENCED_TITLE],
+    });
+    const { id } = (await response.json()) as { id: string };
+    await expect(popover(page)).toContainText(MEANING);
+
+    // The title is the ask's own words as the card draws them: its side question carries them to
+    // the asking agent.
+    const asked = await sideQuestions();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });
+    expect(asked[0]?.body).toContain(REFERENCED_TITLE);
+    expect(asked[0]?.body).toContain(SIDE_QUESTION);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The decision block's question as version 2 of the spec asks it, and words of version 1's
+ *  question that version 2's does not hold. */
+const LATER_QUESTION = "Should the mirror check go first?";
+const EARLIER_WORDS = "ledger moves";
+
+// SLOW(>=2s): a seed, a second version, a page and a definition.
+test("Define in a decision block of a past version names that version, and the asking agent gets the block's words as it asks them there", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  // Version 2 asks the block's question in other words, so only version 1's holds the words.
+  expect(QUESTION).toContain(EARLIER_WORDS);
+  expect(LATER_QUESTION).not.toContain(EARLIER_WORDS);
+  await editArtifact(
+    seeded.artifactId,
+    { ops: [{ find: QUESTION, op: "replace", with: LATER_QUESTION }] },
+    asTester
+  );
+  const latest = await getArtifactText(seeded.artifactId);
+  expect(latest.version).toBe(2);
+  expect(latest.markdown).toContain(LATER_QUESTION);
+  await setLiveSessions([TESTER]);
+  await setModelRules([defineRule(EARLIER_WORDS, MEANING, [])]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const view = await openReadView(
+      page,
+      `/issues/${seeded.issueKey}/artifacts/spec?v=1`,
+      QUESTION
+    );
+    const block = view.locator('[data-proof-block-type="ask"]');
+    // The block names who asked once the document's asks are read: its words are its ask's.
+    await expect(block.locator("[data-dispatch-ask-asked]")).toBeVisible();
+    const defined = nextDefinition(page);
+    await selectWords(block.locator("[data-proof-block-content]"), EARLIER_WORDS);
+    await page.keyboard.press("d");
+    const response = await defined;
+    expect(response.status(), await response.text()).toBe(201);
+    expect(response.request().postDataJSON()).toEqual({
+      ask_id: seeded.askId,
+      version: 1,
+      words: [EARLIER_WORDS],
+    });
+    const { id } = (await response.json()) as { id: string };
+    await expect(popover(page)).toContainText(MEANING);
+
+    // Dispatch read the block's question at version 1, which holds the words: its side question
+    // carries them to the asking agent.
+    const asked = await sideQuestions();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });
+    expect(asked[0]?.body).toContain(EARLIER_WORDS);
+    expect(asked[0]?.body).toContain(SIDE_QUESTION);
+  } finally {
+    await alice.close();
+  }
 });

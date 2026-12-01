@@ -138,6 +138,10 @@ export interface QuoteTarget {
   readonly quote: (blocks: readonly string[]) => void;
   /** Present where the text offers Define (an ask's words): opens it on the selection. */
   readonly define?: () => void;
+  /** Whether Define takes the words selected now, where the text offers it (`define`): an ask's
+   *  card takes none of the document words its anchor quotes. Absent, it takes every selection
+   *  of the text's words. */
+  readonly defines?: () => boolean;
 }
 
 /** Each text's target; `null` for a text whose thread takes no reply now, which no text around
@@ -186,11 +190,13 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
 }
 
 /** A selection of words the reader may quote: the text that holds them, their Markdown blocks,
+ *  Define on them where their text offers it and takes them (`QuoteTarget.define`, `defines`),
  *  and where they and that text stand on screen: the whole selection's box, its first line's,
  *  and the text's own column. */
 export interface QuotableSelection {
   readonly target: QuoteTarget;
   readonly blocks: readonly string[];
+  readonly define: (() => void) | undefined;
   readonly rect: DOMRect;
   readonly firstLine: DOMRect;
   readonly column: DOMRect;
@@ -227,7 +233,8 @@ export function quotableSelection(): QuotableSelection | null {
       const column = box.width > 0 ? box : (node.parentElement?.getBoundingClientRect() ?? box);
       const rect = range.getBoundingClientRect();
       const firstLine = [...range.getClientRects()].find((line) => line.width > 0) ?? rect;
-      return { blocks, column, firstLine, rect, target };
+      const define = target.defines?.() === false ? undefined : target.define;
+      return { blocks, column, define, firstLine, rect, target };
     }
     node = node.parentNode;
   }
@@ -279,9 +286,10 @@ export function quoteReplyKey(
 }
 
 /** The binding `d` is, for a host that decides when it applies: Define on the selected words,
- *  where the text holding them offers it (an ask's words, `QuoteTarget.define`). */
+ *  where the text holding them offers it and takes them (an ask's words,
+ *  `QuotableSelection.define`). */
 export function defineSelectionKey(
-  when: () => boolean = () => quotableSelection()?.target.define !== undefined
+  when: () => boolean = () => quotableSelection()?.define !== undefined
 ): KeyBinding {
   return {
     id: "define-selected-ask-words",
@@ -289,7 +297,7 @@ export function defineSelectionKey(
     label: "Define selected words of an ask",
     // The palette's own field takes the selection, so a row of it would define nothing.
     palette: false,
-    run: () => quotableSelection()?.target.define?.(),
+    run: () => quotableSelection()?.define?.(),
     when,
   };
 }

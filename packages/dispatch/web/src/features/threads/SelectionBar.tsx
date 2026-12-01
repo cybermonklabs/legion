@@ -188,7 +188,7 @@ export function SelectionBar(): ReactNode {
 
   if (shown === null) return null;
   const { selection, touch } = shown;
-  const define = selection.target.define;
+  const define = selection.define;
   return createPortal(
     <div
       aria-label="Selected words"

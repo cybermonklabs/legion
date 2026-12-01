@@ -26,8 +26,9 @@ const KEY_GLYPHS: Record<string, string> = {
   Escape: "Esc",
 };
 
-/** Each step of a chord as shown (`$mod+k` → `⌘+k`), keyed by its position so `g g` renders twice. */
-function keyTokens(keys: string): { key: string; token: string }[] {
+/** Each step of a chord as shown (`$mod+k` → `⌘+k`), keyed by its position so `g g` renders twice:
+ *  how a binding's keys are drawn for the reader, here and wherever a page names them. */
+export function keyTokens(keys: string): { key: string; token: string }[] {
   return keys
     .trim()
     .split(/\s+/)

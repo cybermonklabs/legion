@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
-import { CLIPPING_OVERFLOW } from "../../components/focus-place";
+import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import {
   borderDefault,
@@ -100,28 +100,11 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
 
 /** Where the words of `range` stand now, or null once the reader can see none of them: their
  *  box is empty (no width and no height, as a range whose words left the page or collapsed
- *  gives), or lies outside the window, or outside a box around them whose overflow clips
- *  (`CLIPPING_OVERFLOW`), short of the body and the root, whose overflow is the window's. */
+ *  gives), or out of the reader's sight (`boxInSight`). */
 function shownBox(range: Range): DOMRect | null {
   const box = range.getBoundingClientRect();
-  const outside = (edges: DOMRect) =>
-    box.bottom <= edges.top ||
-    box.top >= edges.bottom ||
-    box.right <= edges.left ||
-    box.left >= edges.right;
   if (box.width === 0 && box.height === 0) return null;
-  if (outside(new DOMRect(0, 0, window.innerWidth, window.innerHeight))) return null;
-  const start = range.commonAncestorContainer;
-  for (
-    let element = start instanceof Element ? start : start.parentElement;
-    element !== null && element !== document.body && element !== document.documentElement;
-    element = element.parentElement
-  ) {
-    const { overflowX, overflowY } = getComputedStyle(element);
-    const clips = CLIPPING_OVERFLOW[overflowX] === true || CLIPPING_OVERFLOW[overflowY] === true;
-    if (clips && outside(element.getBoundingClientRect())) return null;
-  }
-  return box;
+  return boxInSight(box, range.commonAncestorContainer);
 }
 
 /** Whether the asking session's answer may still come: its side question waits, and its time
@@ -243,9 +226,9 @@ export function DefinePopover({
   /** The selection's box when Define was pressed, in viewport coordinates: the press itself, and
    *  the box the popover is first placed beside. */
   rect: DOMRect;
-  /** The key that opens Define where this popover was opened (`d`, or `Ctrl+Alt+Y` in an
-   *  editable document). When omitted, a failed definition offers a Try again button instead. */
-  retryKey?: string;
+  /** The key that opens Define where this popover was opened (`d`, or the editor's own key in an
+   *  editable document), which a failed definition names to try again. */
+  retryKey: string;
   words: string;
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -373,24 +356,9 @@ export function DefinePopover({
         define.isError ? (
           <>
             <p className={prose} title={tooltips ? define.error.message : undefined}>
-              {retryKey === undefined
-                ? "Dispatch could not define these words."
-                : `Dispatch could not define these words. Press ${retryKey} to try again.`}
+              Dispatch could not define these words. Press {retryKey} to try again.
             </p>
             {why(define.error.message)}
-            {retryKey === undefined ? (
-              <button
-                className={`mt-1.5 text-xs font-medium ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
-                onClick={() => {
-                  setOpenedAt(Date.now());
-                  reset();
-                  mutate();
-                }}
-                type="button"
-              >
-                Try again
-              </button>
-            ) : null}
           </>
         ) : (
           <div aria-label="Defining" className="space-y-1.5 py-0.5" role="status">
