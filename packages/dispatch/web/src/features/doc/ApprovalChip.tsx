@@ -100,31 +100,43 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The chip's words. `latest` is the issue page's word for the latest version, given inside
- *  `NoTooltips` alone: there a stale chip draws the latest version, which its `title` says
- *  everywhere else. */
-function approvalLabel(approval: ArtifactApproval, latest?: string): string {
+/** The chip's words, in three parts that read as one label: the words before the version, the
+ *  version (" v3", empty where the state names none) and the words after it. The phone strip's
+ *  form (`fitStrip`) cuts the words and keeps the version whole. `latest` is the issue page's
+ *  word for the latest version, given inside `NoTooltips` alone: there a stale chip draws the
+ *  latest version, which its `title` says everywhere else. */
+interface ApprovalLabel {
+  readonly after: string;
+  readonly before: string;
+  readonly version: string;
+}
+
+function approvalLabelParts(approval: ArtifactApproval, latest?: string): ApprovalLabel {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
-  const version = approvalVersion(approval);
+  const version = ` v${approvalVersion(approval)}`;
+  const words = (before: string): ApprovalLabel => ({ after: "", before, version: "" });
   switch (approval.state) {
     case "draft":
-      return "Draft";
+      return words("Draft");
     case "awaiting":
-      return `Awaiting approval${approvalScope(approval)}`;
+      return words(`Awaiting approval${approvalScope(approval)}`);
     case "approved":
-      return `${approved} v${version}`;
+      return { after: "", before: approved, version };
     case "stale":
-      return latest === undefined
-        ? `${approved} v${version} · changed since`
-        : `${approved} v${version} · ${latest} v${approval.latest_version}`;
+      return {
+        after:
+          latest === undefined ? " · changed since" : ` · ${latest} v${approval.latest_version}`,
+        before: approved,
+        version,
+      };
     case "changes_requested":
-      return "Changes requested";
+      return words("Changes requested");
     default:
       // The route table carries the state as a plain string. Dispatch writes one of the five
       // above; one this build does not know reads as itself, as an unknown capability does
       // (`capabilityLabel`), rather than leaving the chip blank.
-      return approval.state;
+      return words(approval.state);
   }
 }
 
@@ -591,7 +603,8 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const label = approvalLabel(approval, page?.CONTROL_LABELS.approval_latest);
+  const labelParts = approvalLabelParts(approval, page?.CONTROL_LABELS.approval_latest);
+  const label = `${labelParts.before}${labelParts.version}${labelParts.after}`;
 
   return (
     <div
@@ -611,16 +624,30 @@ export function ApprovalChip({
         data-approval-artifact={page === null ? undefined : artifact.id}
         onClick={() => setReviewsOpen(true)}
         ref={chipButton}
+        // A stale chip's title names the latest version wherever tooltips show; in the strip,
+        // which cuts the label, every other chip carries its whole label as its title.
         title={
-          fitStrip
-            ? label
-            : tooltips && approval.state === "stale"
-              ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+          tooltips && approval.state === "stale"
+            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+            : fitStrip
+              ? label
               : undefined
         }
         type="button"
       >
-        {fitStrip ? <TruncatedText className="min-w-0">{label}</TruncatedText> : label}
+        {fitStrip ? (
+          <>
+            <TruncatedText className="min-w-0">{labelParts.before}</TruncatedText>
+            {labelParts.version === "" ? null : (
+              <span className="shrink-0 whitespace-pre">{labelParts.version}</span>
+            )}
+            {labelParts.after === "" ? null : (
+              <TruncatedText className="min-w-0">{labelParts.after}</TruncatedText>
+            )}
+          </>
+        ) : (
+          label
+        )}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

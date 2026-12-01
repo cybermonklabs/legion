@@ -152,14 +152,28 @@ test("the longest awaiting label is the chip's whole text, with no title standin
 });
 
 test("the phone strip chip keeps its full label as its title and accessible name", () => {
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "list", {
+  for (const [approval, label] of [
+    [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
+    [{ latest_version: 12, state: "approved", version: 12 }, "Approved v12"],
+  ] as const) {
+    const view = renderChip(artifact(approval), "list", { fitStrip: true, size: "compact" });
+    try {
+      const chip = screen.getByRole("button", { name: label });
+      expect(chip).toHaveAttribute("title", label);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("the phone strip chip of a stale approval still names the latest version in its title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
     fitStrip: true,
     size: "compact",
   });
   try {
-    const label = "Awaiting approval";
-    const chip = screen.getByRole("button", { name: label });
-    expect(chip).toHaveAttribute("title", label);
+    const chip = screen.getByRole("button", { name: "Approved v3 · changed since" });
+    expect(chip).toHaveAttribute("title", "Approved at version 3; the latest version is 4");
   } finally {
     view.unmount();
   }
