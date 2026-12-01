@@ -26,7 +26,11 @@ with `unpatch`, so D's tree is the head with the owner's prompt part as it was b
   ```
 
 - `git apply --numstat` of the patch reads `2 0`, the same as `git diff --numstat` of the two
-  commits. Its sha256 is `402486ac9f917acfb3d586a9c829502e6460d31c5b6fae27172ff9e29d66bf58`.
+  commits. The command writes abbreviated blob ids on the patch's `index` line (`bdfc54c2153` and
+  `f77cd71515f` in the committed patch), and git picks their length from the number of objects the
+  checkout holds, so in another checkout it can give other bytes. The sha256 here is that of the
+  committed patch: `402486ac9f917acfb3d586a9c829502e6460d31c5b6fae27172ff9e29d66bf58`. Form D's
+  controls and their scored runs use those bytes, so the patch is not made again.
 - `git apply --cached -R --check` of the patch passes on an index of #4902's head, and fails on an
   index of `main` (`patch does not apply`), which holds no such paragraph.
 
