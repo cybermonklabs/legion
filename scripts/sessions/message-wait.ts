@@ -510,10 +510,10 @@ const READ_ONLY = "read only";
  * reaches, and a row-security policy the tables' owner attaches runs in each reader's session. So
  * every read names each table public.<table>, and a policy or a view fails the read rather than
  * runs in it. Then, inside that transaction and before anything is read in it, it confirms from
- * the server that the begin took: the URL `--dsn-file` names can lead to a server or a pool that
- * dropped it, and reading on a write-capable connection is what the shared store's pool cannot
- * take. Every read of the store goes through here, so a read added later cannot be the one that
- * skips either.
+ * the server that the begin took: the URL in the file `--dsn-file` names can lead to a server or a
+ * pool that dropped it, and reading on a write-capable connection is what the shared store's pool
+ * cannot take. Every read of the store goes through here, so a read added later cannot be the one
+ * that skips either.
  */
 async function readOnly<T>(sql: SQL, read: (tx: TransactionSQL) => Promise<T>): Promise<T> {
   return await sql.begin(READ_ONLY, async (tx) => {
