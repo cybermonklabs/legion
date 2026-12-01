@@ -242,6 +242,7 @@ func runAnswerKindModel(ctx context.Context, natsURL string) error {
 }
 
 func TestAnswerRunnerKindModelUsesNewestQuestion(t *testing.T) {
+	t.Parallel()
 	var req answerKindRequest
 	if err := json.Unmarshal([]byte(`{"messages":[{"role":"user","content":"A27-four-1"},{"role":"user","content":[{"type":"text","text":"A27-oom-2"}]},{"role":"assistant","content":"A27-four-1"}]}`), &req); err != nil {
 		t.Fatal(err)
@@ -252,6 +253,7 @@ func TestAnswerRunnerKindModelUsesNewestQuestion(t *testing.T) {
 }
 
 func TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect(t *testing.T) {
+	t.Parallel()
 	model := newAnswerKindModel()
 	handler := model.handler()
 	start := func(ctx context.Context, id string) <-chan string {

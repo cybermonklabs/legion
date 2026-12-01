@@ -326,22 +326,26 @@ pass
 
 begin stopped-sessions
 # Like answer-loop.sh, use the operator routes on Dispatch issues without the legion label.
-# Pre-provision their actual colocated workspaces from a local Git feed for the fixture repository.
-exec_in daemon bash -ec '
-  mkdir -p /tmp/answer-feed/acme /tmp/answer-seed
-  git -C /tmp/answer-seed init -q --initial-branch=main
-  git -C /tmp/answer-seed -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
-  git clone -q --bare /tmp/answer-seed /tmp/answer-feed/acme/widgets.git
-  printf "Reply in one line. Do not call any tools.\n" >/tmp/answer-prompt
-'
+# Workflow launches and answers both need a repository. The GitHub fixture supplies its
+# metadata. Seed each colocated Git/jj workspace at the path tmux expects, with no remote.
+exec_in daemon sh -ec 'printf "Reply in one line. Do not call any tools.\n" >/tmp/answer-prompt'
+prepare_workspace() {
+  # shellcheck disable=SC2016 # expand inside the daemon container
+  exec_in daemon sh -ec '
+    mkdir -p "$1"
+    cd "$1"
+    git init -q --initial-branch=main
+    git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
+    JJ_USER=Fixture JJ_EMAIL=fixture@example.invalid jj git init --colocate .
+  ' sh "/tmp/answer-daemon/workspaces/acme/widgets/${1,,}"
+}
 claims() { legion claims "$@" --operator-token-file /etc/answer-kind/operator-token; }
 claim_rows() { claims list --json; }
 four_idle() { claim_rows | jq -e '[.claims[] | select(.state == "idle" and .pending == null and (.session | length > 0))] | length == 4' >/dev/null; }
 four_stopped() { claim_rows | jq -e '[.claims[] | select(.state == "suspended" and (.session | length > 0))] | length == 4' >/dev/null; }
 for n in {1..4}; do
   issue=$(dispatch_human POST issues "{\"project\":\"A27\",\"title\":\"Answer session $n\",\"force\":true}" | jq -er .key)
-  exec_in daemon legion workspace-init provision --issue "$issue" --repo acme/widgets --default-branch main \
-    --root /tmp/answer-daemon --feed /tmp/answer-feed --credential-helper '!legion git-credential'
+  prepare_workspace "$issue"
   claims spawn --json --tree "$issue" --issue "$issue" --role architect --prompt-file /tmp/answer-prompt \
     --task "Complete seed turn $n without a tool call." >/dev/null
 done
