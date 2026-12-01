@@ -239,50 +239,36 @@ function trimmedTail(body: string, word: ReferenceWord): string | undefined {
 }
 
 /**
- * Whether `body` is its references and nothing else: between one word and the next, and on
- * either side of them all, there is only whitespace, and there is at least one. A word may end
- * in what the reference grammar trims off a reference in prose (`trimmedTail`), so a body of
- * one reference and a full stop is still that reference; anything else it holds - prose, the
- * `**` of emphasis opened before it, a bracket - leaves a character no word covers, which is
- * this answering false.
+ * The one word of `body` where `body` is one reference and nothing else, else `undefined`. A
+ * body that is one reference and nothing else shows a card; a body of two or more references,
+ * or words beside a reference, shows none, and its references draw inline, as prose does, so a
+ * short note of references never becomes a column of cards. The words are read from the text
+ * alone, so a body of more than one reference starts none of the reads a card would need.
+ *
+ * On either side of the word there is only whitespace, and the word may end in what the
+ * reference grammar trims off a reference in prose (`trimmedTail`), so a body of one reference
+ * and a full stop is still that reference; anything else it holds - prose, the `**` of emphasis
+ * opened before it, a bracket - leaves a character the word does not cover, which is this
+ * answering `undefined`.
  *
  * Two references run together with no whitespace between them (`dispatch://A` and a URL) are
  * one run to the span reader, which names nothing, so such a body shows no card: a word is one
  * reference or none.
- *
- * One walk of the words, so a body at the size cap is read in one pass however many
- * reference-shaped runs it holds.
  */
-function referencesOnly(body: string, words: readonly ReferenceWord[]): boolean {
-  let covered = 0;
-  for (const word of words) {
-    if (word.start < covered || !whitespaceOnly.test(body.slice(covered, word.start))) {
-      return false;
-    }
-    const tail = trimmedTail(body, word);
-    if (tail === undefined) {
-      return false;
-    }
-    covered = word.end + tail.length;
+function soleReference(body: string, words: readonly ReferenceWord[]): ReferenceWord | undefined {
+  const [word] = words;
+  if (word === undefined || words.length !== 1 || !whitespaceOnly.test(body.slice(0, word.start))) {
+    return undefined;
   }
-  return covered !== 0 && whitespaceOnly.test(body.slice(covered));
-}
-
-/**
- * Whether `body` is one reference and nothing else (`referencesOnly`, of exactly one word): the
- * one body that shows a card, as the approved rule of dispatch://INFRA-869 says - a reply whose
- * whole text is one reference gets a card, and any other text gets none (INFRA-4009 R5). A body
- * of two or more references draws each of them inline, as prose does, so a short note of
- * references never becomes a column of cards. The words are read from the text alone, so a
- * body of more than one reference starts none of the reads a card would need.
- */
-function oneReferenceOnly(body: string, words: readonly ReferenceWord[]): boolean {
-  return words.length === 1 && referencesOnly(body, words);
+  const tail = trimmedTail(body, word);
+  return tail !== undefined && whitespaceOnly.test(body.slice(word.end + tail.length))
+    ? word
+    : undefined;
 }
 
 /**
  * The card `body` shows, or `undefined` for a body that shows none: it is one reference and
- * nothing else (`oneReferenceOnly`), and that reference is a GitHub issue or pull request, or
+ * nothing else (`soleReference`), and that reference is a GitHub issue or pull request, or
  * names a page of this dashboard, which is `references`, the reading made once the queries
  * answered. A key whose issue does not exist, a `#id` no question of the body's document
  * declares, and an id prefix nothing resolved each name nothing, and show no card - until they
@@ -294,9 +280,8 @@ function referenceCard(
   body: string,
   references: readonly TextReference[]
 ): ReferenceCard | undefined {
-  const words = referenceWords(body, references);
-  const [word] = words;
-  if (word === undefined || !oneReferenceOnly(body, words)) {
+  const word = soleReference(body, referenceWords(body, references));
+  if (word === undefined) {
     return undefined;
   }
   if (word.github !== undefined) {
@@ -355,7 +340,7 @@ export function UnfurlRead({
   written: TextReading;
 }): ReactNode {
   const shaped = useMemo(
-    () => oneReferenceOnly(body, referenceWords(body, written.references)),
+    () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]
   );
   const card = useMemo(
@@ -390,7 +375,7 @@ export function Unfurl({ body, source, surface }: UnfurlProps): ReactNode {
   const origins = dispatchOrigins();
   const written = useMemo(() => readTextReferences(body, { origins }), [body, origins]);
   const shaped = useMemo(
-    () => oneReferenceOnly(body, referenceWords(body, written.references)),
+    () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]
   );
   const { reading } = useTextReferences(shaped ? body : "", source);

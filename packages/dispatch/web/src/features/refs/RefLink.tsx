@@ -41,10 +41,9 @@ export interface WordStretch {
 const NO_STRETCHES: readonly WordStretch[] = [];
 
 /** Whether a link to an issue whose words its author wrote draws the issue's status mark before
- *  those words (INFRA-4009 R4): true in a rendered body, the default, and false where a surface
- *  keeps such a link exactly as its author wrote it - the new issue page's rows, which draw the
- *  mark only on the references they name themselves (`row-references.ts`), as the document
- *  editor does. */
+ *  those words: true in a rendered body, the default, and false where a surface keeps such a
+ *  link exactly as its author wrote it - the new issue page's rows, which draw the mark only on
+ *  the references they name themselves (`row-references.ts`), as the document editor does. */
 export const WordedLinksMarked = createContext(true);
 
 export interface ReferenceAnchor {
@@ -105,14 +104,13 @@ export interface ReferenceLinking {
  * answered does not exist is its words with no link at all (R8), as the document editor draws
  * it: the element that is its link (`anchor`) stops being one (`unlinkMissingReference`).
  *
- * An issue is named by its status mark and its key, on one line, and never by its title
- * (INFRA-4009 R1): the title is in the peek that opens on the link (`RefPreview`) and in the
- * accessible name its link (`anchor`) carries, the key, the status's words and the title
- * (`issueReferenceName`, R3). A link to an issue whose words its author wrote draws the
- * mark before those words (R4), and its name is the mark's and the words'. The mark comes with
- * the issue's summary, so until that is read, and for an issue that does not exist, the words
- * the writer wrote stand with no mark; it follows the status as an event reads the summary
- * again (R2).
+ * An issue is named by its status mark and its key, on one line, and never by its title: the
+ * title is in the peek that opens on the link (`RefPreview`) and in the accessible name its link
+ * (`anchor`) carries, the key, the status's words and the title (`issueReferenceName`). A link
+ * to an issue whose words its author wrote draws the mark before those words, and its name is
+ * the mark's and the words'. The mark comes with the issue's summary, so until that is read, and
+ * for an issue that does not exist, the words the writer wrote stand with no mark; it follows
+ * the status as an event reads the summary again.
  *
  * A search hit's marks follow the same rule (`marked`). Wherever the words are drawn, the server's
  * marks stay on them exactly as it sent them; only a name drawn in their place is marked, whole,
@@ -178,37 +176,38 @@ export function RefLink({
   // words its author wrote draws its mark only where the surface marks such a link.
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
-  const issueStatus =
-    issueKey !== undefined && !missing && title !== undefined && (reads !== "words" || wordedMarked)
-      ? status
-      : undefined;
+  const issue: IssueMark | undefined =
+    issueKey === undefined ||
+    missing ||
+    title === undefined ||
+    status === undefined ||
+    (reads === "words" && !wordedMarked)
+      ? undefined
+      : {
+          key: issueKey,
+          // A bare issue reference draws its title nowhere, so its element carries it in its
+          // name.
+          label: reads === "words" ? undefined : issueReferenceName(issueKey, status, title),
+          status,
+        };
   const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
         ? mentionDrawn({ known, title: label.text }, shortForm(route))
         : issueKey !== undefined
-          ? issueStatus === undefined
-            ? undefined
-            : issueKey
+          ? issue?.key
           : label.text === undefined
             ? undefined
             : drawnName(label.text, label.deleted);
-  // A bare issue reference draws its title nowhere, so its element carries it in its name.
-  const issueName =
-    issueKey === undefined ||
-    issueStatus === undefined ||
-    named === undefined ||
-    title === undefined
-      ? undefined
-      : issueReferenceName(issueKey, issueStatus, title);
+  const issueLabel = issue?.label;
   useLayoutEffect(() => {
-    if (anchor === undefined || issueName === undefined) {
+    if (anchor === undefined || issueLabel === undefined) {
       return;
     }
-    anchor.setAttribute("aria-label", issueName);
+    anchor.setAttribute("aria-label", issueLabel);
     return () => anchor.removeAttribute("aria-label");
-  }, [anchor, issueName]);
+  }, [anchor, issueLabel]);
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (
@@ -222,25 +221,51 @@ export function RefLink({
           />{" "}
         </>
       )}
-      {issueStatus === undefined ? (
-        wordsKept ? null : named === undefined ? (
+      <IssueMarked issue={issue}>
+        {wordsKept ? null : named === undefined ? (
           markedWords(text, marked)
         ) : marked.length > 0 ? (
           <SearchMark>{named}</SearchMark>
         ) : (
           named
-        )
-      ) : named === undefined ? (
-        <>
-          <StatusGlyph status={issueStatus} /> {wordsKept ? null : markedWords(text, marked)}
-        </>
-      ) : (
-        <span className="whitespace-nowrap">
-          <StatusGlyph status={issueStatus} />{" "}
-          {wordsKept ? null : marked.length > 0 ? <SearchMark>{named}</SearchMark> : named}
-        </span>
-      )}
+        )}
+      </IssueMarked>
     </>
+  );
+}
+
+/** An issue reference whose status mark `RefLink` draws: the issue's key, which is the name a
+ *  bare reference draws; its status; and, only where the drawn name is the key, the accessible
+ *  name its element carries (`issueReferenceName`), since its title is drawn nowhere. A link
+ *  whose words its author wrote has no `label`: its name is the mark's and the words'. */
+interface IssueMark {
+  readonly key: string;
+  readonly label: string | undefined;
+  readonly status: string;
+}
+
+/** A reference's words or name (`children`), after the status mark of `issue` where there is
+ *  one: a bare reference's mark and key held on one line, and a worded link's mark before its
+ *  words, which break as words do. */
+function IssueMarked({
+  children,
+  issue,
+}: {
+  children: ReactNode;
+  issue: IssueMark | undefined;
+}): ReactNode {
+  if (issue === undefined) {
+    return children;
+  }
+  const mark = <StatusGlyph status={issue.status} />;
+  return issue.label === undefined ? (
+    <>
+      {mark} {children}
+    </>
+  ) : (
+    <span className="whitespace-nowrap">
+      {mark} {children}
+    </span>
   );
 }
 

@@ -25,12 +25,12 @@ function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
 }
 
 /** Each mark's shapes as React draws them, read once. */
-const REACT_SHAPES = new Map<StatusGlyphText, readonly GlyphShape[]>(
+const REACT_SHAPES = Object.fromEntries(
   (Object.keys(GLYPH_SHAPES) as StatusGlyphText[]).map((glyph) => [
     glyph,
     reactShapes(GLYPH_SHAPES[glyph]),
   ])
-);
+) as Readonly<Record<StatusGlyphText, readonly GlyphShape[]>>;
 
 /** A status's shape (`status-glyph.ts`), one em square. Given a `status`, the mark a reference to
  *  an issue draws: its group's shape in its group's colour, an image named by the status's words,
@@ -42,8 +42,9 @@ export function StatusGlyph(
   props: { readonly status: string } | { readonly glyph: StatusGlyphText }
 ): ReactNode {
   const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
-  const shapes = (REACT_SHAPES.get(glyph) ?? []).map(({ attributes, tag: Shape }) => (
-    <Shape key={Shape} {...attributes} />
+  const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
+    <Shape key={index} {...attributes} />
   ));
   return "glyph" in props ? (
     <svg
