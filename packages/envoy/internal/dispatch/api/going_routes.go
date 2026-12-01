@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -365,7 +367,7 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // A pause's answer is no run of the bar's agent: it writes no going_runs row, so History, the
 // claim and the sweep of runs never read it (going_runs.go).
 func (s *server) startGoingRun(ctx context.Context, request goingRequest, start goingRunStart, turn *goingQuickTurn) {
-	storing, endStoring := context.WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
+	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	// The run's own cancel, which a cancel landing on this process calls (cancelGoingRequest):
 	// the decision and the answer stop at once rather than at their next frame. The record's
@@ -400,7 +402,7 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 	}
 
 	run := &goingRunning{s: s, request: request, start: start, storing: storing, running: running}
-	answering, endAnswering := context.WithDeadline(running, request.EndsAt)
+	answering, endAnswering := s.clock().WithDeadline(running, request.EndsAt)
 	defer endAnswering()
 	if answered, err := run.fastTier(answering); answered {
 		goingRunStopped(request.ID, err)
@@ -708,11 +710,12 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 	// past that moment has the time this reader needs to end it; the caller's own going away, or
 	// the server's shutdown, ends it sooner.
 	until := request.EndsAt.Add(2 * goingStreamGrace)
-	if soonest := time.Now().Add(goingStreamGrace); until.Before(soonest) {
+	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	ctx, done := context.WithDeadline(r.Context(), until)
+	ctx, done := s.clock().WithDeadline(r.Context(), until)
 	defer done()
+	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil {
@@ -780,7 +783,7 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 				return
 			case <-s.lifetime.Done():
 				return
-			case <-time.After(goingStreamPoll):
+			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}

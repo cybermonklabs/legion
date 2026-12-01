@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,12 +24,14 @@ import (
 // second of the server's lifetime ending, with nothing written past the frame it had written: no
 // ending, which the run has not stored and the stream stores none of, so the reader resumes on
 // another pod from the frame it holds. A stream that waited for the run's ends_at would hold the
-// shutdown's drain for the rest of the run's window.
+// shutdown's drain for the rest of the run's window. The stream's wait between two reads runs on a
+// fake no one moves (Deps.GoingStreamPollClock) and its deadline on a held clock (clocktest.Held),
+// so once its first read has written the frame, only the server's lifetime can end it.
 func TestAShortAnswerStreamEndsAtTheServersShutdownWritingNothingMore(t *testing.T) {
 	t.Parallel()
-	meter := startStallMeter(t)
 	lifetime, stop := context.WithCancel(t.Context())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{lifetime: lifetime})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{lifetime: lifetime, clock: clocktest.Held(),
+		goingStreamPollClock: clocktest.New(time.Now())})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
@@ -59,15 +62,10 @@ func TestAShortAnswerStreamEndsAtTheServersShutdownWritingNothingMore(t *testing
 
 	stopped := time.Now()
 	stop()
-	select {
-	case <-served:
-	case <-time.After(goingStreamGrace):
-		t.Fatalf("the stream was still open %s after the server's lifetime ended, having written %q", goingStreamGrace, sink.text())
-	}
+	testwait.Receive(t, "the stream to end at the server's shutdown", served)
 	if returned.Before(stopped) {
 		t.Fatalf("the stream returned %s before the server's lifetime ended: it ended by itself rather than at shutdown", stopped.Sub(returned))
 	}
-	requireGapWithin(t, meter, "the stream did not end at the server's shutdown", stopped, returned, time.Second)
 	if got := sink.text(); got != written {
 		t.Errorf("the stream wrote %q, want the run's frame alone, %q: nothing past it at the shutdown", got, written)
 	}
