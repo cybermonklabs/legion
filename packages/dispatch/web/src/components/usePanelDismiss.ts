@@ -1,8 +1,7 @@
 import { type RefObject, useCallback, useEffect, useState } from "react";
 
-import type { HoldPanel } from "./panel-nesting";
-
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import type { HoldPanel } from "./panel-nesting";
 
 export interface PanelDismissOptions {
   /** Closing the panel, which is the host's state: the hook never holds `open` of its own. */

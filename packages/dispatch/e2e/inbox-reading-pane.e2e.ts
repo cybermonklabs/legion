@@ -474,8 +474,9 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
 
     // The pick leaves the focus on the list's trigger, where a typed `j` searches the list. The
-    // reader goes back to the list, on the row still selected, and `j` moves the selection.
-    await selectRow(page, ask.id);
+    // focus goes back to the row still selected, which a click on it would also select again, and
+    // `j` moves the selection.
+    await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
     await expect(listTrigger(head, `Priority of ${nextIssue.key}`)).toBeVisible();
@@ -539,8 +540,8 @@ test("a priority pick from the column head that Dispatch refuses before the read
     expect((await refusal).status()).toBe(422);
     await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
 
-    // Back on the list, as above: the trigger keeps the focus after the pick.
-    await selectRow(page, ask.id);
+    // Back on the selected row, as above: the trigger keeps the focus after the pick.
+    await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
     await expect(listTrigger(head, `Priority of ${issue.key}`)).toHaveCount(0);

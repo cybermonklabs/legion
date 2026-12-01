@@ -78,8 +78,9 @@ export function SearchBox({
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };
-  const cap = maxLength === null ? undefined : `At most ${maxLength} characters`;
-  const title = value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
+  // The title is built only where it is drawn: inside `NoTooltips` no control sets one.
+  const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
+  const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   return (
     <input
       aria-label={label}
@@ -92,7 +93,7 @@ export function SearchBox({
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       ref={ref}
-      title={tooltips ? title : undefined}
+      title={title}
       type="search"
       value={value}
       {...drives}

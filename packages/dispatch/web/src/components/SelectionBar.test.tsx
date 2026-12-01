@@ -807,8 +807,9 @@ test("the bar emptied by the reader's Clear selection hands the focus to what re
 // WebKit does, so the focus is still on Clear selection when the press takes the last row away,
 // and the press is on no control of the bar. With `pressOnRowMark` answering false in a scratch
 // copy of e9ed2743, this file, `DataTable.test.tsx`, `Inbox.test.tsx` and `IssuesTable.test.tsx`
-// passed 254 of 254, and so did the page-own press row of `e2e/table-controls-interactions.e2e.ts`
-// in WebKit and Firefox (builds Job infra-3135-r18mk): no test read the rule.
+// passed 254 of 254, and so did the page-own press row, then in `e2e/table-controls.e2e.ts` and
+// now in `e2e/table-controls-interactions.e2e.ts`, in WebKit and Firefox (builds Job
+// infra-3135-r18mk): no test read the rule.
 test("the bar emptied by the reader's press on the last row's mark hands the focus to what returnFocus names", () => {
   let asked = 0;
   const returnFocus = () => {

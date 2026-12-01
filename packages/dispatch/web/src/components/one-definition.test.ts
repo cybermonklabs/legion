@@ -27,14 +27,15 @@ import { flexRender } from "./DataTable";
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
  * router's own `<Navigate>` redirect (`ADDRESS_MARKS`).
  *
- * It carries no allow-list and names no exception, deliberately: a mark it finds is a mark to
- * take out, and a control a page genuinely lacks is a control to add here, where every page
- * gets it. Comments are stripped first (`__tests__/strip-comments.ts`, which leaves a `/*` or a
- * `//` inside a string, a template or a regular expression where it is) so this file and the
- * pages it scans can both describe the marks in prose without being refused for it. Each mark
- * is then matched against the whole file rather than a line at a time, because the formatter
- * breaks a long construct across lines: a long `<table` sits alone at the end of its line, and
- * a `navigate({` has its `search:` on a line below.
+ * Its control and page-address scans carry no allow-list and name no exception, deliberately: a
+ * mark they find is a mark to take out, and a control a page genuinely lacks is a control to add
+ * here, where every page gets it. The query check names the exact API request URLs it leaves alone
+ * (`API_QUERY_EXCEPTIONS`). Comments are stripped first (`__tests__/strip-comments.ts`, which
+ * leaves a `/*` or a `//` inside a string, a template or a regular expression where it is) so this
+ * file and the pages it scans can both describe the marks in prose without being refused for it.
+ * Each mark is then matched against the whole file rather than a line at a time, because the
+ * formatter breaks a long construct across lines: a long `<table` sits alone at the end of its
+ * line, and a `navigate({` has its `search:` on a line below.
  */
 
 const FEATURES_ROOT = join(import.meta.dir, "..", "features");
@@ -386,8 +387,8 @@ describe("no page builds a control or an address of its own", () => {
       expect(handJoinedQueryRefusals(probePath, stripComments(source, probePath))).toEqual([]);
     }
 
-    // Do not use SCANNED_FILES here: the other marks' deferred migrations do not exempt any
-    // feature from this rule, including fixtures that the file walk treats as source.
+    // Every file of `FEATURE_FILES`, fixtures the file walk treats as source included: no feature
+    // is exempt from this rule.
     const refused = FEATURE_FILES.flatMap(([relativePath, file]) =>
       handJoinedQueryRefusals(relativePath, codeOf(relativePath, file))
     );
