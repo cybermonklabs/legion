@@ -1,0 +1,57 @@
+package runner
+
+import (
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestFaultRetargetsChainedReplacement(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
+	file(t, s.Root, "lib-two/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	m.Code = append(m.Code, "lib-two")
+	if err := os.Symlink("lib", filepath.Join(s.Root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("choice", filepath.Join(s.Root, "linkedlib")); err != nil {
+		t.Fatal(err)
+	}
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
+	env := checker.Environment()
+	env["GOWORK"] = "off"
+	control := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "test", "./checks"}, Dir: filepath.Join(s.Root, "mod"), Env: env})
+	if control.Code != 0 || control.Incomplete() {
+		t.Fatalf("unpatched source control: %+v", control)
+	}
+	if err := os.Remove(filepath.Join(s.Root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("lib-two", filepath.Join(s.Root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	changed := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "test", "./checks"}, Dir: filepath.Join(s.Root, "mod"), Env: env})
+	if changed.Code == 0 || changed.Incomplete() {
+		t.Fatalf("source retarget negative control must fail TestLib: %+v", changed)
+	}
+	t.Logf("source retarget correctly fails: %s", changed.Text)
+	if err := os.Remove(filepath.Join(s.Root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("lib", filepath.Join(s.Root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || baseline.Verdict.Status != verdict.Pass {
+		t.Fatalf("baseline: %+v %v", baseline, err)
+	}
+	f := manifest.Fault{Name: "retarget", Patch: "patches/retarget.patch", Violates: "agrees"}
+	file(t, s.Root, f.Patch, "diff --git a/choice b/choice\n--- a/choice\n+++ b/choice\n@@ -1 +1 @@\n-lib\n\\ No newline at end of file\n+lib-two\n\\ No newline at end of file\n")
+	rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+	if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+		t.Fatalf("chained replacement fault not caught: %+v", rows)
+	}
+}

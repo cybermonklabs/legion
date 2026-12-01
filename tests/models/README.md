@@ -286,6 +286,7 @@ The axioms check uses the build's tree and copies the declared script.
 Lean fault trees copy the baseline build's `.lake` directory. Go-only faults reuse the baseline executable.
 Go checks copy the module pins, package dependencies, embeds, test data and selected Go inputs, plus all repository-local replacement modules.
 Each Go tree, including a fault's tree, gets its own `go.work` at the highest Go version of that tree's root workspace and included modules, after any fault patch. Local replacements, including different module identities and symlink aliases, resolve within the tree. The root `go.work.sum` is copied if present.
+Replacement symlink chains keep each link's immediate target, so fault patches can retarget an intermediate link. Relative target text is preserved; absolute targets are re-rooted into the scratch tree.
 Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, installer and tool pins, so nested commands can load the complete manifest before selecting a model.
 The runner refuses to copy a symlink that leaves the repository, a non-regular file, or a directory cycle.
 If the runner refuses a copy, the check gives `NORESULT`.

@@ -112,8 +112,18 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			if err != nil {
 				return "", err
 			}
+			destination := target
 			if !filepath.IsAbs(target) {
 				target = filepath.Join(filepath.Dir(current), target)
+			} else {
+				target, err = relocate(target)
+				if err != nil {
+					return "", err
+				}
+				destination, err = filepath.Rel(filepath.Dir(current), target)
+				if err != nil {
+					return "", err
+				}
 			}
 			active[current] = true
 			target, err = resolve(target)
@@ -122,7 +132,6 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 				return "", err
 			}
 			link, _ := filepath.Rel(root, current)
-			destination, _ := filepath.Rel(root, target)
 			result.Inputs = append(result.Inputs, link)
 			result.links[link] = destination
 			current = target
@@ -208,15 +217,12 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 	return result, nil
 }
 
-// CopyLinks preserves replacement path identity without retaining links into the
-// original repository. Canonical target directories are copied separately.
+// CopyLinks preserves immediate link targets and relative link text. Absolute
+// targets are re-rooted into the copy without flattening replacement chains.
 func (w GoWorkspace) CopyLinks(tree string) error {
 	for _, name := range slices.Sorted(maps.Keys(w.links)) {
 		link := filepath.Join(tree, name)
-		target, err := filepath.Rel(filepath.Dir(link), filepath.Join(tree, w.links[name]))
-		if err != nil {
-			return err
-		}
+		target := w.links[name]
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			return err
 		}
