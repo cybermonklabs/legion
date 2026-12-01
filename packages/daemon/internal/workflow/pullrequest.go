@@ -516,15 +516,17 @@ func mergedIntoNonDefaultBase(issue record.Issue, base string) bool {
 }
 
 type stackedCheckPath struct {
-	carrier *record.PullRequest
-	waitFor string
-	after   time.Time
-	older   bool
+	carrier   *record.PullRequest
+	waitFor   string
+	after     time.Time
+	older     bool
+	unordered bool
 }
 
 // stackedMergePath follows consecutive, later merges until one reaches the default branch or
 // a branch still needs to merge. Strictly increasing merge times also stop a cycle.
-// If the recorded merge is older, the change waits for that branch to merge again.
+// If the recorded merge is older or its time cannot order it after this merge, the change waits
+// for that branch to merge again.
 func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
 		if pr.Base == issue.DefaultBranch {
@@ -541,7 +543,7 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, older: true}, nil
 		}
 		if !next.MergedAt.After(pr.MergedAt) {
-			break
+			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, unordered: true}, nil
 		}
 		pr = next
 	}
@@ -618,6 +620,9 @@ func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stacke
 			path.carrier.Number, issue.DefaultBranch)
 	case path.older:
 		reason += fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change. The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
+			issue.DefaultBranch, path.waitFor, path.waitFor)
+	case path.unordered:
+		reason += fmt.Sprintf(" The change reaches the default branch `%s` only through a later merge of `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded). The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
 			issue.DefaultBranch, path.waitFor, path.waitFor)
 	case path.waitFor != "":
 		reason += fmt.Sprintf(" The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.",

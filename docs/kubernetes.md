@@ -1795,7 +1795,10 @@ A workflow root whose key names an open operator tree waits for its slot behind 
 the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no linger close for them (`leaveUnderOperator`, `internal/workflow/linger.go`).
 `todo` with the label queues it again.
 
-A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue, after its per-role stops.
+A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless a spared claim still holds the pod.
+The close spares the checking role of a merged child only if there is a merge on which to open the production check or the close records a wait for one, and spares the agent of the retro the close starts or keeps and the agent of a retro after an earlier close that is still open (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+A check that already closed in `verifying` does not hold the pod at the issue's close.
+Once the issue is closed, each look of the check that ends pending queues suspension, the check's close queues it again (`endLookPending`, `checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`); while the check waits for a base merge no look runs, and the idle release takes the pod once it is idle and holds no unpushed work (`LeftPodClose`, `internal/workflow/idle.go`).
 The effect checks both workflow generations, later starts, unfinished stop effects and every stored role, including a launch not yet present in the runtime's watch.
 A held turn, unfinished or uncertain launch, or Kubernetes error keeps the effect pending; a superseded close finishes without acting.
 Once the roles have stopped, the daemon sets that issue's Sandbox to `Suspended` and waits for its pod to disappear, which takes the disk that pod owns.
