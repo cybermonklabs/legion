@@ -1282,6 +1282,15 @@ func (c *Client) TokenScope(token string) string {
 	return ""
 }
 
+// RateBucket validates a reading against this process's established counter window.
+// A client without a Counter returns the reading unchanged.
+func (c *Client) RateBucket(installationID int64, resource string, bucket githubrate.Bucket) (githubrate.Bucket, error) {
+	if c == nil || c.rate == nil {
+		return bucket, nil
+	}
+	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
+}
+
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
 // caller kind, since each counter's last reset (githubrate.Counter.Own): the calls of every
 // client that counts on this client's Counter, which in Dispatch is the whole process's. Both are

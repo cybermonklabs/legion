@@ -14,6 +14,7 @@ import { disarm } from "../__tests__/armed-press";
 import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { FootFloat } from "../__tests__/foot-float";
 import { afterFirstFootMeasure, nextFrame } from "../__tests__/frames";
+import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { drawOver, layRowsOut, watchMoves } from "../__tests__/laid-out-rows";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
@@ -711,7 +712,7 @@ test("an Escape that ends an input method's composition in the bar arms nothing,
   };
   const view = render(<MarkedTable count={2} returnFocus={returnFocus} />);
   try {
-    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const composing of [COMPOSING, KEY_CODE_229]) {
       escapeInBar(composing);
       view.rerender(<MarkedTable count={0} returnFocus={returnFocus} />);
       expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
