@@ -1463,13 +1463,13 @@ func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
 			// The call that asks again ends with the refusal, and no other call ends with one. It
 			// offers the two reads the refusal names alone, and requires the model to call one;
 			// every other call leaves the tool to the model.
+			var again map[int]string
+			if c.asked {
+				again = map[int]string{1: asked}
+			}
+			askedAgain(t, requests, again)
 			for i, request := range requests {
-				last := request.Messages[len(request.Messages)-1]
-				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
 				want := c.asked && i == 1
-				if refusal != want || (want && last.Content != asked) {
-					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
-				}
 				var sent struct {
 					ToolChoice any `json:"tool_choice"`
 				}
@@ -1587,13 +1587,11 @@ func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testi
 			}
 			// The call that asks again, the third, ends with the refusal, and no other call ends
 			// with one.
-			for i, request := range requests {
-				last := request.Messages[len(request.Messages)-1]
-				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
-				if want := c.asked && i == 2; refusal != want || (want && last.Content != asked) {
-					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
-				}
+			var again map[int]string
+			if c.asked {
+				again = map[int]string{2: asked}
 			}
+			askedAgain(t, requests, again)
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
 				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
@@ -1745,14 +1743,9 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 			if system := requests[0].Messages[0]; system.Role != "system" || !strings.Contains(system.Content, rule) {
 				t.Errorf("the first message is the %s message %q, want the system message saying %q", system.Role, system.Content, rule)
 			}
+			askedAgain(t, requests, c.asked)
 			for i, request := range requests {
-				last := request.Messages[len(request.Messages)-1]
-				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
-				want, asks := c.asked[i]
-				if refusal != asks || (asks && last.Content != want) {
-					t.Errorf("call %d ends with the %s message %q; want the user message %q on a call that asks again alone (asks again: %t)", i+1, last.Role, last.Content, want, asks)
-				}
-				if want != besideRows {
+				if c.asked[i] != besideRows {
 					continue
 				}
 				// The sentence asks for no read, so the call that answers it is required to call
@@ -2039,13 +2032,13 @@ func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 			}
 			// The call that asks again, the third, ends with the refusal and names the search as
 			// its tool choice; no other call ends with a refusal.
+			var again map[int]string
+			if c.asked {
+				again = map[int]string{2: asked}
+			}
+			askedAgain(t, requests, again)
 			for i, request := range requests {
-				last := request.Messages[len(request.Messages)-1]
-				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
 				want := c.asked && i == 2
-				if refusal != want || (want && last.Content != asked) {
-					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
-				}
 				var sent struct {
 					ToolChoice any `json:"tool_choice"`
 				}
@@ -2095,6 +2088,21 @@ func chosenTool(t *testing.T, request goingtest.ReceivedRequest) string {
 	}
 	_ = json.Unmarshal(sent.ToolChoice, &named)
 	return named.Function.Name
+}
+
+// askedAgain checks where a run asked the model again: the call at each index of asked, from 0,
+// ends with the user message that is the sentence at that index, and no other call ends with a
+// user message that begins "Your answer", as every sentence that asks again does.
+func askedAgain(t *testing.T, requests []goingtest.ReceivedRequest, asked map[int]string) {
+	t.Helper()
+	for i, request := range requests {
+		last := request.Messages[len(request.Messages)-1]
+		refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
+		want, asks := asked[i]
+		if refusal != asks || (asks && last.Content != want) {
+			t.Errorf("call %d ends with the %s message %q; want the user message %q on a call that asks again alone (asks again: %t)", i+1, last.Role, last.Content, want, asks)
+		}
+	}
 }
 
 // TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt: an answer that says Dispatch
@@ -2260,12 +2268,8 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 			}
 			// The call that asks again ends with the refusal and requires the read it names; no
 			// other call ends with a refusal or requires a read.
+			askedAgain(t, requests, map[int]string{c.askedAt: c.again})
 			for i, request := range requests {
-				last := request.Messages[len(request.Messages)-1]
-				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
-				if want := i == c.askedAt; refusal != want || (want && last.Content != c.again) {
-					t.Errorf("call %d ends with the %s message %q; want the user message %q on call %d alone", i+1, last.Role, last.Content, c.again, c.askedAt+1)
-				}
 				want := ""
 				if i == c.askedAt {
 					want = c.tool
@@ -2309,13 +2313,16 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 // DEMO-31?", where "block" after an article is a block between issues as any other is, and stands
 // to "is there an ask block on DEMO-31?", a block of a document; "DEMO-30 blocks no other issue."
 // is asked to "can you check blocks on DEMO-30?", where "check" is a verb, and stands to "what
-// does the check block on DEMO-30's spec say?", a block of a document; the counts are asked to
-// "draw a block of DEMO's issues by status" and stand to "draw a table of DEMO's issues by
-// status"; the roster's answer stands to "is the implementer blocked?" on DEMO-30's page and to
-// "is the agent on DEMO-7 blocked?", which ask about a session, and is asked to "is this
-// blocked?" on that page and to "is DEMO-7 blocked?"; and an answer from the search that finds
-// the ask of DEMO-7's spec stands to "what does the ask block on DEMO-7's spec ask?" and is asked
-// to "what does DEMO-7 block?". Other words that ask of no link between issues are not held to it
+// does the check block on DEMO-30's spec say?", a block of a document; "DEMO-7 blocks no other
+// issue." stands to "what do DEMO-7's check blocks say?" and to "what do DEMO-7’s check blocks
+// say?", where a possessive comes before "check", and is asked to "can you check blocks on
+// DEMO-7?", where neither a possessive nor a determiner does; the counts are asked to "draw a
+// block of DEMO's issues by status" and stand to "draw a table of DEMO's issues by status"; the
+// roster's answer stands to "is the implementer blocked?" on DEMO-30's page and to "is the agent
+// on DEMO-7 blocked?", which ask about a session, and is asked to "is this blocked?" on that page
+// and to "is DEMO-7 blocked?"; and an answer from the search that finds the ask of DEMO-7's spec
+// stands to "what does the ask block on DEMO-7's spec ask?" and is asked to "what does DEMO-7
+// block?". Other words that ask of no link between issues are not held to it
 // either: an answer stands at once to "which agents are blocked on a person?", which the roster
 // answers, on an issue's page or on none; to "whats blocked by this" on no issue's page; and to
 // "what is DEMO-7 about?", whose search finds DEMO-7's text, which says it is blocked.
@@ -2328,6 +2335,7 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 		waits         = "DEMO planner waits on one open ask."
 		quota         = "DEMO-7 tracks the CSV export, which is blocked on the S3 quota."
 		noneBlocked   = "DEMO-30 blocks no other issue."
+		sevenBlocks   = "DEMO-7 blocks no other issue."
 		noBlock       = "DEMO-31 has no block."
 		byStatus      = "DEMO has 3 issues in triage and 5 in todo."
 		implementer   = "The implementer waits on one open ask."
@@ -2404,6 +2412,12 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 			replies: []goingtest.Reply{progress, reply(noneBlocked), reply(fullAnswer)}, asked: true, final: fullAnswer},
 		row{name: "the check block of a document asks of no link: " + noneBlocked, words: "what does the check block on DEMO-30's spec say?",
 			replies: []goingtest.Reply{progress, reply(noneBlocked)}, final: noneBlocked},
+		row{name: "the check blocks after a possessive ask of no link: " + sevenBlocks, words: "what do DEMO-7's check blocks say?",
+			replies: []goingtest.Reply{search, reply(sevenBlocks)}, final: sevenBlocks},
+		row{name: "the check blocks after a possessive with a curly apostrophe ask of no link: " + sevenBlocks, words: "what do DEMO-7’s check blocks say?",
+			replies: []goingtest.Reply{search, reply(sevenBlocks)}, final: sevenBlocks},
+		row{name: "blocks a verb names is asked for the full answer: " + sevenBlocks, words: "can you check blocks on DEMO-7?",
+			replies: []goingtest.Reply{search, reply(sevenBlocks), reply(fullAnswer)}, asked: true, final: fullAnswer},
 		row{name: "a block of issues to draw is asked for the full answer: " + byStatus, words: "draw a block of DEMO's issues by status",
 			replies: []goingtest.Reply{progress, reply(byStatus), reply(fullAnswer)}, asked: true, final: fullAnswer},
 		row{name: "a table of issues to draw asks of no link: " + byStatus, words: "draw a table of DEMO's issues by status",
@@ -2475,12 +2489,12 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 			}
 			// The call that asks again ends with the refusal, and no call requires a read: the
 			// sentence asks for none.
+			var again map[int]string
+			if c.asked {
+				again = map[int]string{2: linksAsked}
+			}
+			askedAgain(t, requests, again)
 			for i, request := range requests {
-				last := request.Messages[len(request.Messages)-1]
-				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
-				if want := c.asked && i == 2; refusal != want || (want && last.Content != linksAsked) {
-					t.Errorf("call %d ends with the %s message %q; want the user message %q on call 3 alone (asked again: %t)", i+1, last.Role, last.Content, linksAsked, c.asked)
-				}
 				if got := chosenTool(t, request); got != "" {
 					t.Errorf("call %d's tool choice names %q, want none", i+1, got)
 				}

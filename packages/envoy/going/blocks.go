@@ -720,10 +720,9 @@ func numberIn(spec map[string]any) (string, json.Number, bool) {
 // fillColumns names what a chart or a table leaves unnamed where the chain's answer has one
 // choice for it (Chain.columns): a chart's x is the column of the chain's one group, its y the one
 // column a count, sum, mean, min or max writes, and a table's columns are the groups' and then
-// those, in the chain's order. A later count, sum, mean, min or max that comes after a filter or
-// a sort run since the last aggregate, or whose field is a column an aggregate wrote, reads the
-// groups' rows as one group and answers one row: then the answer's columns are only its own and
-// those of the aggregates straight after it. Anything else left unnamed is refused, naming the
+// those, in the chain's order. Where a count, sum, mean, min or max reads the groups' rows as one
+// group (Chain.readsRows), it answers one row, and the answer's columns are only those of the last
+// such step and of the aggregates after it. Anything else left unnamed is refused, naming the
 // columns the chain's answer holds, so the model can write them in its next call. So is a column
 // named that a chain which groups or counts does not write
 // (unmadeColumn), and a chart whose chain groups by two fields: a chart plots one series, and its

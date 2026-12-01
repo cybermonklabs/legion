@@ -69,12 +69,12 @@ const GroupNone = "none"
 //   - count, sum, mean, min and max write, in each group, how many rows it holds, and the sum,
 //     the mean, the least and the greatest of their Field's numbers, a row whose Field is null
 //     or missing counted in count alone; the column is named As, else the step. Before any group
-//     they read every row as one group, and after a group, with no other step between them, each
-//     group's members. One that follows a filter or a sort run since the chain's last aggregate,
-//     or whose Field is a column an earlier aggregate wrote, reads the rows the chain holds, one
-//     a group with the columns the groups and the aggregates wrote, as the members of one group,
-//     as an outer sum reads the rows of a group by. It answers one row, which holds its column
-//     and those of the aggregates straight after it, which read the same rows.
+//     they read every row as one group, and after a group each group's members, but one that
+//     Chain.readsRows marks reads the rows the chain holds, one a group with the columns the
+//     groups and the aggregates wrote, as the members of one group, as an outer sum reads the
+//     rows of a group by. It answers one row, whose members are those rows: the aggregates after
+//     it read them as that row's members and write their columns beside its own, until another
+//     that Chain.readsRows marks reads the rows again.
 //   - sort orders the rows by Field, asc by default or desc (Order), a row with no value last.
 //
 // Every step reads an issue's priority as the one the issue works at (chainValue).
@@ -119,9 +119,9 @@ type Chain []Transform
 
 // columns is the columns of the rows the chain answers, where its steps write them: the column of
 // each group, and the column each count, sum, mean, min and max writes, each once, each in the
-// chain's order. An aggregate that reads the rows of the groups as one group (readsRows) leaves
-// only its own column and those of the aggregates after it. made is false where the chain neither
-// groups nor aggregates: its answer is the rows it reads, each with its own fields.
+// chain's order. An aggregate that reads the rows of the groups as one group (Chain.readsRows)
+// leaves only its own column and those of the aggregates after it. made is false where the chain
+// neither groups nor aggregates: its answer is the rows it reads, each with its own fields.
 func (c Chain) columns() (groups, aggregates []string, made bool) {
 	reads := c.readsRows()
 	for index, step := range c {
@@ -143,11 +143,13 @@ func (c Chain) columns() (groups, aggregates []string, made bool) {
 
 // readsRows reports, for each step of the chain, whether it is a count, sum, mean, min or max that
 // reads the rows the table holds, one a group, as the members of one group (oneGroup), as an outer
-// sum reads the rows of a group by, rather than the members of each group. Such a step comes after
-// an aggregate, and a filter or a sort has run since the last aggregate, or its field is a column
-// an aggregate wrote in the rows the table holds. It leaves the table one row, whose members are
-// the rows it read, so the aggregates straight after it read those rows too; the columns written
-// in the rows the table holds are then its own and theirs.
+// sum reads the rows of a group by, rather than the members of each group. A step reads them where
+// it is one of those five, another of the five comes before it in the chain, and either of two
+// holds: a filter or a sort comes between it and the last of the five before it, or its Field is
+// the column (As, else the step) of one of the five that comes before it and, where a step before
+// it read the rows, not before the last such step. Such a step leaves the table one row, whose
+// members are the rows it read, with every column written before it, and the aggregates after it
+// read those members: a column written before it is read there, so it is not tested again.
 func (c Chain) readsRows() []bool {
 	reads := make([]bool, len(c))
 	// moved is whether a filter or a sort has run since the last aggregate, and written is the
@@ -244,10 +246,9 @@ func oneGroup(table []chainRow) []chainRow {
 // Run runs the chain over rows, each value as JSON reads it back with numbers as json.Number,
 // and answers the rows its last step leaves, each its columns. Every number in them is a value
 // of rows or one a step made. A count, sum, mean, min or max before any group reads every row as
-// one group, and one straight after a group, or after aggregates straight after it, reads each
-// group's members. One after a filter or a sort run since the last aggregate, or whose field is a
-// column an earlier aggregate wrote, reads the rows of the groups, each with the columns the
-// groups and the aggregates wrote, as one group, and answers one row (readsRows).
+// one group, and one after a group reads each group's members, but one that Chain.readsRows
+// marks reads the rows of the groups, each with the columns the groups and the aggregates wrote,
+// as one group, and answers one row.
 func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	if err := c.check(); err != nil {
 		return nil, err

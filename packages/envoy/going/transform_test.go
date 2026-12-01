@@ -461,10 +461,10 @@ func TestASecondGroupSplitsEachGroup(t *testing.T) {
 
 // TestALaterAggregateReadsTheRowsOfTheGroups: a count, sum, mean, min or max that follows a group
 // with no other step between them reads each group's members and writes a number in each group's
-// row. One that follows a filter or a sort run since the last aggregate, or whose field is a column
-// an earlier aggregate wrote, reads the rows of the groups as the members of one group, as an outer
-// sum reads the rows of a group by, and answers one row; an aggregate straight after it reads those
-// rows too. A table of such a chain draws the columns of that one row.
+// row. One that Chain.readsRows marks reads the rows of the groups as the members of one group, as
+// an outer sum reads the rows of a group by, and answers one row, whose rows the aggregates after
+// it read too. A table of such a chain draws the columns of that one row. The blocked issues of a
+// project are summed by the two chains that sum a count's column after a filter of its groups.
 func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 	const rows = `[{"key":"A","status":"done","estimate":1},{"key":"B","status":"done","estimate":1},{"key":"C","status":"todo","estimate":2},` +
 		`{"key":"D","status":"todo","estimate":6},{"key":"E","status":"todo","estimate":6},{"key":"F","status":"in_progress","estimate":6},{"key":"G","status":"todo"}]`
