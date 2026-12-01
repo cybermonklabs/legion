@@ -863,6 +863,9 @@ func (e *executor) environment(js *jobState, s *Step, actionPath string, files, 
 	maps.Copy(merged, runner)
 	maps.Copy(merged, jobEnv)
 	maps.Copy(merged, step)
+	if e.opts.StepEnv != nil {
+		maps.Copy(merged, e.opts.StepEnv(s, merged))
+	}
 	path := slices.Concat(e.opts.Path, extraPath, jobPath, e.opts.BasePath)
 	merged["PATH"] = strings.Join(path, string(os.PathListSeparator))
 	for _, k := range slices.Sorted(maps.Keys(merged)) {

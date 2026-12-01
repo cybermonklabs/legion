@@ -307,7 +307,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	started = true
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
-		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv, TempDir: tmp,
+		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv, TempDir: tmp, StepEnv: stepEnv,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.selectOnly,
 		RecordGroup: tree.RecordGroup, RunToken: token,
 	})
@@ -347,6 +347,33 @@ func movedHead(checked, now string, err error) string {
 		return fmt.Sprintf("the caller's HEAD could not be read again after the checks of %s ran: %v", checked, err)
 	}
 	return fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push", checked, now)
+}
+
+// localStepEnv adds to a step's environment, by the step (file#job/name), what keeps it within the
+// default issue pod's memory (2 CPU, 8Gi) with its verdict unchanged. A value adds to what the
+// step's own environment holds under that name (GOFLAGS keeps the step's flags); none changes
+// what a check finds.
+var localStepEnv = map[string]map[string]string{
+	// One compile of this vet's live-test packages (pulumilive) holds about 5.5 GiB live. With two
+	// compiles at once and Go's default GC the vet's processes held 10.1 GiB at peak on a cold
+	// build cache, and the run was OOMKilled in an 8Gi pod; with one compile at a time and a 3 GiB
+	// soft limit they held 6.1 GiB, one compile 5.9 GiB. Vet's findings do not change.
+	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra for darwin, its live-test tags included": {
+		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
+	},
+}
+
+// stepEnv is run.ExecOptions.StepEnv over localStepEnv.
+func stepEnv(s *run.Step, env map[string]string) map[string]string {
+	add := localStepEnv[s.File+"#"+s.Job+"/"+s.Name]
+	out := map[string]string{}
+	for k, v := range add {
+		if old := env[k]; old != "" && k == "GOFLAGS" {
+			v = old + " " + v
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // keptRuns is how many runs of a checkout keep their step logs beside its tree.

@@ -42,6 +42,9 @@ type ExecOptions struct {
 	RunIncomplete string
 	// TempDir holds the steps' captured output and script files; "" is this process's TMPDIR.
 	TempDir string
+	// StepEnv, when set, gives the variables to set in step s's environment on top of env, the
+	// step's own.
+	StepEnv func(s *Step, env map[string]string) map[string]string
 	// SelectOnly runs the router job alone and decides every other step without running it.
 	SelectOnly bool
 	// RecordGroup, when set, records each step's process group as it starts, beside the tree, so

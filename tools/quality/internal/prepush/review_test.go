@@ -361,3 +361,46 @@ func TestAJobNamedByAnExpressionIsNamedAsGitHubNamesIt(t *testing.T) {
 		t.Fatalf("the job is named %q, want pr-title", r.Job)
 	}
 }
+
+// A step the local memory table names runs with what it adds (a Go step's compile parallelism and
+// heap limit), on top of the step's own environment, which keeps its own flags; no other step is
+// touched.
+func TestALocalStepEnvironmentAddsToTheNamedStepAlone(t *testing.T) {
+	job := "  vet:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Vet for darwin\n        env:\n          GOFLAGS: -mod=mod\n        run: test \"$GOFLAGS\" = '-mod=mod -p=1' && test \"$GOMEMLIMIT\" = 3GiB\n      # prepush: check\n      - name: Vet for linux\n        run: test -z \"$GOMEMLIMIT\"\n"
+	old := localStepEnv
+	t.Cleanup(func() { localStepEnv = old })
+	localStepEnv = map[string]map[string]string{
+		".github/workflows/ci.yaml#vet/Vet for darwin": {"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB"},
+	}
+	co := runCheckout(t, job)
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Vet for darwin", "Vet for linux"} {
+		if r := result(t, res, name); r.Status != run.StepPassed {
+			t.Errorf("%s is %s", name, r.Status)
+		}
+	}
+}
+
+// Each step the local memory table names is a step of this repository's CI, so a renamed step
+// cannot leave its entry pointing at nothing.
+func TestTheLocalStepTableNamesRealSteps(t *testing.T) {
+	plan, err := Load(context.Background(), repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key := range localStepEnv {
+		found := false
+		for _, s := range plan.Steps {
+			if s.File+"#"+s.Job+"/"+s.Name == key {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("localStepEnv names %q, which no step of the repository's CI is", key)
+		}
+	}
+}
