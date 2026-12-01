@@ -25,10 +25,10 @@ import { sessionIds } from "./session-ids";
  * issue key written bare, a `dispatch://` address, a URL of this dashboard, a question block's
  * `#id`, an address whose item id is written short, a picked party, and a link whose words its
  * author wrote (`readingText`). Each must draw through the one renderer: the three issue forms
- * as the issue's status mark and its key, its title in its accessible name
- * (dispatch://INFRA-4009), the other three as their node's current name, the worded link as its
- * issue's status mark and its author's words, each opening its node where the host allows a
- * link, and none left as the characters written (R6, R8).
+ * as the issue's status mark and its key, its title in its accessible name, the other three as
+ * their node's current name, the worded link as its issue's status mark and its author's words,
+ * each opening its node where the host allows a link, and none left as the characters written
+ * (R6, R8).
  *
  * A row says in the list which forms its surface cannot carry, and why (`cannotCarry`): a
  * surface whose text is no record, or is a record that belongs to no document, carries no
@@ -208,7 +208,7 @@ export interface FormReading {
    *  its name. */
   readonly reads: string;
   /** The status of the issue whose mark the form draws before what it reads as: a form that
-   *  names an issue, a worded link among them (dispatch://INFRA-4009 R1, R4). */
+   *  names an issue, a worded link among them. */
   readonly status: string | undefined;
   /** The accessible name a bare issue reference carries, its key, its status's words and its
    *  title (`issueReferenceName`), since it draws no title; any other form is named by what it
@@ -359,13 +359,12 @@ export type ReadingShape = "link" | "inert" | "written";
 /**
  * Holds `scope` to what R6 and R8 say a surface of `shape` shows for `readingText(world,
  * forms)`. `link` and `inert`: each form reads as its node's current reading - an issue as its
- * status mark and its key, named by its key, its status's words and its title
- * (dispatch://INFRA-4009 R1, R3), the question a `#id` names, the comment a short id names, and
- * `@` and the session's current title rather than the name the text wrote for it - but a worded
- * link, which reads as its issue's status mark and the words its author wrote (R4); and none is
- * left as the characters written: no `dispatch://`, no origin of this dashboard, no `#id`, no id
- * prefix. `link` makes each a link that opens its node, `inert` none. `written`: the text as
- * stored.
+ * status mark and its key, named by its key, its status's words and its title, the question a `#id`
+ * names, the comment a short id names, and `@` and the session's current title rather than the name
+ * the text wrote for it - but a worded link, which reads as its issue's status mark and the words
+ * its author wrote; and none is left as the characters written: no `dispatch://`, no origin of this
+ * dashboard, no `#id`, no id prefix. `link` makes each a link that opens its node, `inert` none.
+ * `written`: the text as stored.
  */
 export async function expectReadsReferences(
   scope: Locator,

@@ -12,10 +12,10 @@ import {
 
 /**
  * The names store (`reference-names.tsx`) carries each issue's status a page's batched read
- * answered beside its name, which the mark beside a reference to the issue draws (INFRA-4009 R2).
- * Every page on screen publishes its own read, and the store hands readers one map of them all:
- * where two publishers answer one issue, the one that published last stands, since a publisher
- * publishes again each time its read answers anew and so holds the newest answer.
+ * answered beside its name, which the mark beside a reference to the issue draws. Every page on
+ * screen publishes its own read, and the store hands readers one map of them all: where two
+ * publishers answer one issue, the one that published last stands, since a publisher publishes
+ * again each time its read answers anew and so holds the newest answer.
  */
 
 /** Publishes `published` for as long as it is drawn, as a page publishes its batched read. */

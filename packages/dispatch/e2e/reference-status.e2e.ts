@@ -30,16 +30,15 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * How an issue reference reads (dispatch://INFRA-4009): a bare key, a `dispatch://` address and
- * a dashboard address of an issue's page or of a tab of it draw, once the issue's summary is
- * read, as the issue's status mark and its key on one line, with no title; the title is in the
- * peek that opens on the reference and in its accessible name, `KEY, <status words>, <title>`.
- * A link whose words its author wrote draws the mark and those words in a rendered body, and its
- * words alone in the document editor and in a row of the new issue page. The mark is one of
- * three shapes - a tick for done, a half-filled circle while the work moves, an empty circle for
- * every other status - named by the status's words, and it follows the status with no reload,
- * in a rendered comment, in the document editor and in a row of the new issue page. Plain text
- * writes the key alone.
+ * How an issue reference reads: a bare key, a `dispatch://` address and a dashboard address of an
+ * issue's page or of a tab of it draw, once the issue's summary is read, as the issue's status mark
+ * and its key on one line, with no title; the title is in the peek that opens on the reference and
+ * in its accessible name, `KEY, <status words>, <title>`. A link whose words its author wrote draws
+ * the mark and those words in a rendered body, and its words alone in the document editor and in a
+ * row of the new issue page. The mark is one of three shapes - a tick for done, a half-filled
+ * circle while the work moves, an empty circle for every other status - named by the status's
+ * words, and it follows the status with no reload, in a rendered comment, in the document editor
+ * and in a row of the new issue page. Plain text writes the key alone.
  *
  * Each row writes its records through the API before the page loads, so the page reads what the
  * server stores and answers - the issue summary, the batched names read and the event that a
@@ -127,7 +126,6 @@ function editorTitle(page: Page, key: string): Locator {
   );
 }
 
-// c-key-and-mark (R1, R3, R4).
 // SLOW(>=2s): five issues, an ask and two comments seeded, and the Conversation drawn twice over:
 // with every issue summary held back, and again once the summaries answer.
 test("an issue reference draws the words written until its summary answers, then its status mark and its key, its title in its name, and a worded link its mark and its words", async ({
@@ -291,7 +289,6 @@ async function expectEverywhere(
   await expectBare(surfaces.row, issue, status);
 }
 
-// c-mark-follows-status (R2).
 // SLOW(>=2s): three pages open side by side - the Conversation, the spec's live editor and the
 // new issue page - and two status writes that each reach all three through the event stream.
 test("a cited issue moved to in progress and then closed moves its mark in a comment, the editor and a row with no reload, and no other mark", async ({
@@ -333,7 +330,6 @@ function peek(page: Page): Locator {
   return page.locator("#ref-preview");
 }
 
-// c-peek (R3).
 // SLOW(>=2s): the Conversation, the spec's live editor and the new issue page, each loaded once,
 // and five peeks each waited open past their open delay.
 test("a reference's peek shows the title and the status on hover and keyboard focus in a comment, on hover in the editor and on keyboard focus alone in the new issue page's column, and a row names the title", async ({
@@ -422,7 +418,6 @@ test("a reference's peek shows the title and the status on hover and keyboard fo
   }
 });
 
-// c-surfaces (R6, R7).
 // SLOW(>=2s): four pages open side by side - the Conversation, the spec's live editor, the new
 // issue page and the Inbox - and a rename that reaches each through the event stream.
 test("a bare key draws its mark and its key in a comment, the editor, a row and an Inbox line, a thread's full title writes the key alone, and a rename moves only the peek and the name", async ({

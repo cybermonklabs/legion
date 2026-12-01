@@ -326,10 +326,9 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await page.clock.install();
     await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // INFRA-4009's R1 and R3: each of the 50 links draws its status mark and its key, with no
-    // title, and is named by its key, its status's words and its title, `CORE-<n>, Triage,
-    // Budget reference <nn>`. A body of two or more references draws no card, so no title is
-    // drawn anywhere in the turns.
+    // Each of the 50 links draws its status mark and its key, with no title, and is named by its
+    // key, its status's words and its title, `CORE-<n>, Triage, Budget reference <nn>`. A body of
+    // two or more references draws no card, so no title is drawn anywhere in the turns.
     await expect(
       turns.getByRole("link", { name: /^CORE-\d+, Triage, Budget reference \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
@@ -397,8 +396,8 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
 });
 
 /** The page the two rows below read: the Conversation of an issue whose one message, bob's,
- *  cites 50 issues of CORE by their bare addresses after a line of words, so it draws no card
- *  before INFRA-4009 or since, and what it reads is what its references read. */
+ *  cites 50 issues of CORE by their bare addresses after a line of words. A body with words beside
+ *  its references draws no card, so what the page reads is what its references read. */
 async function seedCitations() {
   await createProject({ key: "CORE", name: "Core" });
   const pad = (index: number) => String(index + 1).padStart(2, "0");
@@ -424,13 +423,13 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
  *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
- *  message cites. The count is the same on chromium at the commit before INFRA-4009 and with it. */
+ *  message cites. */
 const FIRST_LOAD_GETS = 69;
 
-// INFRA-4009's R8: the status mark adds no read to a page's first load, since each cited issue's
-// mark comes with the summary its name is read from. A tick of the credential list's or the agent
-// registry's 15 s poll is no read of the first load: the page's clock is installed and the polls'
-// reads tagged, as the status writes row does, so a load that takes past 15 s counts the same.
+// The status mark adds no read to a page's first load, since each cited issue's mark comes with the
+// summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
+// is no read of the first load: the page's clock is installed and the polls' reads tagged, as the
+// status writes row does, so a load that takes past 15 s counts the same.
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // waited out to half a second of quiet traffic.
 test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
@@ -479,13 +478,13 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
   }
 });
 
-// INFRA-4009's R8: a status change of a cited issue costs no more reads than a title change of
-// it, since the summary that names a cited issue is read again on either. A status write also
-// refreshes what counts work by its status whatever the page cites - the rail's priority counts
-// (`["priorities"]`, `web/src/api/event-refresh.ts`) - so the title change it is held to is
-// measured beside the same status write to an issue the page does not cite. Its negative
-// controls: an issue the page comes to cite after its first load has its summary read once, and
-// the control rows below, where a move sets off a read of a poll's path and the row fails.
+// A status change of a cited issue costs no more reads than a title change of it, since the summary
+// that names a cited issue is read again on either. A status write also refreshes what counts work
+// by its status whatever the page cites - the rail's priority counts (`["priorities"]`,
+// `web/src/api/event-refresh.ts`) - so the title change it is held to is measured beside the same
+// status write to an issue the page does not cite. Its negative controls: an issue the page comes
+// to cite after its first load has its summary read once, and the control rows below, where a move
+// sets off a read of a poll's path and the row fails.
 /**
  * The status writes row, whole. Its windows count every GET but a poll's read that the page sent
  * on the poll's own timer (`tagTimedPolls`, `TIMED_POLLS`). `setOff`, for the control rows, is a

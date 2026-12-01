@@ -1243,8 +1243,8 @@ test("a node's line from a stored heading leaves out its marker once", () => {
 // marked as inline code and a code block's text keep their address, and in a stored text a code
 // span keeps its address. A bare address outside code reads as the words its author wrote until
 // it is named, and once it is an issue's address reads as its key alone, as plain text writes an
-// issue reference (INFRA-4009 R6; issue page decision 350 replaces decision 95's short form).
-// The reading the read sent is left as it was, and the node's words keep every address.
+// issue reference (issue page decision 350 replaces decision 95's short form). The reading the read
+// sent is left as it was, and the node's words keep every address.
 test("an address in code stays as written in a node's line, from a reading and from stored text", async () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
@@ -1512,9 +1512,8 @@ test("the issue's own line reads a label after its key, and names nothing in its
 // title over one record: its white space collapses and a bare address in it reads as its
 // target's short form, since a name reads no other name (issue page decision 350), so a comment
 // citing `dispatch://CORE-2`, titled `Follow dispatch://CORE-3 up`, links `CORE-2` beside its
-// status mark, named `CORE-2, In progress, Follow CORE-3 up` (INFRA-4009 R3). A title longer
-// than that cut is named whole too, so an address the cut would end inside, and one past it,
-// read short.
+// status mark, named `CORE-2, In progress, Follow CORE-3 up`. A title longer than that cut is named
+// whole too, so an address the cut would end inside, and one past it, read short.
 test("a chip, a published name and a row's link name a child issue by its whole title", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
@@ -3654,11 +3653,10 @@ function planTasks(words: readonly string[], read: boolean): TreeNode {
 // R8 and issue page decision 350, which replaces decision 95's short form: the server's reading
 // keeps a bare `dispatch://` address in a node's words as a plain text run, and a node's one
 // line reads it as the projection reads one: as the words its author wrote until it is named, and
-// once it is, an issue's address as its key alone (INFRA-4009 R6), from the reading and, where
-// the read sent none, from the stored text; the punctuation that trails it stays where it stood.
-// A chip naming the block is a name, a title over one record, inside which an address reads as
-// its short form, since a name reads no other name; where the read sent no reading it draws the
-// kind's word, as before.
+// once it is, an issue's address as its key alone, from the reading and, where the read sent none,
+// from the stored text; the punctuation that trails it stays where it stood. A chip naming the
+// block is a name, a title over one record, inside which an address reads as its short form, since
+// a name reads no other name; where the read sent no reading it draws the kind's word, as before.
 test("a bare address in a node's line reads as written until it is named, from a reading and from stored text", async () => {
   const lines = [
     ["Do it as dispatch://CORE-2 says. Then more.", "Do it as dispatch://CORE-2 says."],

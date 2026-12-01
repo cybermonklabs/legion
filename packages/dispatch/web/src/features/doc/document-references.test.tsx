@@ -195,8 +195,8 @@ test("the live editor is told to draw a bare key's, a #id's and a bare reference
       })
     );
     // A bare key reads as its status mark and its key, as a rendered body's link does, with its
-    // key, its status's words and its title as its accessible name (INFRA-4009 R1 and R3), and
-    // clicking it opens the issue it names. The mark is the one every surface of the host draws.
+    // key, its status's words and its title as its accessible name, and clicking it opens the issue
+    // it names. The mark is the one every surface of the host draws.
     expect(editors[0]?.references?.targets.get("CORE-2")).toEqual({
       href: "dispatch://CORE-2",
       label: "CORE-2, In progress, Fix the thing",
@@ -210,10 +210,10 @@ test("the live editor is told to draw a bare key's, a #id's and a bare reference
   }
 });
 
-// INFRA-4009 R1, R2 and R3 in the editor: an issue, by its own address or by a tab of its page
-// that reads as the issue (`dispatch://CORE-1/plan`), is drawn as its status mark and its key,
-// its title in its accessible name, once its summary is read; a document of the issue is drawn
-// by its own name with no mark. The mark follows the status as the summary is read again.
+// In the editor, an issue, by its own address or by a tab of its page that reads as the issue
+// (`dispatch://CORE-1/plan`), is drawn as its status mark and its key, its title in its accessible
+// name, once its summary is read; a document of the issue is drawn by its own name with no mark.
+// The mark follows the status as the summary is read again.
 test("an issue target carries its status and its name, its title the key, and follows a status change", async () => {
   await warmMarkdownRenderer();
   const queryClient = seededQueryClient();

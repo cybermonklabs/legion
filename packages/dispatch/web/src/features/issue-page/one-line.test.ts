@@ -147,9 +147,8 @@ test("a first word no line of the row holds is drawn whole, wrapping inside itse
 /**
  * The tester's F20: a plain line the page draws is no link, so it names each reference in plain
  * words, as the node's row in the outline names it - a block as its chip names it, an issue by
- * its key alone (INFRA-4009 R6), and a whole document by the page's word for one - and drops a
- * typed block's source line, which is markup and no word of the text. No address, block id or
- * fence is left.
+ * its key alone, and a whole document by the page's word for one - and drops a typed block's source
+ * line, which is markup and no word of the text. No address, block id or fence is left.
  */
 test("a plain line names each reference and drops a typed block's source line", () => {
   const block = "dispatch://KEY-1/spec#b-r1";
@@ -170,11 +169,11 @@ test("a plain line names each reference and drops a typed block's source line", 
   }
 });
 
-// INFRA-4009 R6: a plain line holds no markup, so it writes an issue the page published a name
-// for by its key alone, with no status mark and no title, where the node's row in the outline
-// draws the mark before the key (`rowReferenceWords`): by its own address, a tab of its page,
-// which reads as the issue, and a bare key alike. One the page published no name for - it has
-// not answered, or is gone - reads as the words its author wrote, as the row draws it.
+// A plain line holds no markup, so it writes an issue the page published a name for by its key
+// alone, with no status mark and no title, where the node's row in the outline draws the mark
+// before the key (`rowReferenceWords`): by its own address, a tab of its page, which reads as the
+// issue, and a bare key alike. One the page published no name for - it has not answered, or is
+// gone - reads as the words its author wrote, as the row draws it.
 test("a plain line writes a named issue by its key alone, with no title, and an unnamed one as written", () => {
   const references = referenceStandIns(
     published({ names: new Map([["dispatch://KEY-7", "The new issue page"]]) })
@@ -202,8 +201,7 @@ test("a reference the page published no name for reads as written, never as its 
 });
 
 // A bare key is a reference where the page named an issue for it (`knownIssueKeys`), as the row
-// links one, and reads as its key alone (INFRA-4009 R6); a key the page named nothing for is the
-// words it is.
+// links one, and reads as its key alone; a key the page named nothing for is the words it is.
 test("a bare key the page named an issue for reads as its key alone", () => {
   const references = referenceStandIns(
     published({ names: new Map([["dispatch://KEY-7", "The new issue page"]]) })
@@ -225,9 +223,9 @@ test("a plain line names a block as its chip names it", () => {
   );
 });
 
-// R1 and INFRA-4009 R6: a plain line writes no issue's title, so a title however long takes none
-// of `firstLineOf`'s 100 characters: the line is its author's sentence whole, with the key alone
-// in the reference's place, where the key and this title would pass the limit inside the title.
+// R1: a plain line writes no issue's title, so a title however long takes none of `firstLineOf`'s
+// 100 characters: the line is its author's sentence whole, with the key alone in the reference's
+// place, where the key and this title would pass the limit inside the title.
 test("a long title takes no part in a plain line, which keeps its sentence whole", () => {
   const title = `The new issue page ${"draws a line ".repeat(8)}whole`;
   const references = referenceStandIns(

@@ -889,9 +889,8 @@ function answerIssueSummaries() {
   }));
 }
 
-// INFRA-4009 R5: the margin follows the one predicate that decides which bodies show cards. A
-// comment of two or more references draws each inline, as its status mark and its key, and
-// draws no card.
+// The margin follows the one predicate that decides which bodies show cards. A comment of two or
+// more references draws each inline, as its status mark and its key, and draws no card.
 test("a comment of several references shows no card, and draws each as its status mark and its key", async () => {
   const getIssueSummary = answerIssueSummaries();
   const references = comment(

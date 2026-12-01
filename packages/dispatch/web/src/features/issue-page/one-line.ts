@@ -265,13 +265,12 @@ export interface LineNames
  * and none the page read as ambiguous) is named by the same rule and from the same published
  * names as the node's row in the outline names it (`RowText.tsx`, `rowReferenceNames`,
  * `LineNames`), and written as plain text writes it (`plainReferenceWords`): an issue by its key
- * alone, with no status mark and no title, where the row draws its mark before the key
- * (INFRA-4009 R6); a block or a whole document as its chip names it; a deleted post by its
- * deleted line; a post its author edited with its mark; and a reference the page published no
- * name for - a party, a target that is gone or has not answered - as the words its author wrote
- * (`RowReference.written`). So the words `standIn` is given hold each bare address as its author
- * wrote it (`lineWordsRaw`, and a person's quote's `firstBlockWordsRaw`), since one already named
- * leaves it nothing to name.
+ * alone, with no status mark and no title, where the row draws its mark before the key; a block or
+ * a whole document as its chip names it; a deleted post by its deleted line; a post its author
+ * edited with its mark; and a reference the page published no name for - a party, a target that is
+ * gone or has not answered - as the words its author wrote (`RowReference.written`). So the words
+ * `standIn` is given hold each bare address as its author wrote it (`lineWordsRaw`, and a person's
+ * quote's `firstBlockWordsRaw`), since one already named leaves it nothing to name.
  *
  * `standIn` stands in for each word of a name by a token as long as the word: one private-use
  * character of its own, repeated, so a token holds no space, letter, digit or sentence mark,

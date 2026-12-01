@@ -2744,10 +2744,10 @@ test("an option's press keeps the focus, and only a waiting question's are in th
 
 // R9, and a reference's host: an option's words are the ask's stored text, drawn by the renderer,
 // so a reference in them reads as its target: an issue as its status mark and its key, its title
-// in its accessible name (INFRA-4009 R1 and R3). In an option the reader presses the press is the
-// option's, so the reference sits in a `control` host and draws no link inside the button. In
-// an option nobody presses it is a link, out of the tab order as every control inside a row is,
-// and in it at the default order in a view whose rows take tab stops (`tabStops`).
+// in its accessible name. In an option the reader presses the press is the option's, so the
+// reference sits in a `control` host and draws no link inside the button. In an option nobody
+// presses it is a link, out of the tab order as every control inside a row is, and in it at the
+// default order in a view whose rows take tab stops (`tabStops`).
 test("a reference in an option draws no link inside its press, and elsewhere a link in the tab order only with tabStops", async () => {
   const label = "Follow dispatch://CORE-7";
   const asked = node({
@@ -2816,10 +2816,10 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   }
 });
 
-// INFRA-4009 R4 holds in a rendered body only: a row's words keep a link whose words its author
-// wrote exactly as written, with no status mark, even once the issue's summary is read, while the
-// bare address beside it, which the row's own pass links, draws the mark and the key, its title
-// in its accessible name.
+// A worded link draws the issue's status mark in a rendered body only: a row's words keep a link
+// whose words its author wrote exactly as written, with no status mark, even once the issue's
+// summary is read, while the bare address beside it, which the row's own pass links, draws the mark
+// and the key, its title in its accessible name.
 test("a worded link to an issue in a row's words keeps its words with no status mark, beside a bare address that draws one", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],

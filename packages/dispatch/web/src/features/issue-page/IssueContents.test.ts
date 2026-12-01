@@ -601,9 +601,9 @@ function PublishedContents({ root }: { root: TreeNode }): ReactNode {
 // R1, R14 and R16: a Contents entry is a plain line, and names each reference its words cite
 // from the same names the page published as the node's row in the outline names it, by the one
 // rule (`rowReferenceNames`). A plain line holds no markup, so the entry writes an issue by its
-// key alone, with no status mark and no title (INFRA-4009 R6, `plainReferenceWords`), where the
-// row draws the issue's status mark before its key, with its key, its status's words and its
-// title its accessible name (INFRA-4009 R1 and R3). Their words read alike.
+// key alone, with no status mark and no title (`plainReferenceWords`), where the row draws the
+// issue's status mark before its key, with its key, its status's words and its title its accessible
+// name. Their words read alike.
 test("a Contents entry writes a resolved issue by its key alone, as its outline row's words read after the mark", async () => {
   await warmMarkdownRenderer();
   const cited = "dispatch://CORE-7";

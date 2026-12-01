@@ -471,11 +471,10 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
 // c-tree with R1, R14 and R16: a Contents entry is a plain line, and names each reference its
 // words cite from the same names the page published as the node's row in the outline names it. A
 // plain line holds no markup, so the entry writes another issue by its key alone, with no status
-// mark and no title (dispatch://INFRA-4009 R6), where the row draws the issue's status mark and
-// its key, its title in its accessible name (dispatch://INFRA-4009 R1 and R3). The entry writes
-// the key once the page has named the issue, and the address as its author wrote it before, so it
-// is read until it opens with the key. Its line may be cut at a word to its box, so it is read to
-// the first words after the key.
+// mark and no title, where the row draws the issue's status mark and its key, its title in its
+// accessible name. The entry writes the key once the page has named the issue, and the address as
+// its author wrote it before, so it is read until it opens with the key. Its line may be cut at a
+// word to its box, so it is read to the first words after the key.
 // SLOW(>=2s): two seeded issues with their specs, a question on the child, and a load of the page
 // read until the cited issue is named in both places.
 test("a Contents entry writes an issue its words cite by its key alone, where its outline row draws the mark and the key", async ({

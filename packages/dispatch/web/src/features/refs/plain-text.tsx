@@ -33,14 +33,14 @@ const NO_ADDRESSES: readonly string[] = [];
 /** What a reference reads as in plain words once its target has answered (`ReferenceName`): the
  *  name the painted link reads for it (`RefLink`), which for an issue is its title, which the
  *  projection never writes: an issue reads as its key alone, with no status mark and no title
- *  (`markdown-engine.ts`'s `standingName`, INFRA-4009 R6), and for a party's mention what the
- *  painted mention draws (`@legion/contracts`'s `mentionDrawn`): the mention sign and that name,
- *  or the sign and the party's short form where it exists with no name. A target Dispatch
- *  answered does not exist, or exists with no name of its own, has no name, and reads as the
- *  words its author wrote (R8). Undefined while the target has not answered, and for one the
- *  reader may not see, where the projection keeps the words written, as the painted link does
- *  until its title resolves. An issue's answer carries its status beside its name, which a
- *  surface that draws the status mark draws (`ReferenceName.status`). */
+ *  (`markdown-engine.ts`'s `standingName`), and for a party's mention what the painted mention
+ *  draws (`@legion/contracts`'s `mentionDrawn`): the mention sign and that name, or the sign and
+ *  the party's short form where it exists with no name. A target Dispatch answered does not exist,
+ *  or exists with no name of its own, has no name, and reads as the words its author wrote (R8).
+ *  Undefined while the target has not answered, and for one the reader may not see, where the
+ *  projection keeps the words written, as the painted link does until its title resolves. An
+ *  issue's answer carries its status beside its name, which a surface that draws the status mark
+ *  draws (`ReferenceName.status`). */
 function referenceAnswer(
   route: DispatchReferenceRoute,
   {

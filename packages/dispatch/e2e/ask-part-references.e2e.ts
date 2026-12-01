@@ -122,7 +122,7 @@ test("the backlink an ask's option writes names the ask as its source, not an ar
   );
   // The option's stored text, which the panel shows as the row's excerpt: its label, an em dash
   // and its description, drawn by the renderer, so the address in it reads as the issue's status
-  // mark and its key, its title in its accessible name (dispatch://INFRA-4009).
+  // mark and its key, its title in its accessible name.
   const optionText = `Wait — Hold until ${target.key} ships.`;
 
   await page.goto(`/issues/${target.key}`);

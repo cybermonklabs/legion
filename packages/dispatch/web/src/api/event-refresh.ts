@@ -2062,9 +2062,9 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * An issue's write that changes its title or its status (`issue.updated` naming `title`,
  * `status` or `closed_at` among its changes - a reopen among them - or naming none, as an older
  * server sends it, and every `issue.closed`) renames the issue's own address, since a names read
- * names an issue by its title and answers its status beside it (INFRA-4009 R8: a status change
- * costs the reads a title change costs), so it refreshes the reads naming that address, and only
- * those (`eventAddresses`).
+ * names an issue by its title and answers its status beside it (a status change costs the reads a
+ * title change costs), so it refreshes the reads naming that address, and only those
+ * (`eventAddresses`).
  * A document's creation (`artifact.created`) gives words to an address a page cited before the
  * document existed, its rename (`artifact.renamed`) moves the name the read answers for an
  * address to the document, and its removal (`artifact.removed`) makes every address to it and to

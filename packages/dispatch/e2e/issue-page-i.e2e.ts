@@ -781,7 +781,7 @@ test("with no filter the page is the conversation, each node edited once, folded
       "the rows of the outline are not the nodes of the issue's conversation"
     ).toEqual([...outline.nodes].sort());
     // The planner's citation of a child is a link to the child, by its status mark and its key,
-    // its title in its accessible name, since a row opens no peek (dispatch://INFRA-4009).
+    // its title in its accessible name, since a row opens no peek.
     await expectIssueReference(
       rowReference(nodeRow(page, citing.id).first(), `dispatch://${cited}`),
       await getIssue(cited)

@@ -39,7 +39,7 @@ const node: PersonNode = {
 // The reading list's `person-node-title`: the line is drawn by the renderer, never as the
 // characters its author typed. Its mark is drawn as a mark, so no `**` shows, and its reference
 // reads as its target, a link to that issue: the issue's status mark and its key on one line, its
-// title in the link's accessible name alone (INFRA-4009 R1 and R3).
+// title in the link's accessible name alone.
 test("a node's line is drawn through the renderer, its marks drawn and a reference read as its target", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     limit: 50,

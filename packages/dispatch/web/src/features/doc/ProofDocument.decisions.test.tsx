@@ -364,9 +364,9 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
 
 // A link's words and its `title` hold no markup, so the open-decision link reads its question's
 // plain-text projection: the bold goes and the issue's address reads as its key alone, as plain
-// text writes an issue reference (INFRA-4009 R6) - the reading list's `document-open-decision`.
-// CORE-2's summary is in the cache before the document draws, so the key is there at once.
-// Drawn as the characters it is, the link would read `**Ship** dispatch://CORE-2 now?`.
+// text writes an issue reference - the reading list's `document-open-decision`. CORE-2's summary is
+// in the cache before the document draws, so the key is there at once. Drawn as the characters it
+// is, the link would read `**Ship** dispatch://CORE-2 now?`.
 test("the open-decision link reads its question's plain-text projection", async () => {
   const question = "**Ship** dispatch://CORE-2 now?";
   const decision: Ask = { ...blockAsk, question };

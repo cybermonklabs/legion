@@ -341,7 +341,7 @@ async function expectWorldHolds(world: ReferenceWorld, cases: readonly Case[]): 
 
 /** What each target this world made reads as, by its reference: the two kinds of target a bare
  *  key and a `#id` name. An issue is drawn as its status mark and its key, its title in its
- *  accessible name (dispatch://INFRA-4009), and a question's ask as its question. */
+ *  accessible name, and a question's ask as its question. */
 function madeTitles(
   world: ReferenceWorld,
   questions: Readonly<Record<string, SettledQuestion>>,

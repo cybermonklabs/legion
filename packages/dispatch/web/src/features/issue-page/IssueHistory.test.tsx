@@ -4139,7 +4139,7 @@ test("a handoff's Retry keeps the focus through a second Enter while its read is
 // A handoff's prose field draws through the shared renderer from the server's reading in the
 // bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target and links
 // to it, never as the raw address: an issue as its status mark and its key on one line, its title
-// in the link's accessible name alone (INFRA-4009 R1 and R3).
+// in the link's accessible name alone.
 test("a handoff's prose field draws a reference as its target's status mark and key, not its address", async () => {
   await warmMarkdownRenderer();
   const reference = "dispatch://CORE-2";
@@ -4220,8 +4220,7 @@ test("a handoff's prose field draws a reference as its target's status mark and 
 // A line of the history that names a block by a UUID names it by the one line of the node that
 // carries it, as the outline draws a node's line: a `dispatch://` address in the question reads as
 // its target, from the names the page published, and never as the address its author typed. The
-// line is plain text, so an issue reads as its key alone, with no status mark and no title
-// (INFRA-4009 R6).
+// line is plain text, so an issue reads as its key alone, with no status mark and no title.
 test("a block's line in the history reads a reference to an issue as its key", async () => {
   await warmMarkdownRenderer();
   const block = "01f349b4-2a84-4ebb-81be-91fa2f4e2300";

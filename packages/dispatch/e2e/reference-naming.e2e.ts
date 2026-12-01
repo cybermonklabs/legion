@@ -33,11 +33,11 @@ import { asUser } from "./users";
  * The naming rule: one text, read the same way wherever it is shown.
  *
  * An address standing on its own, and a link whose words are that same address, read as the
- * target's current name - an issue as its status mark and its key, with its key, its status's
- * words and its title as its accessible name (dispatch://INFRA-4009); a link whose words its
- * author wrote keeps those words, because the author has already said what the reference is
- * there to say, after the issue's status mark in a rendered body and alone in the document
- * editor. Renaming the target moves the first and leaves the second, with no reload.
+ * target's current name - an issue as its status mark and its key, with its key, its status's words
+ * and its title as its accessible name; a link whose words its author wrote keeps those words,
+ * because the author has already said what the reference is there to say, after the issue's status
+ * mark in a rendered body and alone in the document editor. Renaming the target moves the first and
+ * leaves the second, with no reload.
  *
  * The text is seeded through the API before the page loads, which is the point: a row that
  * types it would pass against a renderer that applied the rule only to text written in front of

@@ -159,7 +159,7 @@ test("an issue reads as its status mark and key, its title in its name, and anyt
   }
   // A row opens no peek, so the title is drawn nowhere but the reference's accessible name: the
   // row draws the status mark from `status` and then `key`, and names it by its key, its status's
-  // words and its title, each held apart (INFRA-4009 R1 and R3).
+  // words and its title, each held apart.
   expect(rowReferenceWords(issue, { names: NAMES, statuses: STATUSES }, ISSUE)).toEqual({
     key: "CORE-7",
     status: "in_progress",

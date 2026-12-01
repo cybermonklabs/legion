@@ -1740,13 +1740,13 @@ const NAMING_ELSEWHERE = [
 // only the names reads whose key names an address it can change of the issue the event is on: an
 // event on an issue no read names changes no name that read holds, and only a change of the title
 // or the status changes what the read answers for the issue's own address, its title and its
-// status beside it (INFRA-4009 R8). A child's page names its parent by that address, and the
-// parent's documents take new versions often: none of those, nor any other change under the
-// parent, reads the child's names again, where the parent's new title, its new status, its close
-// and its reopen, and an older server's update or close that names none of its changes, do. A
-// new comment is a new address, which the tree reads under a key of its own, a person's edit of a
-// document is the notice after the versions that already refreshed them, and an issue's write that
-// leaves its title and its status alone and a follower joining an ask rename nothing.
+// status beside it. A child's page names its parent by that address, and the parent's documents
+// take new versions often: none of those, nor any other change under the parent, reads the child's
+// names again, where the parent's new title, its new status, its close and its reopen, and an older
+// server's update or close that names none of its changes, do. A new comment is a new address,
+// which the tree reads under a key of its own, a person's edit of a document is the notice after
+// the versions that already refreshed them, and an issue's write that leaves its title and its
+// status alone and a follower joining an ask rename nothing.
 test("an edit on an issue refreshes the names reads whose key names the issue and no other, a new comment none", () => {
   const editsWords = [
     feedEvent("comment.edited", { anchor: null, ask_id: null, id: "comment-1" }),

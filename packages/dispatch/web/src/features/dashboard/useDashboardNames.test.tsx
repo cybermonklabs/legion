@@ -8,10 +8,10 @@ import type { IssueDetails, ReferenceTarget } from "../../api/types";
 import issueBody from "./fixtures/issue.json";
 import { type DashboardNameSources, useDashboardNames } from "./useDashboardNames";
 
-// INFRA-4009 R2: Dashboard publishes each issue its batched read names with the status the read
-// answered for it, by the page's one rule (`targetNaming`), so a `RowText` drawn on Dashboard -
-// its waiting list, its row text, its thread items - draws a reference to the issue as the
-// status mark and the key rather than as its writer's words.
+// Dashboard publishes each issue its batched read names with the status the read answered for it,
+// by the page's one rule (`targetNaming`), so a `RowText` drawn on Dashboard - its waiting list,
+// its row text, its thread items - draws a reference to the issue as the status mark and the key
+// rather than as its writer's words.
 test("Dashboard publishes each issue it names with the status its batched read answered", async () => {
   const issue = structuredClone(issueBody) as unknown as IssueDetails;
   const cited = "dispatch://ACME-9";

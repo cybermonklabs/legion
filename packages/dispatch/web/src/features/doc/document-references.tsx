@@ -107,13 +107,12 @@ function ReferenceTitle({
 /** What the editor draws over `resolved`, or undefined while it draws nothing. An issue - its
  *  own address or a tab of its page (`issueOfRoute`) - reads as its status mark and its key, as a
  *  rendered body draws it (`RefLink`), with its key, its status's words and its title as its
- *  accessible name (`issueReferenceName`, INFRA-4009 R3), and a mention as a rendered body draws
- *  one (`@legion/contracts`'s `mentionDrawn`): the mention sign and the party's name. A target
- *  Dispatch answered exists with no title of its own - a session it holds a record of that the
- *  registry does not name - is drawn as a link in the words of its reference, as a comment draws
- *  it, and its mention as the sign and the session's short form, so its author's words never
- *  pass for a current name; every other target is drawn once its title answers, and never
- *  without one. */
+ *  accessible name (`issueReferenceName`), and a mention as a rendered body draws one
+ *  (`@legion/contracts`'s `mentionDrawn`): the mention sign and the party's name. A target Dispatch
+ *  answered exists with no title of its own - a session it holds a record of that the registry does
+ *  not name - is drawn as a link in the words of its reference, as a comment draws it, and its
+ *  mention as the sign and the session's short form, so its author's words never pass for a current
+ *  name; every other target is drawn once its title answers, and never without one. */
 function drawnTitle(
   { mention, reference, route }: ResolvedReference,
   name: ReferenceName | undefined

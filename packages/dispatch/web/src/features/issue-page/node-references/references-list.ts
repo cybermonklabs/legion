@@ -326,14 +326,14 @@ function itemNumbers(reading: DisplayTree): string {
  * block of them that holds a word, which its caller cuts to one line (`blockLine`). Their runs of
  * white space are one space each, and each reference they write is named as plain text writes it
  * (`plainReferenceWords`), `issue` being the issue the citing node is of: an issue by its key
- * alone, with no status mark and no title, where the outline's row draws its mark before the key
- * (INFRA-4009 R6), a party by the name its own read gives it, anything else by its target's
- * words, then ` · edited` where its post's author edited it (`known.edited`). The server's reading
- * of a bare `dispatch://` reference is a link whose words are the address itself, so the words
- * write it as typed; a reference the read has not named is drawn by the page's word for what it
- * names (`unnamedWords`), since an address is no name, and the rest of the words stay. The batched
- * read names no party, so a party nothing names reads as its author wrote it, as the outline's row
- * reads it. `issues` is `knownIssueKeys(known.names)`.
+ * alone, with no status mark and no title, where the outline's row draws its mark before the key, a
+ * party by the name its own read gives it, anything else by its target's words, then ` · edited`
+ * where its post's author edited it (`known.edited`). The server's reading of a bare `dispatch://`
+ * reference is a link whose words are the address itself, so the words write it as typed; a
+ * reference the read has not named is drawn by the page's word for what it names (`unnamedWords`),
+ * since an address is no name, and the rest of the words stay. The batched read names no party, so
+ * a party nothing names reads as its author wrote it, as the outline's row reads it. `issues` is
+ * `knownIssueKeys(known.names)`.
  */
 function namedWords(
   words: string,
@@ -358,12 +358,12 @@ function namedWords(
 
 /**
  * What a citing node's words draw for a reference the page's batched read names nothing for:
- * an issue by its key alone, as they write one the read named (`plainReferenceWords`,
- * INFRA-4009 R6), and anything else by the page's word for its kind, as the list names a node it
- * holds no words of (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or a message by its
- * own word, a block of any of them by its item's, a document, a block of one or an agent's file
- * by the word for a document, and a component by its own. Never its address, its slug, its id or
- * a document's file name.
+ * an issue by its key alone, as they write one the read named (`plainReferenceWords`), and anything
+ * else by the page's word for its kind, as the list names a node it holds no words of
+ * (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or a message by its own word, a block of
+ * any of them by its item's, a document, a block of one or an agent's file by the word for a
+ * document, and a component by its own. Never its address, its slug, its id or a document's file
+ * name.
  */
 function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): string {
   switch (route.kind) {

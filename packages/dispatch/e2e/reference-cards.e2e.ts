@@ -23,9 +23,8 @@ import { asUser } from "./users";
  * two lines of what that target says, in the margin, in the Inbox thread, in a Conversation
  * comment and in a Conversation message alike — the surfaces the one card predicate is mounted
  * on (`features/refs/Unfurl.tsx`). A reply of two or more references draws each of them inline
- * and no card, so a short note of references reads as prose rather than a column of cards
- * (dispatch://INFRA-4009 R5); a reply that writes anything beside its references shows none,
- * since each reference already reads inline.
+ * and no card, so a short note of references reads as prose rather than a column of cards; a reply
+ * that writes anything beside its references shows none, since each reference already reads inline.
  */
 
 // Each row seeds the shared world, writes its replies to each of four surfaces and reads three

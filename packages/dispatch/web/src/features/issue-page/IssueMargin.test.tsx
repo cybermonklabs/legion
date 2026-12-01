@@ -7288,9 +7288,8 @@ test("a pinned comment written in markdown is drawn by its words, without the ma
 
 // R5 and R8 over a pin: its line is its record's one line as the outline draws a node's
 // (`useNodeLine`), so a bare address in the record reads, once the page has named it, as plain
-// text writes an issue reference - its key alone, with no status and no title (INFRA-4009 R6) -
-// and never as the address. Drawn from the words of the record's reading alone, the line spelled
-// the address out.
+// text writes an issue reference - its key alone, with no status and no title - and never as the
+// address. Drawn from the words of the record's reading alone, the line spelled the address out.
 test("a pin's line reads an issue reference as its key alone", async () => {
   await warmMarkdownRenderer();
   const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";

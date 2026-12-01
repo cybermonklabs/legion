@@ -227,8 +227,8 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(child.locator("[data-node-margin] [data-node-author]")).toHaveCount(0);
 
     // `r-cites`: the document it cites by the page's word, the child it cites by its status mark
-    // and its key, its title in its accessible name (dispatch://INFRA-4009 R1 and R3), among its
-    // bold words and its two paragraphs (R4, F14).
+    // and its key, its title in its accessible name, among its bold words and its two paragraphs
+    // (R4, F14).
     const cites = nodeRow(page, `${seeded.slugs.spec}#b-r-cites`).first();
     await expect(cites.locator("a[data-row-chip]").first()).toHaveText(NODE_TYPE_NAMES.document);
     await expect(rowWords(cites)).not.toContainText("notes.md");

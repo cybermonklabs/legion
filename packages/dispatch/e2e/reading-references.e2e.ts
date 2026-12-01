@@ -76,7 +76,7 @@ test("body-reference-cards: a body of nothing but references draws each form inl
 }) => {
   const world = await seedReadingWorld();
   // A body has a card only when it is one reference and nothing else (`Unfurl.tsx`'s
-  // `oneReferenceOnly`), so these bodies are not `readingText`: the picker's party is a link
+  // `soleReference`), so these bodies are not `readingText`: the picker's party is a link
   // whose words stand beside its address, and the prose around the others is words of its own.
   // They hold the same forms with only spaces between them, the party written as its bare
   // address, which reads as the session's current name alone: the `@` of `readingText` is the
@@ -109,7 +109,7 @@ test("body-reference-cards: a body of nothing but references draws each form inl
 
   // The body of every form is a record a reader reads, so each reference is a link drawn
   // inline, and none is left as written. A body of two or more references draws no card, so it
-  // reads as prose rather than a column of cards (dispatch://INFRA-4009 R5).
+  // reads as prose rather than a column of cards.
   const turn = conversationTurn(page, "message", message.id);
   await expectReadsForms(turn.locator(RENDERED_BODY), forms, "link");
   await expect(turn.getByRole("region", { name: "References" })).toHaveCount(0);

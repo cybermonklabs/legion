@@ -817,9 +817,8 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     truncated: false,
   };
   // The row's name is drawn as its plain-text projection, which reads the bare key in it, CORE-1,
-  // once CORE-1's summary answers, as its key alone (INFRA-4009 R6): the same words as written, so
-  // the row waits for the read itself, which is answered here, and no read is left out when the
-  // row ends.
+  // once CORE-1's summary answers, as its key alone: the same words as written, so the row waits
+  // for the read itself, which is answered here, and no read is left out when the row ends.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -918,7 +917,7 @@ async function withAddressedRow(
 // The reading list's `artifacts-reference-name`: a row's name is the words of a link, which hold
 // no markup, so the tab draws its plain-text projection from the tree the read sent of it. The
 // bold goes, and the bare issue address reads, once CORE-2's own read answers, as its key alone,
-// with no status and no title (INFRA-4009 R6). Drawn as the characters it is, the link would read
+// with no status and no title. Drawn as the characters it is, the link would read
 // `Decided in dispatch://CORE-2 on **Friday**.`.
 test("a references row reads an issue reference in its name as its key alone", async () => {
   await withAddressedRow(addressedAnswer(displayTree(addressedName)), (link) => {

@@ -122,8 +122,8 @@ test("a link whose words its author wrote keeps those words", async () => {
   }
 });
 
-// R4: a worded link to an issue draws the issue's status mark before the words its author wrote,
-// once the issue's summary is read; until then the words stand alone, with no mark.
+// A worded link to an issue draws the issue's status mark before the words its author wrote, once
+// the issue's summary is read; until then the words stand alone, with no mark.
 test("a worded link to an issue draws the status mark before its author's words once the issue is read", async () => {
   const read = Promise.withResolvers<IssueReferenceSummary>();
   spies.push(spyOn(api, "getIssueSummary").mockReturnValue(read.promise));
@@ -171,9 +171,9 @@ test("where worded links are not marked, a worded link to an issue keeps its wor
   }
 });
 
-// R1 for a tab address: the address of an issue's tab reads as the issue, its status mark and its
-// key, by its `dispatch://` address and by its dashboard address alike. The Spec tab names a
-// document of the issue, so it keeps its name and draws no mark.
+// The address of an issue's tab reads as the issue, its status mark and its key, by its
+// `dispatch://` address and by its dashboard address alike. The Spec tab names a document of the
+// issue, so it keeps its name and draws no mark.
 test("a tab address reads as the issue's status mark and its key, and the Spec tab keeps its name", async () => {
   const view = draw(
     <MarkdownBody

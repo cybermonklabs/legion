@@ -27,13 +27,12 @@ import { asUser } from "./users";
 
 /**
  * What a `dispatch://` reference reads as, everywhere a person meets one: the title of what it
- * names, and for an issue its status mark and its key, its title in its accessible name
- * (dispatch://INFRA-4009). A bare address and a link whose text is its own address — the form a
- * document stores an autolink in — both read so in the live editor, in a past version of the
- * same document, in a rendered comment, in that comment's reply where the Inbox draws it, and
- * in a one-line preview; a link whose text its author wrote keeps those words; and an
- * address whose target does not exist reads as the address, since there is no title to read it
- * as.
+ * names, and for an issue its status mark and its key, its title in its accessible name. A bare
+ * address and a link whose text is its own address — the form a document stores an autolink in —
+ * both read so in the live editor, in a past version of the same document, in a rendered comment,
+ * in that comment's reply where the Inbox draws it, and in a one-line preview; a link whose text
+ * its author wrote keeps those words; and an address whose target does not exist reads as the
+ * address, since there is no title to read it as.
  *
  * The one-line preview is read on the Answers page, whose row is a record and so draws live
  * links. The Replies page carried it until
@@ -323,7 +322,7 @@ async function expectWordsAndAddresses(scope: Locator, seeded: Seeded): Promise<
       name: `the ${kind.toLowerCase()} in my words`,
     });
     await expect(words).toBeVisible();
-    // The document editor draws a worded link as its author's words alone (INFRA-4009).
+    // The document editor draws a worded link as its author's words alone.
     await expect(words.locator("svg[data-status-glyph]")).toHaveCount(0);
     await expect(worded.locator("a.dispatch-reference")).toHaveCount(0);
   }

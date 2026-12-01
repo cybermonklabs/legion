@@ -456,7 +456,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         .poll(async () => (await getArtifactText(world.spec)).markdown, { timeout: 30_000 })
         .toContain(written);
       // The other reader has it, drawn as the status mark and the key of the issue it names, the
-      // issue's title in its accessible name (dispatch://INFRA-4009).
+      // issue's title in its accessible name.
       await expect(documentEditor(other)).toContainText("Ship after");
       await expectIssueReference(
         documentEditor(other).locator(

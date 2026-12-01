@@ -1280,8 +1280,7 @@ test("a press outside the outline that leaves the focus on no control keeps the 
 // it. The link to CORE-7 reads as that issue's status mark and key, named by its key, its
 // status's words and its title, which its own read gives, since the tree is drawn here with no
 // batched read beside it (issue page decision 350: a reference reads as its name, the short form
-// gone; INFRA-4009 R1 and R3: an issue's name is its mark and key, its title in its accessible
-// name).
+// gone); an issue's name is its mark and key, its title in its accessible name.
 test("f steps through a row's chips, links and then the controls no key presses", async () => {
   setViewport(1440);
   const user = userEvent.setup();

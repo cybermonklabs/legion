@@ -48,7 +48,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await expect(issueReferences).toContainText(`Message · ${source.key}`);
   // The excerpt is the head of the message's own body, drawn by the renderer: each address in
   // it reads as its target, an issue as its status mark and its key with its title in its
-  // accessible name (dispatch://INFRA-4009), and none is left as text.
+  // accessible name, and none is left as text.
   await expect(issueReferences).toContainText(`Depends on ${target.key} and`);
   await expectIssueReference(
     issueReferences.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -141,8 +141,8 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   // The excerpt is the message's stored text, drawn by the renderer, so the bare address reads as
   // the target's status mark and its key, its title in its accessible name, once the target's
-  // read lands (dispatch://INFRA-4009). Before that it shows the address as written, for a
-  // moment (76 ms measured in the pod), which is no claim to read.
+  // read lands. Before that it shows the address as written, for a moment (76 ms measured in the
+  // pod), which is no claim to read.
   await expect(references).toContainText(`Blocked on ${target.key} today.`, live);
   await expectIssueReference(
     references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),

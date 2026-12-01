@@ -139,8 +139,8 @@ const READ: GraphReferences = {
 
 /** Expects `list` to draw the excerpt paragraph whose words, its spaces folded, are `words`, each
  *  issue it cites drawn as its status mark then its key, on one line, its title in the
- *  reference's accessible name alone (INFRA-4009 R1 and R3): `cited` is each issue's key and
- *  title, in the order the excerpt cites them. */
+ *  reference's accessible name alone: `cited` is each issue's key and title, in the order the
+ *  excerpt cites them. */
 function expectExcerpt(
   list: HTMLElement,
   words: string,
@@ -176,7 +176,7 @@ test("with page false an issue's own comment that references it is listed, and w
 
   try {
     const list = await screen.findByRole("region", { name: "Referenced by" });
-    // The excerpt draws CORE-1 as its status mark and its key (INFRA-4009 R1 and R3).
+    // The excerpt draws CORE-1 as its status mark and its key.
     await waitFor(() => expectExcerpt(list, WORDS.ownComment, [["CORE-1", "The target issue"]]));
     expect(within(list).getByRole("link", { name: "Comment · CORE-1" })).toHaveAttribute(
       "href",
@@ -205,7 +205,7 @@ test("with page false an issue's own comment that references it is listed, and w
       "href",
       `/issues/CORE-2/comments/${OTHER_COMMENT}`
     );
-    // CORE-2 and CORE-1 each as its status mark and its key (INFRA-4009 R1 and R3).
+    // CORE-2 and CORE-1 each as its status mark and its key.
     await waitFor(() =>
       expectExcerpt(sources[0] as HTMLElement, WORDS.otherComment, [
         ["CORE-2", "The citing issue"],
@@ -270,8 +270,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     await act(async () => {
       again.resolve(READ);
     });
-    // The read drew the list: CORE-2's comment, each issue it cites as its status mark and its
-    // key (INFRA-4009 R1 and R3).
+    // The read drew the list: CORE-2's comment, each issue it cites as its status mark and its key.
     await waitFor(() =>
       expectExcerpt(list, WORDS.otherComment, [
         ["CORE-2", "The citing issue"],

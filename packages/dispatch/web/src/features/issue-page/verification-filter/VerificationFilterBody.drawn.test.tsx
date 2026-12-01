@@ -2230,9 +2230,8 @@ test("an agent that recorded a result is named by its role's word", async () => 
 // A check's words are drawn whole through `RowText` from the results read's reading of them
 // (`text_tree`), so a link in them is a link and a reference is named by its target's name,
 // never spelled as its address (R8, issue page decision 350): an issue by its status mark and its
-// key, its title in its accessible name (INFRA-4009 R1 and R3). The words are no button, so no
-// control holds a link, and a press on a link is the link's own: it neither opens nor shuts the
-// check's facts.
+// key, its title in its accessible name. The words are no button, so no control holds a link, and a
+// press on a link is the link's own: it neither opens nor shuts the check's facts.
 test("a check's words draw their links from the results read's tree", async () => {
   const user = userEvent.setup();
   const summary = readsCore2();

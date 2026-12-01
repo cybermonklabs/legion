@@ -92,7 +92,7 @@ interface Kind {
    *  for a party. */
   readonly reads: string;
   /** The issue an issue's reference names, which it draws as its status mark and its key, its
-   *  title in its accessible name (dispatch://INFRA-4009). */
+   *  title in its accessible name. */
   readonly issue?: NamedIssue;
   /** The page it opens, from the address the pick wrote. An empty path is no link at all. */
   readonly opens: (address: string) => string;

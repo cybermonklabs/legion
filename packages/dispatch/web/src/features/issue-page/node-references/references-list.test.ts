@@ -378,11 +378,11 @@ test("a citing item's words name a reference whose post its author edited with i
   );
 });
 
-// INFRA-4009 R6: Details' list holds no markup, so a citing node's words write an issue they cite
-// by its key alone, with no status mark and no title, where the outline's row draws the mark
-// before the key: one the page's batched read named, by its own address, a tab of its page or a
-// bare key, and one it named nothing for, since the list never writes an address. An item of the
-// issue and a citing block's line write it alike.
+// Details' list holds no markup, so a citing node's words write an issue they cite by its key
+// alone, with no status mark and no title, where the outline's row draws the mark before the key:
+// one the page's batched read named, by its own address, a tab of its page or a bare key, and one
+// it named nothing for, since the list never writes an address. An item of the issue and a citing
+// block's line write it alike.
 test("a citing node's words write an issue by its key alone, named or not, with no title", () => {
   const title = "The rail follows the statement";
   const known = { edited: new Set<string>(), names: new Map([["dispatch://LAY-7", title]]) };

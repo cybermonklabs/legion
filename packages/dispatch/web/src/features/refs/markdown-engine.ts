@@ -545,10 +545,10 @@ export const markdownClassName =
  *  `mention`, what a party's mention of it reads as, undefined where the mention keeps its
  *  author's words. An issue's name is its title, which the projection never writes: once its
  *  issue is read, an issue reference reads as its key alone (`standingName`), as a rendered body
- *  draws the key beside the issue's status mark (`RefLink`, INFRA-4009 R6). `status` is an issue's
- *  status where its read answered one, which the projection never writes either and a surface
- *  that draws the status mark draws (`issue-page/RowText.tsx`). A reference the lookup does not
- *  answer has not been read yet. */
+ *  draws the key beside the issue's status mark (`RefLink`). `status` is an issue's status where
+ *  its read answered one, which the projection never writes either and a surface that draws the
+ *  status mark draws (`issue-page/RowText.tsx`). A reference the lookup does not answer has not
+ *  been read yet. */
 export interface ReferenceName {
   readonly name: string | undefined;
   readonly mention: string | undefined;
@@ -564,8 +564,8 @@ export interface ReferenceNameLookup {
 
 /** The words `answer` names a reference to `route` by standing on its own: an issue - its own
  *  address or a tab of its page (`issueOfRoute`) - by its key alone, once its issue is read, with
- *  no status and no title, as a link to an issue reads in plain words (INFRA-4009 R6), and any
- *  other target by its name. Undefined where it names none. */
+ *  no status and no title, as a link to an issue reads in plain words, and any other target by its
+ *  name. Undefined where it names none. */
 function standingName(
   route: DispatchReferenceRoute,
   answer: ReferenceName | undefined

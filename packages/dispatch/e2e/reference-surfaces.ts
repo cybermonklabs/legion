@@ -339,9 +339,9 @@ export const RENDERED_BODY = ".dispatch-markdown:not([data-markdown-preview])";
 /** What a bare issue reference reads its issue by: the key, the status and the title. */
 export type NamedIssue = Pick<Issue, "key" | "status" | "title">;
 
-/** The accessible name of a bare reference to `issue` once its issue is read (dispatch://INFRA-4009
- *  R3): its key, its status's words and its title, as `CORE-2, Triage, Warm the cache`. The
- *  reference draws no title, so its name is where the title, and a rename of it, is read. */
+/** The accessible name of a bare reference to `issue` once its issue is read: its key, its status's
+ *  words and its title, as `CORE-2, Triage, Warm the cache`. The reference draws no title, so its
+ *  name is where the title, and a rename of it, is read. */
 export function issueReferenceName(issue: NamedIssue): string {
   return `${issue.key}, ${statusText(issue.status)}, ${issue.title}`;
 }
@@ -396,11 +396,9 @@ function readIssueReference(element: Element): DrawnIssueReference {
 /** Holds `reference` to a bare reference to `issue`, read: the issue's status mark and its key,
  *  and no title, named by `issueReferenceName`, its one mark held to what `expectStatusMark`
  *  holds a mark to. The same in a rendered body, the document editor and a row of the new issue
- *  page (dispatch://INFRA-4009 R1, R3). It reads all of it in one call to the page, polled until
- *  it holds: each assertion is a round trip that finds the reference again, and a page can cite
- *  hundreds of issues - six assertions for each reference made the live editor row of
- *  `bare-references.e2e.ts`, which reads hundreds, about four times as long as it was when it
- *  read each reference's title once. */
+ *  page. It reads all of it in one call to the page, polled until it holds: each assertion is a
+ *  round trip that finds the reference again, and a page can cite hundreds of issues, as the live
+ *  editor row of `bare-references.e2e.ts` does. */
 export async function expectIssueReference(reference: Locator, issue: NamedIssue): Promise<void> {
   await expect
     .poll(() => reference.evaluate(readIssueReference), {

@@ -824,8 +824,8 @@ test("a resolving reference above a linked card does not end the hold", async ({
   const { comment, issue } = await seedLongDocument();
   const target = await createIssue({ project: "CORE", title: "Calibrate the astrolabe" });
   // Each ask cites the target by its dashboard address three times: the address as written is
-  // long, and the issue it resolves to is drawn as its status mark and its key alone
-  // (dispatch://INFRA-4009), so the resolution shortens each ask by lines.
+  // long, and the issue it resolves to is drawn as its status mark and its key alone, so the
+  // resolution shortens each ask by lines.
   const address = `${dashboardOrigin}/issues/${target.key}`;
   const asks: string[] = [];
   for (const index of [1, 2]) {

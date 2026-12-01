@@ -335,16 +335,15 @@ export function rowReferenceNames(
  * `documentWord`) - or, until it has, the word the same rule gives it by its
  * address and `issue`, the issue the row belongs to (`node-row-chip.ts`'s `documentWord`); an
  * issue - its own address or a tab of its page (`issueOfRoute`) - by its status mark and its
- * key, with its key, its status's words and its title its accessible name (`issueReferenceName`,
- * INFRA-4009 R1 and R3), since a row opens no peek; the key, the status and the title each held
- * apart; a party by the name its own read gives it; anything else as a chip in place, by its
- * target's own words cut as a tie's chip cuts them (`chipName`), then ` · edited` where the read
- * answered that the target's post was edited (`edited`, `KnownReferences.edited`), after the cut
- * as a link's title takes it (`editedName`), so no cut takes the mark. A reference with no name -
- * its target has not answered yet, or Dispatch answered it has none - reads as the words its
- * author wrote, as a link of any other body reads until its title resolves (R8, issue page
- * decision 350, which replaces decision 95's short form), and so does an issue whose status the
- * read did not answer.
+ * key, with its key, its status's words and its title its accessible name (`issueReferenceName`),
+ * since a row opens no peek; the key, the status and the title each held apart; a party by the name
+ * its own read gives it; anything else as a chip in place, by its target's own words cut as a tie's
+ * chip cuts them (`chipName`), then ` · edited` where the read answered that the target's post was
+ * edited (`edited`, `KnownReferences.edited`), after the cut as a link's title takes it
+ * (`editedName`), so no cut takes the mark. A reference with no name - its target has not answered
+ * yet, or Dispatch answered it has none - reads as the words its author wrote, as a link of any
+ * other body reads until its title resolves (R8, issue page decision 350, which replaces
+ * decision 95's short form), and so does an issue whose status the read did not answer.
  */
 export function rowReferenceWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
@@ -388,12 +387,12 @@ function otherWords(
  * What a plain line writes a reference as, from `names`, the name each reference has as a link
  * reads it (`rowReferenceNames`). A row draws an issue by its status mark and its key
  * (`rowReferenceWords`), and a plain line holds no markup, so it writes an issue - its own
- * address or a tab of its page (`issueOfRoute`) - by its key alone, with no mark and no title
- * (INFRA-4009 R6). It writes the key once `names` holds a name for the issue, and until then the
- * words its author wrote, as a row draws an issue with no name. It writes anything else as a row
- * draws it: a whole document by the page's word for it, a party by the name its own read gives
- * it, and any other target by its own words cut as a chip cuts them, then ` · edited` where
- * `edited` holds its post. `issue` is the issue the words belong to.
+ * address or a tab of its page (`issueOfRoute`) - by its key alone, with no mark and no title. It
+ * writes the key once `names` holds a name for the issue, and until then the words its author
+ * wrote, as a row draws an issue with no name. It writes anything else as a row draws it: a whole
+ * document by the page's word for it, a party by the name its own read gives it, and any other
+ * target by its own words cut as a chip cuts them, then ` · edited` where `edited` holds its post.
+ * `issue` is the issue the words belong to.
  */
 export function plainReferenceWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
