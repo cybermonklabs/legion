@@ -1,4 +1,12 @@
-import { type ReactNode, type Ref, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import type { Artifact } from "../../api/types";
 import type { EditorHandle } from "../doc/editor";
@@ -19,20 +27,32 @@ export const BLOCK_NAMES: TypedBlockNames = {
   type: typedBlockTypeWord,
 };
 
+/** `ask-block.ts`, imported once for every editor the page names (`useNamedDocumentRuntime`). */
+let askBlock: Promise<typeof import("../doc/ask-block")> | undefined;
+
 /**
  * The document runtime wrapped so every editor it makes draws its typed blocks in the page's
  * sentence-case words (`ask-block.ts`'s `nameTypedBlocks`). `ask-block.ts` is imported dynamically,
  * as `editor.ts` imports it, so the editor's library stays out of the page's own chunk before its
- * first paint. By the time an editor is made, that lazy chunk is loaded.
+ * first paint. Its import starts as the runtime is first drawn and runs beside the editor's
+ * making, so the handle goes out as soon as the editor is made: a row hands its editor the hold
+ * on the node's block only in the task the editor draws that block, and an editor that draws it
+ * and is handed over a task later is one the row gives up on (`useNodeEditing.ts`, `handing`).
  */
 export function useNamedDocumentRuntime(): DocumentRuntimeValue {
   const runtime = useContext(DocumentRuntime);
+  useEffect(() => {
+    askBlock ??= import("../doc/ask-block");
+  }, []);
   return useMemo<DocumentRuntimeValue>(
     () => ({
       ...runtime,
       createEditor: async (root, options) => {
-        const handle = await runtime.createEditor(root, options);
-        const { nameTypedBlocks } = await import("../doc/ask-block");
+        askBlock ??= import("../doc/ask-block");
+        const [handle, { nameTypedBlocks }] = await Promise.all([
+          runtime.createEditor(root, options),
+          askBlock,
+        ]);
         nameTypedBlocks(handle.view, options.blockSchema, BLOCK_NAMES);
         return handle;
       },
