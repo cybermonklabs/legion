@@ -194,6 +194,9 @@ type outbox struct {
 	// (workspace.CheckedOut): a launch provisions one that did not, and one that did but still
 	// carries a checkout marker (unprovisioned, ensureWorkspace).
 	checkedOut func(context.Context, workspace.Workspace) (bool, error)
+	// provisionReview makes a reviewer's own clone on the daemon's host, handed the shared clone's
+	// store lock and the checkout places (workspace.ProvisionReviewClone): ensureReviewClone.
+	provisionReview func(context.Context, workspace.ReviewRequest) error
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -345,6 +348,9 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		},
 		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
 			return workspace.CheckedOut(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), working)
+		},
+		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
+			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), request)
 		},
 	}
 }
@@ -3561,7 +3567,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// what says the task is still the work to do once the delivery has outlived its id. The
 		// row's entry travels with it too, the number the start's own transaction raised on the
 		// role's phases row (record.PhaseRow.Entry): it is what the completion this task's turn
-		// reports is held to (api/handoff.go), and what says a later row carrying the same
+		// reports is held to (intake.EntryFence), and what says a later row carrying the same
 		// entry queues no second task of it (supervise.Claim.GivenEntry). A start that hands
 		// the role the work of the entry its row already names travels with the mark that
 		// says so (record.SuperviseRequest.ResendEntry), and the claim takes its task though
@@ -4911,6 +4917,59 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
+// ensureReviewClone makes key's reviewer's own clone (workspace.ProvisionReviewClone), or brings
+// the one there to head, the head of key's pull request the launch read from the store ("" where
+// it records none), at every reviewer launch on the daemon's host (the launch's spec,
+// specs.ensureReviewClone), after ensureWorkspace has made sure of the shared clone it is cloned
+// from. It takes the issue's turn, as a provision of the issue's workspace does, so it never reads
+// a shared clone that the issue's own provision is still making, and hands the clone the
+// repository's store lock and the checkout places a provision takes (provisionIn). A head the
+// shared clone lacks is fetched from GitHub, at the repository the issue's record names, straight
+// into a review clone made for it, with the implement App's read lease of the owner GitHub holds
+// the repository under now, minted only when that fetch runs, under the store lock, as
+// provisionIn mints its own (workspace.OriginWithToken); nothing of the shared clone's
+// configuration is read by that fetch. What the clone logs, a stale lock it removed or a clone it
+// made again, is a warning.
+func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch, head string) error {
+	if r.podsProvision() {
+		return nil
+	}
+	located, err := workspace.Location(r.stateDir, repo, key)
+	if err != nil {
+		return fmt.Errorf("provision the review clone of %s: %w", key, err)
+	}
+	dir, err := workspace.ReviewLocation(r.stateDir, repo, key)
+	if err != nil {
+		return fmt.Errorf("provision the review clone of %s: %w", key, err)
+	}
+	mint := func() (string, error) {
+		if r.tokens == nil {
+			return "", errors.New("supervise executor has no GitHub App token manager")
+		}
+		served := r.repositories.serving(repo)
+		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
+		if err != nil {
+			return "", fmt.Errorf("mint the implement App's read token for %s to fetch the head %s reviews: %w", served, key, err)
+		}
+		return lease.Token, nil
+	}
+	issue, releaseIssue := r.provisions.issues.take(located.Dir)
+	defer releaseIssue()
+	issue.Lock()
+	defer issue.Unlock()
+	store, releaseStore := r.provisions.stores.take(located.Clone)
+	defer releaseStore()
+	if err := r.provisionReview(ctx, workspace.ReviewRequest{
+		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
+		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.stateDir),
+		StoreLock: store, CheckoutSlot: r.provisions.slot,
+		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
+	}); err != nil {
+		return fmt.Errorf("provision the review clone of %s: %w", key, err)
+	}
+	return nil
+}
+
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or
 // "" when it is whole and carries no checkout marker: its directory is absent from the daemon's host
 // ("missing"), its checkout never finished ("not checked out", checkedOut), or its checkout
@@ -6100,6 +6159,15 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer releaseStore()
 	if err := r.remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
+	}
+	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
+	// and a reviewer relaunched after this provisions it again (ensureReviewClone).
+	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
+	if err != nil {
+		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)
+	}
+	if err := workspace.RemoveReviewClone(review); err != nil {
+		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
 	}
 	return nil
 }
