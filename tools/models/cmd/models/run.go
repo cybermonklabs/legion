@@ -76,6 +76,7 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	flags := cmd.Flags()
 	flags.BoolVar(&filters.All, "all", false, "select every model")
 	flags.StringVar(&filters.Depth, "depth", "", "depth profile: ci, deep or sim")
+	flags.BoolVar(&options.EnforceLimit, "enforce-limit", false, "stop each model at its depth's limit")
 	flags.StringVar(&seed, "seed", "", "seed for sim")
 	flags.IntVar(&samples, "samples", 0, "sample count for sim")
 	flags.IntVar(&steps, "steps", 0, "step count for sim")

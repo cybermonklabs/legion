@@ -270,7 +270,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 					return checker.Output{}
 				}
 			}
-			o := Options{Depth: "ci", Report: filepath.Join(r.Root, "report.jsonl")}
+			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
 			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-json", "-count=1", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {

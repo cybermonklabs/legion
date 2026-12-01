@@ -68,6 +68,7 @@ type Timing struct {
 type WallTime struct {
 	Elapsed      time.Duration
 	Depth, Limit string
+	OverLimit    bool
 }
 
 type Run struct {
@@ -304,7 +305,11 @@ func (r Run) Summary() string {
 		if len(checks) > 0 || wall.Limit != "" {
 			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, r.total(model.ID).Seconds())
 			if wall.Limit != "" {
-				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s)", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				if wall.OverLimit {
+					fmt.Fprintf(&out, ", over the %s limit", wall.Depth)
+				}
+				out.WriteByte(')')
 			}
 			out.WriteString(".\n")
 			for _, check := range checks {

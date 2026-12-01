@@ -21,6 +21,7 @@ import (
 
 func TestModelLimitStopsCheckerAndReportsRemainingChecks(t *testing.T) {
 	s, m := searchFixture(t)
+	s.options.EnforceLimit = true
 	m.Quint.Tests = []string{"model.qnt"}
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "reached", Kind: "witness"}, {Name: "race", Kind: "violate"}}
 	m.Faults = []manifest.Fault{{Name: "no-guard", Violates: "mutex"}}
@@ -118,7 +119,7 @@ func TestModelLimitDuringTLCRunLeavesPropertyUndecided(t *testing.T) {
 	}
 	reportPath, summaryPath := filepath.Join(s.work, "report.jsonl"), filepath.Join(s.work, "summary.md")
 	status, err := s.Run(t.Context(), []selection.Model{selected(*m, "simulate", "exhaustive")},
-		Options{Depth: "ci", Report: reportPath, Summary: summaryPath})
+		Options{Depth: "ci", EnforceLimit: true, Report: reportPath, Summary: summaryPath})
 	if status != 1 || err != nil || !verified {
 		t.Fatalf("status=%d, err=%v, TLC started=%v", status, err, verified)
 	}
@@ -191,6 +192,7 @@ func TestModelLimitPreservesCompletedChecks(t *testing.T) {
 		t.Run(depth, func(t *testing.T) {
 			s, m := searchFixture(t)
 			s.options.Depth, s.options.Seed, s.options.Samples = depth, "0", 1
+			s.options.EnforceLimit = true
 			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
 			profile := m.Depths["ci"]
 			profile.Limit = "5s"
@@ -213,6 +215,38 @@ func TestModelLimitPreservesCompletedChecks(t *testing.T) {
 				t.Fatalf("rows: %v\n%s", s.results.Rows, s.results.Summary())
 			}
 		})
+	}
+}
+
+func TestModelWithoutEnforceLimitCompletesChecksAfterOverrun(t *testing.T) {
+	s, m := searchFixture(t)
+	depth := m.Depths["ci"]
+	depth.Limit = "10ms"
+	m.Depths["ci"] = depth
+	model := selected(*m, "test", "simulate")
+	s.results.Models = []selection.Model{model}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if _, ok := ctx.Deadline(); ok {
+			t.Fatalf("checker received a model deadline: %v", c.Args)
+		}
+		switch c.Args[1] {
+		case "test":
+			time.Sleep(20 * time.Millisecond)
+			return checker.Output{Text: "1 passing (20ms)\n"}
+		case "run":
+			return checker.Output{Text: simOK}
+		default:
+			t.Fatalf("unexpected checker: %v", c.Args)
+			return checker.Output{}
+		}
+	}
+	s.model(t.Context(), model, nil)
+	stdout := s.Stdout.(*bytes.Buffer).String()
+	if s.results.ExitCode() != 0 ||
+		!strings.Contains(stdout, "PASS fixture test:") ||
+		!strings.Contains(stdout, "PASS fixture mutex simulate:") ||
+		!strings.Contains(s.results.Summary(), "wall time, ci limit 10ms, over the ci limit).") {
+		t.Fatalf("rows:\n%s\nsummary:\n%s", stdout, s.results.Summary())
 	}
 }
 
@@ -266,6 +300,7 @@ func TestPostgresCheckNeedsDSNBeforeRunningGo(t *testing.T) {
 
 func TestGoDependencyListingUsesModelDeadline(t *testing.T) {
 	s, m, stdout := fixture(t)
+	s.options.EnforceLimit = true
 	m.Depths["ci"] = manifest.Depth{Limit: "50ms"}
 	s.Packages = func(ctx context.Context, _ manifest.GoTest) (map[string][]string, error) {
 		if _, ok := ctx.Deadline(); !ok {
@@ -311,7 +346,7 @@ func TestModelLimitsAreIndependent(t *testing.T) {
 		}
 		return nil
 	}
-	run(t, r, []selection.Model{m, other}, Options{Depth: "ci"}, 1)
+	run(t, r, []selection.Model{m, other}, Options{Depth: "ci", EnforceLimit: true}, 1)
 	if calls != 2 || !strings.Contains(stdout.String(), "NORESULT airlock T1 build: reached the ci limit of 1s") || !strings.Contains(stdout.String(), "PASS other T1 build:") {
 		t.Fatal(stdout.String())
 	}
@@ -400,7 +435,7 @@ func TestLeanToolchainSetupRunsBeforeModelLimit(t *testing.T) {
 		}
 		return lakeOutput(t, c)
 	}
-	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+	run(t, r, []selection.Model{m}, Options{Depth: "ci", EnforceLimit: true}, 0)
 	if !strings.Contains(stderr.String(), "stub: installed toolchain\nLean toolchain setup (lake --version): ") ||
 		!strings.Contains(stdout.String(), "1.4s total checker time (") {
 		t.Fatalf("stdout:\n%s\nstderr:\n%s", stdout, &stderr)

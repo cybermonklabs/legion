@@ -36,7 +36,7 @@ The validator refuses unknown fields.
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
-| `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. |
+| `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
@@ -111,8 +111,11 @@ Both profiles use `ci` inputs. The `deep` profile also uses `deep` inputs.
 Use `--depth sim --seed S --samples N` to run only `simulate` on Quint models.
 With `--all --depth sim`, the runner selects only Quint models.
 Set `--steps K` to override the model's `ci` step count. Without that count, the default is 20.
-`run` enforces each model's limit separately. At the limit it stops running checkers and starts no more for that model.
-Unfinished checks report `NORESULT` with the limit and `run` exits `1`.
+The CI leg passes `--enforce-limit` to apply each model's limit separately.
+At the limit, `run` stops the current checkers and starts no more for that model.
+Unfinished checks report `NORESULT` with the limit, and `run` exits `1`.
+Without `--enforce-limit`, the model's limit does not stop any check.
+The summary reports the model's wall time against its limit and notes any overrun without changing the verdicts or exit status.
 Repeat `--stage` or `--property` to select stages or properties.
 Each name must belong to at least one selected model.
 Without `--stage`, `run` selects every stage of each selected model.
@@ -141,7 +144,7 @@ Only `axioms` can pass a theorem. Lean can build a theorem that uses `sorry`.
 If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, when unset, `MODELS_TOOLS_DIR/elan`.
 When needed, it installs elan with [the pinned installer](../../.github/actions/install-elan/install.sh).
 Use the same installation prerequisites as for `tools` below.
-Before the model's limit starts, `run` calls `lake --version` in the model's directory.
+Before timing the model's checks, `run` calls `lake --version` in the model's directory.
 Elan installs the version in the model's `lean-toolchain` file if necessary.
 The command and its time appear on standard error, not in the model's checker or wall time.
 
@@ -341,7 +344,7 @@ The Job provides no credentials and does not mount a service-account token.
 
 The Job deadline is 1,800 seconds for setup plus the sum of the TLC time bounds for the exhaustive stage alone.
 It rounds the sum up to a whole second and counts each run by kind without relying on simulation.
-The runner still enforces any manifest limit for the selected depth.
+The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
 Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.

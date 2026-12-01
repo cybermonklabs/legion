@@ -44,14 +44,21 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 	}
 	limit, _ := time.ParseDuration(depth.Limit) // Manifest validation has checked the duration.
 	start := time.Now()
-	limited, cancel := context.WithDeadlineCause(ctx, start.Add(limit), &modelLimit{s.options.Depth, depth.Limit})
-	defer cancel()
-	err := s.runChecks(limited, model, depth, checks)
+	if s.options.EnforceLimit {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, start.Add(limit), &modelLimit{s.options.Depth, depth.Limit})
+		defer cancel()
+	}
+	err := s.runChecks(ctx, model, depth, checks)
+	elapsed := time.Since(start)
 	if s.results.WallTimes == nil {
 		s.results.WallTimes = map[string]report.WallTime{}
 	}
-	s.results.WallTimes[model.ID] = report.WallTime{Elapsed: time.Since(start), Depth: s.options.Depth, Limit: depth.Limit}
-	return limitDetail(limited, ""), err
+	s.results.WallTimes[model.ID] = report.WallTime{
+		Elapsed: elapsed, Depth: s.options.Depth, Limit: depth.Limit,
+		OverLimit: !s.options.EnforceLimit && elapsed > limit,
+	}
+	return limitDetail(ctx, ""), err
 }
 
 // capture also checks the deadline before calling an injected checker.
