@@ -263,7 +263,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	start := time.Now()
 	res := runAt(false, keepSecret)
 	if secretName != "" {
-		res = onlySteps(res, secretSteps)
+		if res = onlySteps(res, secretSteps); len(res.Steps) == 0 {
+			t.Fatalf("UNKNOWN: the run holds no result of the %d steps that read %s", len(secretSteps), secretName)
+		}
 	}
 	misses := readMisses(t, missesFile)
 	if len(timing) > 0 {
@@ -345,12 +347,12 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			t.Logf("control: adding a term the tree holds to %s adds %d findings, the first %s", secretName, len(fresh), fresh[0])
 		}
 		t.Setenv("PATH", refusing+string(os.PathListSeparator)+path)
-		for _, r := range onlySteps(runAt(false, keepSecret), secretSteps).Steps {
-			if r.Status == run.StepPassed {
-				t.Errorf("control: with a broker that refuses %s, %s passed", secretName, r.Name)
-			}
+		refused := onlySteps(runAt(false, keepSecret), secretSteps).Steps
+		if err := noneRefusedPassed(refused); err != nil {
+			t.Errorf("control: %v", err)
+		} else {
+			t.Logf("control: a broker that refuses %s leaves its %d results unpassed", secretName, len(refused))
 		}
-		t.Logf("control: a broker that refuses %s leaves its %d steps unpassed", secretName, len(secretSteps))
 		return
 	}
 	// A timing row is held to CI as above, and carries its findings; the post-selector controls

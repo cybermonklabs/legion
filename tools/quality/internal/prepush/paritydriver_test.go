@@ -787,7 +787,7 @@ func baseHeld(ctx context.Context, dir string, id int64, base string) error {
 
 // KeepSecretJobs leaves the jobs of plan holding a step whose environment reads the secret name,
 // the call jobs whose workflow holds one, and every job they need; it skips every other job (its
-// if: becomes false). It returns the identities of the steps that read it.
+// if: becomes false). It returns the place (stepPlace) of each step that reads it.
 func KeepSecretJobs(plan *run.CIPlan, name string) (map[string]bool, error) {
 	secretRead := regexp.MustCompile(`(?i)^\$\{\{\s*secrets\.` + regexp.QuoteMeta(name) + `\s*\}\}$`)
 	steps := map[string]bool{}
@@ -806,7 +806,7 @@ func KeepSecretJobs(plan *run.CIPlan, name string) (map[string]bool, error) {
 			for _, s := range j.Steps {
 				for _, v := range s.Env {
 					if secretRead.MatchString(strings.TrimSpace(v)) {
-						steps[s.Identity], keep[j] = true, true
+						steps[stepPlace(s.File, s.Line)], keep[j] = true, true
 					}
 				}
 			}
@@ -882,14 +882,34 @@ func refusingBroker(dir string) (string, error) {
 	return bin, os.WriteFile(bin, []byte(script), 0o755)
 }
 
-// onlySteps is res with the results of the steps ids names alone.
-func onlySteps(res run.CIResult, ids map[string]bool) run.CIResult {
+// stepPlace is where a step is defined, its file and line: a result carries both, while its
+// identity is its job node's (a called workflow's step is named under the call).
+func stepPlace(file string, line int) string {
+	return fmt.Sprintf("%s:%d", file, line)
+}
+
+// onlySteps is res with the results of the steps at places (stepPlace) alone.
+func onlySteps(res run.CIResult, places map[string]bool) run.CIResult {
 	var kept []run.StepResult
 	for _, r := range res.Steps {
-		if ids[r.Identity] {
+		if places[stepPlace(r.File, r.Line)] {
 			kept = append(kept, r)
 		}
 	}
 	res.Steps = kept
 	return res
+}
+
+// noneRefusedPassed is nil when results holds a step and none of them passed: the control of a
+// broker that refuses the secret.
+func noneRefusedPassed(results []run.StepResult) error {
+	if len(results) == 0 {
+		return fmt.Errorf("UNKNOWN: the run holds no result of a step that reads the secret, so the control checked nothing")
+	}
+	for _, r := range results {
+		if r.Status == run.StepPassed {
+			return fmt.Errorf("with a broker that refuses the secret, %s passed", r.Name)
+		}
+	}
+	return nil
 }

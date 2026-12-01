@@ -460,7 +460,7 @@ jobs:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(kept) != 1 || !kept[".github/workflows/lint.yaml#private-names/#0"] {
+	if len(kept) != 1 || !kept[stepPlace(".github/workflows/lint.yaml", 17)] {
 		t.Fatalf("the steps that read a secret are %v", kept)
 	}
 	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, c *run.Contexts) {
@@ -469,6 +469,11 @@ jobs:
 	})
 	if r := result(t, res, "Private names"); r.Status != run.StepPassed {
 		t.Fatalf("the private-name step is %+v", r)
+	}
+	// The steps kept are found among the run's results by what the results carry: a step of a
+	// called workflow has a result identity of the call's node, not the definition's.
+	if got := onlySteps(res, kept); len(got.Steps) != 1 || !strings.HasSuffix(got.Steps[0].Name, "Private names") {
+		t.Fatalf("onlySteps keeps %+v of the run, want the private-name step alone", got.Steps)
 	}
 	for _, name := range []string{"Lint", "Other check"} {
 		if r := result(t, res, name); r.Status != run.StepNotApplicable {
@@ -517,12 +522,26 @@ func TestRefusingBrokerRefuses(t *testing.T) {
 // In the secret mode only the steps that read the secret are compared: onlySteps keeps their
 // results and drops every other.
 func TestOnlyStepsKeepsTheNamedResults(t *testing.T) {
-	res := run.CIResult{Verdict: run.StepPassed, Steps: []run.StepResult{{Identity: "a"}, {Identity: "b"}, {Identity: "c"}}}
-	got := onlySteps(res, map[string]bool{"a": true, "c": true})
+	res := run.CIResult{Verdict: run.StepPassed, Steps: []run.StepResult{{Identity: "a", File: "f", Line: 1}, {Identity: "b", File: "f", Line: 2}, {Identity: "c", File: "g", Line: 1}}}
+	got := onlySteps(res, map[string]bool{stepPlace("f", 1): true, stepPlace("g", 1): true})
 	if len(got.Steps) != 2 || got.Steps[0].Identity != "a" || got.Steps[1].Identity != "c" || got.Verdict != run.StepPassed {
 		t.Fatalf("onlySteps = %+v", got)
 	}
 	if len(res.Steps) != 3 {
 		t.Fatal("onlySteps changed the result it was given")
+	}
+}
+
+// The refusing broker's control holds when every step that reads the secret has a result and
+// none passed: a run that kept no result checked nothing, and fails the control too.
+func TestNoneRefusedPassedNeedsAResult(t *testing.T) {
+	if err := noneRefusedPassed(nil); err == nil {
+		t.Error("no result passes the control")
+	}
+	if err := noneRefusedPassed([]run.StepResult{{Name: "a", Status: run.StepIncomplete}, {Name: "b", Status: run.StepPassed}}); err == nil || !strings.Contains(err.Error(), "b passed") {
+		t.Errorf("a passed step gives %v", err)
+	}
+	if err := noneRefusedPassed([]run.StepResult{{Name: "a", Status: run.StepIncomplete}}); err != nil {
+		t.Errorf("an incomplete step gives %v", err)
 	}
 }
