@@ -86,17 +86,7 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if err != nil || stored == nil {
 		return todaysWalk(), err
 	}
-	task, err := stored.Task()
-	if err != nil {
-		return Walk{}, fmt.Errorf("walk %s: %w", issue.Key, err)
-	}
-	steps := stored.Steps[task.Task]
-	line := record.Line(steps)
-	if at := slices.Index(line, ""); at >= 0 {
-		return Walk{}, fmt.Errorf("walk %s at generation %d: step %d of task %s names the role %q, which runs as no phase", issue.Key, issue.Generation, at+1, task.Task, steps[at].Role)
-	}
-	return Walk{Stored: true, Task: task.Task, Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: line, State: task.State, Place: task.Place,
-		StoppedReason: task.StoppedReason, Version: stored.Version}, nil
+	return storedWalk(issue, stored)
 }
 
 // storedWalk is the walk of issue's run on stored, its plan rows at the run's generation (walk).

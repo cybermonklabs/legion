@@ -554,15 +554,20 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // skills/legion-worker/references/results.md says, even where its line is the one told already
 // and checks tells no role of it.
 //
-// The settlement wakes the role whose business it is (settlementWaker): the worker of the issue's
-// open phase, or, while the issue stands in accepting, which no worker holds, the architect that
-// owns its acceptance, which reads the settlement as the evidence its sign_off or its move back
-// weighs. Without that wake an approved issue whose checks settle after its architect's pod was
-// released waits until something else wakes the architect, since the outbox ends a role message
-// to a released role undelivered (the daemon's outbox.roleMessage): INFRA-5570 waited so on
-// 2026-11-28 from its checks going green at 22:07Z until another agent woke its sub-architect at
-// 23:05Z. A head that settles again as each of its checks finishes wakes the pod no second time,
-// because the role's resume is still open.
+// On a task that takes a fix (record.PlanTask.FixesCI) it wakes nobody itself: the listener's
+// report of the settlement (reportRuns) names each current reader, and the outbox wakes a released
+// one as it delivers the row. On every other task the settlement wakes the roles whose business it
+// is (settlementWakers): the workers of the issue's open phase (OpenRoles), or, while the issue
+// stands in accepting, which no worker holds, the architect that owns its acceptance, which reads
+// the settlement as the evidence its sign_off or its move back weighs. Without that wake an
+// approved issue whose checks settle after its architect's pod was released waits until something
+// else wakes the architect, since the outbox ends a role message to a released role undelivered
+// (the daemon's outbox.roleMessage): INFRA-5570 waited so on 2026-11-28 from its checks going
+// green at 22:07Z until another agent woke its sub-architect at 23:05Z. A head that settles again
+// as each of its checks finishes wakes the pod no second time, because the role's resume is still
+// open. A worker's wake's detail names what Legion itself does next for the task where it acts
+// next (ciNext, settlementDetail), the same act the role's report of the settlement names; an
+// architect's names the acceptance it owes (acceptanceSettled).
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
@@ -572,6 +577,9 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // remembers for the head when its fence was reset, so it is stale exactly where it is with the
 // fence standing, and the woken worker's task would otherwise name a verdict that is no longer
 // the head's.
+//
+// It answers the role this call woke, which tellChecks then tells no role message, and ""
+// otherwise.
 func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (claim.Role, error) {
 	if e.cfg.Pods == nil || fact.HeadSHA == "" {
 		return "", nil
@@ -589,19 +597,18 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || issue == nil {
 		return "", err
 	}
-	wakes, role, err := e.settlementWaker(ctx, tx, issue)
-	if err != nil || role == "" {
+	if fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation); err != nil || fixesCI {
 		return "", err
 	}
-	// A worker is woken only while it serves the issue's current run. An architect's claim serves
-	// no run that says whether it owns the acceptance: a child's own architect is launched with no
-	// task (childArchitectStart) and hears its catch-up and its notices as notices, so it confirms
-	// no task of a run, and the owner walk, which chose it, reads no generation either.
-	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, wakes.Key, role)
-	if err != nil || !found || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
+	wakes, err := e.settlementWakers(ctx, tx, issue)
+	if err != nil || len(wakes) == 0 {
 		return "", err
 	}
-	// The role is the settlement's to tell only when this call is what woke it: a wake another
+	w, err := e.walk(ctx, tx, *issue)
+	if err != nil {
+		return "", err
+	}
+	// A role is the settlement's to tell only when this call is what woke it: a wake another
 	// pass took is already bringing the pod back with a task of its own, and a claim this
 	// settlement did not wake is told as any live role is (tellChecks).
 	//
@@ -612,45 +619,83 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
-	detail := settlementDetail(fact)
-	if role == claim.RoleArchitect {
-		detail = acceptanceSettled(fact, pr.Number, issue.Key)
+	var wokenRole claim.Role
+	for _, wake := range wakes {
+		// A worker is woken only while it serves the issue's current run. An architect's claim
+		// serves no run that says whether it owns the acceptance: a child's own architect is
+		// launched with no task (childArchitectStart) and hears its catch-up and its notices as
+		// notices, so it confirms no task of a run, and the owner walk, which chose it, reads no
+		// generation either.
+		released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, wake.issue.Key, wake.role)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			continue
+		}
+		var detail string
+		if wake.role == claim.RoleArchitect {
+			detail = acceptanceSettled(fact, pr.Number, issue.Key)
+		} else {
+			if released.ServingGeneration != issue.Generation {
+				continue
+			}
+			next, err := e.ciNext(ctx, tx, *issue, w, wake.role)
+			if err != nil {
+				return "", err
+			}
+			detail = settlementDetail(fact, next)
+		}
+		woken, err := e.wakeReleased(ctx, tx, wake.issue, released, pods.WakeChecks, detail)
+		if err != nil {
+			return "", err
+		}
+		if woken {
+			wokenRole = wake.role
+		}
 	}
-	woken, err := e.wakeReleased(ctx, tx, wakes, released, pods.WakeChecks, detail)
-	if err != nil || !woken {
-		return "", err
-	}
-	return role, nil
+	return wokenRole, nil
 }
 
-// settlementWaker is the claim a CI settlement of issue's pull request wakes where that claim is
-// released, as the issue whose claim it is and the claim's role, and no role where it wakes none.
-// It is the worker of issue's open phase (OpenPhaseRole). An issue in the workflow that stands in
-// accepting, a phase the architect holds, wakes the architect that owns its acceptance
-// (owningArchitect, the one tellChecks tells): issue's own architect while its claim holds its
-// role, a released claim among them (supervise.HoldsRole), else the nearest one above it whose
-// claim does, else the tree root's. The wake is that owner's, of its own issue at its own
-// generation (wakeReleased), since its pod is that issue's. Admitted, the architect's other phase,
-// has no pull request that settles, and every other phase has no role a settlement wakes.
-func (e *Engine) settlementWaker(ctx context.Context, tx pgx.Tx, issue *record.Issue) (*record.Issue, claim.Role, error) {
-	if role := OpenPhaseRole(issue.Phase); role != "" {
-		return issue, role, nil
+// settlementWake is one claim a CI settlement of an issue's pull request wakes where that claim is
+// released (settlementWakers): the issue whose claim it is, and the claim's role.
+type settlementWake struct {
+	issue *record.Issue
+	role  claim.Role
+}
+
+// settlementWakers is the claims a CI settlement of issue's pull request wakes where they are
+// released, none where it wakes none. They are the workers of issue's open phase (OpenRoles). An
+// issue in the workflow that stands in accepting, a phase the architect holds and no worker does,
+// wakes the architect that owns its acceptance (owningArchitect, the one tellChecks tells):
+// issue's own architect while its claim holds its role, a released claim among them
+// (supervise.HoldsRole), else the nearest one above it whose claim does, else the tree root's. The
+// wake is that owner's, of its own issue at its own generation (wakeReleased), since its pod is
+// that issue's. Admitted, the architect's other phase, has no pull request that settles, and every
+// other phase has no role a settlement wakes.
+func (e *Engine) settlementWakers(ctx context.Context, tx pgx.Tx, issue *record.Issue) ([]settlementWake, error) {
+	if roles := OpenRoles(*issue); len(roles) > 0 {
+		wakes := make([]settlementWake, len(roles))
+		for i, role := range roles {
+			wakes[i] = settlementWake{issue: issue, role: role}
+		}
+		return wakes, nil
 	}
 	if issue.Phase != phase.Accepting || !record.InWorkflow(*issue) {
-		return nil, "", nil
+		return nil, nil
 	}
 	key, err := e.owningArchitect(ctx, tx, *issue)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if key == issue.Key {
-		return issue, claim.RoleArchitect, nil
+		return []settlementWake{{issue: issue, role: claim.RoleArchitect}}, nil
 	}
 	owner, err := e.store.Issue(ctx, tx, key)
 	if err != nil || owner == nil {
-		return nil, "", err
+		return nil, err
 	}
-	return owner, claim.RoleArchitect, nil
+	return []settlementWake{{issue: owner, role: claim.RoleArchitect}}, nil
 }
 
 // acceptanceHead opens the detail of an architect's settlement wake (acceptanceSettled), which
@@ -672,7 +717,7 @@ func settledOn(detail string) string {
 	return "your pull request's head: " + detail
 }
 
-// acceptanceSettled is the detail of the task of an architect a settlement woke (settlementWaker).
+// acceptanceSettled is the detail of the task of an architect a settlement woke (settlementWakers).
 // It names first the pull request and the issue the settlement is of (acceptanceHead), since an
 // architect can own the acceptance of an issue beneath its own; then what the settlement came to,
 // as settlementDetail says it but with each check name and each commit status context quoted
@@ -717,15 +762,26 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // passed (success or neutral, which R1 counts as passed) adds nothing to `passed every check`, and
 // the CI message is where each check is named by its word. An architect's task quotes them too
 // (acceptanceSettled).
-// Until D1 what comes next is variadic, so a caller that has not been changed yet still
-// compiles and names nothing next, as the words name nothing next before this release.
-func settlementDetail(fact intake.PullRequestChecks, nexts ...any) string {
-	_ = nexts
+//
+// Where Legion itself acts next for the task (next, ciNext), the detail names GitHub's conclusion
+// of each run and each commit status of the settlement, as the report of it names them, and the
+// sentence of that act (nextSentence), and never passedEveryCheck: a woken role that read a pass
+// there could take for its own act what Legion decides. Where next names nothing, the detail is
+// the one above (describeSettlement).
+func settlementDetail(fact intake.PullRequestChecks, next ciNextOf) string {
+	if next.Next != record.CINextNone {
+		head := fact.HeadSHA
+		if len(head) > 12 {
+			head = head[:12]
+		}
+		return head + " concluded " + githubConclusions(fact) + "; " + strings.TrimSuffix(nextSentence(next), ".")
+	}
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
-// describeSettlement is settlementDetail's text, with each failed or cancelled check name and
-// each failed commit status context written as name writes it; a skipped name is always quoted.
+// describeSettlement is settlementDetail's text where Legion acts next for nothing, with each
+// failed or cancelled check name and each failed commit status context written as name writes it;
+// a skipped name is always quoted.
 func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
 	named := func(list []string) string {
 		written := make([]string, len(list))
@@ -765,9 +821,9 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	case len(skipped) > 0:
 		detail = head + " had no failed or cancelled check"
 	case len(failed) > 0:
-		detail = head + " passed every check run"
+		detail = head + " " + passedEveryCheck + " run"
 	default:
-		return head + " passed every check"
+		return head + " " + passedEveryCheck
 	}
 	if len(skipped) > 0 {
 		detail += "; skipped " + strings.Join(skipped, ", ") + ": " + skippedRanNothing
@@ -780,6 +836,23 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	default:
 		return detail + "; failed commit statuses " + named(failed)
 	}
+}
+
+// passedEveryCheck is what a wake's detail says of a settlement that names no check failed,
+// cancelled or skipped (settlementDetail), and never where Legion itself acts next for the task.
+const passedEveryCheck = "passed every check"
+
+// githubConclusions is each run of fact by its name, quoted, and the word GitHub gave it where the
+// settlement carried one, else the conclusion its lists give it (shownOf), in name order, then
+// each commit status it names with its state (namedStatuses).
+func githubConclusions(fact intake.PullRequestChecks) string {
+	shown := shownOf(fact.CheckRuns, fact.Failing, fact.Cancelled)
+	statuses := slices.Clone(fact.Statuses)
+	slices.SortFunc(statuses, func(a, b record.CommitStatus) int { return strings.Compare(a.Context, b.Context) })
+	if len(shown) == 0 {
+		return "no check run" + namedStatuses(statuses)
+	}
+	return namedConclusions(shown) + namedStatuses(statuses)
 }
 
 // podBackstopDue wakes a released pod on its backstop, which is R5: backstop_minutes after the
@@ -1018,23 +1091,6 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	return 0, architect, err
 }
 
-// OpenPhaseRole is the phase worker of an open phase, and "" where there is none: a phase no role
-// works, and the architect, whose phases (admitted and accepting) are the architect's own turn
-// rather than a worker's. It is the one statement of "the worker of the open phase" the release
-// reads: the role a release may arm a backstop for, which armBackstops then asks getsBackstop
-// about (internal/daemon) — an architect gets none, because nothing of its own is due and a
-// sub-architect woken for nothing would hold a pod open for the backstop period — which worker a
-// CI settlement wakes (settlementWaker, which wakes the architect that owns an acceptance in
-// accepting beside it), and which live claim's phase reminder holds a pod (idlePhaseOpen). The
-// agent of a retro after a close arms a reminder too, but its issue is done, so this names no role
-// for it and its reminder holds no pod.
-func OpenPhaseRole(p phase.Phase) claim.Role {
-	if role := phase.RoleFor(p); role != claim.RoleArchitect {
-		return role
-	}
-	return ""
-}
-
 // OpenRolesOf is the workers of an issue standing in p, each once: the role of p where it has one
 // and it is no architect's, whose phases (admitted and accepting) are the architect's own turn
 // rather than a worker's, and then the implementer where fixRunning, a fix running beside the step
@@ -1090,4 +1146,14 @@ func WorkStanding(issue record.Issue, role claim.Role) record.Issue {
 		issue.Phase, issue.Hold = phase.Implementing, nil
 	}
 	return issue
+}
+
+// OpenPhaseRole is #6589's answer, the one role that works p, which the slices above this
+// one still call; OpenRoles is this release's, and D1 takes this one out with the last
+// caller of it.
+func OpenPhaseRole(p phase.Phase) claim.Role {
+	if role := phase.RoleFor(p); role != claim.RoleArchitect {
+		return role
+	}
+	return ""
 }
