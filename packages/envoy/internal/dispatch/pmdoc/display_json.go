@@ -236,7 +236,7 @@ func highlightSnippet(node *Node, start, stop string, inside bool) bool {
 			continue
 		}
 		if value, _ := child.Attrs["value"].(string); child.Type == "html" && holdsSentinel(value, start, stop) {
-			rewritten, inside = appendHTMLHighlightRuns(rewritten, child, value, start, stop, inside)
+			rewritten, inside = appendHTMLHighlightRuns(rewritten, value, start, stop, inside)
 			continue
 		}
 		if child.Type != "text" {
@@ -324,10 +324,43 @@ func stripSentinels(value, start, stop string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(value, start, ""), stop, "")
 }
 
-// appendHighlightRuns appends the runs text is cut into at its sentinels, each carrying the text
-// node's own marks and, while the walk is inside a highlight, DisplayHighlightMark. The sentinels
-// themselves are dropped, and a run with nothing in it is never appended, so a node whose whole
-// text is one sentinel leaves nothing behind.
+// sentinelRuns cuts a string into the runs its sentinels bound, in order (next), and says of each
+// whether it lies between a start and a stop. The sentinels themselves are dropped, and a run with
+// nothing in it is never answered, so a string that is one sentinel answers no run. inside is
+// whether the walk is inside a highlight before the next run, and so, once the string is used up,
+// whether it leaves inside one. Both run builders cut with it (appendHighlightRuns,
+// appendHTMLHighlightRuns), each making only its own node of a run, so the two cut alike.
+type sentinelRuns struct {
+	rest, start, stop string
+	inside            bool
+}
+
+// next answers the next run and whether it lies inside a highlight, or false for ok once the
+// string is used up.
+func (runs *sentinelRuns) next() (run string, inside, ok bool) {
+	for runs.rest != "" {
+		at, sentinel := len(runs.rest), ""
+		if found := strings.Index(runs.rest, runs.start); found >= 0 {
+			at, sentinel = found, runs.start
+		}
+		if found := strings.Index(runs.rest, runs.stop); found >= 0 && found < at {
+			at, sentinel = found, runs.stop
+		}
+		run, inside = runs.rest[:at], runs.inside
+		runs.rest = runs.rest[at+len(sentinel):]
+		if sentinel != "" {
+			runs.inside = sentinel == runs.start
+		}
+		if run != "" {
+			return run, inside, true
+		}
+	}
+	return "", runs.inside, false
+}
+
+// appendHighlightRuns appends the runs text is cut into at its sentinels (sentinelRuns), each a
+// text node carrying the text node's own attributes and marks and, inside a highlight,
+// DisplayHighlightMark. A node whose whole text is one sentinel leaves nothing behind.
 func appendHighlightRuns(into []*Node, text *Node, start, stop string, inside bool) ([]*Node, bool) {
 	if !strings.Contains(text.Text, start) && !strings.Contains(text.Text, stop) {
 		if inside {
@@ -335,66 +368,33 @@ func appendHighlightRuns(into []*Node, text *Node, start, stop string, inside bo
 		}
 		return append(into, text), inside
 	}
-	rest := text.Text
-	for rest != "" {
-		next, sentinel := len(rest), ""
-		if at := strings.Index(rest, start); at >= 0 {
-			next, sentinel = at, start
+	runs := sentinelRuns{rest: text.Text, start: start, stop: stop, inside: inside}
+	for run, marked, ok := runs.next(); ok; run, marked, ok = runs.next() {
+		node := &Node{Type: "text", Attrs: text.Attrs, Text: run, Marks: text.Marks}
+		if marked {
+			node.Marks = highlighted(text.Marks)
 		}
-		if at := strings.Index(rest, stop); at >= 0 && at < next {
-			next, sentinel = at, stop
-		}
-		if next > 0 {
-			run := &Node{Type: "text", Attrs: text.Attrs, Text: rest[:next], Marks: text.Marks}
-			if inside {
-				run.Marks = highlighted(text.Marks)
-			}
-			into = append(into, run)
-		}
-		if sentinel == "" {
-			break
-		}
-		inside = sentinel == start
-		rest = rest[next+len(sentinel):]
+		into = append(into, node)
 	}
-	return into, inside
+	return into, runs.inside
 }
 
-// appendHTMLHighlightRuns appends the runs value, html's value, is cut into at its sentinels, as
-// appendHighlightRuns cuts a text node's: a run outside a highlight stays an html node with the
-// run as its value, keeping html's other attributes and its marks, and a run inside one becomes a
-// text node carrying html's marks and DisplayHighlightMark. The web draws an html node as its
-// text, so the reader sees the value's characters as before, the matched word marked. The
-// sentinels are dropped, a run with nothing in it is never appended, and html's other attributes
-// and its marks lose their sentinels as every attribute does (withoutSentinels).
-func appendHTMLHighlightRuns(into []*Node, html *Node, value, start, stop string, inside bool) ([]*Node, bool) {
-	// attrs's value is the stripped one, which each html run sets over with its own.
-	attrs, _ := withoutSentinels(html.Attrs, start, stop)
-	marks := marksWithoutSentinels(html.Marks, start, stop)
-	for rest := value; rest != ""; {
-		next, sentinel := len(rest), ""
-		if at := strings.Index(rest, start); at >= 0 {
-			next, sentinel = at, start
+// appendHTMLHighlightRuns appends the runs value, an html node's value, is cut into at its
+// sentinels (sentinelRuns): a run outside a highlight is an html node with the run as its value,
+// and a run inside one is a text node carrying DisplayHighlightMark alone. The display read gives
+// an html node a value and nothing else (parseBlock, parseInlineMarks), so the runs drop nothing
+// the node held. The web draws an html node as its text, so the reader sees the value's
+// characters as before, the matched word marked.
+func appendHTMLHighlightRuns(into []*Node, value, start, stop string, inside bool) ([]*Node, bool) {
+	runs := sentinelRuns{rest: value, start: start, stop: stop, inside: inside}
+	for run, marked, ok := runs.next(); ok; run, marked, ok = runs.next() {
+		if marked {
+			into = append(into, &Node{Type: "text", Text: run, Marks: []Mark{{Type: DisplayHighlightMark}}})
+		} else {
+			into = append(into, &Node{Type: "html", Attrs: Attrs{"value": run}})
 		}
-		if at := strings.Index(rest, stop); at >= 0 && at < next {
-			next, sentinel = at, stop
-		}
-		if next > 0 {
-			if inside {
-				into = append(into, &Node{Type: "text", Text: rest[:next], Marks: highlighted(marks)})
-			} else {
-				run := &Node{Type: "html", Attrs: maps.Clone(attrs), Marks: marks}
-				run.Attrs["value"] = rest[:next]
-				into = append(into, run)
-			}
-		}
-		if sentinel == "" {
-			break
-		}
-		inside = sentinel == start
-		rest = rest[next+len(sentinel):]
 	}
-	return into, inside
+	return into, runs.inside
 }
 
 // highlighted is marks with DisplayHighlightMark beside them, in a slice of its own: the runs a

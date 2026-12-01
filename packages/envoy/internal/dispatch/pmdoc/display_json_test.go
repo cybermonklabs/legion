@@ -259,12 +259,14 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 
 // A match inside HTML is marked in the snippet's tree as it is in the HTML snippet. The display
 // read draws a block of HTML as an html node holding the HTML in its value, which the web draws
-// as its text, so the walk cuts that value around the marked word; taking the sentinels out of it,
-// as out of an address, marked nothing. For zqai in the <details> body PostgreSQL 18.7 answers the
-// headline below with headlineOptions (each tag written as a space), and SearchSnippet sets the
-// tags back, so the snippet is the whole body, one block of HTML. A block of HTML the headline
-// holds as it stands, read alone, is the same shape. The reader sees, html values and text
-// together, the source without the sentinels, and the matched word alone marked.
+// as its text, so the walk cuts that value around the marked word. Each headline below is what
+// PostgreSQL 18.7 answers for zqai in its body with headlineOptions, ts_headline writing each tag
+// as a space, so a headline never holds a tag. For the <details> body the headline holds those
+// spaces, and SearchSnippet sets the tags back. For `<p>Use the zqai rig</p>` the headline is the
+// marked zqai alone: a short body whose headline stands in it as it is, which SearchSnippet
+// answers whole with zqai marked and no tag to set back. Either way the snippet is the whole body,
+// one block of HTML. The reader sees, html values and text together, the source without the
+// sentinels, and the matched word alone marked.
 func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -276,9 +278,9 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 			text:    details,
 		},
 		{
-			name:    "a block of HTML read alone",
-			snippet: "<p>" + start + "zqai" + stop + " rig</p>",
-			text:    "<p>zqai rig</p>",
+			name:    "a short body whose headline stands in it as it is",
+			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop),
+			text:    "<p>Use the zqai rig</p>",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
