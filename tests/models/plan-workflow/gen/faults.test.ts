@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FAULTS, FAULTS_CI, FAULTS_DEEP, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { FAULTS, FAULTS_CI, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
 import { expectCommitted, scratchDirectories } from "./testing";
 
 const scratch = scratchDirectories("plan-faults-");
@@ -20,11 +20,11 @@ function quotedNames(source: string, name: string, item: RegExp): string[] {
   return [...code.slice(open, end).matchAll(item)].map((m) => m[1]);
 }
 
-test("every committed faults/*.patch, faults_ci.qnt and faults_deep.qnt is the output of gen/faults.ts", async () => {
+test("every committed faults/*.patch and faults_ci.qnt is the output of gen/faults.ts", async () => {
   const out = await scratch();
   const written = (await writeFaults(out)).sort();
   const patches = (await readdir(FAULTS_DIR)).map((f) => join("faults", f));
-  expect([...patches, FAULTS_CI, FAULTS_DEEP].sort()).toEqual(written);
+  expect([...patches, FAULTS_CI].sort()).toEqual(written);
   await expectCommitted(
     out,
     MODEL_DIR,
@@ -85,4 +85,80 @@ test("the manifest's plan-workflow faults are the faults whose break the ci simu
       violates: f.breaks,
     }))
   );
+});
+
+test("faults_deep_test.qnt tests every manifest fault and no others", async () => {
+  const [manifestText, source] = await Promise.all([
+    readFile(join(MODEL_DIR, "..", "manifest.json"), "utf8"),
+    readFile(join(MODEL_DIR, "faults_deep_test.qnt"), "utf8"),
+  ]);
+  const model = JSON.parse(manifestText).models.find(
+    (m: { id: string }) => m.id === "plan-workflow"
+  );
+  expect(model).toBeDefined();
+  const manifestFaults: { name: string; violates: string }[] = model.faults;
+  const manifestByName = new Map(manifestFaults.map((f) => [f.name, f.violates]));
+
+  const code = source.replace(/\/\/[^\n]*/g, "");
+  const modStart = code.indexOf("module faults_deep_test");
+  expect(modStart).toBeGreaterThan(-1);
+  const body = code.slice(modStart);
+
+  const instances = new Map<string, { fault: string; fixture: string }>();
+  for (const m of body.matchAll(
+    /import\s+deep_fault\(\s*FAULT\s*=\s*"([^"]+)"\s*,\s*FIXTURE\s*=\s*"([^"]*)"\s*\)\s+as\s+([A-Za-z0-9_]+)/g
+  )) {
+    const [, fault, fixture, alias] = m;
+    expect(instances.has(alias)).toBe(false);
+    instances.set(alias, { fault, fixture });
+  }
+  expect(instances.size).toBe(manifestFaults.length);
+
+  const runMatches = [...body.matchAll(/\brun\s+([A-Za-z0-9_]+)\s*=/g)];
+  expect(runMatches.length).toBeGreaterThan(0);
+  const testedFaults = new Map<string, { run: string; alias: string; runBody: string }>();
+  for (let i = 0; i < runMatches.length; i++) {
+    const runName = runMatches[i][1];
+    const matchIndex = runMatches[i].index ?? 0;
+    const start = matchIndex + runMatches[i][0].length;
+    const end =
+      i + 1 < runMatches.length ? (runMatches[i + 1].index ?? body.length) : body.lastIndexOf("}");
+    const runBody = body.slice(start, end);
+    const aliases = [...new Set([...runBody.matchAll(/\b([A-Za-z0-9_]+)::/g)].map((m) => m[1]))];
+    expect({ run: runName, aliases }).toEqual({
+      run: runName,
+      aliases:
+        aliases.length === 1 && instances.has(aliases[0]) ? aliases : ["<one fault instance>"],
+    });
+    const alias = aliases[0];
+    const info = instances.get(alias);
+    expect(info).toBeDefined();
+    if (!info) continue;
+    const { fault, fixture } = info;
+    expect({ run: runName, fault, inManifest: manifestByName.has(fault) }).toEqual({
+      run: runName,
+      fault,
+      inManifest: true,
+    });
+    const expectedFixture = FAULTS.find((f) => f.name === fault)?.fixture ?? "";
+    expect({ run: runName, fault, fixture }).toEqual({
+      run: runName,
+      fault,
+      fixture: expectedFixture,
+    });
+    expect(testedFaults.has(fault)).toBe(false);
+    testedFaults.set(fault, { run: runName, alias, runBody });
+  }
+
+  for (const { name, violates } of manifestFaults) {
+    const entry = testedFaults.get(name);
+    expect({ fault: name, hasTest: entry !== undefined }).toEqual({ fault: name, hasTest: true });
+    if (!entry) continue;
+    const { run, alias, runBody } = entry;
+    expect({
+      fault: name,
+      run,
+      checksProperty: runBody.includes(`${alias}::${violates}`),
+    }).toEqual({ fault: name, run, checksProperty: true });
+  }
 });

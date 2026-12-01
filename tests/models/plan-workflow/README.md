@@ -61,7 +61,8 @@ each stage.
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `drop.qnt` | `DROP` and `FOCUS`, the two values a fault's patch changes. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
-| `faults_ci.qnt`, `faults_deep.qnt` | The modules `faults_ci` and `faults_deep`: every planted fault of the manifest in one simulator call, each as the fault of its fixture's setup, with one witness `caught_<fault>` for each, under the `ci` (`all`) and deeper (`chains+uncoded`) readings of the reduction, written by `gen/faults.ts` (see "Rules and planted faults"). |
+| `faults_ci.qnt` | The module `faults_ci`: every planted fault of the manifest in one simulator call, each as the fault of its fixture's setup, with one witness `caught_<fault>` for each, under the `ci` (`all`) reading of the reduction, written by `gen/faults.ts` (see "Rules and planted faults"). |
+| `faults_deep_test.qnt` | `quint test` (`deep` input): one fixed-action test for each planted fault of the manifest, from its fixture under the deeper run's reading of the reduction (`chains+uncoded`), checking that `enabledWork` offers every act (see "Rules and planted faults"). |
 | `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
 | `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
 | `corpus/` | The corpus of real plans, with its own README. |
@@ -243,17 +244,17 @@ call each, and each call parses and typechecks the model again. It binds `workfl
 with no plan of `PLANS`, `DROP` and `FOCUS` "", and `SETUPS` holding each fault's fixture with `drop` set to the
 fault; `repeat-attestation` and `take-offer` run from every setup of `plan_workflow.qnt`, the corpus plan's included.
 Its `init` picks a fault, then one of its setups, and its witness `caught_<fault>` is reached in a run of the fault once
-the manifest's property of the fault is broken. `faults_deep.qnt` is the same check bound as `deep.qnt` binds
-`workflow.qnt` (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`, the scope `chains+uncoded`) and with each fixture's own
-bounds, as the deeper run's TLC runs each fault from its fixture alone. Twice a planted fault was caught at `ci` and
-missed by the deeper run's TLC because its fixture ran reduced under `chains+uncoded` (`fix-step-order` at `7ef94cc0`
-and `close-no-defect` at `07021c0f`); `faults_deep` is the test of that kind, checking that no fault's fixture hides its
-break under the deeper run's reading. The fault draw is weighted by `weight` of `gen/faults.ts`, set from each fault's
-rate of caught runs in the two modules, so that 10,000 samples at seed 0x6542 and 30 steps reach each fault's `caught_`
-witness at least 16 times in each of `faults_ci` and `faults_deep` (`report.md` gives each count). `gen/faults.ts`
-writes both modules from the manifest, `FAULTS` and their main modules' bindings, and `gen/faults.test.ts` fails when
-either committed file differs. The per-fault patches stay for the `deep` depth, whose modules bind `DROP` and `FOCUS`
-from `drop.qnt`.
+the manifest's property of the fault is broken. The fault draw is weighted by `weight` of `gen/faults.ts`, set from each
+fault's rate of caught runs in `faults_ci`, so that 10,000 samples at seed 0x6542 and 30 steps reach each fault's
+`caught_` witness at least 20 times (`report.md` gives each count). `gen/faults.ts` writes `faults_ci.qnt` from the
+manifest, `FAULTS` and `plan_workflow.qnt`'s binding, and `gen/faults.test.ts` fails when the committed file differs.
+Twice a planted fault was caught at `ci` and missed by the deeper run's TLC because its fixture ran reduced under
+`chains+uncoded` (`fix-step-order` at `7ef94cc0` and `close-no-defect` at `07021c0f`). `faults_deep_test.qnt` (a
+`quint-test` input at `deep`) is the deterministic test of that kind: one fixed-action test for each planted fault of
+the manifest, starting from its fixture under `REDUCE_CHAINS_UNCODED`, where every act goes through one helper that
+refuses any move `enabledWork` does not offer; `gen/faults.test.ts` fails when a manifest fault has no test there or the
+file tests a fault not in the manifest. The per-fault patches stay for the `deep` depth, whose modules bind `DROP` and
+`FOCUS` from `drop.qnt`.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |
@@ -352,16 +353,17 @@ R3 asks the README to say, for each such fault, whether a property is missing or
     (dispatch://INFRA-6542/comment/9a789687-641b-4be4-8c0e-72478d9927b4).
 
   `plan_workflow` and `deep` use the reduction on their plans, each setup says whether it does (`reduce`: the fixtures
-  do but `later-implementation`, `stopped-defect`, `shared-part` and `after-attester-variant`, the witness setups do
-  not) and takes its module's scope, and `sim_deep` runs every interleaving of its plans (its fixtures read `all`). In
-  both scopes the early CI pass of R1 (below) comes only when nothing else can happen.
+  do but `stopped`, `stopped-defect` and `shared-part`, the witness setups do not) and takes its module's scope, and
+  `sim_deep` runs every interleaving of its plans (its fixtures read `all`). In both scopes the early CI pass of R1
+  (below) comes only when nothing else can happen.
   Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced (`all`) and
-  the unreduced model (`faults_test.qnt`, `workflow_test.qnt`); `no-open-fix` needs, reduced, a plan where the agent
-  is busy with another task (`sharedImplementer` in `faults_test.qnt`; its fixture `shared-part` runs every
-  interleaving so both `faults_ci` and `faults_deep` reach it), and `fix-step-order` a plan whose second
-  implementation step is ready while the first one's fix waits or runs (`laterImplementation`), where it breaks its
-  property in `chains+uncoded` too (`fixStepOrderChainsTest`): there `afterFix` comes before `acquire`, so a step that
-  is ready when a fix ends (the review of `reviewByImplementer`) starts only after Legion acted on that end.
+  the unreduced model (`faults_test.qnt`, `workflow_test.qnt`), and each planted fault of the manifest reaches its
+  violation from its fixture under `chains+uncoded` (`faults_deep_test.qnt`); `no-open-fix` needs, reduced, a plan where
+  the agent is busy with another task (`sharedImplementer` in `faults_test.qnt`; its fixture `shared-part` runs every
+  interleaving so `faults_ci` reaches it), and `fix-step-order` a plan whose second implementation step is ready while
+  the first one's fix waits or runs (`laterImplementation`), where it breaks its property in `chains+uncoded` too
+  (`fixStepOrderChainsTest`): there `afterFix` comes before `acquire`, so a step that is ready when a fix ends (the
+  review of `reviewByImplementer`) starts only after Legion acted on that end.
   `reduceScopeTest` (`workflow_test.qnt`) shows the two scopes apart: an agent's pass while Legion's one enabled move
   is `acquire`, which `chains+uncoded` allows and `all` refuses.
   **What it assumes of an implementation:** each reaction of Legion to one event commits as one transaction, so that no
@@ -445,13 +447,15 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   (56,428 distinct states), 128 s for the variant (104,930) and 71 s for `variant2` (45,363), and each `violate` run
   39 s to 124 s, each within its 235 s. The whole `models.py run plan-workflow --depth deep` took 4,428 s at
   `07021c0f`, with one FAIL: TLC did not catch the planted fault `close-no-defect`, whose fixture `stopped-defect` ran
-  reduced, and that fixture runs every interleaving since. Each deeper run checks one shard of `ci_shape_1232` too
-  (R4's CI bound, above), under the approved text and under `variant2`: shard n of 16, where n is the GitHub run
-  number mod 16. Its runner writes the shard with
-  `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <n>`, and TLC checks the `hold` invariants
-  in one run on `shards/approved_<n>.qnt` and in one on `shards/variant2_<n>.qnt`. One shard took TLC 1,093 s to
-  1,253 s for the approved text (991,832 to 1,326,172 distinct states) and 2,306 s to 4,225 s for `variant2`
-  (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers (shards 0, 3 and 11).
+  reduced, and that fixture runs every interleaving since. The `deep` input `faults_deep_test.qnt` runs 19 of its 45
+  tests once for each of the 2,000 samples because reduction R1's early CI pass (`recordStep`) is a nondeterministic
+  choice on reduced fixtures with `ciFails: 0` (the other 26 run once); at `--seed=0x6542 --max-samples=2000`, the
+  45 tests took 451 s (494 s wall). Each deeper run checks one shard of `ci_shape_1232` too (R4's CI bound, above),
+  under the approved text and under `variant2`: shard n of 16, where n is the GitHub run number mod 16. Its runner
+  writes the shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <n>`, and TLC checks
+  the `hold` invariants in one run on `shards/approved_<n>.qnt` and in one on `shards/variant2_<n>.qnt`. One shard took
+  TLC 1,093 s to 1,253 s for the approved text (991,832 to 1,326,172 distinct states) and 2,306 s to 4,225 s for
+  `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers (shards 0, 3 and 11).
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193

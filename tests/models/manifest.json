@@ -414,6 +414,11 @@
           "path": "tests/models/plan-workflow/corpus/INFRA-988-speed.qnt",
           "depth": "deep",
           "use": "quint-test"
+        },
+        {
+          "path": "tests/models/plan-workflow/faults_deep_test.qnt",
+          "depth": "deep",
+          "use": "quint-test"
         }
       ]
     },
