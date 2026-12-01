@@ -1209,7 +1209,6 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse, which
 		// this branch reads as such and follows with the read below.
-		// Each send uses the bus's own timeout (resentWriteWait).
 		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) {
 			wait, cancel := resentWriteWait(ctx)
 			defer cancel()
@@ -1465,8 +1464,8 @@ type streamUpdate struct {
 //     server/jetstream_cluster.go), and v2.10.29 was seen to leave one of two replica changes
 //     proposed at once unanswered. A stream that holds what was asked for has taken the update; one
 //     that does not is sent it again, for as long as ctx lasts, so an update the server dropped
-//     cannot fail the step at the caller's JetStream wait. Each send waits that MaxWait, a hang
-//     guard of one send, and the step ends on a server that never answers only when ctx does,
+//     cannot fail the step at the caller's JetStream wait. Each send waits resentWriteWait, a hang
+//     guard for one send. The step ends on a server that never answers only when ctx does,
 //     which every caller bounds: a start's or a keeper pass's hang guard (startHangGuard), the
 //     session reaper's RequestTimeout. An update sent again while the one before it is still
 //     proposed is checked against that proposal (streamAssignmentOrInflight, v2.15.1), so a raise
@@ -1505,8 +1504,6 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		// Each send uses the bus's own timeout (resentWriteWait). After no answer, the
-		// read below checks the stream again before another update, including a raise.
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) {
 			wait, cancel := resentWriteWait(ctx)
 			defer cancel()

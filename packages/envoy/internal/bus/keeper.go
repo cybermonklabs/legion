@@ -122,9 +122,9 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	// sent again while the server leaves it unanswered (readAgain, updateStream), and those reads
 	// end when the client stops or the step's hang guard passes, the one a start's step takes
 	// (startHangGuard), or a test's (withKeeperStepGuard), armed on the client's clock (WithClock);
-	// each read's own limit stays on the wall clock (readLimitOf). The step's update is one send
-	// under the JetStream context's own wait, which the connection's close at a stop ends too
-	// (awaitKeeper); the next pass, 30 s later, makes the step again either way.
+	// each read's own limit stays on the wall clock (readLimitOf). Each send of the step's update
+	// waits resentWriteWait. Closing the connection at a stop ends that wait too (awaitKeeper).
+	// The next pass, 30 s later, makes the step again either way.
 	guard := startHangGuard
 	if c.keeperStepGuard > 0 {
 		guard = c.keeperStepGuard

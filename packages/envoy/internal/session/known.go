@@ -330,9 +330,10 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // passes (its sentAgain), and reads a refusal only on a connection a bus.Client owns, so a user
 // whose grant does not carry the bucket would cost an attempt that whole wait rather than one
 // send; the one request costs a denied attempt what it costs, the wait, and a granted one an
-// answer. A create the server answers only at the bucket's first leader election is waited for
-// the same way, so an election slower than a few of these 2 s sends opens the bucket on this
-// attempt rather than leaving the store to write nothing until a retry does.
+// answer. Each send of the create step also waits knownBucketOpenWait (bus.WithResentWriteWait).
+// The server answers a replicated bucket's create only after the bucket elects its first leader.
+// If the election lasts longer than a few of these 2 s sends, the bus keeps sending the create
+// on this attempt rather than leaving the store to wait for another attempt.
 //
 // The handle it returns is opened on a context with the wait every other store of the listener
 // gives its bucket calls, since the store's writes and its cache watcher go through that handle
@@ -345,7 +346,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.Ke
 		return bus.KeyValue{}, err
 	}
 	if _, err := opening.KeyValue(bus.KnownSessionBucket); errors.Is(err, nats.ErrBucketNotFound) {
-		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
+		if _, err := bus.EnsureKeyValue(bus.WithResentWriteWait(ctx, knownBucketOpenWait), conn, opening, &nats.KeyValueConfig{
 			Bucket:   bus.KnownSessionBucket,
 			TTL:      KnownSessionRetention,
 			Replicas: replicas,

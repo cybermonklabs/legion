@@ -68,12 +68,14 @@ func namedRequest(request string, err error) error {
 // bucket of more than one copy is answered only once its stream's group has elected its first
 // leader, so on a cluster whose election is slow every send of it can run out unanswered until
 // then. A member that knows it has no leader answers an error instead, which unanswered() does
-// not match and this call still ends on. Every production caller opens its JetStream context with
-// nats.MaxWait(10 * time.Second) (brokerTokens.open in cmd/listener/brokerauth.go, cistore.Open,
-// session.OpenSessionRegistry, store.Open, and the client's own context, Client.install), and
-// legionagents.Open opens its own with nats.MaxWait(openTimeout), the same ten seconds; the
-// known-session bucket's open waits 2 s (internal/session/known.go, knownBucketOpenWait). That
-// wait bounds one send and not one step of this call: a step is sent again until it is answered,
+// not match and this call still ends on. Requests outside the create step and the sends of a
+// raise use the JetStream context's MaxWait. The wait is 10 s for brokerTokens.open in
+// cmd/listener/brokerauth.go, cistore.Open, session.OpenSessionRegistry, store.Open, the client's
+// own context (Client.install), and legionagents.Open (openTimeout). The known-session bucket's
+// open uses 2 s (internal/session/known.go, knownBucketOpenWait). Each send of the create step
+// and of a raise waits resentWriteWait, the shorter of the caller's WithResentWriteWait and
+// RequestTimeout. The known-session bucket's open sets that caller wait to knownBucketOpenWait.
+// The wait bounds one send, not one step of this call: a step is sent again until it is answered,
 // ctx ends or the guard passes, and a send in flight then is abandoned with its answer dropped
 // (Bounded). So where the server answers nothing at all, the call costs startHangGuard and ends
 // naming the step that drew no answer and how many sends it made.

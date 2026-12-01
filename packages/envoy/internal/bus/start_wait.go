@@ -330,17 +330,31 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 	}
 }
 
-// resentWriteWait is the wait of one send of a write the bus sends again after a send with no
-// answer: the bucket's create step (createBucketStream), the stream's create
-// (ensureStreamWithConfig) and each update of updateStream, a raise among them. It is the bus's
-// RequestTimeout on the start's clock (waitClockOf), shown to nats.go as the send's own context
-// (nats.Context), so neither the JetStream context's wait nor the client's WithRequestWait holds
-// it, and it ends with ctx too. It ends one try, not the start: a send with no answer is sent
-// again, which is safe, since the server answers an equal create as the same assignment, an equal
-// update changes nothing when it lands twice, and updateStream reads the stream again before it
-// sends a raise again. No deployment sets WithRequestWait, so production waits as it did.
+type resentWriteWaitKey struct{}
+
+// WithResentWriteWait sets the wait of each send of a write the bus sends again.
+// The bus uses RequestTimeout if d is not positive or is longer than RequestTimeout.
+func WithResentWriteWait(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, resentWriteWaitKey{}, d)
+}
+
+// resentWriteWait is the wait of one send of a write the bus sends again: the bucket's create
+// step (createBucketStream), the stream's create (ensureStreamWithConfig), and each update of
+// updateStream, including a raise. It uses the shorter of the caller's WithResentWriteWait and
+// RequestTimeout, or RequestTimeout if the caller set no positive wait. A longer wait gives way
+// to RequestTimeout so the bus still sends the write again.
+//
+// The wait runs on the clock ctx carries (waitClockOf) and ends with ctx too. nats.go gets it as
+// the send's own context (nats.Context), in place of the JetStream context's wait or the client's
+// WithRequestWait. The wait ends one try, not the step. The bus sends a write with no answer again.
+// The server answers an equal create as the same assignment, and an equal update changes nothing
+// when it lands twice. updateStream reads the stream again before it sends a raise again.
 func resentWriteWait(ctx context.Context) (nats.JSOpt, context.CancelFunc) {
-	sendCtx, cancel := clock.WithShownTimeout(waitClockOf(ctx), ctx, RequestTimeout)
+	wait := RequestTimeout
+	if d, _ := ctx.Value(resentWriteWaitKey{}).(time.Duration); d > 0 {
+		wait = min(d, RequestTimeout)
+	}
+	sendCtx, cancel := clock.WithShownTimeout(waitClockOf(ctx), ctx, wait)
 	return nats.Context(sendCtx), cancel
 }
 
