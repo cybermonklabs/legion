@@ -704,17 +704,29 @@ test("a dialog opened inside another in one commit gives the focus back into the
 
 // A palette row hands the focus to the page's own control for its move before it asks, so that
 // the question it opens gives the focus back to that control (`openFromControl`). A page that
-// draws no such control leaves the row nothing to hand the focus to, and the move is made all
-// the same: the reader asked for the move, not for the focus. No browser row reaches this, since
-// both issue pages draw a control for every move their palette rows offer.
-test("a move opened from no control at all is made, and takes no focus", () => {
+// draws no such control leaves the row nothing to hand the focus to, and one whose control can
+// take no focus - gone from the page since the row read it - leaves the focus where it was. The
+// move is made either way: the reader asked for the move, not for the focus. No browser row
+// reaches either, since both issue pages draw a control, on the page and able to take a focus,
+// for every move their palette rows offer.
+test("a move opened from no control, or from one that can take no focus, is made and moves no focus", () => {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   const moves: string[] = [];
-  openFromControl(null, () => moves.push("done"));
+  openFromControl(null, () => moves.push("none"));
   expect(moves, "the move was dropped where the page drew no control to ask from").toEqual([
-    "done",
+    "none",
   ]);
   expect(document.activeElement, "the focus went somewhere with no control to take it").toBe(
+    document.body
+  );
+  // A control off the page takes no focus (`focusNoScroll` answers false), and the move is made
+  // with the focus left where it stood.
+  openFromControl(document.createElement("button"), () => moves.push("gone"));
+  expect(moves, "the move was dropped where its control could take no focus").toEqual([
+    "none",
+    "gone",
+  ]);
+  expect(document.activeElement, "the focus went to a control that can take none").toBe(
     document.body
   );
 });

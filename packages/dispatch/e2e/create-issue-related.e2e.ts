@@ -4,6 +4,7 @@ import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
 import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
 import { createIssue, createProject, listIssues } from "./api";
+import { iconRail } from "./issue-page";
 import { pendingWrites } from "./keyed-writes";
 import { stopOfflineWrite } from "./offline-writes";
 import { stopTrying } from "./pick-writes";
@@ -300,7 +301,7 @@ test("every way out of the New issue dialog opened from the issue page's rail wh
     const creates = await holdPosts(page, "**/api/v1/issues");
     await page.goto(`/issues/${issue.key}?issue_page=new`);
     await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
-    const rail = page.getByRole("button", { exact: true, name: "Open navigation" });
+    const rail = iconRail(page).getByRole("button", { exact: true, name: "Open navigation" });
     const dialog = page.getByRole("dialog", { name: "Create issue" });
     for (const way of CREATE_WAYS_OUT) {
       await rail.click();
@@ -326,7 +327,7 @@ test("every way out of the New issue dialog opened from the issue page's rail wh
         `${createWayOutSaid[way]}: the focus did not come back to the rail's Open navigation`
       ).toBeFocused();
     }
-    expect(creates.posts()).toBe(CREATE_WAYS_OUT.length);
+    await expect.poll(() => creates.posts()).toBe(CREATE_WAYS_OUT.length);
     creates.release();
     await creates.settled();
   } finally {

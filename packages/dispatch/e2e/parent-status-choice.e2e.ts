@@ -22,6 +22,7 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { navigateInApp } from "./sends";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -50,8 +51,10 @@ interface SeededTree {
   readonly working: Issue;
 }
 
-/** A parent in work with open issues two levels under it (`SeededTree`), named for `name`. */
-async function seedTree(name: string): Promise<SeededTree> {
+/** A parent with open issues two levels under it (`SeededTree`), named for `name`. The parent is
+ *  left in work, or in `parentStatus` where the caller names another: the board's rows seed it
+ *  in Todo, one status away from the Backlog they move it to. */
+async function seedTree(name: string, parentStatus = "in_progress"): Promise<SeededTree> {
   const parent = await createIssue({ project: "CORE", title: `${name} parent` });
   const working = await createIssue({
     parent: parent.key,
@@ -69,13 +72,13 @@ async function seedTree(name: string): Promise<SeededTree> {
     title: `${name} child in backlog`,
   });
   await Promise.all([
-    patchIssue(parent.key, { status: "in_progress" }),
+    patchIssue(parent.key, { status: parentStatus }),
     patchIssue(working.key, { status: "todo" }),
     patchIssue(grandchild.key, { status: "in_progress" }),
     patchIssue(waiting.key, { status: "backlog" }),
   ]);
   const seeded: Record<string, Standing> = {
-    [parent.key]: { parent: null, status: "in_progress" },
+    [parent.key]: { parent: null, status: parentStatus },
     [working.key]: { parent: parent.key, status: "todo" },
     [grandchild.key]: { parent: working.key, status: "in_progress" },
     [waiting.key]: { parent: parent.key, status: "backlog" },
@@ -1295,7 +1298,8 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // the page's body", fails for each of the four where Close issue disables itself under the
   // press: Chromium takes the focus off a control that turns disabled, and the question then has
   // nothing to give the focus back to. The row seeds one tree of four issues for the two ways out
-  // that write nothing, and one for each of the other two, whose chosen change it holds.
+  // that write nothing and the first that leaves a change going, and one for the other; both
+  // changes chosen are held at the route.
   {
     choice: choiceLabel.include_children,
     control: "Close issue",
@@ -1312,8 +1316,9 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // `aria-disabled` and a pick that writes nothing - never disabled, so the question gives the
   // focus back to it at every way out. The focus assertion fails for each way out where the
   // select disables itself under the pick, which drops a keyboard reader's focus onto the page's
-  // body. The row seeds one tree of four issues for the two ways out that write nothing, and one
-  // for each of the other three, whose chosen change it holds.
+  // body. The row seeds one tree of four issues for the two ways out that write nothing and the
+  // first that leaves a change going, and one for each of the other two; every change chosen is
+  // held at the route.
   {
     choice: choiceLabel.include_children,
     control: "the status select",
@@ -1331,7 +1336,8 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // a reopen asks - its parent is done, and would be left done over an open child - gives the
   // focus back to Reopen at every way out. The focus assertion fails for each way out where
   // Reopen disables itself under the press. The row seeds one pair for the two ways out that
-  // write nothing, and one for each of the other three, whose chosen change it holds.
+  // write nothing and the first that leaves a change going, and one for each of the other two;
+  // every change chosen is held at the route.
   {
     choice: choiceLabel.include_parent,
     control: "Reopen",
@@ -1353,8 +1359,8 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // leaves that way out to. The focus assertion, "the focus dropped onto the page's body", fails
   // for each of the four where the row asks with the focus still on the body: the question
   // records no opener then and leaves the focus where it found it. The row seeds one tree of
-  // four issues for the two ways out that write nothing, and one for each of the other two,
-  // whose chosen change it holds.
+  // four issues for the two ways out that write nothing and the first that leaves a change
+  // going, and one for the other; both changes chosen are held at the route.
   {
     choice: choiceLabel.include_children,
     control: "Close issue",
@@ -1364,15 +1370,16 @@ const FOCUS_ROWS: readonly FocusRow[] = [
       return { control, dialog: question(page, opened.key, "done") };
     },
     openedBy: "the palette's Close issue",
-    seed: async (name) => (await seedTree(`Palette close ${name}`)).parent,
+    seed: async (name) => (await seedTree(`Palette ${name}`)).parent,
     timeout: 120_000,
     ways: WAYS_OUT.filter((way) => way !== "close"),
   },
   // The palette's Reopen issue row, the same way: it hands the focus to the header's Reopen, the
   // closed issue's one way back, before it asks the question its parent being done raises. The
   // focus assertion fails for each way out where the row asks with the focus on the page's body.
-  // The row seeds one closed issue under a done parent for the two ways out that write nothing,
-  // and one for each of the other three, whose chosen change it holds.
+  // The row seeds one closed issue under a done parent for the two ways out that write nothing
+  // and the first that leaves a change going, and one for each of the other two; every change
+  // chosen is held at the route.
   {
     choice: choiceLabel.include_parent,
     control: "Reopen",
@@ -1393,8 +1400,9 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // for each way out where the select disables itself under the pick: the question then opens
   // from the page's body, and the header's keeper lands the reader on Issue actions
   // (`HEADER_FOCUS_FALLBACKS`, `features/issue-page/IssueHeader.tsx`) rather than on the select.
-  // The row seeds one tree of four issues for the two ways out that write nothing, and one for
-  // each of the other three, whose chosen change it holds.
+  // The row seeds one tree of four issues for the two ways out that write nothing and the first
+  // that leaves a change going, and one for each of the other two; every change chosen is held
+  // at the route.
   {
     choice: choiceLabel.include_children,
     control: "the new page's status select",
@@ -1421,8 +1429,8 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // `features/issue-page/IssueHeader.tsx`), save after a press on the backdrop, which is the
   // reader putting the focus on the page and no loss the keeper owes them. The focus assertion
   // fails for each way out where the question leaves the focus on the page's body. The row seeds
-  // one tree of four issues for the two ways out that write nothing, and one for each of the
-  // other three, whose chosen change it holds.
+  // one tree of four issues for the two ways out that write nothing and the first that leaves a
+  // change going, and one for each of the other two; every change chosen is held at the route.
   {
     choice: choiceLabel.include_children,
     control: "the new page's Issue actions",
@@ -1440,8 +1448,9 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // pressed the same way, and the question a reopen asks - its parent is done, and would be left
   // done over an open child - gives the focus back to Issue actions at every way out. The focus
   // assertion fails for each way out where the question leaves the focus on the page's body. The
-  // row seeds one closed issue under a done parent for the two ways out that write nothing, and
-  // one for each of the other three, whose chosen change it holds.
+  // row seeds one closed issue under a done parent for the two ways out that write nothing and
+  // the first that leaves a change going, and one for each of the other two; every change chosen
+  // is held at the route.
   {
     choice: choiceLabel.include_parent,
     control: "the new page's Issue actions",
@@ -1457,16 +1466,18 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   },
   // The new page's palette Close issue row runs with the palette gone and the focus wherever the
   // palette gave it back, which is nowhere at all where the reader opened the palette from the
-  // page itself. So the row hands the focus to the header's own control for that move before it
-  // asks (`openFromControl`, `moveControl`, `features/issue-page/useIssuePalette.ts`): the
-  // action's button while the Issue actions group is open, and the control that opens that
-  // group - which is where the group is shut, as it is here - and the question gives the focus
-  // back there at every way out. The focus assertion fails for each way out where the row asks
-  // with the focus still on the body: the question records no opener then and leaves the reader
-  // on the page's body. The header's keeper does not stand in for the hand-off, since it leaves
-  // a focus the reader's own press put on the page (`pressedOntoPage`, `focus-keeper.ts`) and a
-  // press on the backdrop is one. The row seeds one tree of four issues for the two ways out
-  // that write nothing, and one for each of the other three, whose chosen change it holds.
+  // page itself. So the row hands the focus to the control that opens the Issue actions group,
+  // where Close issue stands, before it asks (`openFromControl`, `moveControl`,
+  // `features/issue-page/useIssuePalette.ts`); never to the action's own button, which takes a
+  // press only while that group is open and which the question hides, since the question's own
+  // focus closes the group behind it. The question gives the focus back to the group's control
+  // at every way out. The focus assertion fails for each way out where the row asks with the
+  // focus still on the body: the question records no opener then and leaves the reader on the
+  // page's body. The header's keeper does not stand in for the hand-off, since it leaves a focus
+  // the reader's own press put on the page (`pressedOntoPage`, `focus-keeper.ts`) and a press on
+  // the backdrop is one. The row seeds one tree of four issues for the two ways out that write
+  // nothing and the first that leaves a change going, and one for each of the other two; every
+  // change chosen is held at the route.
   {
     choice: choiceLabel.include_children,
     control: "the new page's Issue actions",
@@ -1484,8 +1495,8 @@ const FOCUS_ROWS: readonly FocusRow[] = [
   // that opens the Issue actions group, where Reopen into Backlog stands, before it asks the
   // question its parent being done raises. The focus assertion fails for each way out where the
   // row asks with the focus on the page's body. The row seeds one closed issue under a done
-  // parent for the two ways out that write nothing, and one for each of the other three, whose
-  // chosen change it holds.
+  // parent for the two ways out that write nothing and the first that leaves a change going, and
+  // one for each of the other two; every change chosen is held at the route.
   {
     choice: choiceLabel.include_parent,
     control: "the new page's Issue actions",
@@ -1502,9 +1513,9 @@ const FOCUS_ROWS: readonly FocusRow[] = [
 ];
 
 for (const row of FOCUS_ROWS) {
-  // SLOW(>=2s): one seeded issue for the ways out that write nothing and one for each way out
-  // that leaves a change going - what each row seeds stands beside its entry above - each with
-  // the question's dry runs, and every held change's landing.
+  // SLOW(>=2s): one seeded issue for the ways out that write nothing and the first that leaves a
+  // change going, and one for each way out after that - what each row seeds stands beside its
+  // entry above - each with the question's dry runs, and every held change's landing.
   test(focusRowTitle(row), async ({ browser }) => {
     test.setTimeout(row.timeout);
     await createProject({ key: "CORE", name: "Core" });
@@ -1513,19 +1524,22 @@ for (const row of FOCUS_ROWS) {
       const page = await context.newPage();
       await page.setViewportSize({ width: 1920, height: 900 });
       // Keep as it is and Cancel close the question before any choice, so they leave the seeded
-      // issue and the page as they were: they share one seeding and one load, and the second of
-      // them opens the question again on that issue.
+      // issue and the page as they were: they share one seeding and one load, the second of them
+      // opens the question again on that issue, and so does the first way out that leaves a
+      // change going, below.
       const kept = await row.seed("kept");
       await (row.openPage ?? openIssuePage)(page, kept);
       for (const way of row.ways.filter((each) => !leavesChangeOut(each))) {
         await focusAfterWayOut(page, row, way, kept);
       }
-      // Escape, the backdrop and Close leave the chosen change going, and it writes the issue, so
-      // each takes an issue of its own, that change held at the route, and a load of the page.
-      for (const way of row.ways.filter(leavesChangeOut)) {
-        const opened = await row.seed(way);
+      // Escape, the backdrop and Close leave the chosen change going, and it writes the issue.
+      // The first of them takes the issue and the page the two above left as they were, with its
+      // change held at the route; each way out after that takes an issue of its own, that change
+      // held, and a load of the page.
+      for (const [taken, way] of row.ways.filter(leavesChangeOut).entries()) {
+        const opened = taken === 0 ? kept : await row.seed(way);
         const change = await holdChosenChange(page, opened.key);
-        await (row.openPage ?? openIssuePage)(page, opened);
+        if (taken > 0) await (row.openPage ?? openIssuePage)(page, opened);
         await focusAfterWayOut(page, row, way, opened);
         change.land();
         await change.release();
@@ -1610,9 +1624,7 @@ function boardFocusRowTitle(row: BoardFocusRow): string {
  *  parent to Backlog - dropped into a Backlog cell, or moved there by the board's own key - is a
  *  move Dispatch's rule stops, since a child of it is in work. */
 async function seedBoardTree(name: string): Promise<Issue> {
-  const tree = await seedTree(name);
-  await patchIssue(tree.parent.key, { status: "todo" });
-  return tree.parent;
+  return (await seedTree(name, "todo")).parent;
 }
 
 /** Opens CORE's board, with the lanes on where the row is drawn with them. The board keeps the
@@ -1624,10 +1636,11 @@ async function openBoard(page: Page, lanes: boolean): Promise<void> {
   if (!lanes) return;
   const show = page.getByRole("button", { exact: true, name: "Show lanes" });
   const hide = page.getByRole("button", { exact: true, name: "Hide lanes" });
-  await expect(show.or(hide)).toBeVisible();
-  if (await show.isVisible()) {
-    await show.click();
-  }
+  const lanesOn = await settledState("the board's lanes control", [
+    ["on", hide],
+    ["off", show],
+  ]);
+  if (lanesOn === "off") await show.click();
   await expect(hide).toBeVisible();
 }
 
@@ -1699,9 +1712,9 @@ const BOARD_FOCUS_ROWS: readonly BoardFocusRow[] = [
 ];
 
 for (const row of BOARD_FOCUS_ROWS) {
-  // SLOW(>=2s): one seeded tree of five issues for the ways out that write nothing and one for
-  // each way out that leaves a change going, each with a load of the board, the move's dry runs
-  // and every held change's landing.
+  // SLOW(>=2s): one seeded tree of five issues for the ways out that write nothing and the first
+  // that leaves a change going, and one for each way out after that, each with a load of the
+  // board, the move's dry runs and every held change's landing.
   test(boardFocusRowTitle(row), async ({ browser }) => {
     test.setTimeout(row.timeout);
     await createProject({ key: "CORE", name: "Core" });
@@ -1715,18 +1728,21 @@ for (const row of BOARD_FOCUS_ROWS) {
         await patchIssue(anchor.key, { priority: 0, status: "todo" });
       }
       // Keep as it is and Cancel close the question before any choice, so the card is left where
-      // it stood and nothing is written: they share one seeding and one load of the board.
+      // it stood and nothing is written: they share one seeding and one load of the board with
+      // the first way out that leaves a change going, below.
       const kept = await seedBoardTree(`${row.seeded} kept`);
       await openBoard(page, row.lanes);
       for (const way of WAYS_OUT.filter((each) => !leavesChangeOut(each))) {
         await boardFocusAfterWayOut(page, row, way, kept);
       }
-      // Escape, the backdrop and Close leave the chosen change going, and it writes the issues,
-      // so each takes a tree of its own, that change held at the route, and a load of the board.
-      for (const way of WAYS_OUT.filter(leavesChangeOut)) {
-        const opened = await seedBoardTree(`${row.seeded} ${way}`);
+      // Escape, the backdrop and Close leave the chosen change going, and it writes the issues.
+      // The first of them takes the tree and the board the two above left as they were, with its
+      // change held at the route; each way out after that takes a tree of its own, that change
+      // held, and a load of the board.
+      for (const [taken, way] of WAYS_OUT.filter(leavesChangeOut).entries()) {
+        const opened = taken === 0 ? kept : await seedBoardTree(`${row.seeded} ${way}`);
         const change = await holdChosenChange(page, opened.key);
-        await openBoard(page, row.lanes);
+        if (taken > 0) await openBoard(page, row.lanes);
         await boardFocusAfterWayOut(page, row, way, opened);
         change.land();
         await change.release();

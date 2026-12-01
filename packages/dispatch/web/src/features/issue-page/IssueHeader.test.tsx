@@ -1298,6 +1298,58 @@ test("s is off while the status select is aria-disabled", async () => {
   }
 });
 
+/** Runs the palette's row named `label`, as the palette runs a chosen row: it has given the
+ *  focus back to whatever held it as it opened and gone by then (`appKeymap.actions`). */
+function runPaletteRow(label: string): void {
+  const row = appKeymap.actions().find((offered) => offered.label === label);
+  if (row === undefined) throw new Error(`the palette offers no row ${label}`);
+  row.run();
+}
+
+// The palette's Close issue row hands the focus to the header's own control for that move
+// before it asks, since the palette has gone by the time the row runs (`openFromControl`,
+// `moveControl`, `useIssuePalette.ts`). That control is the one that opens the Issue actions
+// group, where the move stands - never the action's own button inside the open group: the
+// question takes the focus as it opens, the group closes behind it (`focusout`,
+// `IssueActionsMenu.tsx`) and hides that button, so the way out would hand the reader back a
+// control that is no longer on the screen. The reader reaches that state by pressing the
+// group's own panel, which leaves the group open with the focus on no element. The assertion
+// fails where `moveControl` answers the action's button while the group is open.
+test("the palette's Close issue hands the focus to the control that opens the actions group, never to the action inside it", async () => {
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "done" });
+  const view = renderHeader();
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const control = screen.getByRole("button", { name: CONTROL_LABELS.issue_actions });
+    await openIssueActions();
+    const action = screen.getByRole("button", { name: "Close issue" });
+    // A press on the group's own panel: the group stays open, and the focus goes to no element.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(control, "the press on the panel closed the group").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    expect(document.activeElement, "the press left the focus on a control").toBe(document.body);
+    // Read in the same turn as the run: the header's keeper moves a focus it finds on a control
+    // a write takes away, and it would stand in for the hand-off a moment later.
+    act(() => runPaletteRow("Close issue"));
+    expect(
+      document.activeElement,
+      "the row handed the focus to the action the question's group hides"
+    ).toBe(control);
+    expect(action, "the action inside the group took the focus").not.toHaveFocus();
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
+    );
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
 // The header's focus keeper gives a control of the Request changes dialog, lost as the dialog
 // shuts, to the document's chip (`chipOfLostAction`). The dialog gives the focus back to the
 // header's Request changes as it shuts; once the request is answered the header draws neither
