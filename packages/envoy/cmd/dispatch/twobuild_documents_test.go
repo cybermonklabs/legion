@@ -135,6 +135,9 @@ type manifestType struct {
 	Name       string                       `json:"name"`
 	Content    string                       `json:"content"`
 	Attributes map[string]manifestAttribute `json:"attributes"`
+	// Parents are the typed blocks this type stands in, at the end of that block's own content; a
+	// type that names none is a block of its own wherever a block stands.
+	Parents []string `json:"parents"`
 }
 
 // blockManifest is a build's pmdoc/schema/blocks.json.
@@ -527,10 +530,11 @@ func corpusFiles(t *testing.T, dir string) []string {
 // then renders it as its first render with the appended paragraph after it; on Y, a document socket
 // opened with X's page parameters is admitted writable, its room answers its sync step 1, and it
 // is still open once every socket's room has answered. A version X wrote holding every typed
-// block X may write for Y is approved, the answer to its decision block makes Y write the
-// next version, and the approval is carried to it. A body holding every reference form of X's
-// text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for the
-// edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
+// block X creates and Y reads is approved, the answer to its decision block makes Y write the
+// next version, and the approval is carried to it: Y's version keeps each block X wrote, those Y
+// reads but does not create yet included (typedBlocksMarkdown). A body holding every reference form
+// of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for
+// the edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
 // holding the forms only X's table holds has every row X wrote back, its blocks' edges included,
 // within two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads
 // no tab address and X does, each trigger that owes X a document Y re-indexed is shown needed on
@@ -696,42 +700,88 @@ func typedBlockID(name string) string { return "tb-" + name }
 
 // pairWrites is each element the writer of a pair may write into a document the reader then
 // edits, by the name blockManifest.declared gives it: one the writer's manifest creates (creates)
-// and the reader's declares. The writer refuses a write that adds an element it reads but may not
-// create yet (400 INVALID_MARKDOWN, "this Dispatch build reads ... but cannot write it yet"). The
-// reader need only declare it: it edits a document that already holds the element, and a build
-// refuses only an element a write adds, keeping what the document it edits holds
-// (pmdoc.refuseUncreatable), while it cannot read an element its manifest does not declare.
+// and the reader's reads, declaring it at a since no later than the reader's version. The writer
+// refuses a write that adds an element it reads but may not create yet (400 INVALID_MARKDOWN,
+// "this Dispatch build reads ... but cannot write it yet"). The reader need only read it: it edits
+// a document that already holds the element, and a build refuses only an element a write adds,
+// keeping what the document it edits holds (pmdoc.refuseUncreatable), while it cannot read an
+// element its manifest does not declare.
 func pairWrites(writer, reader blockManifest) map[string]bool {
 	read := reader.declared()
 	writes := map[string]bool{}
 	for name, element := range writer.declared() {
-		if _, declared := read[name]; declared && writer.creates(element) {
+		reading, declared := read[name]
+		if since, _ := reading.numbers(); declared && since <= reader.Version && writer.creates(element) {
 			writes[name] = true
 		}
 	}
 	return writes
 }
 
-// typedBlocksMarkdown is a document holding one block of every typed block the writer of the pair
-// may write for the reader (pairWrites), each with its id and every attribute it may write that a
-// writer sets at its default. A decision block (the ask type) is given two choices, First and
-// Second. An element the writer's release stages - read from its version, created only from a
-// later one - is left out until the writer's manifest creates it, since the writer would refuse
-// the document whole. An element only the writer's manifest declares is left out too: the reader
-// could not read such a document at all, which is the point of the manifest's own staging tests
-// and not of this row, which is about what both builds read.
+// typedBlocksMarkdown is a document holding one block of every typed block the writer creates and
+// the reader reads (pairWrites), each with its id and every attribute the writer creates and the
+// reader reads that a writer sets at its default. The reader's build reads the document and writes
+// its next version when it takes the answer to a decision block. A decision block (the ask type) is
+// given two choices, First and Second. A build creates an element its manifest declares at a
+// creatable_since no later than the manifest's version, and reads one its manifest declares at a
+// since no later than that version, so what is written is read off both manifests, whichever
+// commit each build is.
+//
+// An element the reader reads but does not create yet is written too. A build refuses a write that
+// creates an element it reads but does not create yet, and not a write that keeps such an element
+// the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
+// the writer wrote. That is the order of releases this row exists for, where one release reads an
+// element before the next creates it: a build reads the decision and the reading at its version V
+// and creates them from V+1, so a writer at V+1 writes them for a reader at V. An element the
+// writer does not create, or the reader does not read, is left out: the writer would refuse the
+// create, or the reader could not read the document at all, which is the point of the manifest's
+// own staging tests and not of this row.
+//
+// Where each block stands is the manifest's to say. A type that names no parents is a block of
+// the document's own, in manifest order. A type that names parents, as the reading names the
+// decision and the ask, stands only at the end of a block of one of them, so it is written there:
+// in the block of the first of its parents the document writes, after that block's own content,
+// in manifest order among that parent's other such types. A parent's fence is one colon longer
+// than the longest fence inside it, which is how markdown closes the inner block before the outer
+// one. A type none of whose parents the document writes fails the test, as does one the document
+// reaches through no block of its own. So a document of types that name no parents, as every
+// manifest before the reading's is, is each type's three-colon block in manifest order, under the
+// document's heading.
 func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	t.Helper()
 	writes := pairWrites(writer, reader)
-	blocks := []string{"# Every typed block\n"}
+	// name is a key of blockManifest.declared.
+	writerCreatesReaderReads := func(name string) bool { return writes[name] }
+	var written []manifestType
 	for _, typed := range writer.Types {
-		if !writes[typed.Name] {
+		if writerCreatesReaderReads(typed.Name) {
+			written = append(written, typed)
+		}
+	}
+	// own are the types written as blocks of the document's own, and inside the types written at
+	// the end of each parent's block.
+	var own []manifestType
+	inside := map[string][]manifestType{}
+	for _, typed := range written {
+		if len(typed.Parents) == 0 {
+			own = append(own, typed)
 			continue
 		}
+		at := slices.IndexFunc(typed.Parents, writerCreatesReaderReads)
+		if at < 0 {
+			t.Fatalf("the %s block stands only at the end of a block of %q, none of which the writer (version %d) creates and the reader (version %d) reads; teach typedBlocksMarkdown where to write it", typed.Name, typed.Parents, writer.Version, reader.Version)
+		}
+		inside[typed.Parents[at]] = append(inside[typed.Parents[at]], typed)
+	}
+	placed := 0
+	// block is typed's block, the blocks inside it included, and the length of its fence.
+	var block func(typed manifestType) (string, int)
+	block = func(typed manifestType) (string, int) {
+		placed++
 		attributes := []string{"#" + typedBlockID(typed.Name)}
 		for _, name := range slices.Sorted(maps.Keys(typed.Attributes)) {
 			attribute := typed.Attributes[name]
-			if attribute.Server || len(attribute.Default) == 0 || !writes[typed.Name+"."+name] {
+			if attribute.Server || len(attribute.Default) == 0 || !writerCreatesReaderReads(typed.Name+"."+name) {
 				continue
 			}
 			var value any
@@ -762,14 +812,29 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 				t.Fatalf("the harness writes no %q content, as the %s block takes; teach typedBlocksMarkdown to write it", token, typed.Name)
 			}
 		}
-		blocks = append(blocks, ":::"+typed.Name+"{"+strings.Join(attributes, " ")+"}\n"+strings.Join(content, "\n\n")+"\n:::\n")
+		fence := 3
+		for _, child := range inside[typed.Name] {
+			markdown, childFence := block(child)
+			content = append(content, strings.TrimSuffix(markdown, "\n"))
+			fence = max(fence, childFence+1)
+		}
+		colons := strings.Repeat(":", fence)
+		return colons + typed.Name + "{" + strings.Join(attributes, " ") + "}\n" + strings.Join(content, "\n\n") + "\n" + colons + "\n", fence
+	}
+	blocks := []string{"# Every typed block\n"}
+	for _, typed := range own {
+		markdown, _ := block(typed)
+		blocks = append(blocks, markdown)
+	}
+	if placed != len(written) {
+		t.Fatalf("the document reaches %d of the %d typed blocks the writer (version %d) creates and the reader (version %d) reads: a type whose parents stand only inside one another is in no block of the document's own; teach typedBlocksMarkdown where to write it", placed, len(written), writer.Version, reader.Version)
 	}
 	return strings.Join(blocks, "\n")
 }
 
 // The typed-block document of the approval-carry row holds a typed block or an attribute only
 // where the writer of the pair may write it for the reader (pairWrites): the writer's manifest
-// creates it, and the reader's declares it. The manifest here is small and stages two elements as
+// creates it, and the reader's reads it. The manifest here is small and stages two elements as
 // a release stages one: the typed block role and the attribute tone of note, read from 12 and
 // created only from 13. mood, read and created from 12, is created at the version that first reads
 // it, and a manifest before 12 declares none of the three. Each pair of versions must write
