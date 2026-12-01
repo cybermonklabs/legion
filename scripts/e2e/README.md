@@ -67,7 +67,8 @@ Each item below names a script, then what it proves.
 
   `legion start` boots against a local Postgres, serves `/healthz` and `GET /legion/v1/state`, answers `GET /readyz` 200 once it serves, read after `/healthz` at the first boot and again after the restart, since the readiness latch is one-way and the booting process's own, so a daemon that answers `/healthz` while it never latches is what each of the two reads catches;
   answers `legion state` with the 22-row capability report on it (`resource-limits` open under tmux, carrying the `capabilities.decided` line to write;
-  `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves
+  `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
+  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
 
 - `stage4a-sandbox-runtime.sh`
 
@@ -211,6 +212,12 @@ Each item below names a script, then what it proves.
   at a branch's head alone, two issue pods Legion's own loader, `sandboxOptions` and Sandbox runtime
   build hold one clone of `tmux/tmux`, with no legacy repository directory or mount, narrow refs,
   no tags and a default-branch-only repository cache
+
+- `cache-remake-kind.sh`
+
+  on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
+  The head recovers an issue pod that already loops on the old token.
+  The base leaves that pod and a second replacement pod on the cache's 401.
 
 - `issue-pod-start-kind.sh`
 
@@ -375,17 +382,18 @@ Everything the run takes is its own, so two runs on one box
 — a CI job and a devbox session, or two sessions — neither collide nor report each other as a leftover:
 
 - a `mktemp -d` work directory (`$TMPDIR/legion-e2e.XXXXXXXX`, under `/tmp` where `TMPDIR` is unset)
-  — the built binary, the three `legion.yaml`s (the daemon's, the wrong password's and the proxied daemon's), the operator token file and the OMP stub, the daemons' `home` with the plugin manifest, the two state documents, the refusal log, and in `logs/` each daemon's, keeper's and the proxy's log.
+  — the built binary, the four `legion.yaml`s (the daemon's, the wrong password's, the proxied daemon's and the project's second daemon's), the operator token file and the OMP stub, the daemons' `home` with the plugin manifest, the three state documents, the refusal log, and in `logs/` each daemon's, keeper's and the proxy's log.
   Removed when the run passes; **kept when it fails**, and its path printed, because those documents are the evidence.
 
 - `XDG_STATE_HOME=<work>/xdg` — so the legions registry the run writes is its own, never the box's `~/.local/state/legion/legions.json`.
+  The second daemon of the project, which starts while the first serves, runs under `<work>/second-xdg`, a registry of its own: in the first daemon's, the registry would refuse it as already running before its store opened, and it would never reach the project's hold.
 
 - a per-run project key (`E2E` and the sum of the pid and the epoch, modulo 1,000,000), and that key with `R` after it for the daemon behind the proxy, each a Dispatch project key of at most ten characters, which is the one shape the loader takes
   — boots are counted per project, so a fresh key is what makes `boots == 1` true on a store that has served other runs, and the proxied daemon's boot is not counted in it.
 
 - a daemon port the kernel chose, held for the whole run by a keeper ([`lib/rig.sh`](#librigsh)'s `keep_port`, [`lib/held-port.py`](#libheld-portpy)):
   `legion.yaml` names it, and each start serves on a copy of the keeper's socket (`LEGION_LISTEN_FD`, `start_kept`), so the restart serves the same port and nothing else can take it in between;
-  the proxied daemon has a port and a keeper of its own, and the proxy a port the kernel chose;
+  the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose;
   and on the devbox path the container `legion-e2e-pg-<pid>`.
 
 After each of the main daemon's two healthy starts, the first and the restart, the run checks that the socket the daemon serves on is held by the daemon's and the keeper's processes alone (`held_only_by`:
@@ -404,15 +412,16 @@ Stage 1's daemon has no `dispatch_url`, so it runs no workflow and refuses every
 this step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
 
 After any exit — pass, failure, or an interrupt
-— the `EXIT` trap removes the container and signals the daemon, the proxy and the keepers;
+— the `EXIT` trap removes the container and signals the daemons, the proxy and the keepers;
 `docker ps -a --filter name=legion-e2e-pg` comes back empty and nothing is left holding the run's ports.
-A failed run prints each log of `<work>/logs` that holds anything: the two daemons' (`daemon.log`, `retry_daemon.log`), the proxy's and the keepers'.
+A failed run prints each log of `<work>/logs` that holds anything: the three daemons' (`daemon.log`, `retry_daemon.log`, `second_daemon.log`), the proxy's and the keepers'.
 
 ### How it fails
 
 Every step is fatal and names its reason:
 a keeper that never held a port, a wrong password the daemon does not refuse, a refusal that does not name its host or that prints the password, a proxy that exits or holds no port, a first tmux that is a script or mise itself while `mise which tmux` names no tmux (`real_bin_path` refuses), a daemon that exits before it answers `/healthz` (the run stops at once and names the daemon's exit status; a daemon behind the proxy that exits at the first reset, as one that opens its store once does, stops it there), a `/healthz` that never answers (each poll times out after 2 s:
-the kept port queues a request no daemon accepts), a `/readyz` that answers anything but 200 at either boot or behind the proxy (the failure names the status it got and the body with it, which says whether the daemon called itself starting or stopping), a daemon behind the proxy whose log does not hold exactly its two waits to open the store, attempt `1/10` with `retryIn` `1s` and `2/10` with `2s`, a socket held by any process but the daemon and its keeper, a state document that is not boot 1 with cap 4 and no issues, a `P0:` line that does not report 3 in force and in `legion.yaml` with none set while the daemon runs, a `legion project set-p0-bound --bound 0` that does not exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, a registry without exactly one entry for this run, a `firstBootAt` that moved across the restart, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
+the kept port queues a request no daemon accepts), a `/readyz` that answers anything but 200 at either boot, behind the proxy or from the second daemon of the project (the failure names the status it got and the body with it, which says whether the daemon called itself starting or stopping), a daemon behind the proxy whose log does not hold exactly its two waits to open the store, attempt `1/10` with `retryIn` `1s` and `2/10` with `2s`, a socket held by any process but the daemon and its keeper, a state document that is not boot 1 with cap 4 and no issues, a `P0:` line that does not report 3 in force and in `legion.yaml` with none set while the daemon runs, a `legion project set-p0-bound --bound 0` that does not exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, a registry without exactly one entry for this run, a `firstBootAt` that moved across the restart,
+a second daemon of the project whose log holds no wait of the boot probe `project lock` naming the first daemon's pid within 30 s, that exits or answers `/healthz` while the first serves, or whose log holds no line that it took the project's hold within 30 s of the first daemon's stop, a state document of the second daemon that is not the project's third boot, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
 `stop_daemon` reads and judges the exit status, because `daemon.Run` returns 0 on a cancelled context — a non-zero status there is a defect, not a stop.
 
 Two notes on what the script had to learn about its own surface:
@@ -2564,6 +2573,45 @@ the agent is a sleep stub, the store answers for an issue's first launch, the re
 The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
 `SHARED_CLONE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the `legion.yaml` and both issue pods' manifests.
 
+## cache-remake-kind.sh
+
+```sh
+bash scripts/e2e/cache-remake-kind.sh     # → "cache remake kind e2e: PASS in <n>s", exit 0
+```
+
+Run it on amd64 Linux with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+The checkout's `HEAD` must be on `cybermonklabs/legion`.
+The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
+The `base` and `head` arms run in that order, each in a separate kind cluster.
+Both run the head's worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
+No CI job runs it: `main`'s #6341 added it as a hosted script of the nightly path, which this tree deletes, and `.github/test-reach-unhomed.yaml` holds it until test-value-md gives it a home.
+
+The head driver builds from the checkout.
+The base driver builds from the checkout with `go test -overlay`, using merge-base versions of changed non-test files in `internal/runtime/sandbox`.
+The script reads the merge-base SHA from GitHub's anonymous compare and fetches it from `origin` only if the checkout lacks it.
+The script refuses an empty change list.
+A 403 or 429 from the compare ends the run void with exit 2.
+Both drivers launch two issues on `octocat/Hello-World` (`master`) once, under `runtimeClassName: gvisor`.
+The runtime before the restart uses a one-hour refresh interval, so it never ticks.
+The runtime after the restart uses the default one-minute interval and keeps the same worker stream.
+
+| Phase | Check | Event | Head | Base |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `launch` | Launch issue pods A and B, with the first launch making cache C1 | Both pods are Ready and both boot Secrets hold C1's token | Same |
+| 1 | `remake` | Delete C1's Sandbox with foreground propagation, wait for it and its token Secret to disappear, and make C2 | C2 is Ready and has a new Sandbox UID and a different token | Same |
+| 1 | `stuck-a` | Delete A's pod so Agent Sandbox replaces it without a launch | Within 8 minutes the new pod has the same Sandbox owner and two distinct `workspace-init` exits of 3 with the cache's 401 line | Same |
+| 2 | `restart` | Cancel the first runtime, start the second, and sample both boot Secrets every 5 seconds through `secret-b` | No sample finds an empty cache token | Same |
+| 2 | `recover-a` | Watch the same replacement pod for 15 minutes from the restart. | `workspace-init` exits 0 on that UID within the wait. | It never exits 0 during the wait, and its latest termination logs the 401. |
+| 2 | `secret-b` | Check B's boot Secret against the three-minute deadline from the restart. | B holds C2's token by the deadline. | B still holds C1's token at the deadline. |
+| 2 | `pod-b` | Delete B's pod so Agent Sandbox replaces it without a launch | The replacement exits `workspace-init` with 0 and no restart | It exits `workspace-init` with 3 and the 401 line within 8 minutes, with no exit 0 during that window |
+| 2 | `log` | Read the second runtime's output. | One cache token refresh line for A and one for B, both naming the cache Sandbox and dated after the restart. | No cache token refresh line. |
+| | `verdict` | Print both arms' commits and shared image, and the base's two 401 observations. | `ARM head ... pass` | `ARM base ... 401` |
+
+The proof prints token comparisons, not token values.
+The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
+`CACHE_REMAKE_EVIDENCE_DIR` defaults to a fresh `/tmp` directory.
+It keeps the transcript, each arm's `legion.yaml` and driver log, and cluster diagnostics on failure.
+
 ## issue-pod-start-kind.sh
 
 ```sh
@@ -3886,7 +3934,7 @@ A port a person sets explicitly is used as given, and an occupied one fails with
 
 ## lib/port-file.sh
 
-The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, [`nats-callout-sessions.sh`](#nats-callout-sessionssh) (for its model stand-in's port file), and `packages/envoy/scripts/search-smoke.sh` and `searchbench.sh` share.
+The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, [`nats-callout-sessions.sh`](#nats-callout-sessionssh) (for its model stand-in's port file), and `packages/envoy/scripts/search-smoke.sh` share.
 Sourced, never run; it needs nothing of its caller's.
 
 ```sh
@@ -4316,6 +4364,7 @@ Every form exits 2 on an argument refusal (a `--record` in a directory that does
 
 The stage proof's transcript.
 Stage 4a and Stage 4b source it before their first output.
+`shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` also use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run
@@ -4349,7 +4398,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and [`approved-version-news.sh`](#approved-version-newssh) source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and [`approved-version-news.sh`](#approved-version-newssh) source it.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -5244,7 +5293,7 @@ The watchdog runs under the caller's `errexit`, so every command on that path th
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh` and `issue-pod-start-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -5258,7 +5307,7 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh` and `issue-pod-start-kind.sh` call it, and the other kind proofs use the kind on `PATH` and its default node image
+  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` call it, and the other kind proofs use the kind on `PATH` and its default node image
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 
@@ -5293,13 +5342,13 @@ Each item below names a function, then what it does.
   runs `COMMAND`, a static binary of `WORK`, in a busybox container named `<the cluster>-NAME` on the kind network beside the node, with `--cpus 2 --memory 2g`, `WORK` mounted at its own path, the caller's user and each `docker run` `OPTION`:
   the pods reach the kind network's containers, while a host firewall can drop what they send the host at the network's gateway.
   The container is busybox as `.github/ci-images.yaml` copies it by digest (`kind_busybox`), and the caller's `EXIT` trap removes it by its name;
-  `shared-clone-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
+  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
 
 - `kind_sandbox_worker_image COMMIT`
 
   prints the worker image of `COMMIT` by digest: the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of COMMIT>`, which `worker-image.yaml` publishes, read with an anonymous pull token that reaches `curl` on its standard input, never on an argv.
   It fails where ghcr.io gives no token, and returns 1, printing nothing, where the registry has no such tag, so the caller fails naming the tag and what publishes it:
-  `shared-clone-kind.sh` asks it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit
+  `shared-clone-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
