@@ -1,0 +1,85 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+func TestQuintScriptedTestBackendDoesNotChangeSearchBackends(t *testing.T) {
+	for _, tc := range []struct{ setting, backend, label string }{
+		{"", "rust", "quint 0.35.0 / rust-evaluator 0.8.0"},
+		{"rust", "rust", "quint 0.35.0 / rust-evaluator 0.8.0"},
+		{"typescript", "typescript", "quint 0.35.0 / typescript"},
+	} {
+		name := tc.setting
+		if name == "" {
+			name = "default"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			if tc.setting != "" {
+				data, _ := json.Marshal(map[string]string{"TestBackend": tc.setting})
+				if err := json.Unmarshal(data, &m.Quint); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.Quint.Tests = []string{"model.qnt"}
+			var called []string
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				called = append(called, c.Args[1])
+				switch c.Args[1] {
+				case "test":
+					if !slices.Contains(c.Args, "--backend="+tc.backend) {
+						t.Errorf("test args=%v, want backend %s", c.Args, tc.backend)
+					}
+					return checker.Output{Text: "1 passing (2ms)\n"}
+				case "run":
+					if !slices.Contains(c.Args, "--backend=rust") {
+						t.Errorf("simulation changed evaluator: %v", c.Args)
+					}
+					return checker.Output{Text: simOK}
+				case "verify":
+					if !slices.Contains(c.Args, "--backend=tlc") {
+						t.Errorf("exhaustive search changed backend: %v", c.Args)
+					}
+					return checker.Output{Text: tlcOK}
+				}
+				t.Errorf("unexpected command: %v", c.Args)
+				return checker.Output{Problem: "unexpected command"}
+			}
+			s.model(t.Context(), selected(*m, "test", "simulate", "exhaustive"), nil)
+			if !slices.Equal(called, []string{"test", "run", "verify"}) || len(s.results.Rows) != 3 {
+				t.Fatalf("called=%v rows=%+v", called, s.results.Rows)
+			}
+			for i, row := range s.results.Rows {
+				if row.Verdict.Status != verdict.Pass {
+					t.Fatal(row)
+				}
+				switch i {
+				case 0:
+					if row.Stage != "test" || row.Backend != tc.label {
+						t.Fatal(row)
+					}
+				case 1:
+					if row.Backend != "quint 0.35.0 / rust-evaluator 0.8.0" {
+						t.Fatal(row)
+					}
+				case 2:
+					if !strings.Contains(row.Backend, "TLC (Apalache ") {
+						t.Fatal(row)
+					}
+				}
+			}
+			line := s.results.Rows[0].Line()
+			if !strings.Contains(line, "backend="+tc.label) {
+				t.Fatal(line)
+			}
+		})
+	}
+}

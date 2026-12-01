@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -78,7 +79,13 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		return err
 	}
 	defer os.RemoveAll(tree)
-	backend := s.rustBackend()
+	evaluator := cmp.Or(m.Quint.TestBackend, "rust")
+	var backend string
+	if evaluator == "rust" {
+		backend = s.rustBackend()
+	} else {
+		backend = "quint " + s.env["QUINT_VERSION"] + " / " + evaluator
+	}
 	seed, samples := "0x51a7", "10000"
 	if depth.Simulate != nil {
 		seed, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
@@ -95,7 +102,7 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
 		file := unique[i]
 		currentSeed := s.simulationSeed(seed)
-		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + currentSeed, "--max-samples=" + samples, "--verbosity=3"}
+		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=" + evaluator, "--seed=" + currentSeed, "--max-samples=" + samples, "--verbosity=3"}
 		if file == filepath.Join(m.Dir, m.Quint.Main) {
 			args = append(args, "--main", m.Quint.Module)
 		}

@@ -21,8 +21,8 @@ type Model struct {
 }
 
 type Quint struct {
-	Main, Module string
-	Tests        []string
+	Main, Module, TestBackend string
+	Tests                     []string
 }
 
 type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
@@ -67,7 +67,7 @@ func (m Manifest) Models() []Model {
 		}
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
-			Quint: Quint{q.text("main"), q.text("module"), texts(q, "tests")},
+			Quint: Quint{Main: q.text("main"), Module: q.text("module"), Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
 			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),

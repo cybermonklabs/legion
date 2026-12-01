@@ -391,9 +391,12 @@ func (v validator) code(m object, dir string) error {
 
 func (v validator) config(m object, kind, dir string) (object, map[string]string, error) {
 	if kind == "quint" {
-		c, err := v.fields(m.get(kind), kind, "main module tests", "")
+		c, err := v.fields(m.get(kind), kind, "main module tests", "test_backend")
 		if err != nil {
 			return c, nil, err
+		}
+		if c.has("test_backend") && !slices.Contains([]string{"rust", "typescript"}, c.text("test_backend")) {
+			return c, nil, v.error("quint.test_backend", "expected rust or typescript")
 		}
 		defs, err := v.quintMain((Search{}).Entry(entryConfig(c), "", Property{}), kind, dir)
 		if err != nil {

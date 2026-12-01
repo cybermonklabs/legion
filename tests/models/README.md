@@ -23,6 +23,7 @@ The validator refuses unknown fields.
 | `quint.main` | Main Quint file relative to `dir`. |
 | `quint.module` | Main module in that file. |
 | `quint.tests` | Files relative to `dir` that contain `quint test` checks, or an empty array. |
+| `quint.test_backend` | Optional `rust` (the default) or `typescript` evaluator for scripted `quint test` checks only. Simulation, Go replays and TLC are unchanged. Test result rows identify the evaluator; only Rust rows include the pinned Rust-evaluator version. |
 | `lean.exe` | Binary that `lake build` produces under `.lake/build/bin/`. |
 | `lean.proofs` | File that declares the Lean theorems, relative to `dir`. |
 | `lean.axioms_script` | Script that checks the theorems' axioms. |
@@ -126,7 +127,7 @@ Without `--stage`, `run` selects every stage of each selected model.
 | Model | Stage | What it checks |
 | --- | --- | --- |
 | Quint | `typecheck` | Types and effects of the main file and the main file overrides at the chosen depth. |
-| Quint | `test` | Declared Quint tests and selected `quint-test` files, using the pinned Rust evaluator. |
+| Quint | `test` | Declared Quint tests and selected `quint-test` files, using `quint.test_backend`. |
 | Quint | `simulate` | Samples executions for invariants, expected violations and witnesses, using the pinned Rust evaluator. |
 | Quint | `exhaustive` | Checks invariants, temporal properties, expected violations and witnesses using TLC. |
 | Lean | `build` | The selected Lean theorems and the model executable. |
