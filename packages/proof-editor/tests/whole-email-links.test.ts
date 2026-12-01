@@ -21,11 +21,10 @@
  * Each row is read in a paragraph, at a line's start after a hard break, in a list item, in a
  * typed block and in a list item there, in a quote and in a table cell. Each is read through the
  * headless engine, without `readOnly` and with it, and through the live editor's shared parser,
- * which a text/plain paste reaches (`tests/paste.ts`). Each reads the same tree in all three,
- * except where a row names what the paste reads of its own, and each row asserts its runs in
- * each, so a failure names the pipeline that reads it wrong. A row the rule changes names beside
- * it what the engine read before the rule; a control row read the same before the rule as after
- * it.
+ * which a text/plain paste reaches (`tests/paste.ts`). Each reads the same tree in all three, and
+ * each row asserts its runs in each, so a failure names the pipeline that reads it wrong. A row the
+ * rule changes names beside it what the engine read before the rule; a control row read the same
+ * before the rule as after it.
  */
 
 import { expect, test } from "bun:test";
@@ -93,11 +92,6 @@ interface Row {
   readonly runs: readonly Run[];
   /** The link reference definition the row's link names, written after the row's block. */
   readonly definition?: string;
-  /**
-   * What the paste reads where it reads a tree of its own for a reason that is no part of this
-   * rule: it drops inline HTML the engine keeps. Its links are the engine's still.
-   */
-  readonly pasted?: readonly Run[];
 }
 
 /** The rows whose reading the rule changes. */
@@ -189,7 +183,6 @@ const CHANGED_ROWS: readonly Row[] = [
       plain("[html]"),
       plain("projects/p/serviceAccounts/agent-hosts@example.com"),
     ],
-    pasted: [plain("xprojects/p/serviceAccounts/agent-hosts@example.com")],
   },
   {
     // Before: the code, `agent-` and a link to `hosts@example.com`. The code's text ends in `:`,
@@ -386,8 +379,7 @@ const HARD_BREAK = plain("[hardbreak]");
 
 /**
  * A block a row is read in: its markdown around the row's, and the runs it reads before the
- * row's. Each table's column is aligned left, because a paste reads a column with no alignment as
- * left aligned, which is no part of this rule.
+ * row's.
  */
 interface Context {
   readonly name: string;
@@ -412,7 +404,7 @@ const CONTEXTS: readonly Context[] = [
   { name: "a quote", block: (markdown) => `> ${markdown}`, runs: [] },
   {
     name: "a table cell",
-    block: (markdown) => `| a |\n| :-- |\n| ${markdown} |`,
+    block: (markdown) => `| a |\n| --- |\n| ${markdown} |`,
     runs: [plain("a")],
   },
 ];
@@ -452,18 +444,15 @@ async function readings(markdown: string): Promise<[Reading, Reading, Reading]> 
   ];
 }
 
-/**
- * Asserts `row`'s runs in `context` in each pipeline, then that the three read the same tree, or,
- * for a row the paste reads a tree of its own for, that the two headless readings do.
- */
+/** Asserts `row`'s runs in `context` in each pipeline, then that the three read the same tree. */
 async function expectRow(row: Row, context: Context): Promise<void> {
   const [headless, readOnly, paste] = await readings(inContext(row, context));
-  for (const [pipeline, doc] of [headless, readOnly]) {
+  for (const [pipeline, doc] of [headless, readOnly, paste]) {
     expect(runsOf(doc), pipeline).toEqual([...context.runs, ...row.runs]);
   }
-  expect(runsOf(paste[1]), paste[0]).toEqual([...context.runs, ...(row.pasted ?? row.runs)]);
-  const others = row.pasted === undefined ? [readOnly, paste] : [readOnly];
-  for (const [pipeline, doc] of others) expect(tree(doc), pipeline).toEqual(tree(headless[1]));
+  for (const [pipeline, doc] of [readOnly, paste]) {
+    expect(tree(doc), pipeline).toEqual(tree(headless[1]));
+  }
 }
 
 for (const context of CONTEXTS) {
@@ -503,8 +492,7 @@ const REFUSED_SHAPES = readFileSync(
 
 /**
  * What the paste reads of a shape where it reads a tree of its own for a reason that is no part of
- * this rule: it keeps a line's ending as a hard break, and drops a `<br>`. Its links are the
- * engine's still.
+ * this rule: it keeps a line's ending as a hard break. Its links are the engine's still.
  */
 const REFUSED_SHAPES_PASTED: Readonly<Record<string, readonly Run[]>> = {
   "- *}\n&www.q.r~~x@y.cohosts@example.com\n": [
@@ -514,13 +502,6 @@ const REFUSED_SHAPES_PASTED: Readonly<Record<string, readonly Run[]>> = {
     { text: "www.q.r~~", link: "http://www.q.r~~" },
     address("x@y.cohosts"),
     plain("@example.com"),
-  ],
-  ':::callout{#c1 kind="note" title="T"}\n\\-<br>www.\\}?hosts@example.com}\n:::\n': [
-    plain("-"),
-    { text: "www", link: "http://www" },
-    plain(".}?"),
-    address("hosts@example.com"),
-    plain("}"),
   ],
 };
 

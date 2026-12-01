@@ -1,19 +1,31 @@
+diff --git a/lib/index.d.ts b/lib/index.d.ts
+index fea48e721308fdc7794dd47a3b5905fab08c5c60..662247f671f993f6bb1133b34b7ad69661f0b68f 100644
+--- a/lib/index.d.ts
++++ b/lib/index.d.ts
+@@ -1,2 +1,4 @@
+ export declare const clipboard: import("@milkdown/utils").$Prose;
++/** By node type name, the attributes a paste of text leaves at their defaults. */
++export declare const pasteDefaultAttrsCtx: import("@milkdown/utils").$Ctx<Readonly<Record<string, readonly string[]>>, "pasteDefaultAttrs">;
+ //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
 diff --git a/lib/index.js b/lib/index.js
-index a1094153e619ca57d9a444896d85d0a840a0ec24..86637c5b9e1d339fd06b1944cd36142e1d24b36f 100644
+index a1094153e619ca57d9a444896d85d0a840a0ec24..8548e845712fe60fd7039b35898843742c7c8793 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -1,7 +1,9 @@
+@@ -1,8 +1,10 @@
  import { editorViewOptionsCtx, parserCtx, schemaCtx, serializerCtx } from "@milkdown/core";
  import { getNodeFromSchema, isTextOnlySlice } from "@milkdown/prose";
 -import { DOMParser, DOMSerializer } from "@milkdown/prose/model";
-+import { DOMParser, DOMSerializer, Fragment, Slice } from "@milkdown/prose/model";
++import { DOMParser, Fragment, Slice } from "@milkdown/prose/model";
  import { Plugin, PluginKey, TextSelection } from "@milkdown/prose/state";
+-import { $prose } from "@milkdown/utils";
 +import { CellSelection, __clipCells, __insertCells, __pastedCells, cellAround, selectedRect, tableNodeTypes } from "@milkdown/prose/tables";
 +import { Transform } from "@milkdown/prose/transform";
- import { $prose } from "@milkdown/utils";
++import { $ctx, $prose } from "@milkdown/utils";
  //#region src/__internal__/is-pure-text.ts
  function isPureText(content) {
-@@ -24,6 +26,178 @@ function withMeta(plugin, meta) {
+ 	if (!content) return false;
+@@ -24,6 +26,219 @@ function withMeta(plugin, meta) {
  	return plugin;
  }
  //#endregion
@@ -170,7 +182,7 @@ index a1094153e619ca57d9a444896d85d0a840a0ec24..86637c5b9e1d339fd06b1944cd36142e
 +		__insertCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
 +		return true;
 +	}
-+	const pasted = html.length === 0 ? parsePlainText(text) : slice;
++	const pasted = html.length === 0 ? parsePlainText(text, selection) : slice;
 +	if (!pasted) return false;
 +	return pasteFlattened(view, pasted, schema);
 +}
@@ -189,17 +201,62 @@ index a1094153e619ca57d9a444896d85d0a840a0ec24..86637c5b9e1d339fd06b1944cd36142e
 +	return Fragment.from(children);
 +}
 +//#endregion
++//#region legion: a pasted text is what the editor's reader reads of it
++// A paste of text puts in the document the editor's markdown reader (parserCtx) reads of it, with
++// no round trip through the schema's DOM: drawing that document to HTML and reading the HTML back
++// lost what no DOM rule reads (a quote around a list, a column aligned nowhere, a Dispatch link's
++// target). Three readings the round trip gave stay, because an upload of the same text stores
++// them too: an emphasis or strong mark is written with `*`, whichever marker the text used, as
++// every markdown writer of the document writes it; the attributes the host names for a node type
++// (pasteDefaultAttrsCtx: a typed block's attributes its server owns) hold their defaults; and a
++// text that opens with front matter reads it as front matter only where the paste opens the
++// document, as the document's server reads a fragment (opensDocument), and elsewhere as the
++// thematic break and the lines after it.
++var pasteDefaultAttrsCtx = $ctx({}, "pasteDefaultAttrs");
++function opensDocument(selection) {
++	const { from, $from } = selection;
++	return from === 0 || from === 1 && $from.depth === 1 && $from.parent.isTextblock;
++}
++function asUploaded(fragment, defaultAttrs) {
++	const children = [];
++	fragment.forEach((node) => {
++		const marks = node.marks.map((mark) => (mark.type.name === "emphasis" || mark.type.name === "strong") && mark.attrs.marker !== "*" ? mark.type.create({
++			...mark.attrs,
++			marker: "*"
++		}) : mark);
++		if (node.isText) {
++			children.push(node.mark(marks));
++			return;
++		}
++		const attrs = { ...node.attrs };
++		for (const name of defaultAttrs[node.type.name] ?? []) attrs[name] = node.type.attrs[name].default;
++		children.push(node.type.create(attrs, asUploaded(node.content, defaultAttrs), marks));
++	});
++	return Fragment.from(children);
++}
++// A paste onto an empty top-level line joins no text, so the reader's blocks go in closed, in that
++// line's place. Opened, ProseMirror's fitting keeps a defining node it opens through (a list item)
++// and drops a wrapper above it, so `> - Hello world` went in as a list with no quote.
++function onEmptyLine(selection) {
++	const { empty, $from } = selection;
++	return empty && $from.depth === 1 && $from.parent.type.name === "paragraph" && $from.parent.content.size === 0;
++}
++//#endregion
  //#region src/index.ts
  function dispatchPasteSlice(view, slice) {
  	const node = isTextOnlySlice(slice);
-@@ -40,9 +214,15 @@ function dispatchPasteSlice(view, slice) {
+@@ -40,9 +255,19 @@ function dispatchPasteSlice(view, slice) {
  }
  var clipboard = $prose((ctx) => {
  	const schema = ctx.get(schemaCtx);
-+	const parsePlainText = (text) => {
-+		const doc = ctx.get(parserCtx)(text);
++	const parsePlainText = (text, selection) => {
++		const read = ctx.get(parserCtx);
++		let doc = read(text);
 +		if (!doc || typeof doc === "string") return null;
-+		return DOMParser.fromSchema(schema).parseSlice(DOMSerializer.fromSchema(schema).serializeFragment(withHardBreaks(doc.content)));
++		// remark reads front matter on a text's first line alone, so a line before it reads the
++		// text as a fragment that does not open a document.
++		if (doc.firstChild?.type.name === "frontmatter" && !opensDocument(selection)) doc = read(`\n${text}`);
++		return new Slice(withHardBreaks(asUploaded(doc.content, ctx.get(pasteDefaultAttrsCtx.key))), 0, 0);
 +	};
  	ctx.update(editorViewOptionsCtx, (prev) => ({
  		...prev,
@@ -208,7 +265,7 @@ index a1094153e619ca57d9a444896d85d0a840a0ec24..86637c5b9e1d339fd06b1944cd36142e
  		transformPastedHTML: (html, view) => {
  			const prevTransform = prev.transformPastedHTML;
  			if (prevTransform) html = prevTransform(html, view);
-@@ -58,7 +238,6 @@ var clipboard = $prose((ctx) => {
+@@ -58,7 +283,6 @@ var clipboard = $prose((ctx) => {
  		key,
  		props: {
  			handlePaste: (view, event, preProcessedSlice) => {
@@ -216,7 +273,7 @@ index a1094153e619ca57d9a444896d85d0a840a0ec24..86637c5b9e1d339fd06b1944cd36142e
  				const editable = view.props.editable?.(view.state);
  				const { clipboardData } = event;
  				if (!editable || !clipboardData) return false;
-@@ -77,13 +256,13 @@ var clipboard = $prose((ctx) => {
+@@ -77,13 +301,13 @@ var clipboard = $prose((ctx) => {
  				}
  				const html = clipboardData.getData("text/html");
  				if (html.length === 0 && text.length === 0) return false;
@@ -228,9 +285,18 @@ index a1094153e619ca57d9a444896d85d0a840a0ec24..86637c5b9e1d339fd06b1944cd36142e
 -					const slice = parser(text);
 -					if (!slice || typeof slice === "string") return false;
 -					dom = DOMSerializer.fromSchema(schema).serializeFragment(slice.content);
-+					const opened = parsePlainText(text);
++					const opened = parsePlainText(text, view.state.selection);
 +					if (!opened) return false;
-+					return pasteKeepingIsolating(view, Slice.maxOpen(opened.content, false), schema);
++					return pasteKeepingIsolating(view, onEmptyLine(view.state.selection) ? opened : Slice.maxOpen(opened.content, false), schema);
  				} else {
  					const template = document.createElement("template");
  					template.innerHTML = html;
+@@ -104,6 +328,6 @@ var clipboard = $prose((ctx) => {
+ });
+ withMeta(clipboard, { displayName: "Prose<clipboard>" });
+ //#endregion
+-export { clipboard };
++export { clipboard, pasteDefaultAttrsCtx };
+ 
+ //# sourceMappingURL=index.js.map
+\ No newline at end of file

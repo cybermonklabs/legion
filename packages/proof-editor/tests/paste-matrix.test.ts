@@ -23,8 +23,9 @@ import { type PasteCase, type PasteTarget, pasteCases } from "./paste-matrix-cas
  * `:::ask` or a seeded `:::callout` is the typed block it is there.
  */
 
-/** The names a paste of this matrix reaches: `HTMLElement` for the DOM round trip of a table or a
- *  heading, `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` when it reads a
+/** The names a paste of this matrix reaches: `HTMLElement` for the schema's DOM parser, whose
+ *  `parseDOM` rules of a table or a heading check `instanceof HTMLElement` when a clipboard's HTML
+ *  is read, `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` when it reads a
  *  spreadsheet's clipboard HTML. */
 const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
 

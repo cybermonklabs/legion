@@ -14,7 +14,7 @@
  */
 
 import { Editor, editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from '@milkdown/core';
-import { schema as commonmarkSchema, linkSchema } from '@milkdown/preset-commonmark';
+import { schema as commonmarkSchema } from '@milkdown/preset-commonmark';
 import { type BlockIdGenerator, blockIdSchemas, mintBlockId, withBlockIds } from './editor/schema/block-ids';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
 import {
@@ -23,7 +23,7 @@ import {
   type BlockSchema,
   type HostBlockRenderer,
 } from './block-schema.js';
-import { configureDispatchLinks } from './dispatch-links.js';
+import { configureDispatchLinks, dispatchLinkSchema, withDispatchLinkSchema } from './dispatch-links.js';
 import { schema as gfmSchema } from '@milkdown/preset-gfm';
 import { Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
 import { ParserState, SerializerState } from '@milkdown/transformer';
@@ -183,9 +183,11 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
     // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
     // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
-    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
-    ...linkSchema,
-    ...commonmarkSchema,
+    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go). It is the preset's
+    // `linkSchema` with the HTML reading of a Dispatch link's target (./dispatch-links.ts), and it
+    // stands in the preset's own place too.
+    ...dispatchLinkSchema,
+    ...withDispatchLinkSchema(commonmarkSchema),
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
     ...frontmatterSchema,
@@ -198,8 +200,8 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   ].flat();
 
   // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
-  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
-  // keeps rank 0.
+  // twice: `dispatchLinkSchema` in the preset's place registers nothing new, and `link` keeps
+  // rank 0.
   for (const plugin of new Set(plugins)) {
     const runner = plugin(ctx);
     if (typeof runner === 'function') {

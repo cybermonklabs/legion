@@ -768,10 +768,10 @@ test("a paste from Google Docs keeps the editor's own cleanup of its wrapper", a
   }
 });
 
-// Typed blocks pasted as plain text are read as markdown, and the editor renders what it parsed
-// to HTML before parsing that back: the rendering carries a typed block's section and content
-// only, so a pasted decision's question and a callout's text arrive as written, never with the
-// block's attribute list in front of them.
+// Typed blocks pasted as plain text are read as markdown, and the editor puts in the blocks it
+// read, with no round trip through HTML: each typed block holds its attributes, not as text, so a
+// pasted decision's question and a callout's text arrive as written, never with the block's
+// attribute list in front of them.
 test("an ask and a callout pasted together as plain text arrive as written", async ({
   browser,
 }) => {

@@ -34,24 +34,26 @@ import {
 import { createTypedBlockCommands, type TypedBlockCommands } from './typed-block-commands';
 import {
   Editor,
+  InitReady,
   rootCtx,
   defaultValueCtx,
   editorViewCtx,
   parserCtx,
   remarkCtx,
+  remarkPluginsCtx,
   schemaCtx,
   serializerCtx,
   remarkStringifyOptionsCtx,
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
+import { commonmark, remarkPreserveEmptyLinePlugin } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService } from '@milkdown/plugin-collab';
 import { listener } from '@milkdown/plugin-listener';
 import { cursor } from '@milkdown/plugin-cursor';
-import { clipboard } from '@milkdown/plugin-clipboard';
+import { clipboard, pasteDefaultAttrsCtx } from '@milkdown/plugin-clipboard';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
@@ -59,7 +61,9 @@ import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
+import type { Root } from '@milkdown/kit/transformer';
 import type { Ctx, MilkdownPlugin } from '@milkdown/ctx';
+import type { Transformer } from 'unified';
 
 import { proofMarkPlugins } from 'proof-sdk-upstream/src/editor/schema/proof-marks';
 import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
@@ -105,7 +109,7 @@ import type { ProofEditorAccess } from './dispatch-action-bar';
 import { registerPopoverHookInstance } from './dispatch-popover-hook';
 import { dispatchMarkEventsPlugin } from './dispatch-mark-events';
 import { remarkSoftBreakAsSpace } from './dispatch-soft-breaks';
-import { configureDispatchLinks } from './dispatch-links';
+import { configureDispatchLinks, dispatchLinkSchema, withDispatchLinkSchema } from './dispatch-links';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
@@ -422,6 +426,60 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   });
 }
 
+/**
+ * By typed block, the attributes `blockSchema` gives the document's server (`server`). A paste of
+ * text holds each at its default (`pasteDefaultAttrsCtx`, read by the clipboard patch's
+ * `parsePlainText`), as an upload of the same text stores it: the server discards them for its
+ * own.
+ */
+function serverAttributes(blockSchema: BlockSchema): Record<string, string[]> {
+  return Object.fromEntries(
+    blockSchema.types.map((type) => [
+      type.name,
+      Object.keys(type.attributes).filter((name) => type.attributes[name]?.server === true),
+    ]),
+  );
+}
+
+/** The tags Milkdown's reader takes for an empty line (preset-commonmark's `visitEmptyLine`). */
+const EMPTY_LINE_TAGS: Record<string, true> = { '<br />': true, '<br>': true, '<br >': true, '<br/>': true };
+
+type MarkdownTree = { type: string; value?: string; children?: MarkdownTree[] };
+
+/** Empties each paragraph of `tree` whose one child is a `<br>`, at any depth. */
+function dropEmptyLineTags(tree: MarkdownTree): void {
+  for (const node of tree.children ?? []) {
+    const only = node.children?.length === 1 ? node.children[0] : undefined;
+    if (node.type === 'paragraph' && only?.type === 'html' && EMPTY_LINE_TAGS[only.value?.trim() ?? ''] === true) {
+      node.children = [];
+    } else {
+      dropEmptyLineTags(node);
+    }
+  }
+}
+
+/**
+ * Milkdown's `remarkPreserveEmptyLinePlugin` (preset-commonmark) stays registered, because the
+ * paragraph writer writes an empty paragraph as `<br />` only while it is; but its reader drops
+ * every `<br>` it finds, so `Hello<br>world` read as `Helloworld` in a paste, an accepted
+ * suggestion and `setMarkdown`, where the headless engine and Go's reader keep the tag. This puts
+ * in its reader's place, in the plugins remark's processor is built from, one that drops a `<br>`
+ * only where it is its paragraph's only child: the empty line the writer wrote. It waits for the
+ * same step every `$remark` registers in, after the preset's, and the schema builds the processor
+ * after all of them.
+ */
+const keepLineBreakTags: MilkdownPlugin = (ctx) => async () => {
+  await ctx.wait(InitReady);
+  const options = ctx.get(remarkPreserveEmptyLinePlugin.options.key);
+  ctx.update(remarkPluginsCtx, (plugins) =>
+    plugins.map((plugin) =>
+      plugin.options === options
+        ? { ...plugin, plugin: () => dropEmptyLineTags as unknown as Transformer<Root, Root> }
+        : plugin,
+    ),
+  );
+};
+
 export async function createProofEditor(
   root: HTMLElement,
   opts: CreateProofEditorOptions,
@@ -437,17 +495,22 @@ export async function createProofEditor(
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, '');
       configureDispatchLinks(ctx);
+      if (opts.blockSchema) ctx.set(pasteDefaultAttrsCtx.key, serverAttributes(opts.blockSchema));
     })
     .config(nord)
     // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
     // a text's marks in the order the schema ranks them, so with `link` first a link whose words
     // hold emphasis, strong, code or strikethrough is drawn as one anchor holding them, rather than
-    // an anchor for each run. Milkdown keeps a plugin used twice at its first place, so the preset's
-    // own `linkSchema` registers nothing new and `link` keeps rank 0. Go's markdown writer ranks
-    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
-    // ProseMirror's own basic schema defines `link` first.
-    .use(linkSchema)
-    .use(commonmark)
+    // an anchor for each run. It is the preset's `linkSchema` with the HTML reading of a Dispatch
+    // link's target (./dispatch-links.ts), and it stands in the preset's own place too. Milkdown
+    // keeps a plugin used twice at its first place, so the preset registers nothing new and `link`
+    // keeps rank 0. Go's markdown writer ranks `link` 0 too (`renderMarkRank` in
+    // packages/envoy/internal/dispatch/pmdoc/marks.go), and ProseMirror's own basic schema defines
+    // `link` first.
+    .use(dispatchLinkSchema)
+    .use(withDispatchLinkSchema(commonmark))
+    // Right after the preset, whose empty-line reader it replaces.
+    .use(keepLineBreakTags)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
@@ -478,6 +541,7 @@ export async function createProofEditor(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    .use(pasteDefaultAttrsCtx)
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
@@ -627,8 +691,10 @@ export async function createProofEditor(
     setMarkdown(markdown: string): void {
       if (view.isDestroyed) return;
       // Markdown import only: soft line breaks become spaces here and in the headless parser,
-      // never in the shared parserCtx, which the clipboard plugin also runs text/plain pastes
-      // through - a pasted "alpha\nbeta" must keep its line break. The commonmark preset's own
+      // never in the shared parserCtx, whose document of a text/plain paste the clipboard plugin
+      // puts in as it reads it, with no round trip through the DOM - a pasted "alpha\nbeta" must
+      // keep its line break. Both read through one remark processor, so a `<br>` inside a line
+      // stays here as in a paste (`keepLineBreakTags`). The commonmark preset's own
       // remark-inline-links resolves reference-style links here already, as it does in the
       // headless parser for the display surfaces; remarkCtx holds a frozen processor, so calling
       // it yields an unfrozen copy to extend.
