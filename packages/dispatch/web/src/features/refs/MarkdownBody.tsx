@@ -338,6 +338,13 @@ interface MarkdownBodyProps {
  * (`.dispatch-markdown`'s `font-size: inherit; line-height: inherit`, styles.css, a rule in no
  * layer that overrides any utility on the renderer's own element), so a caller sizes a wrapper,
  * as it does for `MarkdownPreview`.
+ *
+ * A copy of a selection that holds a reference the body drew puts each reference's address in the
+ * plain text it writes, so a pasted copy still holds a reference that opens, and keeps each link
+ * in its rich text (`copy-references.ts`). The renderer hands what each element drew to one copy
+ * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
+ * a selection that starts outside every body, in a turn's head, or that runs from one body into
+ * the next, keeps the address of each reference in each body it crosses.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();

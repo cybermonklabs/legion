@@ -1381,8 +1381,12 @@ A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layou
 `e2e/layout-routes.ts` defines the routes and their browser setup. It includes every reviewed
 route and routes excluded only from pixel comparisons or scans. It also covers the new issue
 page, the project board, the project page and its Architecture tab, plus `delivery-not-set-up`
-and `sign-in`. The check reads the plain load and each named state. Pair states run only at
-comparison widths.
+and `sign-in`. The check reads the plain load and each named state (the Peek drawer open, rows or
+agents selected, the issues table searched for the stress issue, whose row the plain load's
+window does not draw, Dashboard's tiles opened, the Inbox's first item opened and left, and the
+stress layer's approval of a spec and its Verification document opened by its own row, whatever
+item the Inbox lists first). A state is read once what it opened is drawn. Pair states run only
+at comparison widths.
 It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 768, 1024, 1279 and
 1664 px on the new issue page, where open Details must not overlap the column above 761 px.
 From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's
@@ -1413,12 +1417,18 @@ in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
-360 and 1280 px, and each issue tab whole inside its list and the viewport. A row fails on every
-breach a reading finds, each named by the locator the row prints (for a page that scrolls
-sideways, that of the deepest element past the viewport), on a group the route must mark and the
-page does not, and on a page whose own region drew fewer than 100 elements (or the route's own
-`minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in the change
-that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed page.
+360 and 1280 px, and each issue tab whole inside its list and the viewport.
+`e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
+and 1440 px, from its loading skeleton to its document's text, and fails on a frame whose content
+is shorter than one before it: a reader's place in it never moves (point 6). It then resizes the
+window and the reading column, fails where either step changed no height of the box, and fails on
+any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
+A row fails on every breach a reading finds, each named by the locator the row prints (for a page
+that scrolls sideways, that of the deepest element past the viewport), on a group the route must
+mark and the page does not, and on a page whose own region drew fewer than 100 elements (or the
+route's own `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in
+the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
+page.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a

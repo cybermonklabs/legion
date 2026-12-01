@@ -671,7 +671,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
         if (reference !== undefined) await settleForComparison(page, inFlight);
         await openNewIssueDetails(page);
       }
-      await state?.act?.(page);
+      await state?.act?.(page, seed);
       if (state !== undefined) await waitForRouteSettled(page, route, inFlight);
       await waitForLayoutFonts(page);
       if (detailsOpen && width > 761) await settleForComparison(page, inFlight);
@@ -711,7 +711,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       await loadSettled(page, route, address, inFlight);
       if (reference.style !== "") await page.addStyleTag({ content: reference.style });
       await expect(page.locator('[data-testid="desktop-margin-shell"][data-details]')).toBeHidden();
-      await state.act?.(page);
+      await state.act?.(page, seed);
       if (state.act !== undefined) await waitForRouteSettled(page, route, inFlight);
       await waitForLayoutFonts(page);
       await settleForComparison(page, inFlight);

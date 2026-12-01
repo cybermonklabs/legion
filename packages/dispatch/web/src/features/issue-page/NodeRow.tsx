@@ -36,6 +36,7 @@ import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { usePlainHeadline } from "../refs/plain-text";
+import { citedPostName, citesPost } from "../refs/post-citation";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
@@ -54,7 +55,7 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
-import { documentWord } from "./node-row-chip";
+import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
@@ -1263,12 +1264,16 @@ export function NodeEdges({
  * all at once" (`useIssueTree.ts`) - which the projection's own answer says
  * (`MarkdownHeadline.named`): a chip draws no address.
  *
- * A comment's or a message's chip names a post its author deleted by the deleted line without
- * its time, in the deleted line's italic, as a link to the post does (`RefLink`), the actor named
- * as the row names it (`DeletedLine`), where the published name holds it as no registry knows
- * it, so such a chip reads nothing; and a post its author edited by its words cut to the chip's
- * length, then ` · edited` (`EditedMark`), drawn after the cut, so no cut takes the mark
- * (deleted-post R2 and R3).
+ * A post - a comment, an ask, a part of an ask, a message, or a block of a comment or a message -
+ * is named by its citation, as the row names it (`row-references.ts`'s `rowReferenceNames`), from
+ * what the page's read answered of it (`KnownReferences.cited`), its author and the actor of its
+ * delete named as the row names an author (`AgentText.author`), where the published name names
+ * them as no registry knows them; a block of one is named by its line, as every block. A post
+ * its author deleted reads as its citation and then the deleted line without its time, all in the
+ * deleted line's italic, as a link to the post does (`RefLink`), each part cut to the chip's
+ * length on its own, so no cut of the citation takes the deleted line; and a post its author
+ * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
+ * the cut, so no cut takes the mark.
  */
 function Chip({
   chip,
@@ -1295,21 +1300,32 @@ function Chip({
   const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
   // A block by its first block of words, the line the store projected from the reading the page
   // published for it, which the chip carries: such a chip waits on that line and reads nothing.
-  const { lines } = useKnownReferences();
+  const { cited, lines } = useKnownReferences();
   const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
   const line = blockLine ? lines.get(chip.ref) : undefined;
-  // A deleted comment or message by its deleted line, named from the delete as its row names
-  // the actor; a block of one is gone, and the model names it by nothing.
-  const agentText = useAgentText();
+  // A post by its citation, its actors named by the page's rule as its row names them, and a
+  // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
+  // a block's first-line rule: a citation names a post and is no block's prose.
+  const { author } = useAgentText();
+  const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
-  const deletedLine =
-    ambiguous || gone || deleted === null || chip.reading === undefined
+  const citation =
+    ambiguous ||
+    gone ||
+    blockLine ||
+    chip.reading === undefined ||
+    target === undefined ||
+    !citesPost(target)
       ? undefined
-      : deletedLineText(deleted, { label: agentText.author });
+      : citedPostName(target, cited.get(chip.ref), actors);
+  const deletedLine =
+    citation === undefined || deleted === null
+      ? undefined
+      : chipWords(deletedLineText(deleted, actors));
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
-    ambiguous || gone || word !== undefined || blockLine || deletedLine !== undefined
+    ambiguous || gone || word !== undefined || blockLine || citation !== undefined
       ? undefined
       : address,
     undefined,
@@ -1319,8 +1335,8 @@ function Chip({
   // chip never draws (`MarkdownHeadline.named`).
   const named = text !== undefined && text.named.length > 0;
   const name =
-    deletedLine !== undefined
-      ? chipName(target, deletedLine)
+    citation !== undefined
+      ? chipWords(citation)
       : line !== undefined
         ? chipName(target, line)
         : text !== undefined && named
@@ -1345,9 +1361,17 @@ function Chip({
     ambiguous || word !== undefined ? (
       words
     ) : deletedLine !== undefined ? (
-      <span className="italic" data-post-deleted="" {...pageChrome}>
-        {opening}
-        {name === opening ? null : <span {...authorText}>{name.slice(opening.length)}</span>}
+      // Each part is held whole on its own line and the space between them may break, so in a
+      // narrow row the deleted line moves to the next line inside the chip (the layout rule's
+      // point 2, `web/src/AGENTS.md`).
+      <span className="italic whitespace-normal" data-post-deleted="" {...pageChrome}>
+        <span className="whitespace-nowrap" {...authorText}>{`${name} ·`}</span>{" "}
+        <span className="whitespace-nowrap">
+          {opening}
+          {deletedLine === opening ? null : (
+            <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+          )}
+        </span>
       </span>
     ) : (
       <>

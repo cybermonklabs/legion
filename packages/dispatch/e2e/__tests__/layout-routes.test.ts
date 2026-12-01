@@ -108,7 +108,12 @@ describe("the layout layer's route list", () => {
       "groups-expanded",
       "reference-preview",
     ]);
-    expect(states.get("inbox")).toEqual(["item-opened", "back-to-list", "view-menu"]);
+    expect(states.get("inbox")).toEqual([
+      "item-opened",
+      "back-to-list",
+      "approval-opened",
+      "view-menu",
+    ]);
     expect(states.get("settings")).toEqual(["create-issue-dialog", "reconnecting"]);
     expect(states.get("credentials-machine")).toContain("code-looked-up");
     expect(states.get("pipeline")).toContain("both-tables");
