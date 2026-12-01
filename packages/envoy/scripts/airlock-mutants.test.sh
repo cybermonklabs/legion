@@ -2,11 +2,19 @@
 # airlock-mutants.test.sh: what airlock-mutants.sh counts for a mutant held to the tests it names,
 # run against a fixture tree and a stand-in `go`, so no real package, database or model is used.
 #
-# The real script is copied into a fixture packages/envoy that holds one file, fixture.go, and three
-# requests-* mutants of it. The stand-in go answers `go test -run '^(<Test>)$'` from the copy it
-# runs in: TestFixtureEnds passes while fixture.go says ENDS=yes and fails once a patch made it say
-# ENDS=no, and every named test fails when BROKER_TEST_DATABASE_URL names port 1, as a real test
-# does when its database refuses the connection. It holds the script to:
+# The real script is copied into a fixture packages/envoy that holds two fixture packages, each
+# with one file, fixture.go: internal/cipher/requests, with requests-* mutants of it, and
+# internal/cipher/proxy, with proxy-* mutants of it. The stand-in go answers `go test -c -o <bin>`
+# with a stand-in test binary, which answers `-test.run '^<Test>$'` from the fixture.go of the
+# directory it runs in: TestFixtureEnds passes while the requests fixture says ENDS=yes and fails
+# once a patch made it say ENDS=no, and every named test fails when BROKER_TEST_DATABASE_URL names
+# port 1, as a real test does when its database refuses the connection. The proxy fixture says,
+# for each protocol, whether TestFixtureProxy passes, fails or hangs; the binary runs the protocol
+# AIRLOCK_PROXY_TEST_PROTOCOL names, else both, each after its banner, as the proxy's TestMain
+# does, and answers a hang as go test's alarm does, with no verdict. The stand-in go also answers
+# the form the script used before each named test had runs of its own, `go test -run
+# '^(<Test>|...)$' <package>`, both protocols in one binary, so this file run beside that script
+# shows what it counted. It holds the script to:
 #   - a mutant its named test catches, on a database that answers, is PASS and the run exits 0;
 #   - the same mutant on a database that refuses connections is UNKNOWN ("its named tests fail
 #     without the mutant") and the run exits 3, since the failure is the database's and not the
@@ -20,6 +28,13 @@
 #     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
 #     fixture holds a Lean project of two files and a stand-in `lake` that fails where the
 #     mutated Model.lean's BREAKS line says.
+#   - proxy mutants are caught only if their named test fails in both protocol runs;
+#   - a pass or a timeout with no verdict in the patched h2 run is a hole, even if HTTP/1.1
+#     caught the mutant;
+#   - a failure in the unpatched h2 run leaves the mutant UNKNOWN;
+#   - the unpatched and patched tests have separate processes for each protocol, each with
+#     the default deadline of 90s;
+#   - a deadline of 30s or an invalid duration is refused.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,28 +94,106 @@ chmod +x "$work/bin/lake"
 mutant requests-fixture-caught '// ENDS=no' TestFixtureEnds
 mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
 
-cat >"$work/bin/go" <<'EOF'
+proxy="$envoy/internal/cipher/proxy"
+mkdir -p "$proxy/testdata/mutants"
+printf 'package proxy\n\n// http/1.1=pass\n// h2=pass\n' >"$proxy/fixture.go"
+proxy_mutant() { # <name> <h2 outcome, when HTTP/1.1 fails>
+	cat >"$proxy/testdata/mutants/$1.patch" <<EOF
+# $1: a fixture proxy mutant.
+# must fail: TestFixtureProxy
+
+--- a/packages/envoy/internal/cipher/proxy/fixture.go
++++ b/packages/envoy/internal/cipher/proxy/fixture.go
+@@ -1,4 +1,4 @@
+ package proxy
+ 
+-// http/1.1=pass
+-// h2=pass
++// http/1.1=fail
++// h2=$2
+EOF
+}
+proxy_mutant proxy-fixture-caught fail
+proxy_mutant proxy-fixture-missed pass
+proxy_mutant proxy-fixture-hangs hangs
+proxy_mutant proxy-fixture-broken-baseline fail
+
+export FIXTURE_RUNS="$work/runs"
+unset AIRLOCK_MUTANT_RUN_TIMEOUT AIRLOCK_PROXY_TEST_PROTOCOL
+cat >"$work/bin/fixture.test" <<'EOF'
 #!/usr/bin/env bash
-# The stand-in go: `go test ... -run '^(<Test>|...)$' <package>`, answered from fixture.go.
-[ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
 run=""
+deadline=""
 while [ $# -gt 0 ]; do
-	[ "$1" = -run ] && run="$2"
+	case "$1" in
+	-test.run) run="$2"; shift ;;
+	-test.timeout) deadline="$2"; shift ;;
+	esac
 	shift
 done
-tests="${run#^(}"
-tests="${tests%)\$}"
-status=0
-for test in ${tests//|/ }; do
-	echo "=== RUN   $test"
-	if [[ "${BROKER_TEST_DATABASE_URL:-}" == *:1/* ]] || ! grep -q '^// ENDS=yes' internal/cipher/requests/fixture.go; then
-		echo "--- FAIL: $test (0.00s)"
-		status=1
+printf '%s %s %s\n' "${AIRLOCK_PROXY_TEST_PROTOCOL:-both}" "$run" "$deadline" >>"$FIXTURE_RUNS"
+tests="${run#^}"
+tests="${tests%\$}"
+tests="${tests#\(}"
+tests="${tests%\)}"
+IFS='|' read -ra tests <<<"$tests"
+protocols=("")
+if grep -Fxq 'package proxy' fixture.go; then
+	if [[ -n "${AIRLOCK_PROXY_TEST_PROTOCOL:-}" ]]; then
+		protocols=("$AIRLOCK_PROXY_TEST_PROTOCOL")
 	else
-		echo "--- PASS: $test (0.00s)"
+		protocols=(http/1.1 h2)
 	fi
+fi
+status=0
+for protocol in "${protocols[@]}"; do
+	if [[ -n "$protocol" ]]; then
+		echo "proxy: every rig's client speaks $protocol to a bound host in the run below"
+	fi
+	for test in "${tests[@]}"; do
+		echo "=== RUN   $test"
+		if [[ -n "$protocol" ]]; then
+			if grep -Fxq "// $protocol=hangs" fixture.go; then
+				printf 'panic: test timed out after %s\n\trunning tests:\n\t\t%s (%s)\n' "$deadline" "$test" "$deadline"
+				exit 2
+			fi
+			pattern="// $protocol=pass"
+		else
+			pattern='// ENDS=yes'
+		fi
+		if [[ "${BROKER_TEST_DATABASE_URL:-}" == *:1/* ]] || ! grep -Fq "$pattern" fixture.go; then
+			echo "--- FAIL: $test (0.00s)"
+			status=1
+		else
+			echo "--- PASS: $test (0.00s)"
+		fi
+	done
 done
 exit "$status"
+EOF
+chmod +x "$work/bin/fixture.test"
+
+cat >"$work/bin/go" <<'EOF'
+#!/usr/bin/env bash
+# Build an executable for the new script, or run it directly in the old script's mode.
+[ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
+shift
+if [[ "$1" == -c && "$2" == -o ]]; then
+	cp "$(dirname "$0")/fixture.test" "$3"
+	exit $?
+fi
+run=""
+while [ $# -gt 1 ]; do
+	if [[ "$1" == -run ]]; then
+		run="$2"
+		shift
+	fi
+	shift
+done
+binary="$(cd "$(dirname "$0")" && pwd)/fixture.test"
+cd "$1" || exit 2
+unset AIRLOCK_PROXY_TEST_PROTOCOL
+exec "$binary" -test.run "$run" -test.timeout 10m
 EOF
 chmod +x "$work/bin/go"
 
@@ -152,6 +245,36 @@ check "a model mutant whose build fails in a proof is caught, naming the theorem
 out="$(run "" lean-fixture-model)"
 check "a model mutant whose build fails outside the proofs fails the run" 1 \
 	"FAIL: lean-fixture-model — the mutant does not build outside the proofs, at Airlock/Model.lean:1" "$out" $?
+
+: >"$FIXTURE_RUNS"
+out="$(run "" proxy-fixture-caught)"
+check "a proxy mutant caught in both runs passes" 0 \
+	"PASS: proxy-fixture-caught — caught by each test it names, in the http/1.1 run and in the h2 run: TestFixtureProxy" "$out" $?
+want_runs=$'http/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s\nhttp/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s'
+actual_runs="$(cat "$FIXTURE_RUNS")"
+runs_status=0
+[[ "$actual_runs" == "$want_runs" ]] || runs_status=1
+check "each proxy test and protocol has a process with its own 90s deadline" 0 "$want_runs" "$actual_runs" "$runs_status"
+
+out="$(run "" proxy-fixture-missed)"
+check "a proxy mutant missed in h2 fails the run" 1 \
+	"FAIL: proxy-fixture-missed — not caught by every test it names: TestFixtureProxy (passed in the h2 run)" "$out" $?
+
+out="$(run "" proxy-fixture-hangs)"
+check "a proxy mutant with no verdict in h2 fails the run" 1 \
+	"FAIL: proxy-fixture-hangs — a test it names did not run to a verdict: TestFixtureProxy (no verdict in the h2 run: its deadline or a kill ended it)" "$out" $?
+
+printf 'package proxy\n\n// http/1.1=pass\n// h2=fail\n' >"$proxy/fixture.go"
+out="$(run "" proxy-fixture-broken-baseline)"
+check "a proxy mutant with a failing unpatched h2 run is UNKNOWN" 3 \
+	"UNKNOWN: proxy-fixture-broken-baseline — its named tests fail without the mutant: TestFixtureProxy (failed in the h2 run)" "$out" $?
+printf 'package proxy\n\n// http/1.1=pass\n// h2=pass\n' >"$proxy/fixture.go"
+
+for duration in 30s soon; do
+	out="$(AIRLOCK_MUTANT_RUN_TIMEOUT="$duration" run "" proxy-fixture-caught)"
+	check "an invalid test deadline ($duration) exits 2" 2 \
+		"invalid AIRLOCK_MUTANT_RUN_TIMEOUT $duration" "$out" $?
+done
 
 if [ "$failures" -gt 0 ]; then
 	printf '%d check(s) of airlock-mutants.sh failed\n' "$failures"
