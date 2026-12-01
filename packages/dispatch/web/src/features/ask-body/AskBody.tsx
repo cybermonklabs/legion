@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
@@ -11,30 +11,32 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
-  borderDefault,
   cardHoverBorder,
   focusBorder,
   growingField,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   pageHairBorder,
-  pageInkFill,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
+  pagePaperBg,
+  pageStateText,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  linkHoverText,
+  linkText,
+  pageInkFill,
+  pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  pageStateText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";

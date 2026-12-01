@@ -14,18 +14,20 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   bgTransparent,
   borderStrongHover,
+  focusBorder,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusBorder,
   focusVisibleRing,
   inputClasses,
-  surfaceMutedStrongBg,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   answered,
   arrival,

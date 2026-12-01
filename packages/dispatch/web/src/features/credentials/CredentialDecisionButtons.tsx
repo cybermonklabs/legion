@@ -5,16 +5,16 @@ import { apiErrorMessage } from "../../api/client";
 import type { StateResponse } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
+import { primaryButtonDisabled } from "../../theme/classes";
 import {
   dangerText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 /** What the buttons read of an approval, and the press that makes one: `MachineLoginPage` builds

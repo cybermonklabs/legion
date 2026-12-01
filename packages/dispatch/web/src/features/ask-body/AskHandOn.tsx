@@ -6,14 +6,8 @@ import type { Ask } from "../../api/types";
 import { heldSelect, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import {
-  badgeLow,
-  badgePrimary,
-  pageLabelChip,
-  pagePaneBg,
-  pageQuietText,
-  textMutedOnSurface,
-} from "../../theme/classes";
+import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AskHandOnLiveContext } from "../inbox/hand-on-live";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import { useAskHandOn } from "../inbox/useAskHandOn";

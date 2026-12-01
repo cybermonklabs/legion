@@ -1,8 +1,8 @@
 import type { ReactNode, RefObject } from "react";
 
 import { heldPress, heldSelect } from "../../components/held-press";
+import { badgeLow } from "../../theme/classes";
 import {
-  badgeLow,
   borderDefault,
   dangerText,
   focusVisibleRing,
@@ -10,7 +10,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import type { InboxShow } from "../refs/routes";
 import { SNOOZE_PRESETS } from "./snooze";

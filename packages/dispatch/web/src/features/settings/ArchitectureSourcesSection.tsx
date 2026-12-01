@@ -18,17 +18,16 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  dangerHoverText,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import {
   refusedNote,

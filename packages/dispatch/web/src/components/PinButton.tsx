@@ -11,7 +11,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
