@@ -5,6 +5,7 @@ import {
   type ItemBlocks,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   type Sleep,
+  type StatusChangeAnswer,
   sleep,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
@@ -3446,5 +3447,86 @@ describe("a path value that is empty", () => {
       expect((refusal as Error).message, place).toContain(place);
     }
     expect(asked).toEqual([]);
+  });
+});
+
+describe("a status change answered with unwritten", () => {
+  const statusChangeAnswer = (
+    status: string,
+    unwritten?: readonly ("comment" | "recovery_mark")[]
+  ) =>
+    routeAnswer<StatusChangeAnswer>(
+      "POST /api/v1/issues/{key}/status-change",
+      {
+        changed: [{ key: "DSP-1", status, parent: null, previous_last_seq: 1 }],
+        issue: { key: "DSP-1", status },
+        ...(unwritten === undefined ? {} : { unwritten }),
+      },
+      200
+    );
+
+  test("a status change answered with unwritten is sent once more under the same Idempotency-Key and answers the repeat's answer", async () => {
+    const first = statusChangeAnswer("in_progress", ["comment", "recovery_mark"]);
+    const second = statusChangeAnswer("in_progress");
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(first), jsonResponse(second)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const input = { status: "in_progress", include_parent: true, actor };
+
+    const answered = await client.changeIssueStatus("DSP-1", input);
+
+    expect(requests).toHaveLength(2);
+    const keys = keysOf(requests);
+    expect(keys[0]).toBeString();
+    expect(keys[1]).toBe(keys[0]);
+    expect(requestBody(requests[1] as RecordedRequest)).toEqual(
+      requestBody(requests[0] as RecordedRequest)
+    );
+    expect(answered).toEqual(second);
+    expect(answered.unwritten).toBeUndefined();
+  });
+
+  test("a repeat whose answer still names unwritten is not sent a third time and answers that repeat's answer", async () => {
+    const first = statusChangeAnswer("in_progress", ["comment", "recovery_mark"]);
+    const second = statusChangeAnswer("in_progress", ["comment"]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(first), jsonResponse(second)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const input = { status: "in_progress", include_parent: true, actor };
+
+    const answered = await client.changeIssueStatus("DSP-1", input);
+
+    expect(requests).toHaveLength(2);
+    const keys = keysOf(requests);
+    expect(keys[0]).toBeString();
+    expect(keys[1]).toBe(keys[0]);
+    expect(answered).toEqual(second);
+    expect(answered.unwritten).toEqual(["comment"]);
+  });
+
+  test("a repeat refused after an unwritten answer returns the first answer with its unwritten parts", async () => {
+    const first = statusChangeAnswer("in_progress", ["comment", "recovery_mark"]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(first), refusal(422, "KEY_REUSED")]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const input = { status: "in_progress", include_parent: true, actor };
+
+    const answered = await client.changeIssueStatus("DSP-1", input);
+
+    expect(requests).toHaveLength(2);
+    const keys = keysOf(requests);
+    expect(keys[0]).toBeString();
+    expect(keys[1]).toBe(keys[0]);
+    expect(answered).toEqual(first);
+    expect(answered.unwritten).toEqual(["comment", "recovery_mark"]);
   });
 });

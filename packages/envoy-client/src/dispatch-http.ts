@@ -2175,18 +2175,36 @@ export class DispatchClient {
    * whose status or parent the call changed, in the order the steps ran. A refusal carries
    * `changed` too: the entries of the steps that wrote before it (`DispatchServiceError`).
    *
+   * Every call goes under one `Idempotency-Key` (a fresh UUID). When the answer names `unwritten`
+   * parts — a bound of the server's ended the finish transaction after every step committed — the
+   * same request is sent once more under that key so the repeat writes them, and the repeat's
+   * answer is returned (at most one repeat). If the repeat ends without a 2xx answer, the first
+   * answer stands, since its steps already committed.
+   *
    * A build without the route answers no route each time the write is sent (`#write` asks again
    * as for every write), and this then throws `statusChangeNoRouteRefusal`'s refusal. No PATCH is
    * sent in its place, since a PATCH would write the status without the option.
    */
   async changeIssueStatus(issue: string, input: StatusChangeInput): Promise<StatusChangeAnswer> {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
+    const requestKey = crypto.randomUUID();
+    const send = () =>
+      this.#write<StatusChangeAnswer>("POST", path, WRITE_ROWS.changeIssueStatus, input, {
+        key: requestKey,
+      });
+    let answer: StatusChangeAnswer;
     try {
-      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input);
+      answer = await send();
     } catch (error) {
       throw this.#refusalOfNoRoute(error, path, (route) =>
         statusChangeNoRouteRefusal(this.#baseUrl, route)
       );
+    }
+    if ((answer.unwritten?.length ?? 0) === 0) return answer;
+    try {
+      return await send();
+    } catch {
+      return answer;
     }
   }
 

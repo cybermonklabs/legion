@@ -283,7 +283,7 @@ AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
 AS_OF_TOKEN_NOT_SERVED 403 # #4557, a read at a cut is not served by this build
 BODY_STALLED 503 # #6404, a write's body that stops arriving is cut at its idle deadline and refused for a retry
-BODY_TOO_SLOW 503 # #6404, a write's body still arriving a minute after its first read is cut and refused for a retry
+BODY_TOO_SLOW 503 # #6404, a write's body still arriving at the caller's write-request bound, 45 s after the request arrived, is cut and refused for a retry
 BROWSER_SIGN_IN_REQUIRED 403 # #4631, closing descendants needs a browser sign-in
 CHECK_CONTENDED 409 # #2468, a write holds its transaction id only for its database statements
 CHECK_NOT_IN_FILES 409 # #4184, a CI run's token writes its project's results and nothing else

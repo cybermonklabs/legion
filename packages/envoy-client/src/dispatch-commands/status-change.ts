@@ -15,6 +15,23 @@ import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./
 import { notSubscribed } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
+type StatusChangeUnwrittenPart = NonNullable<StatusChangeAnswer["unwritten"]>[number];
+
+/** One plain-words line naming each part of `key`'s status-change finish that Dispatch still did
+ *  not write after the repeat. */
+function unwrittenStatusChangeLine(
+  key: string,
+  parts: readonly StatusChangeUnwrittenPart[]
+): string {
+  const descriptions: string[] = [];
+  if (parts.includes("comment")) {
+    descriptions.push(`the comment on ${key}`);
+  }
+  if (parts.includes("recovery_mark")) {
+    descriptions.push("the mark that records the change as finished");
+  }
+  return `The status changes above stand, but Dispatch did not write ${descriptions.join(" or ")}.`;
+}
 
 /** An issue as a read before a status change found it: its status, and its parent. */
 interface IssueBefore {
@@ -69,6 +86,8 @@ export async function issuesBeforeStatusChange(
  * from P` for a child the call removed from the issue. The issue the call names carries the
  * reason's line too, and is printed last when the call left its status as it was. A refusal keeps
  * what the steps before it changed, and the closing reason's account where one landed.
+ * When the answer still names `unwritten` parts after the client's repeat, one trailing line names
+ * each part not written and `details.unwritten` carries the list.
  */
 export async function statusChangeCommand(
   context: CommandContext,
@@ -126,6 +145,10 @@ export async function statusChangeCommand(
   );
   if (!changed.some((entry) => entry.key === before.key))
     lines.push(namedLine(answer.issue.status));
+  const unwritten = answer.unwritten ?? [];
+  if (unwritten.length > 0) {
+    lines.push(unwrittenStatusChangeLine(before.key, unwritten));
+  }
   return {
     text: lines.join("\n"),
     details: {
@@ -134,6 +157,7 @@ export async function statusChangeCommand(
       external_links: (answer.issue.external_links ?? []).map((link) => link.url),
       changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
       ...(closingNote === undefined ? {} : { message: closingNote.id }),
+      ...(unwritten.length === 0 ? {} : { unwritten: [...unwritten] }),
     },
   };
 }

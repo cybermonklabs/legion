@@ -177,9 +177,9 @@ function details(row: Row) {
 
 /** What the listing answers next: the project's issues, or many of them for a long output. */
 let listing: readonly Row[] = ACME;
-/** What the status change route answers next, or no route, as a build older than it does. */
-let statusChange: Answer | "no route" = changed;
-/** What a PATCH answers next: the issue, or a refusal. */
+/** What the status change route answers next, a sequence of answers in order, or no route, as a
+ *  build older than it does. */
+let statusChange: Answer | readonly Answer[] | "no route" = changed;
 let patchAnswer: Answer | undefined;
 /** What a create answers next. */
 let createAnswer: Answer | undefined;
@@ -233,12 +233,20 @@ const server = Bun.serve({
       }
       const status = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/status-change$/);
       if (status !== null && request.method === "POST") {
-        return statusChange === "no route"
-          ? Response.json(
-              { code: "NOT_FOUND", error: `no route for POST ${pathname}` },
-              { status: 404 }
-            )
-          : answer(statusChange);
+        if (statusChange === "no route") {
+          return Response.json(
+            { code: "NOT_FOUND", error: `no route for POST ${pathname}` },
+            { status: 404 }
+          );
+        }
+        if (Array.isArray(statusChange)) {
+          const index = requests.filter(
+            (each) => each.method === "POST" && each.path === pathname
+          ).length;
+          const picked = statusChange[Math.min(index - 1, statusChange.length - 1)] as Answer;
+          return answer(picked);
+        }
+        return answer(statusChange as Answer);
       }
       const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
       if (messages !== null && request.method === "POST") {
@@ -670,6 +678,38 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v1/issues",
       ...Array(4).fill("POST /api/v1/issues/ACME-4/status-change"),
     ]);
+  });
+
+  test("issue-update prints a line naming each part still unwritten after the repeat", async () => {
+    const base = movedTo(dryRun, "backlog");
+    statusChange = [
+      { status: base.status, body: { ...base.body, unwritten: ["comment", "recovery_mark"] } },
+      { status: base.status, body: { ...base.body, unwritten: ["comment", "recovery_mark"] } },
+    ];
+    const { code, stdout } = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "backlog",
+      "--include-children",
+    ]);
+
+    expect(code).toBe(0);
+    expect(
+      requests.filter(
+        (each) => each.method === "POST" && each.path === "/api/v1/issues/ACME-4/status-change"
+      )
+    ).toHaveLength(2);
+    expect(stdout).toBe(
+      [
+        "ACME-6: status in_progress -> backlog",
+        "ACME-5: status todo -> backlog",
+        "ACME-4: status in_progress -> backlog",
+        "The status changes above stand, but Dispatch did not write the comment on ACME-4 or the mark that records the change as finished.",
+        "",
+      ].join("\n")
+    );
   });
 });
 

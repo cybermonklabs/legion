@@ -459,17 +459,18 @@ export function retriesUnderKey(status: number, code: string | undefined): boole
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
 }
 
-/** The code of the `503` for a write whose body was still arriving a minute after Dispatch began
- *  reading it: Dispatch cut the read, and nothing of the request ran. The caller sends the write
- *  again only over a faster link, or in smaller writes. */
+/** The code of the `503` for a write whose body was still arriving at the caller's write-request
+ *  bound, 45 s after the request arrived: Dispatch cut the read, and nothing of the request ran.
+ *  The caller sends the write again only over a faster link, or in smaller writes. */
 export const DISPATCH_BODY_TOO_SLOW = "BODY_TOO_SLOW";
 
 /**
  * Whether the page asks again under the same key after an attempt Dispatch answered with `status`
  * and `code`: `retriesUnderKey`, but for a `503 BODY_TOO_SLOW` (`DISPATCH_BODY_TOO_SLOW`), which
- * ends the page's write as Dispatch's refusal. Dispatch read that body for its whole minute and
- * nothing of the request ran, and the page has no deadline of its own, so it would send without
- * end a body that the same link sends no faster. The `dispatch` command retries that answer by
+ * ends the page's write as Dispatch's refusal. The body was still arriving at the caller's
+ * write-request bound, 45 s after the request arrived, so Dispatch cut the read and nothing of
+ * the request ran, and the page has no deadline of its own, so it would send without end a body
+ * that the same link sends no faster. The `dispatch` command retries that answer by
  * `retriesUnderKey`, since its call's own minute ends its retries.
  */
 export function pageRetriesUnderKey(status: number, code: string | undefined): boolean {

@@ -32,6 +32,9 @@ export interface IssueStatusMove {
   /** Why the dry run of the newest status write was refused, which put the status back, until
    *  the next one: `IssueStatusNotes` says it. */
   readonly refusal: unknown;
+  /** Plain-words note naming any parts of the last landed status change Dispatch still did not
+   *  write after the repeat, until the next move: `IssueStatusNotes` says it. */
+  readonly unwritten: string | undefined;
 }
 
 /**
@@ -62,5 +65,6 @@ export function useIssueStatusMove(
     pending: parentStatus.pending?.status,
     question: parentStatus.question,
     refusal: parentStatus.refusal,
+    unwritten: parentStatus.unwritten,
   };
 }

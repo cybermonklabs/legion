@@ -8,6 +8,7 @@ import {
   cardHasParentOrOpenChild,
   isParentStatusConflict,
   type ParentStatusQuestion,
+  unwrittenStatusChangeNote,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -225,6 +226,12 @@ export function useBoardMoves(
         placedMove,
         onPlaced
       );
+      const unwritten = unwrittenStatusChangeNote(key, answer?.unwritten);
+      if (unwritten !== undefined) {
+        setError((current) =>
+          landed || current === undefined ? unwritten : `${current} ${unwritten}`
+        );
+      }
       void refetch(landed);
     },
     [place, placedMove, refetch]

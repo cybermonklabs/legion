@@ -264,9 +264,10 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
  *  again (`Writes.signedIn`), asked again meanwhile in case the page is still signed in. Which
  *  answers of Dispatch's are no verdict is the page's rule, `pageRetriesUnderKey`: the `dispatch`
  *  command's (`retriesUnderKey`), but for a `503 BODY_TOO_SLOW`, which is a verdict, on this send:
- *  Dispatch read the body for its whole minute and it had still not arrived, so nothing of the
- *  request ran, and the same send over the same link meets the same minute - Dispatch asks for
- *  a faster link or smaller writes, which no attempt again can give. A `503 BODY_STALLED` is no
+ *  the body was still arriving at the caller's write-request bound, 45 s after the request arrived,
+ *  so Dispatch cut the read and nothing of the request ran, and the same send over the same link
+ *  meets the same bound - Dispatch asks for a faster link or smaller writes, which no attempt again
+ *  can give. A `503 BODY_STALLED` is no
  *  verdict: the body stopped arriving, which the next attempt can get past, and the page cuts an
  *  attempt's silence (`KEYED_SEND_ATTEMPT_MS`) before Dispatch does. */
 function retryAfter(
@@ -348,12 +349,15 @@ function pause(
  *  it goes out; `uploading` is told how much of an upload's body each attempt has sent;
  *  `failed` is told each attempt that ended without Dispatch's verdict; `unauthorized` is told
  *  each attempt Dispatch answers `401`, and answers whether the page's sign-in check, read
- *  again, still names the person who pressed it. */
-export interface KeyedWriteOptions {
+ *  again, still names the person who pressed it; `repeatOnce` says whether a 2xx answer asks for
+ *  the same request to be sent once more under the same key (a status change whose last comment
+ *  or recovery mark a bound ended), at most once, returning the repeat's answer. */
+export interface KeyedWriteOptions<T = unknown> {
   readonly carried: WriteMethod | null;
   readonly failed?: () => void;
   readonly login?: string;
   readonly planned?: WriteRequest;
+  readonly repeatOnce?: (answer: T) => boolean;
   readonly sent?: (request: WriteRequest) => void;
   readonly signal?: AbortSignal;
   readonly unauthorized?: () => Promise<boolean>;
@@ -401,25 +405,32 @@ export class OneRequestPerWriteError extends Error {
  * a repeat of the first. The key is spent by what it has carried: `carried`, the method that went
  * out under it before this call, and then the request of this call's own first attempt, told as it
  * goes out. A key that has carried nothing stops nothing, however old it is, and neither does one
- * a `PUT` or a `DELETE` went under, since those send no key at all.
+ * a `PUT` or a `DELETE` went under, since those send no key at all. When `repeatOnce` returns true
+ * for a 2xx answer, the same request is tried once more under the same key and the repeat's 2xx
+ * answer replaces the first; on any other end of the repeat (a refusal, a stop, a spent key or an
+ * unanswered landing) the first answer stands, while `OneRequestPerWriteError` still rejects.
  */
 export async function writeUnderKey<T>(
   attempt: (bounds: WriteBounds) => Promise<T>,
   key: string,
-  { carried, failed, login, planned, sent, signal, unauthorized, uploading }: KeyedWriteOptions
+  {
+    carried,
+    failed,
+    login,
+    planned,
+    repeatOnce,
+    sent,
+    signal,
+    unauthorized,
+    uploading,
+  }: KeyedWriteOptions<T>
 ): Promise<T | null> {
-  let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
   // What has gone out under this write's key: what the caller knows went out before this call,
   // and then this call's own attempts, each told as it goes out. A request told here may not
   // have reached Dispatch - the connection can fail after it leaves - which is the point: from
   // then on the key may name something there, and its age decides the write.
   let underKey: WriteMethod | null = carried;
-  // Whether an attempt went out that the page has no answer to, or one that can come after
-  // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds the
-  // thing already gone, and a refusal after it, or after an earlier try that sent under the key
-  // (`carried`), says nothing of that attempt (`refusedByDispatch`).
-  let unanswered = false;
   const told = (request: WriteRequest) => {
     if (first === undefined) first = request;
     else if (request.method !== first.method || request.path !== first.path) {
@@ -440,10 +451,17 @@ export async function writeUnderKey<T>(
   const stopListening = onReachable((how, route) => {
     if (ownRoute(how, route)) regained = true;
   });
-  // Whether the last attempt was answered `401` although the sign-in check, read again, still
-  // named the person: a second such answer is Dispatch's refusal, not a lapse.
-  let unauthorizedWhileSignedIn = false;
-  try {
+  const sendOnce = async (initialCarried: WriteMethod | null): Promise<T | null> => {
+    let backoff = FIRST_BACKOFF_MS;
+    // Whether an attempt went out that the page has no answer to, or one that can come after
+    // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds
+    // the thing already gone, and a refusal after it, or after an earlier try that sent under the
+    // key (`initialCarried`), says nothing of that attempt (`refusedByDispatch`).
+    let unanswered = false;
+    // Whether the last attempt was answered `401` although the sign-in check, read again, still
+    // named the person: a second such answer is Dispatch's refusal, not a lapse.
+    let unauthorizedWhileSignedIn = false;
+    regained = false;
     for (;;) {
       // Dispatch keeps a key a day from its first request: once it has forgotten a key something
       // has already gone out under, another request under it would be a second write of the
@@ -466,11 +484,11 @@ export async function writeUnderKey<T>(
           backoff = FIRST_BACKOFF_MS;
         }
         const wait = retryAfter(error, backoff);
-        if (wait === undefined) throw endingAfter(error, unanswered || carried !== null);
+        if (wait === undefined) throw endingAfter(error, unanswered || initialCarried !== null);
         if (isUnauthorized(error)) {
           const stillSignedIn = (await unauthorized?.()) === true;
           if (stillSignedIn && unauthorizedWhileSignedIn) {
-            throw endingAfter(error, unanswered || carried !== null);
+            throw endingAfter(error, unanswered || initialCarried !== null);
           }
           unauthorizedWhileSignedIn = stillSignedIn;
         } else {
@@ -481,6 +499,17 @@ export async function writeUnderKey<T>(
         if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) throw new SendStoppedError();
         if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
+    }
+  };
+  try {
+    const answer = await sendOnce(carried);
+    if (answer === null || repeatOnce?.(answer) !== true) return answer;
+    if (signal?.aborted === true) return answer;
+    try {
+      return (await sendOnce(first?.method ?? underKey)) ?? answer;
+    } catch (error) {
+      if (error instanceof OneRequestPerWriteError) throw error;
+      return answer;
     }
   } finally {
     stopListening();

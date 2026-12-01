@@ -87,6 +87,7 @@ function renderSurface() {
         {parentStatus.refusal === undefined ? null : (
           <p role="alert">{refusedNote("change the status of ACME-4", parentStatus.refusal)}</p>
         )}
+        {parentStatus.unwritten === undefined ? null : <p role="alert">{parentStatus.unwritten}</p>}
         {parentStatus.question === undefined ? null : (
           <ParentStatusDialog question={parentStatus.question} />
         )}
@@ -825,6 +826,91 @@ test("asking: a second move while the question is open does nothing", async () =
     ]);
     expect(second.patch).not.toHaveBeenCalled();
     expect(pendingStatus()).toHaveTextContent("done");
+  } finally {
+    surface.unmount();
+  }
+});
+
+test("writing: answered with unwritten, the status change is sent once more under the same key and lands the repeat's answer", async () => {
+  const first: StatusChangeAnswer = {
+    ...fixtureAnswer("changed"),
+    unwritten: ["comment", "recovery_mark"],
+  };
+  const second: StatusChangeAnswer = {
+    ...fixtureAnswer("changed"),
+    changed: [
+      ...(fixtureAnswer("changed").changed ?? []),
+      { key: "ACME-4", parent: null, previous_last_seq: 1, status: "done" },
+    ],
+  };
+  let writes = 0;
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": async () => {
+      writes += 1;
+      return writes === 1 ? first : second;
+    },
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  const invalidated = spyOn(surface.client, "invalidateQueries");
+  try {
+    const { ended } = await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    expect(await ended).toEqual({ answer: second, kind: "changed" });
+    const writeCalls = statusChanges.mock.calls.filter(([, input]) => input.dry_run !== true);
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[0]?.[2].key).toBeString();
+    expect(writeCalls[1]?.[2].key).toBe(writeCalls[0]?.[2].key);
+    expect(writeCalls[1]?.[1]).toEqual(writeCalls[0]?.[1]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(invalidated.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+      ["issue", "ACME-1"],
+      ["issue", "ACME-3"],
+      ["issue", "ACME-2"],
+      ["issue", "ACME-4"],
+      ["issues"],
+    ]);
+  } finally {
+    invalidated.mockRestore();
+    surface.unmount();
+  }
+});
+
+test("writing: a repeat still answered with unwritten is not sent again and tells which part was not written", async () => {
+  const first: StatusChangeAnswer = {
+    ...fixtureAnswer("changed"),
+    unwritten: ["comment", "recovery_mark"],
+  };
+  const second: StatusChangeAnswer = {
+    ...fixtureAnswer("changed"),
+    unwritten: ["comment", "recovery_mark"],
+  };
+  let writes = 0;
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": async () => {
+      writes += 1;
+      return writes === 1 ? first : second;
+    },
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    const { ended } = await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    expect(await ended).toEqual({ answer: second, kind: "changed" });
+    const writeCalls = statusChanges.mock.calls.filter(([, input]) => input.dry_run !== true);
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[1]?.[2].key).toBe(writeCalls[0]?.[2].key);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The status change of ACME-4 landed, but Dispatch did not write the comment on ACME-4 or the mark that records the change as finished."
+    );
   } finally {
     surface.unmount();
   }

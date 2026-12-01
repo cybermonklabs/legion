@@ -59,6 +59,9 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly holds?: (variables: TVariables) => ReadHold;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
+  /** Whether a 2xx answer asks for the same request to be sent once more under the same key
+   *  (`WriteSpec.repeatOnce`). */
+  readonly repeatOnce?: (answer: TData) => boolean;
 } & KeyedWriteMade<TData, TVariables> &
   KeyedWriteKind<TVariables, D, K>;
 
@@ -349,6 +352,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onMutate,
   onSettled,
   onSuccess,
+  repeatOnce,
   request,
   target,
   write,
@@ -396,6 +400,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
         label: label(variables),
         presentation: "indicator",
+        repeatOnce,
       } as const;
       return (
         write === undefined

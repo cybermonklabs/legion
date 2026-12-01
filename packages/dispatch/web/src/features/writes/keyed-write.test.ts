@@ -217,11 +217,12 @@ async function endAfterFirst(first: ApiError): Promise<{ attempts: number; ended
   }
 }
 
-// A `503 BODY_TOO_SLOW` is Dispatch's verdict on that send: the body had not arrived whole a minute
-// after Dispatch began reading it, nothing of the request ran, and the same send over the same link
-// meets the same minute. So the write ends with it after one send, as Dispatch's refusal rather
-// than a write that may have landed. A `503 BODY_STALLED` is no verdict: the body stopped arriving,
-// which the next attempt can get past, so the write is sent again under its key.
+// A `503 BODY_TOO_SLOW` is Dispatch's verdict on that send: the body had not arrived whole by the
+// caller's write-request bound, 45 s after the request arrived, nothing of the request ran, and
+// the same send over the same link meets the same bound. So the write ends with it after one send,
+// as Dispatch's refusal rather than a write that may have landed. A `503 BODY_STALLED` is no
+// verdict: the body stopped arriving, which the next attempt can get past, so the write is sent
+// again under its key.
 test("a 503 BODY_TOO_SLOW ends the write after one send, and a 503 BODY_STALLED is sent again", async () => {
   const tooSlow = new ApiError(503, { code: "BODY_TOO_SLOW", error: "send it over a faster link" });
   expect(await verdictAfter([tooSlow])).toBe(true);
@@ -337,4 +338,103 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, " +
       "which can be saved a second time if the first one was.",
   });
+});
+
+// `repeatOnce` sends the same request once more under the same key when a 2xx answer asks for it,
+// and resolves with the repeat's answer without sending a third time.
+test("repeatOnce sends the same request once more under the same key and returns the repeat's answer", async () => {
+  const key = keyMinted(Date.now());
+  const keys: string[] = [];
+  let attempts = 0;
+  const first = await writeUnderKey(
+    (bounds) => {
+      attempts += 1;
+      keys.push(bounds.key);
+      bounds.sent?.({
+        body: { status: "done" },
+        method: "POST",
+        path: "/api/v1/issues/CORE-1/status-change",
+      });
+      return Promise.resolve({
+        attempt: attempts,
+        unwritten: attempts === 1 ? ["comment"] : undefined,
+      });
+    },
+    key,
+    { carried: null, repeatOnce: (answer) => (answer.unwritten?.length ?? 0) > 0 }
+  );
+  expect(attempts).toBe(2);
+  expect(keys).toEqual([key, key]);
+  expect(first).toEqual({ attempt: 2, unwritten: undefined });
+
+  // Still asking to repeat on the second answer sends no third request.
+  let cappedAttempts = 0;
+  const capped = await writeUnderKey(
+    (bounds) => {
+      cappedAttempts += 1;
+      bounds.sent?.({
+        body: { status: "done" },
+        method: "POST",
+        path: "/api/v1/issues/CORE-1/status-change",
+      });
+      return Promise.resolve({ attempt: cappedAttempts, unwritten: ["comment"] });
+    },
+    key,
+    { carried: null, repeatOnce: (answer) => answer.unwritten.length > 0 }
+  );
+  expect(cappedAttempts).toBe(2);
+  expect(capped).toEqual({ attempt: 2, unwritten: ["comment"] });
+});
+
+// A repeat that ends without a 2xx (refused, stopped by signal, or answered KEY_COMMITTED) leaves
+// the first 2xx answer standing, since its steps already committed.
+test("repeatOnce for an unwritten answer resolves with the first answer when the repeat is refused or stopped", async () => {
+  const key = keyMinted(Date.now());
+  const first = { status: "done", unwritten: ["comment", "recovery_mark"] };
+
+  // Repeat refused by Dispatch (422): first answer stands.
+  let refusedAttempts = 0;
+  const afterRefusal = await writeUnderKey(
+    (bounds) => {
+      refusedAttempts += 1;
+      bounds.sent?.({
+        body: { status: "done" },
+        method: "POST",
+        path: "/api/v1/issues/CORE-1/status-change",
+      });
+      if (refusedAttempts === 1) return Promise.resolve(first);
+      return Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "reused" }));
+    },
+    key,
+    { carried: null, repeatOnce: (answer) => answer.unwritten.length > 0 }
+  );
+  expect(refusedAttempts).toBe(2);
+  expect(afterRefusal).toEqual(first);
+
+  // Repeat stopped by the signal while waiting to retry a transient 503: first answer stands.
+  jest.useFakeTimers();
+  try {
+    const stop = new AbortController();
+    let stoppedAttempts = 0;
+    const pending = writeUnderKey(
+      (bounds) => {
+        stoppedAttempts += 1;
+        bounds.sent?.({
+          body: { status: "done" },
+          method: "POST",
+          path: "/api/v1/issues/CORE-1/status-change",
+        });
+        if (stoppedAttempts === 1) return Promise.resolve(first);
+        return Promise.reject(new ApiError(503, { code: "SERVICE_BUSY", error: "busy" }));
+      },
+      key,
+      { carried: null, repeatOnce: (answer) => answer.unwritten.length > 0, signal: stop.signal }
+    );
+    await settle();
+    expect(stoppedAttempts).toBe(2);
+    stop.abort();
+    expect(await pending).toEqual(first);
+  } finally {
+    jest.useRealTimers();
+  }
 });

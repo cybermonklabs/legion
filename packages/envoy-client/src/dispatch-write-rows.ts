@@ -242,8 +242,9 @@ export const WRITE_ROWS = {
     claim: z.looseObject({ at: z.string() }).nullable(),
     legion_managed_status: z.boolean().optional(),
   }),
-  /** `statusChangeCommand` reads each changed issue's key, status and parent, and the named
-   *  issue's status and the URLs of its links, the links behind a `?? []` of its own. */
+  /** `changeIssueStatus` reads `unwritten` to repeat once under the same key when a bound cut the
+   *  finish, and `statusChangeCommand` reads each changed issue's key, status and parent, the
+   *  named issue's status and links' URLs (behind a `?? []` of its own), and any `unwritten` left. */
   changeIssueStatus: z.looseObject({
     changed: z
       .array(
@@ -258,6 +259,7 @@ export const WRITE_ROWS = {
       status: issueFields.status,
       external_links: z.array(externalLink).nullish(),
     }),
+    unwritten: z.array(z.enum(["comment", "recovery_mark"])).optional(),
   }),
   ask: askWrite,
   artifactAsk: askWrite,

@@ -28,6 +28,8 @@ import {
   dryRunStatusChange,
   isParentStatusConflict,
   optionInput,
+  statusChangeHasUnwritten,
+  unwrittenStatusChangeNote,
 } from "../issue/parent-status/useParentStatusMove";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
@@ -233,6 +235,9 @@ export function useIssueTableActions({
   // begins counts that press's bound from there (`actionWriteBegins`), so the press stays live
   // while its action writes, however many writes it makes.
   const actionPress = useRef<WritePress>(null);
+  // Any unwritten parts of a `moveIntoWork` status change that ran inside the current `perform`,
+  // appended to the notice `perform` shows when the action settles.
+  const actionUnwritten = useRef<string[]>([]);
   // The project a write of this table may name, which a scoped table has none of: the epic
   // actions are withheld rather than sent against a listing that belongs to no project.
   const project = "project" in listing ? listing.project : undefined;
@@ -248,7 +253,13 @@ export function useIssueTableActions({
       ? api.listIssues({ project: listing.project })
       : api.listIssues(advancesIssuesParams(listing));
 
-  const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
+  const request = <T>(
+    value: WriteRequest<T>,
+    label: string,
+    issue: string,
+    key: string,
+    repeatOnce?: (answer: T) => boolean
+  ) => {
     actionWriteBegins(actionPress.current);
     const answer = writes.run({
       kind: plainWrite,
@@ -256,6 +267,7 @@ export function useIssueTableActions({
       key,
       label,
       presentation: "indicator",
+      repeatOnce,
       request: value,
       target: `issue:${issue}`,
     });
@@ -371,6 +383,7 @@ export function useIssueTableActions({
     // never a later press of the reader's.
     const endHold = holdHandOff(press);
     actionPress.current = press;
+    actionUnwritten.current = [];
     setBusy(true);
     setNotice(undefined);
     setMoved(new Set());
@@ -390,18 +403,25 @@ export function useIssueTableActions({
     });
     try {
       const changed = await action();
+      const unwritten = actionUnwritten.current.join(" ");
       if (changed !== undefined) {
         mayHaveChanged = true;
         answered = true;
-        setNotice({ kind: "success", text: said });
+        setNotice({ kind: "success", text: unwritten === "" ? said : `${said} ${unwritten}` });
         setMoved(new Set(changed));
+      } else if (unwritten !== "") {
+        setNotice({ kind: "error", text: unwritten });
       }
     } catch (error) {
       if (error instanceof ApiError && error.code === "POSSIBLE_DUPLICATE" && duplicate)
         duplicate(error);
-      else
-        setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+      else {
+        const reason = error instanceof Error ? error.message : String(error);
+        const unwritten = actionUnwritten.current.join(" ");
+        setNotice({ kind: "error", text: unwritten === "" ? reason : `${reason} ${unwritten}` });
+      }
     } finally {
+      actionUnwritten.current = [];
       unwatch();
       if (actionPress.current === press) actionPress.current = null;
       // An action that may have changed the list keeps its controls held (`busy`) through the read
@@ -476,9 +496,14 @@ export function useIssueTableActions({
         statusChangeRequest(epic, INTO_WORK),
         `Move ${epic} into work from the issues table`,
         epic,
-        write
+        write,
+        statusChangeHasUnwritten
       );
-      if (answer !== null) mergeIssue(client, answer.issue);
+      if (answer !== null) {
+        mergeIssue(client, answer.issue);
+        const note = unwrittenStatusChangeNote(epic, answer.unwritten);
+        if (note !== undefined) actionUnwritten.current.push(note);
+      }
     } catch (error) {
       // A change the reader stopped in Pending changes may have been made, which its words say in
       // place of the error's own, a composer's. Finish makes a step of an action again: it checks
