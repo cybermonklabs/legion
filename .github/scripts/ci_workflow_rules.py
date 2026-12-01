@@ -65,12 +65,12 @@ from workflow_paths import REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on no push, so an if: testing for a push event holds its job or step back on every
-# run there is. One comparing github.ref with a branch ref decides nothing on a pull request or in
-# a merge group, whose github.ref is a merge ref or the queue's branch and never the ref the
-# comparison names; a dispatch, of a branch or a tag, and a scheduled run, whose ref is main's,
-# are told from main by the changes job's ref step instead, whose shell test does not ignore case
-# as `==` does
+# ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
+# holds and `!= 'push'` always does). One comparing github.ref with a branch ref decides nothing on
+# a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
+# never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
+# the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
+# reads to tell whether the run is of main
 # (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
 # comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
@@ -136,12 +136,12 @@ def ci_only_documents(documents: dict) -> dict:
 
 def check_push_conditions(documents: dict, problems: list) -> None:
     """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is refused. A push condition is
-    dead: the workflow has no push trigger. A github.ref one decides nothing on a pull request or
+    or on github.ref being a branch ref, is refused. A push condition decides nothing: the
+    workflow has no push trigger. A github.ref one decides nothing on a pull request or
     in the queue, where github.ref is the pull request's merge ref or the queue's own branch and
     never the ref the comparison names; on a dispatch, of a branch or a tag, and on the daily
-    scheduled run, whose github.ref is main's, the changes job's ref step, whose shell test reads
-    case, is the one reader of whether the run is of main (the comment above). Dead code
+    scheduled run, the changes job's ref step, whose shell test reads case, is what an if: reads
+    to tell whether the run is of main (the comment above). Dead code
     that reads as live is worse than none - a step held back by `if: github.event_name ==
     'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
     request may not bring one back. Read off the if: text, one comparison at a time: a committer
@@ -158,7 +158,7 @@ def check_push_conditions(documents: dict, problems: list) -> None:
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
                             else f"{path} runs only as part of {WORKFLOW}, which runs")
                     if PUSH_EVENT.fullmatch(found):
-                        why = f"{runs} on no push, so nothing that condition gates ever runs"
+                        why = f"{runs} on no push"
                     else:
                         why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
                                f"merge ref or the queue's branch and never the ref the comparison names, and "

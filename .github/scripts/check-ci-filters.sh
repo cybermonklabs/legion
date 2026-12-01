@@ -164,14 +164,14 @@
 #  10. an if: condition of ci.yaml, a job's or a step's, that tests `github.event_name == 'push'` or
 #      `github.event_name != 'push'`, or that compares `github.ref` with a single-quoted
 #      `'refs/heads/...'` literal with `==` or `!=` (either operand first), naming the file, the
-#      job, the step and the expression. A push condition is dead, since this workflow has no
-#      `push:` trigger, and the dead code reads as live: a step behind `if: github.event_name ==
+#      job, the step and the expression. A push condition decides nothing, since this workflow
+#      has no `push:` trigger, and the code reads as live: a step behind `if: github.event_name ==
 #      'push'` runs in no run of this workflow while its text says it runs on main. A `github.ref`
 #      comparison with a branch ref decides nothing on a pull request or in the merge queue, whose
 #      ref is a merge ref or the queue's branch and never the ref the comparison names (`==` never
 #      holds there and `!=` always does), and on a dispatch or a scheduled run the changes job's
-#      ref step, whose shell test reads case where `==` does not, is the one reader of whether the
-#      run is of main. A cache that must be filled on a push to main belongs in
+#      ref step, whose shell test reads case where `==` does not, is what an `if:` reads to tell
+#      whether the run is of main. A cache that must be filled on a push to main belongs in
 #      .github/workflows/ci-caches.yaml, and ci-caches-changes.yaml holds only the changes job's
 #      two entries, which must land once per commit; a job that must run at main's tip runs in
 #      the workflow_dispatch the bypass check (.github/workflows/main-bypass-check.yaml) sends and
