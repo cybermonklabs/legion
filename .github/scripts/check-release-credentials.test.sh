@@ -100,8 +100,9 @@ CANDIDATE=.github/workflows/image-candidate.yaml
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
 # on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
 # group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
-# package get-schema`, tripwire) and a publish job. The notes names workflow: one job that checks
-# out and runs check-private-names.sh from the checkout with the term list, and no dependency code.
+# package get-schema`, tripwire) and a publish job. The notes names workflow: one job, on the
+# `release` Environment, that checks out and runs check-private-names.sh from the checkout with the
+# term list it reads from that Environment, and no dependency code; its callers pass no secret.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
 # `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
@@ -255,8 +256,6 @@ jobs:
     uses: ./.github/workflows/release-notes-names.yaml
     with:
       artifact: pi-envoy-notes
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -411,14 +410,14 @@ on:
       artifact:
         type: string
         required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        required: false
 permissions:
   contents: read
 jobs:
   names:
     runs-on: ubuntu-24.04
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
     steps:
@@ -522,23 +521,6 @@ run_check "$root"
 check "exits 1, so the release workflows' calls cannot reach a workflow this check never read" \
   "$(is "$status:$(contains "$out" "^::error::$NOTES_NAMES is missing\$")" 1:true)"
 
-echo "case: a names job pointed at a workflow this check does not read, still handing it the term list"
-# The job has no steps, so rules 1-3 and 6 never read it; rule 7 is what sees where the list goes.
-root=$(fixture names-call-elsewhere)
-mutate "$root/$RELEASE" '    uses: ./.github/workflows/release-notes-names.yaml' '    uses: ./.github/workflows/worker-image.yaml'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the call and the secret at the secret's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      PRIVATE_NAME_TERMS:'): job 'notes_names' calls ./.github/workflows/worker-image.yaml, a workflow this check does not read, but its text names secrets.PRIVATE_NAME_TERMS")"
-
-echo "case: a call to the names workflow with secrets: inherit, which hides from rule 8 which secret it passes"
-root=$(fixture names-call-inherit)
-mutate "$root/$RELEASE" $'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n' $'    secrets: inherit\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the call at its secrets line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    secrets: inherit'): job 'notes_names' calls ./.github/workflows/release-notes-names.yaml with 'secrets: inherit'")"
-
 echo "case: a names job uses only the allow-listed actions, through its local composite actions too"
 third_party=$'      - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n'
 root=$(fixture names-third-party)
@@ -564,26 +546,10 @@ mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing priva
 run_check "$root"
 check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
 
-echo "case: worker_image, which calls a workflow this check does not read, is handed a secret"
-root=$(fixture worker-image-secret)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets:\n      DEPLOY_TOKEN: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names worker_image and the secret" \
-  "$(contains "$out" "job 'worker_image' calls ./.github/workflows/worker-image.yaml, a workflow this check does not read, but its text names secrets.PRIVATE_NAME_TERMS")"
-root=$(fixture worker-image-inherit)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets: inherit\n'
-run_check "$root"
-check "secrets: inherit, which hands it every secret, is refused too" \
-  "$(is "$status:$(contains "$out" "job 'worker_image' calls .*, but its text names every secret ('secrets: inherit')")" 1:true)"
-root=$(fixture worker-image-github-token)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets:\n      TOKEN: ${{ secrets.GITHUB_TOKEN }}\n'
-run_check "$root"
-check "GITHUB_TOKEN alone, which every job holds, passes" "$(is "$status" 0)"
-
 echo "case: a step that starts publishing a build's output waits for the names job that checks it"
 # gated_fixture <name>: the green fixture with notes_names checking pi_envoy_build's output (it
-# needs that build and holds the term list) and pi_envoy_publish needing both, so rule 8 reads
+# needs that build and calls the notes names workflow, whose job reads the term list from its own
+# Environment, so the call passes no secret) and pi_envoy_publish needing both, so rule 8 reads
 # pi_envoy_publish's steps.
 gated_fixture() {
   local dir
@@ -610,6 +576,18 @@ root=$(gated_fixture names-gate-disjunction)
 add_publish_step "$root" $'      - name: Set up node for any package\n        if: (needs.pi_envoy_build.result == \'success\') || (needs.pi_legion_build.result == \'success\')\n        run: echo node\n'
 run_check "$root"
 check "an if: that joins packages with ||, no step of one package: exits 0" "$(is "$status" 0)"
+# A job whose own step maps the term list is a names job as well, as release.yaml's
+# claude_envoy_names is: here the plain job `changes` checks pi_envoy_build's output.
+root=$(fixture names-gate-steps-job)
+mutate "$root/$RELEASE" $'  changes:\n    runs-on: ubuntu-24.04\n' $'  changes:\n    needs: pi_envoy_build\n    runs-on: ubuntu-24.04\n'
+mutate "$root/$RELEASE" $'      - run: echo hello\n' \
+  $'      - name: Check the build names nothing private\n        env:\n          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n        run: |\n          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" out\n'
+mutate "$root/$RELEASE" $'  pi_envoy_publish:\n    needs: pi_envoy_build\n' $'  pi_envoy_publish:\n    needs: [pi_envoy_build, changes]\n'
+add_publish_step "$root" $'      - name: Download the tarball\n        if: needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n        run: echo download\n'
+run_check "$root"
+check "a step that tests the build's result and not that of the job mapping the list: exits 1" "$(is "$status" 1)"
+check "names that job as the names job" \
+  "$(contains "$out" "job 'pi_envoy_publish' step 'Download the tarball' tests needs.pi_envoy_build.result == 'success' but not needs.changes.result == 'success'")"
 
 echo "case: a credentialed job runs bun install"
 root=$(fixture bun-install)

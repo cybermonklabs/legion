@@ -633,8 +633,8 @@ before. It holds:
   the hour has no last-minute reading of that counter: the server does not ask GitHub again until
   the reset.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
-  and `graphql_used`, `graphql_limit` and `graphql_reset`, as GitHub answered them, with each reset
-  in RFC 3339 UTC.
+  and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
+  used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
@@ -651,7 +651,17 @@ of this server's calls with an installation's token with a secondary limit, the 
 installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
 at most an hour), and the line carries the hold as its `error`. A reading that fails carries
 `error` in place of the counters: for example, when GitHub refuses the installation's token, does
-not answer, or a counter resets before the server reads its own-call counts. An `error` holds at
+not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
+more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
+For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
+and `core_reset` (or the `graphql_` fields), and the reading's `program`, `process`, `app_id`,
+`owner` and `installation_id`. Its reason is in `conflict`; the diagnostic has no `error` field.
+Include those raw used counts when measuring an owner's hourly peak: they can exceed the held
+counters on the normal reading, which also has no error.
+Accepted resets cannot extend the window beyond five minutes after its first reset. Each
+accepted answer's own reset schedules its last-minute reading. A new window starts only after
+the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
 from. So a reading logs a line for each installation listed. A list that fails, or that holds no
 installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
@@ -814,6 +824,15 @@ What a reader sees while two servers are serving:
   can load the earlier version again, which offers it again at the next such event, and nothing
   is lost. A page that fails to load one of its files reloads itself, at most three times in five
   minutes.
+- Every page names its version to Dispatch. Once every server has run one version for an hour,
+  and no server of another version has run in that hour, Dispatch closes the live connection of a
+  page of another version, which then offers the same notice, even if its reader dismissed it,
+  and receives no live updates until it reloads. The hour counts from when the last server of
+  another version stopped, so a rollout that took longer, a rollback, and a rollout stopped
+  halfway and undone each give open pages their hour. A page in a background tab reloads itself
+  instead, within the same budget of three reloads in five minutes, unless it has a change still
+  being sent, an open dialog or a field with text in it. While two versions are serving, no page
+  is closed for its version.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 
