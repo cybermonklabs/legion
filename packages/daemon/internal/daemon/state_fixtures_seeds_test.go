@@ -130,8 +130,12 @@ func seedLastPause(s *seeding) composition {
 // issue the daemon has never observed and so cannot call finished. LEGION-211 is a root
 // LEGION-200's tree handed over, which waits on LEGION-302 too, but carries a run, so no Dispatch
 // link holds it (blockers.Exempt). The two waiting roots are live trees of their own, so `trees`
-// names three roots while one issue holds a slot. The records move, so the moments are of 2126,
-// after the database's own clock (the populated seed's reason, `at`).
+// names three roots while one issue holds a slot. LEGION-212 and LEGION-213 are roots held before
+// their retro (workflow's retroHold), LEGION-212 while a fix of its task reads its failed job and
+// LEGION-213 until each check a CI job runs passes at the head of its open pull request; their
+// design gates stand open, so the held list reads each under the word its hold gives it. The
+// records move, so the moments are of 2126, after the database's own clock (the populated seed's
+// reason, `at`).
 func seedDaemonController(s *seeding) composition {
 	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
 	admitted := time.Date(2126, 10, 6, 18, 2, 11, 0, time.UTC)
@@ -176,6 +180,55 @@ func seedDaemonController(s *seeding) composition {
 		return s.records.PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: admitted})
 	})
 	s.openTrees("LEGION", "LEGION-208")
+	// The two roots held before their retro, as projection's controllerClaimStore holds them: their
+	// records and Dispatch's readings, their open design gates, LEGION-212's task and the fix of it
+	// that reads its failed job, and LEGION-213's open pull request with the states the daemon holds
+	// of its checks at its head, each at sequence 1, the lowest the store takes.
+	fixHeld := issue("LEGION-212", "LEGION-212", phase.Held, "in_progress", 1, 10)
+	fixHeld.Rank, fixHeld.Hold = "00012", &record.Hold{From: phase.Retro, Reason: record.HoldForFix}
+	ciHeld := issue("LEGION-213", "LEGION-213", phase.Held, "in_progress", 1, 11)
+	ciHeld.Rank, ciHeld.Hold = "00013", &record.Hold{From: phase.Retro, Reason: record.HoldForCI}
+	s.putRecorded(
+		recorded{fixHeld, reading("LEGION-212", "in_progress", 10, "", "00012"), admitted.Add(-60 * time.Minute)},
+		recorded{ciHeld, reading("LEGION-213", "in_progress", 11, "", "00013"), admitted.Add(-70 * time.Minute)},
+	)
+	const heldHead = "c0de0000000000000000000000000000000000ff"
+	s.in("the gates of the held roots, LEGION-212's fix and LEGION-213's checks", func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range []string{"LEGION-212", "LEGION-213"} {
+			if err := s.records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
+				LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 7, At: admitted.Add(-2 * time.Hour)},
+				EverOpened: true}); err != nil {
+				return err
+			}
+		}
+		if err := s.records.PutPlan(ctx, tx, record.PlanVersion{Issue: "LEGION-212", Generation: 1, Source: record.PlanSourceDefault,
+			GivenAt: admitted.Add(-3 * time.Hour)}, []record.PlanTask{{Issue: "LEGION-212", Generation: 1, Task: "a", State: record.TaskRunning}}, nil); err != nil {
+			return err
+		}
+		if err := s.records.PutFix(ctx, tx, record.TaskFix{Issue: "LEGION-212", Generation: 1, Task: "a", Fix: 1, State: record.FixReading,
+			Check: "ci / test (ubuntu-24.04)", Head: heldHead, Place: 1}); err != nil {
+			return err
+		}
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-213", Repo: "acme/widgets", Number: 213,
+			Branch: "legion/LEGION-213", HeadSHA: heldHead, Generation: 1, State: record.PullRequestOpen}); err != nil {
+			return err
+		}
+		if _, err := s.records.PutCheckSet(ctx, tx, "LEGION-213", "acme/widgets", heldHead,
+			[]string{"ci / build", "ci / lint", "ci / test (ubuntu-24.04)"}, 1); err != nil {
+			return err
+		}
+		for _, state := range []record.CheckState{
+			{Check: "ci / build", State: "no", Reason: "no_result", CICase: record.CINotCompleted},
+			{Check: "ci / lint", State: "yes", CICase: "success"},
+			{Check: "ci / test (ubuntu-24.04)", State: "no", Reason: "fail", CICase: "failure"},
+		} {
+			state.Issue, state.Repo, state.Head, state.Seq = "LEGION-213", "acme/widgets", heldHead, 1
+			if _, err := s.records.PutCheckState(ctx, tx, state); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	for _, booted := range []time.Time{admitted.Add(-time.Hour), admitted.Add(-time.Minute)} {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
