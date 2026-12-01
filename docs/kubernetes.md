@@ -153,6 +153,8 @@ It carries:
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` is a broken pod and not a name in the write at all.
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
+  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
+  Neither line refuses the push or counts as one of the three answers.
   `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role));
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
@@ -6302,6 +6304,17 @@ Each is the operator's to name, so a write gets one of four guards:
 Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where a tip it advertises that the clone has reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
 
+For a GitHub destination, the guard also counts as held each commit that a branch or tag tip of the destination's fork parent reaches, where that parent is public (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
+It reads the destination afresh at each push, with one REST read and the guard's own token, and the parent counts only where GitHub reports a fork whose parent is public and an anonymous `git ls-remote --heads --tags` of `https://github.com/<parent>.git` succeeds.
+The parent's listing and fetch send no credential and read no configuration of the clone, and the lookup, the listing and the fetch each run for at most two minutes.
+For parent tips the clone lacks, the guard fetches the missing commits, with a filter that omits trees and blobs, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`, and the fetch writes nothing into the clone.
+The guard removes that repository after the read, and one is left behind only where its removal fails or a SIGKILL, an out-of-memory kill among them, stops the guard first.
+
+A failed read of the parent refuses nothing: the guard writes one `legion leak-check:` line on standard error, which names what failed, and reads the push without it.
+Where the clone is not SHA-1, or the lookup, the listing or the check of which parent tips the clone has fails, only the destination's tips count.
+Where the scratch repository's setup, the fetch or the check of the fetched tips fails, the parent tips the clone has still count.
+Where listing the push's commits with the parent's tips fails, the guard lists every update again with the destination's tips alone.
+
 The key and the variable below work the same way under `runtime: tmux` (`docs/deployment.md`, "What a pane's Dispatch credential is").
 
 **Where the file is named.**
@@ -7355,8 +7368,9 @@ reviewer, merger):
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then a revset naming another branch's `<branch>@origin` or a tag fails.
-   The leak guard counts a commit as published only where a tip the destination advertises and the
-   clone has reaches it, so a push built on a branch the clone lacks can scan more commits.
+
+   - The leak guard counts a commit as published only where a tip the destination advertises and the clone has reaches it, or a branch or tag tip of a fork's public parent, which the guard reads with no credential and whose commits it fetches where the clone lacks the tip ([The deployment's private-name rules](#the-deployments-private-name-rules)).
+     So a push built on a destination branch the clone lacks can scan more commits, unless a tip of a public parent reaches them.
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the

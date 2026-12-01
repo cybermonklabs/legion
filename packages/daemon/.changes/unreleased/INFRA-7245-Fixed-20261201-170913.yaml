@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A push to a fork based on its public parent's newer `main` no longer fails the private-name rules for lines in the parent's own commits when the guard can read the parent's history.
+    If the clone lacks a parent tip, the guard fetches the missing commit history into a scratch repository under `$TMPDIR` and normally removes it after the check.
+    A failed parent read or failed scratch removal prints one `legion leak-check:` line on standard error without itself refusing the push.
+time: 2026-12-01T17:09:13Z
+custom:
+    Issue: INFRA-7245
