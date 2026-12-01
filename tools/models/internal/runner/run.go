@@ -121,9 +121,11 @@ type session struct {
 	apalache string
 	leanEnv  checker.Env
 	// The one --jobs pool of the model's checkers, and the transpiled TLA+ of its entries. A stage
-	// that runs beside others gets a copy of the session that shares both and records into lane.
+	// that runs beside others gets a copy of the session that shares both, and the model's clock,
+	// and records into lane.
 	slots *slots
 	tla   *tlaCache
+	clock *clock
 	lane  *lane
 }
 
@@ -235,7 +237,9 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 	if err := interruptErr(ctx); err != nil {
 		return err
 	}
-	s.runFaults(ctx, m, tasks, workers)
+	if len(tasks) != 0 {
+		_ = s.stage("faults", func() error { s.runFaults(ctx, m, tasks, workers); return nil })
+	}
 	return ctx.Err()
 }
 
@@ -245,7 +249,7 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, tasks faultTasks) (int, error) {
 	m := model.Model
 	if slices.Contains(model.Stages, "typecheck") {
-		if err := s.typecheck(ctx, m, depth); err != nil {
+		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return 0, err
 		}
 	}
@@ -259,34 +263,46 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			if !slices.Contains(model.Stages, "test") {
 				return nil
 			}
-			return c.quintTest(ctx, m, depth)
+			return c.stage("test", func() error { return c.quintTest(ctx, m, depth) })
 		},
 		func(c *session) error {
-			st, err := stages()
-			if err != nil || st == nil {
-				return err
-			}
-			return st.simulate(ctx, c)
-		},
-		func(c *session) error {
-			st, err := stages()
-			if err != nil {
-				return err
-			}
-			var tlc *search
-			if st != nil {
-				if err := st.exhaustiveStage(ctx, c); err != nil {
+			run := func() error {
+				st, err := stages()
+				if err != nil || st == nil {
 					return err
 				}
-				tlc = on(st.tlc, c)
+				return st.simulate(ctx, c)
 			}
-			return c.families(ctx, model, tlc)
+			if !slices.Contains(model.Stages, "simulate") {
+				return run()
+			}
+			return c.stage("simulate", run)
+		},
+		func(c *session) error {
+			run := func() error {
+				st, err := stages()
+				if err != nil {
+					return err
+				}
+				var tlc *search
+				if st != nil {
+					if err := st.exhaustiveStage(ctx, c); err != nil {
+						return err
+					}
+					tlc = on(st.tlc, c)
+				}
+				return c.families(ctx, model, tlc)
+			}
+			if !slices.Contains(model.Stages, "exhaustive") {
+				return run()
+			}
+			return c.stage("exhaustive", run)
 		},
 		func(c *session) error {
 			if !checks.goTests {
 				return nil
 			}
-			return c.goTests(ctx, m, "", "", depth, false, goTasks)
+			return c.stage("go-tests", func() error { return c.goTests(ctx, m, "", "", depth, false, goTasks) })
 		},
 	)
 	st, _ := stages()
@@ -313,12 +329,19 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 	m := model.Model
 	var exe, tree string
 	if checks.lean {
-		var err error
-		tree, err = s.tree(ctx, m, treeOptions{lean: true, axioms: checks.axioms})
-		if err != nil && limitDetail(ctx, "") == "" {
-			return tree, err
+		name := "build"
+		if checks.axioms {
+			name = "build and axioms"
 		}
-		exe, err = s.lean(ctx, model, tree, checks.axioms, tasks)
+		err := s.stage(name, func() error {
+			var err error
+			tree, err = s.tree(ctx, m, treeOptions{lean: true, axioms: checks.axioms})
+			if err != nil && limitDetail(ctx, "") == "" {
+				return err
+			}
+			exe, err = s.lean(ctx, model, tree, checks.axioms, tasks)
+			return err
+		})
 		if err != nil {
 			return tree, err
 		}
@@ -327,7 +350,7 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 		return tree, err
 	}
 	if checks.goTests {
-		if err := s.goTests(ctx, m, exe, tree, depth, false, tasks); err != nil {
+		if err := s.stage("go-tests", func() error { return s.goTests(ctx, m, exe, tree, depth, false, tasks) }); err != nil {
 			return tree, err
 		}
 	}
@@ -335,7 +358,7 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 		return tree, err
 	}
 	if checks.fuzz != "" {
-		return tree, s.goTests(ctx, m, exe, tree, depth, true, tasks)
+		return tree, s.stage("fuzz", func() error { return s.goTests(ctx, m, exe, tree, depth, true, tasks) })
 	}
 	return tree, nil
 }
@@ -440,14 +463,16 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 		return "", err
 	}
 	backend := "Lean " + strings.TrimSpace(string(toolchain))
+	start := time.Now()
 	out, baseline, exe, env, err := s.leanBuild(ctx, m, dir)
+	at := since(start)
 	if err := interruptErr(ctx); err != nil {
 		return "", err
 	}
 	if err != nil {
 		return "", err
 	}
-	s.time(m.ID, "build", "", out.Elapsed)
+	s.time(m.ID, "build", "", out.Elapsed, at, nil)
 	if slices.Contains(model.Stages, "build") {
 		recorded := false
 		for _, prop := range m.Properties {
@@ -468,11 +493,13 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 		}
 		var check checker.Output
 		if baseline.Status == verdict.Pass {
+			start := time.Now()
 			check = s.leanAxioms(ctx, m, tree, env)
+			at := since(start)
 			if err := interruptErr(ctx); err != nil {
 				return "", err
 			}
-			s.time(m.ID, "axioms", "", check.Elapsed)
+			s.time(m.ID, "axioms", "", check.Elapsed, at, nil)
 		}
 		for _, prop := range m.Properties {
 			if prop.Theorem == "" {

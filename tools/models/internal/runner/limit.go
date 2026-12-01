@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -34,7 +35,7 @@ func interruptErr(ctx context.Context) error {
 
 func (s *session) runModelChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) (string, error) {
 	if depth.Limit == "" {
-		return "", s.runChecks(ctx, model, depth, checks)
+		return "", s.runTimed(ctx, model, depth, checks, time.Now())
 	}
 	// Reading the Apalache version pin is outside the checks' budget.
 	if model.NeedsJava(s.options.Depth) {
@@ -49,7 +50,7 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 		ctx, cancel = context.WithDeadlineCause(ctx, start.Add(limit), &modelLimit{s.options.Depth, depth.Limit})
 		defer cancel()
 	}
-	err := s.runChecks(ctx, model, depth, checks)
+	err := s.runTimed(ctx, model, depth, checks, start)
 	elapsed := time.Since(start)
 	if s.results.WallTimes == nil {
 		s.results.WallTimes = map[string]report.WallTime{}
@@ -59,6 +60,24 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 		OverLimit: !s.options.EnforceLimit && elapsed > limit,
 	}
 	return limitDetail(ctx, ""), err
+}
+
+// runTimed runs the model's checks on a clock that began at start, and records when they began
+// and when each of their stages ran.
+func (s *session) runTimed(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, start time.Time) error {
+	var log io.Writer = io.Discard
+	if s.Stderr != nil {
+		log = s.Stderr
+	}
+	s.clock = &clock{model: model.ID, began: start, log: log}
+	defer func() {
+		if s.results.Began == nil {
+			s.results.Began, s.results.Stages = map[string]time.Time{}, map[string][]report.Stage{}
+		}
+		s.results.Began[model.ID], s.results.Stages[model.ID] = start, s.clock.stages
+		s.clock = nil
+	}()
+	return s.runChecks(ctx, model, depth, checks)
 }
 
 // capture also checks the deadline before calling an injected checker.

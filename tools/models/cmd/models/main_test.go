@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +26,12 @@ func command(t *testing.T, root string, args []string, wantCode int, wantOut, wa
 		t.Fatalf("%v = (%d, %q, %q), want (%d, %q, %q)", args, code, stdout.String(), stderr.String(), wantCode, wantOut, wantErr)
 	}
 }
+
+// stageStamp is a line the run logs to stderr as one of a model's stages starts or ends.
+var stageStamp = regexp.MustCompile(`(?m)^models: \S+: stage .+ (started|ended) at \d\d:\d\d:\d\d\.\d{3}Z \(\+\d+\.\ds(, \d+\.\ds wall)?\)\n`)
+
+// unstamped is stderr without the stage stamps, which a run that ran a check always prints.
+func unstamped(stderr fmt.Stringer) string { return stageStamp.ReplaceAllString(stderr.String(), "") }
 
 func TestMissingGitIsAPrerequisiteError(t *testing.T) {
 	root := t.TempDir()
@@ -335,7 +342,7 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	wantJob := "go -C tools run ./models/cmd/models job lock --depth ci --stage exhaustive --image "
-	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || stderr.Len() != 0 {
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || unstamped(&stderr) != "" {
 		t.Fatalf("process = %v, %v; stdout %q, stderr %q", cmd.ProcessState, err, &stdout, &stderr)
 	}
 	for _, line := range strings.Split(stdout.String(), "\n") {
@@ -375,7 +382,8 @@ func TestRunEnforceLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"run", "lock", "--depth", "ci", "--stage", "simulate"}, tc.flags...)
 			var stdout, stderr bytes.Buffer
-			if code := execute(root, args, &stdout, &stderr); code != tc.status || stderr.Len() != 0 ||
+			if code := execute(root, args, &stdout, &stderr); code != tc.status || unstamped(&stderr) != "" ||
+				!strings.Contains(stderr.String(), "models: lock: stage simulate started at ") ||
 				!strings.Contains(stdout.String(), tc.row) || !strings.Contains(stdout.String(), tc.wall) {
 				t.Fatalf("%v = (%d, %q, %q)", args, code, &stdout, &stderr)
 			}

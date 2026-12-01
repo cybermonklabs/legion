@@ -230,6 +230,9 @@ Simulation rows retain the reported explored samples. A complete non-stopping ru
 An unreported count stays `states=unknown` or `samples=unknown`, not zero.
 A check that did not start a checker omits `time=`.
 A check that uses several checker commands adds their wall times.
+A `go test` row also gives `build=` and `run=`: the time `go test` took to build the test binary, up to the `start` event it prints when the binary starts, and the time the binary ran after that.
+As each of a model's stages (typecheck, test, simulate, exhaustive, go-tests, build, fuzz, faults) starts and ends, `run` writes a line with a UTC time and the seconds since the model's checks began to standard error, for example `models: stall-notice: stage go-tests ended at 09:10:28.408Z (+300.0s, 298.1s wall)`.
+These lines appear in a CI job log while the stages run.
 The runner recognizes LF, CRLF and lone CR as line endings when it splits checker output.
 The runner uses Go string quoting for values in diagnostic messages.
 `--report <file>` writes `go test -json` events.
@@ -244,6 +247,7 @@ The model's `FAIL` output is a frame. Its `ok` output is plain. Output events ha
 `run` prints a Markdown summary after the results.
 `--summary <file>` also writes that summary to a file.
 The summary lists each check's time and each model's total, counting a check shared by several properties once.
+It gives each stage's start and end, and each check's start and end, in seconds from the moment the model's checks began, with the `go test` build and run times.
 When the model has a limit, the summary also lists its elapsed wall time and limit.
 It lists each search row's explored count and time, `FAIL`, `NORESULT` and `NOTRUN` rows, all family rows (including `PASS`), and properties not decided by this run.
 A selected deciding stage that produces no result records `NORESULT`.

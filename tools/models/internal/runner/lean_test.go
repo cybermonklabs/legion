@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -193,7 +194,8 @@ func TestSummaryWithoutFileFollowsResults(t *testing.T) {
 	r, m, stdout := leanFixture(t)
 	m.Stages = []string{"build"}
 	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !strings.Contains(stdout.String(), "\n## Formal models\n\n- `airlock`: 1.4s total checker time.\n  - build: 1.4s\n- `airlock` / `T1`: not decided by this run.") {
+	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+0\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+0\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
+	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !summary.MatchString(stdout.String()) {
 		t.Fatal(stdout)
 	}
 	if _, err := os.Stat(filepath.Join(r.Root, "summary.md")); !os.IsNotExist(err) {
@@ -206,7 +208,7 @@ func TestSummaryCountsBuildWhenOnlyAxiomsSelected(t *testing.T) {
 	m.Stages = []string{"axioms"}
 	m.Properties = m.Properties[:1]
 	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
-	if strings.Contains(stdout.String(), "PASS airlock T1 build:") || !strings.Contains(stdout.String(), "  - build: 1.4s\n") {
+	if strings.Contains(stdout.String(), "PASS airlock T1 build:") || !strings.Contains(stdout.String(), "  - stage build and axioms, +") || !strings.Contains(stdout.String(), "  - build: 1.4s, +") {
 		t.Fatal(stdout)
 	}
 }

@@ -95,12 +95,13 @@ func (s *session) record(row report.Row) {
 	s.results.Record(s.Stdout, row)
 }
 
-func (s *session) time(model, stage, bounds string, elapsed *time.Duration) {
+// time records a check's checker time, when it ran, and for a go test its build and test run.
+func (s *session) time(model, stage, bounds string, elapsed *time.Duration, at report.Span, goTime *report.GoTime) {
 	if s.lane != nil {
-		s.lane.write(func(p *session) { p.time(model, stage, bounds, elapsed) })
+		s.lane.write(func(p *session) { p.time(model, stage, bounds, elapsed, at, goTime) })
 		return
 	}
-	s.results.Time(model, stage, bounds, elapsed)
+	s.results.Time(model, stage, bounds, elapsed, at, goTime)
 }
 
 func (s *session) goEvents(events []string) {

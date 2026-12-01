@@ -113,8 +113,8 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	tasks = append(tasks, waiting...)
 	rows := make(map[string]report.Row, len(props))
 	settled := make(map[string]bool)
-	collect := func(_ int, batch searchBatch) {
-		q.time(q.model.ID, q.stage, batch.kind+" "+q.limits, batch.elapsed)
+	collect := func(_ int, batch searchBatch, at report.Span) {
+		q.time(q.model.ID, q.stage, batch.kind+" "+q.limits, batch.elapsed, at, nil)
 		for _, row := range batch.rows {
 			rows[row.Property] = row
 		}

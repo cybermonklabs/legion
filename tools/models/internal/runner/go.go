@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -32,14 +33,16 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
+		start := time.Now()
 		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
+		at := since(start)
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		if err != nil {
 			return err
 		}
-		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed)
+		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed, at, row.Go)
 		for _, prop := range m.Properties {
 			if prop.GoTest == test.Name {
 				row.Property = prop.Name
@@ -112,7 +115,7 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 
 func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.GoTest, exe, tree string, depth manifest.Depth, row report.Row, pattern, fuzz string) (report.Row, error) {
 	seeds, cases := row.Seed, depth.Cases.String()
-	row.Elapsed = nil
+	row.Elapsed, row.Go = nil, nil
 
 	mod := filepath.Join(tree, test.Module)
 	pkg, tags := selection.GoPackage(test.Package), selection.GoTags(test.Tags)
@@ -200,6 +203,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	if err := interruptErr(ctx); err != nil {
 		return report.Row{}, err
 	}
+	row.Go = goTime(out)
 	if out.Incomplete() && limitDetail(ctx, "") != "" {
 		return noresult(out, "", out.Elapsed != nil)
 	}
@@ -215,6 +219,27 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	row.Verdict, row.Elapsed = v, checker.Elapsed(outputs...)
 	return row, nil
+}
+
+// goTime splits a go test command's time at the start event it prints once the test binary is
+// built and linked and its run begins (cmd/go's runTestActor makes test2json's converter then):
+// before it go built, after it the binary ran. Nil when the command never started or printed no
+// start event, as when the limit stopped it while it still built.
+func goTime(out checker.Output) *report.GoTime {
+	if out.Started.IsZero() || out.Elapsed == nil {
+		return nil
+	}
+	for line := range strings.Lines(out.Text) {
+		var event struct {
+			Action string
+			Time   time.Time
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Action == "start" && !event.Time.IsZero() {
+			build := event.Time.Sub(out.Started)
+			return &report.GoTime{Build: build, Run: *out.Elapsed - build}
+		}
+	}
+	return nil
 }
 
 func corpusEntries(corpus string) ([]fs.DirEntry, error) {

@@ -31,9 +31,9 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	}
 	runCheckPool(ctx, s.options.Jobs, workers, len(ordered), func(ctx context.Context, i int) []report.Row {
 		return ordered[i](ctx)
-	}, unfinishedRows, func(_ int, rows []report.Row) {
+	}, unfinishedRows, func(_ int, rows []report.Row, at report.Span) {
 		for _, row := range rows {
-			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
+			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed, at, row.Go)
 			s.record(row)
 		}
 	})
@@ -162,7 +162,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 }
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
-	row.Fault, row.Elapsed = f.Name, nil
+	row.Fault, row.Elapsed, row.Go = f.Name, nil, nil
 	if detail := limitDetail(ctx, ""); detail != "" {
 		row.Seed = ""
 		return faultError(row, detail)

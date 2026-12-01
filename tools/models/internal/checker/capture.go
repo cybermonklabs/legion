@@ -21,6 +21,7 @@ type Output struct {
 	Text, Stderr, Problem string
 	Code                  int
 	Elapsed               *time.Duration
+	Started               time.Time // When the process started; zero when it never did.
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
@@ -141,7 +142,7 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	err = cmd.Wait()
 	elapsed := time.Since(started)
-	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed}
+	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
 	select {
 	case out.Problem = <-problem:
 	default:
