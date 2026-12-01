@@ -714,8 +714,9 @@ func prodRenderURN(stack tokens.QName, project tokens.PackageName, parent, typ, 
 //     checkout's path, and moves whenever a line is added above the call;
 //   - each transform callback's target and token, the address of the callback server a run
 //     starts and the random id it gives the callback, both new on every run. The callback itself
-//     stays, so the document still shows how many transforms a registration carries.
-//   - the directory of the bundled Helm chart archive, which is private to the plugin process.
+//     stays, so the document still shows how many transforms a registration carries;
+//   - the temporary directory for the bundled Helm chart, which varies between runs.
+//     The archive's file name stays.
 //
 // The request's dependencies and each property's are sorted, since the engine reads them as sets.
 func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.PackageName,

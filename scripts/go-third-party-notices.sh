@@ -89,8 +89,8 @@ if ! "$tool" report "$@" --template "$scratch/report.tmpl" >"$scratch/report.tsv
   exit 1
 fi
 
-# Read each dependency's directory and any module replacement in one walk. A replace makes the
-# build take a module's source from another path, so the notice names that source.
+# deps.tsv columns: import path, directory, then (for replaced modules) module path and
+# replacement path[@version]. A replace changes the source the build uses, so the notice names it.
 # shellcheck disable=SC2086
 "$go_cmd" list -deps -f '{{.ImportPath}}{{"\t"}}{{.Dir}}{{with .Module}}{{with .Replace}}{{"\t"}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages >"$scratch/deps.tsv"
 awk -F "$tab" '$3 != "" { print $3 FS $4 }' "$scratch/deps.tsv" |
