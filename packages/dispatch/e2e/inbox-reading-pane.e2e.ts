@@ -887,8 +887,9 @@ function readStripText(element: Element): {
   return { cutText: null, firstLetterAndEllipsisFits: firstLetterAndEllipsisFits ?? false };
 }
 
-// At 390 px the chip does not cover the key. At 320 px More fits, and the chip keeps at least
-// "A…" without a cut letter.
+// At 390 px the chip does not cover the key. At 320 px More fits, the chip keeps at least
+// "A…" without a cut letter, and the key keeps its first three characters and an ellipsis
+// beside it, since the chip's minimum is its "A…", not the 44 px touch floor.
 // The chip opens the document's reviews.
 // SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
 test("on a phone the strip of an approval of one document keeps its chip, which opens the document's reviews @phone @phone-only", async ({
@@ -957,6 +958,45 @@ test("on a phone the strip of an approval of one document keeps its chip, which 
         label.firstLetterAndEllipsisFits,
         "at 320 px the strip's chip shows less than its first letter and an ellipsis"
       )
+      .toBe(true);
+    // The More measurement above flushes the resized layout, so the key reads where it stands.
+    const keyFit = await strip.evaluate((bar) => {
+      const title = bar.querySelector("[data-inbox-reading-title]");
+      if (title === null) throw new Error("the strip lost its title");
+      const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+      if (key === null || key.parentElement === null) {
+        throw new Error("the strip's title draws no key");
+      }
+      let clipRight = Number.POSITIVE_INFINITY;
+      for (
+        let box: Element | null = key.parentElement;
+        box !== null && box !== bar;
+        box = box.parentElement
+      ) {
+        if (getComputedStyle(box).overflowX !== "visible") {
+          clipRight = Math.min(clipRight, box.getBoundingClientRect().right);
+        }
+      }
+      const range = document.createRange();
+      range.setStart(key, 0);
+      range.setEnd(key, 3);
+      const head = range.getBoundingClientRect();
+      const holder = key.parentElement;
+      const canvas = document.createElement("canvas").getContext("2d");
+      if (canvas === null) throw new Error("could not measure the key's ellipsis");
+      canvas.font = getComputedStyle(holder).font;
+      return {
+        headCut: head.width === 0 || head.right > clipRight + 0.5,
+        ellipsisFits:
+          holder.scrollWidth <= holder.clientWidth + 0.5 ||
+          holder.clientWidth - head.width >= canvas.measureText("…").width,
+      };
+    });
+    expect
+      .soft(keyFit.headCut, "at 320 px the strip cuts the key's first three characters")
+      .toBe(false);
+    expect
+      .soft(keyFit.ellipsisFits, "at 320 px the strip cuts the key without its ellipsis")
       .toBe(true);
     await chip.click();
     await expect(page.getByRole("dialog", { name: "Reviews" })).toBeVisible();
