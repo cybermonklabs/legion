@@ -34,6 +34,9 @@
 #   - a failure in the unpatched h2 run leaves the mutant UNKNOWN;
 #   - the unpatched and patched tests have separate processes for each protocol, each with
 #     the default deadline of 90s;
+#   - a proxy mutant with `# fails in: http/1.1` is caught when only the patched HTTP/1.1
+#     run fails. The unpatched copy still runs both protocols;
+#   - an invalid protocol or two `# fails in:` lines are refused;
 #   - a deadline of 30s or an invalid duration is refused.
 set -uo pipefail
 
@@ -97,11 +100,15 @@ mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
 proxy="$envoy/internal/cipher/proxy"
 mkdir -p "$proxy/testdata/mutants"
 printf 'package proxy\n\n// http/1.1=pass\n// h2=pass\n' >"$proxy/fixture.go"
-proxy_mutant() { # <name> <h2 outcome, when HTTP/1.1 fails>
-	cat >"$proxy/testdata/mutants/$1.patch" <<EOF
-# $1: a fixture proxy mutant.
+proxy_mutant() { # <name> <h2 outcome, when HTTP/1.1 fails> [<fails-in value>...]
+	local name="$1" h2="$2" fails_in=""
+	if [[ $# -gt 2 ]]; then
+		fails_in="$(printf '# fails in: %s\n' "${@:3}")"$'\n'
+	fi
+	cat >"$proxy/testdata/mutants/$name.patch" <<EOF
+# $name: a fixture proxy mutant.
 # must fail: TestFixtureProxy
-
+$fails_in
 --- a/packages/envoy/internal/cipher/proxy/fixture.go
 +++ b/packages/envoy/internal/cipher/proxy/fixture.go
 @@ -1,4 +1,4 @@
@@ -110,13 +117,16 @@ proxy_mutant() { # <name> <h2 outcome, when HTTP/1.1 fails>
 -// http/1.1=pass
 -// h2=pass
 +// http/1.1=fail
-+// h2=$2
++// h2=$h2
 EOF
 }
 proxy_mutant proxy-fixture-caught fail
 proxy_mutant proxy-fixture-missed pass
 proxy_mutant proxy-fixture-hangs hangs
 proxy_mutant proxy-fixture-broken-baseline fail
+proxy_mutant proxy-fixture-http-only pass http/1.1
+proxy_mutant proxy-fixture-invalid pass h3
+proxy_mutant proxy-fixture-duplicate pass http/1.1 http/1.1
 
 export FIXTURE_RUNS="$work/runs"
 unset AIRLOCK_MUTANT_RUN_TIMEOUT AIRLOCK_PROXY_TEST_PROTOCOL
@@ -206,6 +216,12 @@ check() { # <label> <want exit> <want text> <run's output> <run's exit>
 		failures=$((failures + 1))
 	fi
 }
+check_runs() { # <label> <want run log>
+	local actual_runs runs_status=0
+	actual_runs="$(<"$FIXTURE_RUNS")"
+	[[ "$actual_runs" == "$2" ]] || runs_status=1
+	check "$1" 0 "$2" "$actual_runs" "$runs_status"
+}
 run() { # <database url, or "" for none> <args...>
 	local url="$1"
 	shift
@@ -251,10 +267,7 @@ out="$(run "" proxy-fixture-caught)"
 check "a proxy mutant caught in both runs passes" 0 \
 	"PASS: proxy-fixture-caught — caught by each test it names, in the http/1.1 run and in the h2 run: TestFixtureProxy" "$out" $?
 want_runs=$'http/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s\nhttp/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s'
-actual_runs="$(cat "$FIXTURE_RUNS")"
-runs_status=0
-[[ "$actual_runs" == "$want_runs" ]] || runs_status=1
-check "each proxy test and protocol has a process with its own 90s deadline" 0 "$want_runs" "$actual_runs" "$runs_status"
+check_runs "each proxy test and protocol has a process with its own 90s deadline" "$want_runs"
 
 out="$(run "" proxy-fixture-missed)"
 check "a proxy mutant missed in h2 fails the run" 1 \
@@ -275,6 +288,21 @@ for duration in 30s soon; do
 	check "an invalid test deadline ($duration) exits 2" 2 \
 		"invalid AIRLOCK_MUTANT_RUN_TIMEOUT $duration" "$out" $?
 done
+
+: >"$FIXTURE_RUNS"
+out="$(run "" proxy-fixture-http-only)"
+check "a one-run proxy mutant is caught in the http/1.1 run alone" 0 \
+	"PASS: proxy-fixture-http-only — caught by each test it names, in the http/1.1 run alone (its header: fails in http/1.1): TestFixtureProxy" "$out" $?
+check_runs "a one-run proxy mutant runs both protocols before the patch and only http/1.1 after" \
+	$'http/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s\nhttp/1.1 ^TestFixtureProxy$ 90s'
+
+out="$(run "" proxy-fixture-invalid)"
+check "a proxy mutant naming h3 is refused" 1 \
+	"FAIL: proxy-fixture-invalid — invalid header line '# fails in: h3'" "$out" $?
+
+out="$(run "" proxy-fixture-duplicate)"
+check "a proxy mutant with two fails-in lines is refused" 1 \
+	"FAIL: proxy-fixture-duplicate — the patch header has more than one '# fails in:' line" "$out" $?
 
 if [ "$failures" -gt 0 ]; then
 	printf '%d check(s) of airlock-mutants.sh failed\n' "$failures"

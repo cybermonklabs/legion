@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  `airlock-mutants.sh` now counts a proxy mutant as caught only when every named test fails in
-  both the HTTP/1.1 and the h2-only runs of the proxy package's `TestMain`. Each test runs in a
+  By default, `airlock-mutants.sh` now counts a proxy mutant as caught only when every named test
+  fails in both the HTTP/1.1 and the h2-only runs of the proxy package's `TestMain`. Each test runs in a
   separate process for each protocol with its own deadline (`AIRLOCK_MUTANT_RUN_TIMEOUT`, default
   `90s`). Before, one `go test` ran all the named tests together and could count a mutant as caught
   from the HTTP/1.1 run of its first named test alone. On the unpatched baseline, every named test
@@ -10,6 +10,7 @@ body: |-
   slower than it ends with no verdict and fails the run. The script now needs coreutils `timeout`
   for those mutants and the proxy ones, and exits 2 for an `AIRLOCK_MUTANT_RUN_TIMEOUT` that is not
   whole seconds or minutes above `30s`.
+  A proxy mutant's header can name the one run its defect affects with `# fails in:`.
 time: 2026-12-01T08:11:17Z
 custom:
     Issue: INFRA-3912

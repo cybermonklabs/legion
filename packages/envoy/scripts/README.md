@@ -980,10 +980,10 @@ defect as a unified diff; for each, the script copies `packages/envoy` to a fres
 comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
 it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
 `policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. A `proxy-*.patch` must fail each of those tests in both runs of the proxy
-package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named test
-that passes in either run, or ends with no verdict there, is not a catch, and the `FAIL:` line
-names the test and the run. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL`
+in that package. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
+proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
+test that passes in either run, or ends with no verdict there, is not a catch, and the `FAIL:`
+line names the test and the run. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL`
 names. Without one it is not run: it prints `UNKNOWN:`, the summary names it, and the run exits 3,
 so a check that reads the exit never takes a mutant nobody ran for a caught one.
 `--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
@@ -992,6 +992,13 @@ mutant's named tests run first on an unpatched copy and must pass there, a proxy
 runs: one that fails there (a database that refuses connections, a test broken on the head) is
 reported `UNKNOWN:` and not run, since its failure would read as a catch. A run in which no mutant
 ran exits 3. A mutant nothing catches fails the run.
+
+If a proxy mutant's defect affects only one protocol, add one `# fails in: http/1.1` or
+`# fails in: h2` line to its header. Say in the header why only that run is affected.
+Each named test must fail in that run. The script does not run the other protocol on the patched
+copy. Each test must still pass in both runs on the unpatched copy. The script refuses any other
+value, more than one `# fails in:` line, or a `# fails in:` line in a policy or requests mutant.
+The `PASS:` line names the runs that caught the mutant.
 
 Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test binary run of its
 own (`go test -c` once per copy, then the binary with `-test.run '^<Test>$'`), in each run it is

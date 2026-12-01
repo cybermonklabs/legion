@@ -18,8 +18,8 @@
 #     Airlock/Proofs.lean its errors are in. A build that fails in another file (the model or
 #     the program around it) is a mutant that does not build, and fails the run rather than
 #     counting as caught;
-#   - a proxy mutant (proxy-*.patch, internal/cipher/proxy/testdata/mutants) must fail the
-#     tests its own header names, one `# must fail: <Test>` line each, in both runs of the
+#   - by default, a proxy mutant (proxy-*.patch, internal/cipher/proxy/testdata/mutants) must fail
+#     the tests its own header names, one `# must fail: <Test>` line each, in both runs of the
 #     package's TestMain: the run of an HTTP/1.1 client and the run of an h2-only one. It is
 #     caught only when every named test ran and failed in each of the two runs: a failure of any
 #     other test is not counted, a named test that passed in either run is a hole, a named test
@@ -27,6 +27,11 @@
 #     or a kill ended it) is refused, and a patch that names no test is refused. These are the
 #     defects of what the model does not cover: how a request on the wire, an HTTP/2 stream
 #     among them, reaches the decision, and what the proxy carries after it.
+#     If the defect affects only one protocol, add `# fails in: http/1.1` or `# fails in: h2`
+#     to the header and say why. The script then requires each named test to fail in that run
+#     and does not run the other protocol on the patched copy. The unpatched tests must still
+#     pass in both runs. The script refuses any other value, more than one `# fails in:` line,
+#     or a `# fails in:` line in a policy or requests mutant.
 #   - a policy mutant (policy-*.patch, internal/cipher/policy/testdata/mutants) is held to the same
 #     rule against ./internal/cipher/policy/, in one run: every test its `# must fail: <Test>`
 #     lines name must run and fail. These are defects of what the policy load fingerprints, which
@@ -93,12 +98,18 @@ a proof no longer holds (an error in any other file fails the run), or that
 same comparison against the mutated model, and a proxy-*.patch, policy-*.patch or
 requests-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
 and is counted by those tests alone, after those tests pass on an unpatched copy; a mutant whose
-tests fail there is not run, is reported UNKNOWN, and the run exits 3. A proxy-*.patch must fail
+tests fail there is not run, is reported UNKNOWN, and the run exits 3. By default a proxy-*.patch must fail
 each of them in both runs of the proxy package's TestMain, the HTTP/1.1 one and the h2-only one,
 and must pass each in both on the unpatched copy. Each named test runs in a test binary run of its
 own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole seconds or
 minutes above 30s (90s by default). A requests-*.patch needs the Postgres
 BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and the run exits 3.
+
+A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
+or `# fails in: h2`. Say in the header why only that run is affected. Each named test must
+still pass in both runs on the unpatched copy and must fail in the named run on the patched
+copy. The script refuses any other value, more than one `# fails in:` line, or a `# fails in:`
+line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
   --skip-database-mutants   choose not to run the requests-* mutants when
                             BROKER_TEST_DATABASE_URL names no database: each is reported
@@ -394,21 +405,44 @@ failures=0
 unrun=()
 skipped=()
 for name in "${mutants[@]}"; do
-	# A mutant whose tests cannot run here is set aside before anything is copied or applied.
-	if database_mutant_unrun "$name"; then
-		if [[ "$SKIP_DATABASE_MUTANTS" == true ]]; then
-			echo "SKIPPED: $name — --skip-database-mutants: its tests need the Postgres BROKER_TEST_DATABASE_URL names, and it names none"
-			skipped+=("$name")
-		else
-			echo "UNKNOWN: $name — not run: its tests need the Postgres BROKER_TEST_DATABASE_URL names, and it names none, so they would skip"
-			unrun+=("$name")
-		fi
-		continue
-	fi
 	started=$SECONDS
 	copy="$WORK_DIR/$name"
+	patch_file="$(mutant_file "$name")"
 	log="$WORK_DIR/$name.log"
 	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
+		# Read only the header before the unified diff. Keep whole lines, so even an empty
+		# value or two identical lines cannot look like a missing or valid directive.
+		fails_in="$(sed -n '/^--- /q; /^# fails in:/p' "$patch_file")"
+		if [[ -n "$fails_in" && "$name" != proxy-* ]]; then
+			echo "FAIL: $name — '# fails in:' is allowed only in proxy mutant headers"
+			failures=$((failures + 1))
+			continue
+		fi
+		case "$fails_in" in
+		"") ;;
+		'# fails in: http/1.1' | '# fails in: h2') fails_in="${fails_in#\# fails in: }" ;;
+		*$'\n'*)
+			echo "FAIL: $name — the patch header has more than one '# fails in:' line"
+			failures=$((failures + 1))
+			continue
+			;;
+		*)
+			echo "FAIL: $name — invalid header line '$fails_in': use '# fails in: http/1.1' or '# fails in: h2'"
+			failures=$((failures + 1))
+			continue
+			;;
+		esac
+		# A mutant whose tests cannot run here is set aside before anything is copied or applied.
+		if database_mutant_unrun "$name"; then
+			if [[ "$SKIP_DATABASE_MUTANTS" == true ]]; then
+				echo "SKIPPED: $name — --skip-database-mutants: its tests need the Postgres BROKER_TEST_DATABASE_URL names, and it names none"
+				skipped+=("$name")
+			else
+				echo "UNKNOWN: $name — not run: its tests need the Postgres BROKER_TEST_DATABASE_URL names, and it names none, so they would skip"
+				unrun+=("$name")
+			fi
+			continue
+		fi
 		# RUNS is each run a named test is held to: the two protocols of the proxy package's
 		# TestMain, or the one run of a package whose TestMain runs its suite once.
 		RUNS=("")
@@ -420,7 +454,7 @@ for name in "${mutants[@]}"; do
 			RUNS=(http/1.1 h2)
 			;;
 		esac
-		tests="$(must_fail "$(mutant_file "$name")")"
+		tests="$(must_fail "$patch_file")"
 		if [ -z "$tests" ]; then
 			echo "FAIL: $name — the patch names no test that must fail (a '# must fail: <Test>' line), so nothing it could catch would count"
 			failures=$((failures + 1))
@@ -443,12 +477,15 @@ for name in "${mutants[@]}"; do
 			unrun+=("$name")
 			continue
 		fi
+		if [[ -n "$fails_in" ]]; then
+			RUNS=("$fails_in")
+		fi
 	fi
 	case "$name" in
 	lean-*) copy_envoy "$copy" true ;;
 	*) copy_envoy "$copy" false ;;
 	esac
-	if ! apply_patch "$copy" "$(mutant_file "$name")" "$log"; then
+	if ! apply_patch "$copy" "$patch_file" "$log"; then
 		echo "FAIL: $name — the patch does not apply: $(head -n 3 "$log" | tr '\n' ' ')"
 		failures=$((failures + 1))
 		continue
@@ -467,7 +504,9 @@ for name in "${mutants[@]}"; do
 		case "$verdict" in
 		0)
 			runs=""
-			if [[ ${#RUNS[@]} -gt 1 ]]; then
+			if [[ -n "$fails_in" ]]; then
+				runs=", in the $fails_in run alone (its header: fails in $fails_in)"
+			elif [[ ${#RUNS[@]} -gt 1 ]]; then
 				runs=", in the ${RUNS[0]} run and in the ${RUNS[1]} run"
 			fi
 			echo "PASS: $name — caught by each test it names$runs: $(tr '\n' ' ' <<<"$tests")($((SECONDS - started))s)"
