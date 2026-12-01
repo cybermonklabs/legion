@@ -417,6 +417,14 @@ def install_gotestsum(job, workflow=""):
     )
 
 
+def install_model_tools(job, workflow=""):
+    return reads(
+        (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
+    )
+
+
 def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
@@ -2616,6 +2624,11 @@ TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
 # name carries the module path, so the path is written once and the name is built from it.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
+# The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
+# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
+# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+TOOLS_TEST_STEP = "Test the tools module"
+QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
 GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "

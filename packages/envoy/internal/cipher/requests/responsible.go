@@ -112,7 +112,7 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 	if decided, err := m.evaluate(set, names, requester, reason); err != nil || decided.state != "pending" || decided.approver != record.AnyoneApprover {
 		return ""
 	}
-	bounded, cancel := m.checkTimers().WithTimeout(ctx, assigneeBound)
+	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)
 	defer cancel()
 	// The read runs on its own goroutine so the bound holds even for a reader that does not
 	// watch its context; its answer, if it comes later, goes into the buffered channel and is

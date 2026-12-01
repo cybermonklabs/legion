@@ -332,8 +332,10 @@ type Machine struct {
 	// list's two clocks (listOwnRowsBound, for the reads of its reader's own rows, and
 	// listFallbackBound, for the pending list's rows that name another person as responsible),
 	// the relayed member-kind read (projectaccess.RelayedReadBound, approvesSecrets) and the read
-	// of a Legion pod's issue's assignee (assigneeBound). nil is the wall clock (clock.Real), and
-	// a test hands it a clocktest.Fake it moves past a bound.
+	// of a Legion pod's issue's assignee (assigneeBound); and it is what Create stamps a pending
+	// request's deadline from, PendingTTL past its present. nil is the wall clock (clock.Real),
+	// and a test hands it a clocktest.Fake it moves past a bound, or one it sets so as to read
+	// that deadline exactly.
 	Clock clock.Clock
 	// Log is the logger every line this machine writes goes to, the grant-log line
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
@@ -1067,7 +1069,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		r.pendingExpiresAt = time.Now().Add(m.PendingTTL)
+		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
 		r.judgeHolds = judgeHolds
 		pending, err := m.createPending(ctx, tx, enr, r, obj)
 		if err != nil {

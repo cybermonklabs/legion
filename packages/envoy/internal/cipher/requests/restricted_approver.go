@@ -65,7 +65,7 @@ func (m *Machine) restrictedPerson(ctx context.Context, person string) (bool, er
 // runs within projectaccess.RelayedReadBound on the machine's clock (Machine.Clock), and one it
 // cuts short is one Dispatch did not answer.
 func (m *Machine) approvesSecrets(ctx context.Context, login string) (bool, error) {
-	ctx, cancel := m.checkTimers().WithTimeout(ctx, projectaccess.RelayedReadBound)
+	ctx, cancel := m.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
 	if err != nil {
