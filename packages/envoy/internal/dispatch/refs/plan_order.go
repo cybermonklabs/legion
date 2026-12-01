@@ -315,7 +315,7 @@ type planNode struct {
 // its part_of names, the one its anchor states (R31), else its issue; a message under the message
 // it answers, else its issue; an ask under its issue, whatever its part_of names, the document that
 // holds its block. An item of a kind with no part_of hang is never placed by its part_of, and a
-// hang after its item's part_of hang takes it only where it holds no current part_of.
+// hang after its item's part_of hang takes it only where it holds no current part_of (untakenSQL).
 type planHang struct {
 	item, parent  ItemKind
 	table, column string
@@ -323,7 +323,8 @@ type planHang struct {
 }
 
 // planHangs is every planHang, each item's in the order its parent is taken: the one order the
-// tree hangs an item in, which TreeParentSQL reads up the tree and planWalkChildren down it.
+// tree hangs an item in (untakenSQL), which TreeParentSQL reads up the tree and planWalkChildren
+// down it. No two hangs share an item and a column.
 var planHangs = []planHang{
 	{item: ItemComment, parent: ItemComment, table: "comments", column: "answers"},
 	{item: ItemComment, parent: ItemComment, table: "comments", column: "reply_to", unset: []string{"answers"}},
@@ -348,11 +349,28 @@ func (hang planHang) named() string {
 	return `item.` + hang.column + `::text`
 }
 
-// unsetSQL is the test that each column of the hang's unset is null on the row item.
-func (hang planHang) unsetSQL() string {
-	tests := make([]string, 0, len(hang.unset))
+// untakenSQL is the test that no hang before the hang in planHangs takes the row item, the one
+// statement of the order the tree hangs an item in, which TreeParentSQL, treePlacedByPartOfSQL and
+// planWalkChildren build each hang from: each column of the hang's unset is null, and, where its
+// item's part_of hang stands before it, the item holds no current part_of. partOf is a select of
+// the to_kind and to_id of each current part_of out of the node of the kind and id it is given, as
+// TreeParentSQL's partOf is. It finds the hang in planHangs by its item and its column.
+func (hang planHang) untakenSQL(partOf func(kind, id string) string) string {
+	tests := make([]string, 0, len(hang.unset)+1)
 	for _, column := range hang.unset {
 		tests = append(tests, ` and item.`+column+` is null`)
+	}
+	for _, before := range planHangs {
+		if before.item != hang.item {
+			continue
+		}
+		if before.column == hang.column {
+			break
+		}
+		if before.placesByPartOf() {
+			tests = append(tests, ` and not exists (`+partOf(`'`+string(hang.item)+`'`, `item.id::text`)+`)`)
+			break
+		}
 	}
 	return strings.Join(tests, "")
 }
@@ -376,24 +394,17 @@ func (hang planHang) rowSQL(kind, id string) string {
 // and the plan walk down the tree (planWalkChildren) reads the other way.
 func TreeParentSQL(kind, id string, partOf func(kind, id string) string, anchor func(toKind, toID string) string) string {
 	var arms []string
-	placed := map[ItemKind]bool{}
 	for _, hang := range planHangs {
-		item := `'` + string(hang.item) + `'`
 		if hang.placesByPartOf() {
-			placed[hang.item] = true
 			arms = append(arms, `select stated.to_kind, `+anchor(`stated.to_kind`, `stated.to_id`)+`, false
 				from `+hang.table+` item
-				cross join lateral (`+partOf(item, `item.id::text`)+`) stated (to_kind, to_id)
-				where `+hang.rowSQL(kind, id)+hang.unsetSQL())
+				cross join lateral (`+partOf(`'`+string(hang.item)+`'`, `item.id::text`)+`) stated (to_kind, to_id)
+				where `+hang.rowSQL(kind, id)+hang.untakenSQL(partOf))
 			continue
-		}
-		unplaced := ""
-		if placed[hang.item] {
-			unplaced = ` and not exists (` + partOf(item, `item.id::text`) + `)`
 		}
 		arms = append(arms, `select '`+string(hang.parent)+`'::text, `+hang.named()+`, true
 				from `+hang.table+` item
-				where `+hang.rowSQL(kind, id)+` and item.`+hang.column+` is not null`+hang.unsetSQL()+unplaced)
+				where `+hang.rowSQL(kind, id)+` and item.`+hang.column+` is not null`+hang.untakenSQL(partOf))
 	}
 	items := make([]string, 0, len(itemKinds))
 	for _, item := range itemKinds {
@@ -409,9 +420,10 @@ func TreeParentSQL(kind, id string, partOf func(kind, id string) string, anchor 
 
 // treePlacedByPartOfSQL is the test that a part_of of the node of kind kind and id id, each SQL of
 // text, places it, as TreeParentSQL places a node: a node that is no item and no block of one, and
-// an item of a kind whose part_of hang its row takes, where each column that hang's unset names is
-// null; an item of a kind with no part_of hang never.
-func treePlacedByPartOfSQL(kind, id string) string {
+// an item of a kind whose part_of hang its row takes, where no hang before it takes the item
+// (untakenSQL, over partOf as TreeParentSQL's partOf is); an item of a kind with no part_of hang
+// never.
+func treePlacedByPartOfSQL(kind, id string, partOf func(kind, id string) string) string {
 	tests := []string{kind + ` not in ` + itemBlockKinds}
 	for _, item := range itemKinds {
 		at := slices.IndexFunc(planHangs, func(hang planHang) bool { return hang.item == item && hang.placesByPartOf() })
@@ -420,7 +432,7 @@ func treePlacedByPartOfSQL(kind, id string) string {
 			continue
 		}
 		hang := planHangs[at]
-		tests = append(tests, `(`+kind+` <> '`+string(item)+`' or exists (select 1 from `+hang.table+` item where `+hang.rowSQL(kind, id)+hang.unsetSQL()+`))`)
+		tests = append(tests, `(`+kind+` <> '`+string(item)+`' or exists (select 1 from `+hang.table+` item where `+hang.rowSQL(kind, id)+hang.untakenSQL(partOf)+`))`)
 	}
 	return strings.Join(tests, ` and `)
 }
@@ -433,8 +445,19 @@ func treePlacedByPartOfSQL(kind, id string) string {
 // its part_of tuples into below, the newest by time and then seq, kept while it asserts, as the head
 // projection holds a node's relations (graphstore.HeadRowsSQL) - and, of the conversation, each
 // current block (itemBlockCurrent) of an item, and each item that hangs under below by a column of
-// its row (planHangs), one after its part_of hang only where it holds no current part_of.
+// its row where no hang before it takes the item (planHangs, untakenSQL), whose test of an item's
+// current part_of reads the item's part_of tuples the same way, out of the item.
 func planWalkChildren() string {
+	partOf := func(kind, id string) string {
+		return `select placed.to_kind, placed.to_id from (
+					select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted
+					from graph_tuples t
+					where t.from_kind = ` + kind + ` and t.from_id = ` + id + ` and t.kind = '` + graphstore.TuplePartOf + `'
+					  and t.to_kind <> '` + graphstore.KindValue + `'
+					order by t.to_kind, t.to_id, t.at desc, t.seq desc
+				) placed
+				where placed.asserted`
+	}
 	arms := []string{`select placed.from_kind, placed.from_id, false as conversed from (
 				select distinct on (t.from_kind, t.from_id) t.from_kind, t.from_id, t.asserted
 				from graph_tuples t
@@ -442,33 +465,18 @@ func planWalkChildren() string {
 				  and t.to_kind <> '` + graphstore.KindValue + `'
 				order by t.from_kind, t.from_id, t.at desc, t.seq desc
 			) placed
-			where placed.asserted and ` + treePlacedByPartOfSQL(`placed.from_kind`, `placed.from_id`)}
+			where placed.asserted and ` + treePlacedByPartOfSQL(`placed.from_kind`, `placed.from_id`, partOf)}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		arms = append(arms, `select '`+item.BlockKind()+`'::text, b.node_id, true from `+tables.blocks+` b
 			where below.kind = '`+string(item)+`' and b.`+tables.item+`::text = below.id and `+itemBlockCurrent)
 	}
-	placed := map[ItemKind]bool{}
 	for _, hang := range planHangs {
 		if hang.placesByPartOf() {
-			placed[hang.item] = true
 			continue
 		}
-		unplaced := ""
-		if placed[hang.item] {
-			unplaced = `
-			  and not exists (
-				select 1 from (
-					select distinct on (t.to_kind, t.to_id) t.asserted
-					from graph_tuples t
-					where t.from_kind = '` + string(hang.item) + `' and t.from_id = item.id::text and t.kind = '` + graphstore.TuplePartOf + `'
-					  and t.to_kind <> '` + graphstore.KindValue + `'
-					order by t.to_kind, t.to_id, t.at desc, t.seq desc
-				) placed
-				where placed.asserted)`
-		}
 		arms = append(arms, `select '`+string(hang.item)+`'::text, item.id::text, true from `+hang.table+` item
-			where below.kind = '`+string(hang.parent)+`' and `+hang.named()+` = below.id`+hang.unsetSQL()+unplaced)
+			where below.kind = '`+string(hang.parent)+`' and `+hang.named()+` = below.id`+hang.untakenSQL(partOf))
 	}
 	return strings.Join(arms, `
 			union all
