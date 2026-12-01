@@ -47,12 +47,23 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 	return &MergeReadSlot{conn: conn, release: release}, true, nil
 }
 
-// Release gives the slot back once the request it held has ended. A holder whose ctx ended — a
-// cancelled turn, a stopping daemon — closes the slot's connection, which ends its session and the
-// lock with it, as an unlock that could not run would leave the lock held. Otherwise it unlocks and
-// returns the connection to the pool, and closes it where the unlock fails.
+// Release gives the slot back once the request it held has ended, and runs once: a second call
+// does nothing, so a backstop defer cannot panic on a connection pgx has already released. A
+// holder whose ctx ended — a cancelled turn, a stopping daemon — closes the slot's connection,
+// which ends its session and the lock with it, as an unlock that could not run would leave the
+// lock held. A connection the server closed while the slot stood means its lock ended before the
+// request did, so Release logs a WARN and closes the connection. Otherwise it unlocks and returns
+// the connection to the pool, and closes it where the unlock fails.
 func (s *MergeReadSlot) Release(ctx context.Context) {
-	if ctx.Err() != nil || s.conn.Conn().IsClosed() {
+	if s.conn == nil {
+		return
+	}
+	if ctx.Err() != nil {
+		s.close(ctx)
+		return
+	}
+	if s.conn.Conn().IsClosed() {
+		slog.Warn("store: the merge read's slot's lock ended before its request did, so another holder may have taken the slot while the request still stood, and its connection is closed")
 		s.close(ctx)
 		return
 	}
@@ -65,12 +76,14 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 	}
 	s.conn.Release()
 	s.release()
+	s.conn = nil
 }
 
 // close closes the slot's connection, on a context ctx's end does not cancel, bounded by
-// sessionResetBound, and removes it from the pool: the server ends the session, and the lock with
-// it.
+// sessionResetBound, removes it from the pool — the server ends the session, and the lock with
+// it — and clears conn, so a second Release does nothing.
 func (s *MergeReadSlot) close(ctx context.Context) {
 	closeHijacked(ctx, s.conn)
 	s.release()
+	s.conn = nil
 }
