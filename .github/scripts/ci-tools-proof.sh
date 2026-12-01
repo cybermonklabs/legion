@@ -716,8 +716,6 @@ origin_start() {
   note "the origin serves $base/github, $base/ghcr, $base/npm and $base/url, and logs to $origin_log"
 }
 
-# ---------------------------------------------------------------- stage
-
 # payload_names <row>: every file name the origin serves this row's bytes under, one per line.
 # A row writes a source word on each of its two sides, and the word says where those bytes are
 # served and so under what name: a release asset and a service's own address under the file name
@@ -764,8 +762,6 @@ payload_names() {
   } | awk '!seen[$0]++'
 }
 
-# describe <file>: the one line `stage` prints per payload, which is what a reader checks the
-# origin against.
 describe() {
   local file=$1 size read_back
   size=$(wc -c < "$file")
@@ -864,9 +860,6 @@ stage() {
   local row file name names member primary_name failures=""
   for row in $STAGED_ROWS; do
     note "staging $row"
-    # The name the row's primary URL serves its bytes under, and the member of what it serves
-    # the row's own `digest` is of, which only a row whose primary serves an archive around the
-    # pinned bytes names.
     primary_name=$(ci_tools_field "$row" primary)
     primary_name=${primary_name##*/}
     member=$(ci_tools_field "$row" primary_member)
@@ -894,9 +887,6 @@ stage() {
           continue
         }
     else
-      # The row's own path, which the helper decides: a row with a primary is tried there
-      # first, and a row whose primary bytes a third party fetches falls straight through to
-      # the second source. What it leaves is the bytes the row's `digest` pins.
       ci_tools_fetch "$row" "$file" || {
         failures="$failures $row"
         continue
@@ -1062,7 +1052,6 @@ SH
   chmod 0755 "$stand_in"
 }
 
-# shorten_ladder: the stand-in curl of the paragraph above, on this job's PATH.
 shorten_ladder() {
   [ "$#" -eq 0 ] || die "shorten-ladder takes no argument, and this call gave $#"
   local real_curl version search
@@ -1090,8 +1079,6 @@ shorten_ladder() {
   echo "  the curl it runs is $real_curl: ${version%%$'\n'*}"
   echo "  what it measures goes to $curl_log, which the ladder-report verb reads"
 }
-
-# ---------------------------------------------------------------- start-fault
 
 # fault_env <proxy>: every variable a client reads before it decides where to send a request,
 # written to $GITHUB_ENV and printed as it was written.
@@ -1136,8 +1123,6 @@ start_fault() {
   fault_env "$proxy"
 }
 
-# ---------------------------------------------------------------- stop-fault
-
 # stop_fault: the four proxy variables emptied, which is where a job stops going through the
 # fault. The proxy process itself ends with the job; what must end before that is every later
 # step reading it, since the ci-ok-report step each job ends with can call GitHub's API with gh and a
@@ -1147,8 +1132,6 @@ stop_fault() {
   note "no later step of this job goes through the fault proxy:"
   fault_env ""
 }
-
-# ---------------------------------------------------------------- probe
 
 # through_proxy <url>: one request made the way an install makes its own, over https and with
 # the proxy variables and nothing else, printed as `<status> <seconds>`.
@@ -1243,8 +1226,6 @@ probe() {
   echo "  the pair reads as it must, so every install below meets the fault rather than the host"
 }
 
-# ---------------------------------------------------------------- version-answers
-
 # version_answers <row> <printed>: what one tool printed as its version, read against the row
 # that pins it. The job runs it once per installed tool, before the corrupted cases and again
 # after them.
@@ -1262,8 +1243,6 @@ version_answers() {
   esac
   return 1
 }
-
-# ---------------------------------------------------------------- refusals
 
 # proxy_refusals <host>: the fault proxy's own lines refusing a request to that host since the
 # probe marked its log, one per line and none at all where it refused nothing.
@@ -1308,17 +1287,12 @@ refusals_read() {
   sed 's/^/    /' <<<"$lines"
 }
 
-# refusals <host>: that count and those lines, printed beside the readings of the installs this
-# job made — the 504s that sent each of them to its second source — and a refusal of the job
-# where the proxy refused nothing.
 refusals() {
   [ "$#" -eq 1 ] || die "refusals takes the faulted host and nothing else, and this call gave $#"
   note "what the fault proxy refused for $1 since the probe, beside what this job installed"
   refusals_read "$1" ||
     die "the fault proxy refused no request to $1 after the probe, so no install read above met the fault at all: each of them would read exactly as it does on a runner where $1 answered, and that it did not is the whole statement of this job"
 }
-
-# ---------------------------------------------------------------- installed-bun
 
 # installed_bun <row> [--expect-refused <host>]: the bun on this job's PATH read against that
 # row, which is how a job on a runner architecture this repository proves nothing else on says
@@ -1397,8 +1371,6 @@ installed_bun() {
   echo "  the bun on this runner is the $row row's pinned binary"
 }
 
-# ---------------------------------------------------------------- installed-bunx
-
 # bunx_reading <bun> <pinned>: the bunx on this job's PATH, read beside that bun and against the
 # version .bun-version pins, which is the reading an install of Bun is held to after the digest
 # one.
@@ -1467,8 +1439,6 @@ installed_bunx() {
   bunx_reading "$bun" "$pinned" || exit 1
 }
 
-# ---------------------------------------------------------------- corrupt
-
 corrupt() {
   mkdir -p "$work"
   local row
@@ -1492,8 +1462,6 @@ corrupt() {
   fi
 }
 
-# ---------------------------------------------------------------- flip-last-byte
-
 # flip_last_byte <file>: that file with its last byte changed, and the sha256 it has afterwards.
 # It is the origin's own corruption rule for a file nothing takes a member out of (write_origin
 # above), applied to a file that stays on the runner rather than to one the origin serves: the
@@ -1515,8 +1483,6 @@ PY
   sha256sum "$1"
 }
 
-# ---------------------------------------------------------------- payload-path
-
 # payload_path <row>: the file `stage` wrote this row's own pinned bytes to, which is the name
 # the origin serves them under on its ghcr route (payload_names above writes both names).
 # A case that must put those bytes on the runner copies them from there, so this rig's own
@@ -1529,8 +1495,6 @@ payload_path() {
     die "payload-path: no payload holds the pinned bytes of '$row' on their own; its second source is '${second:-nothing}', whose payload is the archive that service serves"
   printf '%s/sha256:%s\n' "$payload" "$(ci_tools_digest "$row")"
 }
-
-# ---------------------------------------------------------------- seed-mise-jj
 
 # seed_mise_jj <file>: that file as the jj binary inside mise's own install directory for the
 # tool packages/daemon/docker/worker.Dockerfile pins, which is where .github/actions/install-jj
@@ -1574,8 +1538,6 @@ seed_mise_jj() {
   sha256sum -- "$dir/jj"
 }
 
-# ---------------------------------------------------------------- install-bound
-
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
 # script: the step of the `tool-fallback` job that holds the nine installs with nowhere to go
 # to the same seconds `report` holds a case's install to.
@@ -1583,9 +1545,6 @@ install_bound() {
   printf '%s\n' "$INSTALL_BOUND"
 }
 
-# ---------------------------------------------------------------- report
-
-# case_lines <log> <key>: the lines that log gained since this case's `corrupt` marked it.
 case_lines() {
   local log=$1 key=$2 skip
   skip=$(sed -n "s/^$key=//p" "$mark")
@@ -1728,8 +1687,6 @@ report() {
   [ "$problems" -eq 0 ] || exit 1
   echo "  the case reads as it must"
 }
-
-# ---------------------------------------------------------------- ladder-report
 
 ladder_report() {
   [ "$#" -eq 0 ] || die "ladder-report takes no argument, and this call gave $#"
