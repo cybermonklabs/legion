@@ -394,9 +394,10 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 // and the settlement retracts the ask. DOC-1 then closes, written by SQL a day ahead with
 // nothing telling the room, so the store's close margin admits alice's undo, which brings the
 // block back (observedBeforeClose). The settlement the resumption runs on the closed issue leaves
-// the ask retracted and saves its block with no state, and deletes the document's pending row.
-// The reopen marks the document owed (MarkReopenOwedAskDocuments), and one resumption pass
-// settles it on the open issue, which restores the ask as a returning block's ask is restored.
+// the ask retracted and saves its block resolved, as its retracted ask's node holds it
+// (keptAskState), and deletes the document's pending row. The reopen marks the document owed
+// (MarkReopenOwedAskDocuments), and one resumption pass settles it on the open issue, which
+// restores the ask as a returning block's ask is restored.
 func TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, fake := settleReturnedAskBlockWhileClosed(t)
@@ -444,9 +445,10 @@ func TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved(t *te
 // TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen: alice deletes the block of
 // an open ask on the open issue, which a settlement retracts; DOC-1 closes in the database alone,
 // a day ahead, so the close margin admits her undo, which brings the block back; and the
-// resumption settles the document on the closed issue, saving the block as it came back and
-// leaving the ask retracted. It returns the service, the document, alice and the service's fake
-// clock once that settlement has committed, with the document owing nothing.
+// resumption settles the document on the closed issue, saving the block resolved, as its
+// retracted ask's node holds it (keptAskState), and leaving the ask retracted. It returns the
+// service, the document, alice and the service's fake clock once that settlement has committed,
+// with the document owing nothing.
 func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Actor, *clocktest.Fake) {
 	t.Helper()
 	service, artifactID, fake := newClosedAskServiceOnFake(t)
