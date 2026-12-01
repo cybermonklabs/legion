@@ -18,7 +18,8 @@ import (
 // The words of a check state the testing move reads, as Dispatch publishes them in
 // check.state_changed (intake.DispatchCheckState).
 const (
-	stateYes = "yes"
+	// stateYes is a check that passes at the head, as record spells it.
+	stateYes = record.StateYes
 	// reasonNoResult is a check with no result at the head.
 	reasonNoResult = "no_result"
 	// reasonReadFailed is a state Dispatch published because a read it needed failed.
@@ -30,9 +31,11 @@ const (
 // each check that does not pass with why, as the implementer's task and the architect's notice name
 // it. A judgement with neither passes.
 type testingJudgement struct {
-	// Waiting is each check whose state is not conclusive: one with no state, or, reading every
-	// check, one a CI job runs whose job has not ended at the head, or whose end Dispatch could not
-	// read (cicase.NotEnded), while its state names no result (no_result, read_failed).
+	// Waiting is each check whose state is not conclusive: one with no state, which may yet name
+	// the case of a CI job, so a judgement that leaves those out leaves it out only once its
+	// state does; or, in a run that takes no fix, one a CI job runs whose job has not ended at
+	// the head, or whose end Dispatch could not read (cicase.NotEnded), while its state names no
+	// result (no_result, read_failed).
 	Waiting []string
 	// Failing is each check with a conclusive state that is not yes, with that state and its
 	// reason: k2 no for fail, k3 unknown for pass_and_fail, k4 unknown for read_failed.
@@ -48,15 +51,22 @@ type testingJudgement struct {
 // job's case (ci_case) there.
 //
 // leaveCI leaves out each check a CI job runs, the one whose held state names its job's case,
-// whatever that state is: the testing move passes Config.TestingLeavesCI, which the daemon wires
-// false. Reading every check, one a CI job runs whose job has not ended at the head, or whose end
+// whatever that state is: its failure is the fix's or the owner's (fixRule), or reaches the
+// implementer by its own message where no fix takes it (tellCIFailure), and the end of the task
+// holds it until it passes at the task's head (retroHold), so the testing step judges only the
+// checks that no CI job runs. The move passes it for a run that takes a fix alone
+// (record.Store.RunFixesCI, decideTesting): a run started before this release has no fix to
+// answer such a failure and no hold at its end to catch it, so it reads every check as it does
+// today (dispatch://INFRA-3570 R20, "A release changes no issue that runs").
+//
+// Reading every check, one a CI job runs whose job has not ended at the head, or whose end
 // Dispatch could not read (cicase.NotEnded: its run has not concluded, no run of its name is on
-// the head, Dispatch holds no head to read at, GitHub did not answer, a result of the job named no
-// repository Dispatch could resolve, or the read had not started when its batch's bound ended),
-// waits as well while its state names no result: no_result, or read_failed where Dispatch could
-// not read the job. That is no state the check ends at, so the move sends such a check back only
-// once its job ended there without a pass. A fail or a pass and a fail is a fail whatever its CI
-// run says.
+// the head, Dispatch holds no head to read at, GitHub did not answer, a result of the job named
+// no repository Dispatch could resolve, or the read had not started when its batch's bound
+// ended), waits as well while its state names no result: no_result, or read_failed where
+// Dispatch could not read the job. That is no state the check ends at, so the move sends such a
+// check back only once its job ended there without a pass. A fail or a pass and a fail is a fail
+// whatever its CI run says.
 //
 // Every other state of a check judged is conclusive, and one that is not yes fails: a fail, a pass
 // and a fail, and a state Dispatch published because a read it needed failed (read_failed) of a
@@ -111,8 +121,9 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // holds through the record's (record.Store.StatesFenceReached), since each event the tester's
 // results caused has a serial at or below it: below that fence the states held may be the ones from
 // before those results. At the fence it decides only once every check it reads holds a conclusive
-// state there (judgeStates with Config.TestingLeavesCI: every check, those a CI job runs among
-// them, as the daemon wires it; only the checks that no CI job runs where it is on): a head with no
+// state there (judgeStates: the checks that no CI job runs in a run that takes a fix
+// (record.Store.RunFixesCI), and every check, those a CI job runs among them, in a run that takes
+// none, as it reads today): a head with no
 // set held, or a check the judgement waits for, a check with no state among them, moves nothing,
 // whatever the other checks read, since a later state of the waiting check changes what the task
 // must name. Then every check it reads passing moves the issue on to the task's next step, and the
@@ -142,10 +153,17 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI)
+	// A run that takes no fix reads every check, as it does before this release: nothing opens a
+	// fix for a CI failure of such a run and no hold at its end waits for the check to pass
+	// (retroHold), so leaving those checks out would end its task with no step that read them.
+	fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	judgement, judged := judgeStates(held, fixesCI)
 	switch {
 	case !judged:
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForSet})
+		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForSet, PullRequestHead: offHead(head, pr)})
 	case len(judgement.Waiting) > 0:
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting})
 	case len(judgement.Failing) > 0:
@@ -192,9 +210,11 @@ const (
 // testingMove is one wait or one move back of the testing move at the tested head Head
 // (decideTesting): a wait names what it waits for (WaitsFor), the fence's serial (Serial) and the
 // checks whose states it waits for (Waiting); a move back has no WaitsFor, and names each check
-// that does not pass (Failing). Its sentence is the words of the task of the step the work goes
-// back to and of the architect's notice, and its notice carries the sentence and these values, so
-// the words and the fields are one value.
+// that does not pass (Failing). A wait for the set of a head that no open pull request heads names
+// the head the pull request stands at instead (PullRequestHead), since no state will come there.
+// Its sentence is the words of the task of the step the work goes back to and of the architect's
+// notice, and its notice carries the sentence and these values, so the words and the fields are
+// one value.
 type testingMove struct {
 	Head            string
 	WaitsFor        string
@@ -202,6 +222,16 @@ type testingMove struct {
 	Waiting         []string
 	Failing         []record.FailingCheck
 	PullRequestHead string
+}
+
+// offHead is the head the open pull request pr stands at where the tested head is another commit,
+// "" where pr is no open pull request or heads the tested head: a set of check states at a commit
+// that heads no pull request never comes, which the testing move's wait then says (offHeadWaitReason).
+func offHead(tested string, pr *record.PullRequest) string {
+	if _, head := taskHead(pr); head != tested {
+		return head
+	}
+	return ""
 }
 
 // sentence is the move in words, written from its fields alone.
@@ -213,6 +243,9 @@ func (m testingMove) sentence() string {
 	case waitsForFence:
 		return fmt.Sprintf("the move waits for Dispatch's check states through serial %d at %s", m.Serial, m.Head)
 	case waitsForSet:
+		if m.PullRequestHead != "" {
+			return offHeadWaitReason(m.Head, m.PullRequestHead)
+		}
 		return "the move waits for Dispatch's states at " + m.Head
 	case waitsForChecks:
 		return "the move waits for the states of " + strings.Join(m.Waiting, ", ") + " at " + m.Head
@@ -274,12 +307,11 @@ func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the agent's objects are written from, where they are written: transition calls it beside
 // noticeFor for the tester's moves back and on (TriggerTesterFailed, TriggerTesterPassed), with
 // the phase moved to, its head and why.Testing, and testingWaits, at the completion, with waits,
-// the wait's head and the move it gives notice. Its attributes are issue, head, leave_ci (the
-// engine's TestingLeavesCI), move, and, only where m is set, waits_for, waiting and failing (the
-// ids of m's failing checks), so a move with no testingMove logs no check and reads no field of a
-// nil m. decideTesting logs nothing itself.
+// the wait's head and the move it gives notice. Its attributes are issue, head, move, and, only
+// where m is set, waits_for, waiting and failing (the ids of m's failing checks), so a move with
+// no testingMove logs no check and reads no field of a nil m. decideTesting logs nothing itself.
 func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m *testingMove) {
-	args := []any{"issue", issue, "head", head, "leave_ci", e.cfg.TestingLeavesCI, "move", move}
+	args := []any{"issue", issue, "head", head, "move", move}
 	if m != nil {
 		failing := make([]string, 0, len(m.Failing))
 		for _, check := range m.Failing {
@@ -304,6 +336,12 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // implementer at once, in the same transaction and in any phase (tellCIFailure): the failure does
 // not wait for the tester's or the reviewer's step to end, and it moves nothing.
 //
+// What the daemon holds at the head is read before the writes, and each write's answer is kept, so
+// an accepted change (acceptedChange of the check's state, acceptedSetChange of the head's set)
+// gives each current reader of a task that takes a fix one prompt to read Dispatch again
+// (promptReaders). A higher sequence with the same content changes nothing, and a lower one the
+// store refused tells nothing.
+//
 // While the issue is in testing and its tester has completed, the event decides the testing move
 // again (decideTesting), whatever head it names: an event at another head can still be the one the
 // fence waits for. In any other phase, and before the tester's completion, it is held and moves
@@ -313,38 +351,46 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
+	held, err := e.store.HeadStates(ctx, tx, fact.Key, fact.Repo, fact.Head)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	setWritten, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	stateWritten := false
+	var changed []record.CIStateSnapshot
 	if fact.Check != "" {
-		failed := ciJobFailed(fact.State, fact.CICase)
-		var before record.CheckState
-		var wasHeld bool
-		if failed {
-			held, err := e.store.HeadStates(ctx, tx, fact.Key, fact.Repo, fact.Head)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			before, wasHeld = held.States[fact.Check]
-		}
+		before, wasHeld := held.States[fact.Check]
 		state := record.CheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
 			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
 		newer, err := e.store.PutCheckState(ctx, tx, state)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		changed = changed || newer
-		if failed && newer && !(wasHeld && sameFailure(before, state)) {
+		stateWritten = newer
+		if ciJobFailed(fact.State, fact.CICase) && newer && !(wasHeld && sameFailure(before, state)) {
 			if err := e.tellCIFailure(ctx, tx, *issue, state); err != nil {
 				return intake.Result{}, err
 			}
 		}
+		if acceptedChange(newer, wasHeld, before, state) {
+			changed = append(changed, snapshotOf(state))
+		}
+	}
+	var set *[]string
+	if acceptedSetChange(setWritten, held.Checks, fact.Checks) {
+		checks := append([]string{}, fact.Checks...)
+		set = &checks
+	}
+	if err := e.promptReaders(ctx, tx, *issue, fact, changed, set); err != nil {
+		return intake.Result{}, err
 	}
 	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
 		return intake.Result{}, err
 	}
-	if changed {
+	if setWritten || stateWritten {
 		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
 			"state", fact.State, "reason", fact.Reason)
 	}
@@ -363,11 +409,10 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 }
 
 // ciJobFailed says whether a state of a check is one of a check a CI job runs whose job ended at
-// its head without a pass: the state names a CI case that is an end, as this module's own list of
-// the cases that are not (cicase.NotEnded) says, the case is not a success, and the state is not
-// yes. A cancelled or skipped job ended without a pass too.
+// its head without a pass: the state names a CI case that is an end, the case is not a success,
+// and the state is not yes. A cancelled or skipped job ended without a pass too.
 func ciJobFailed(state, ciCase string) bool {
-	return ciCase != "" && !cicase.NotEnded(ciCase) && ciCase != "success" && state != stateYes
+	return cicase.Ended(ciCase) && ciCase != "success" && state != stateYes
 }
 
 // sameFailure says whether two states of one check at one head say the same failure: the same
@@ -377,14 +422,21 @@ func sameFailure(a, b record.CheckState) bool {
 }
 
 // tellCIFailure tells the implementer of issue that state, a check a CI job runs, fails at its
-// head: one message on the implementer's role topic (record.RoleMessage) naming the pull request,
-// the check, the head, the job's case and the state, written in the state event's own transaction.
-// The implementer reads the job's log and decides whose failure it is. Only a state at the head of
-// the open pull request on record, in its repository, is told: a head the pull request has left is
-// no head the implementer works on. It tells no other role, starts no implementer and moves
-// nothing, so the tester or the reviewer that works goes on. Linger holds a member of a closed tree
-// where it stood (record.TreeLingers), so nobody is told there, as tellChecks tells nobody.
+// head: one message on the implementer's role topic (ciFailureMessage) naming the pull request,
+// the check, the head, the job's case and the state, written in the state event's own transaction,
+// and once it is queued the line `workflow: the implementer is told of a failed CI job`, written
+// from that row. The implementer reads the job's log and decides whose failure it is. Only a state
+// at the head of the open pull request on record, in its repository, is told: a head the pull
+// request has left is no head the implementer works on. It tells no other role, starts no
+// implementer and moves nothing, so the tester or the reviewer that works goes on. Linger holds a
+// member of a closed tree where it stood (record.TreeLingers), so nobody is told there, as
+// tellChecks tells nobody. A task whose run takes a fix (record.PlanTask.FixesCI) is told nothing
+// here: the fix rule (fixRule) gives the failure to the step that holds it, or starts the fix, so
+// the implementer hears it once.
 func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, state record.CheckState) error {
+	if fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation); err != nil || fixesCI {
+		return err
+	}
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
 		return err
@@ -399,18 +451,28 @@ func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
+	for _, to := range addressed {
+		row := ciFailureMessage(string(to.token), pr.Number, state)
+		if err := e.enqueue(ctx, tx, to.issue, row); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the implementer is told of a failed CI job", "issue", issue.Key, "pull_request", row.PullRequest,
+			"check", row.Check, "repo", state.Repo, "head", row.Head, "ci_case", row.CICase)
+	}
+	return nil
+}
+
+// ciFailureMessage is the implementer's message that state fails at the head of pull request
+// number, sent to the role holder token: its fields are the pull request, the state's head, check
+// and job's case, and its body is written from those fields and the state's answer (its state, and
+// its reason where it has one).
+func ciFailureMessage(token string, number int, state record.CheckState) record.RoleMessage {
+	message := record.RoleMessage{Role: token, PullRequest: number, Head: state.Head, Check: state.Check, CICase: state.CICase}
 	answer := state.State
 	if state.Reason != "" {
 		answer += " (" + state.Reason + ")"
 	}
-	body := fmt.Sprintf("Pull request #%d: check %s fails at %s, where its CI job ended %s; its state there is %s. Nothing moved on it: read the job's log and decide whose failure it is.",
-		pr.Number, state.Check, state.Head, state.CICase, answer)
-	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
-			return err
-		}
-	}
-	e.logOnCommit(ctx, "workflow: the implementer is told of a failed CI job", "issue", issue.Key, "check", state.Check,
-		"repo", state.Repo, "head", state.Head, "ci_case", state.CICase)
-	return nil
+	message.Body = fmt.Sprintf("Pull request #%d: check %s fails at %s, where its CI job ended %s; its state there is %s. Nothing moved on it: read the job's log and decide whose failure it is.",
+		message.PullRequest, message.Check, message.Head, message.CICase, answer)
+	return message
 }
