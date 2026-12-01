@@ -37,14 +37,16 @@
 // from its blobs, one changed file at a time (Guard.fileLines), so the pass holds the record in
 // hand, the detector's cost of scanning it, one commit's author, committer and message, and of one
 // file the commit's file whole, the set of its distinct lines and one line of the file it is
-// compared with, held whole however long, at most blobBound bytes of file:
-// a text file above that refuses the push. A merge is read from its combined diff as git writes it
+// compared with, at most blobBound bytes of file: a text file above that refuses the push. Whether
+// a file with a zero byte is binary, git's own diff decides (Guard.binaries). A merge is read from
+// its combined diff as git writes it
 // (Guard.addedLines), one line held whole, a few times over (the reader's buffer, the record's
 // text, the detector's lower-cased copy), however long it is: a line is neither split, since a
 // match could cross the split and pass unread, nor refused for its length, which would refuse
 // pushes the rules pass. A push of a 73 MB line took 416 MiB; a hook the kernel stops for its
 // memory refuses the push. What grows with the push is the list of its commits, about one line of
-// a commit's id each.
+// a commit's id each, and with one commit the entries of its files with a zero byte git is still
+// to be asked about, never their blobs.
 //
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two
@@ -155,20 +157,22 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
-	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines):
-	// 32 MiB, which New sets and a test of this package lowers. The read holds at most the
-	// commit's file whole, a set of its distinct lines, and one line of the file it is compared
-	// with, held whole however long, while that file is read. A text file above the bound refuses
-	// the push as a setup failure: a file passed over, or read in part, would publish lines the
-	// rules never read.
+	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
+	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
+	// A text file above it refuses the push: a file passed over, or read in part, would publish
+	// lines the rules never read.
 	blobBound int64
+	// numstatBound is the most bytes of paths, each with one byte more, one git diff-tree
+	// --numstat call takes (Guard.binaries): 64 KiB, which New sets, well within the pod's ARG_MAX
+	// of 2,097,152 bytes with room for the environment. More paths make more calls.
+	numstatBound int
 }
 
 // New is a guard with opts' seams. It resolves no check: the shared check publishes often, and a
 // guard that resolved one at start would keep running a copy the current rules have moved past, so
 // every call resolves it again.
 func New(opts Options) *Guard {
-	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback, blobBound: 32 << 20}
+	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback, blobBound: 32 << 20, numstatBound: 64 << 10}
 	if opts.Curl != "" {
 		g.curl = opts.Curl
 	}

@@ -58,19 +58,14 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 }
 
 // A file is binary by its own content, a zero byte in its first 8000 bytes, and by git's own diff,
-// which then decides from its attributes and drivers (diff_filespec_is_binary); -diff, binary and
-// the rest of .gitattributes change nothing for a file with no zero byte: a file .gitattributes
-// marks -diff or binary is read as text, the .gitattributes the pushed commit adds itself
-// included, where git's own diff would write "Binary files ... differ" for it and no line of it
-// would reach the rules. The files of a commit of one parent are read as blobs, which no
-// attribute touches. A file that holds a zero byte in its first 8000 bytes adds no line where
-// git's diff calls it binary, and a commit that adds a line to such a file adds none, although
-// the zero byte is in no line it adds. Each row with a zero byte is read where main's patch of
-// the same commit shows its line, and passes where that patch shows "Binary files ... differ":
-// the diff attribute set, a driver whose diff.<name>.binary is false, and git's fallback driver
-// default with diff.default.binary false, for no attribute or a driver no diff.<name> key
-// defines, make it text; a driver the config defines (diff.<name>.binary true or auto, or any
-// other key of it), a built-in driver, and -diff leave it binary.
+// which then decides from its attributes and drivers (diff_filespec_is_binary). -diff, binary and
+// the rest of .gitattributes, the pushed commit's own included, change nothing for a file with no
+// zero byte, where git's own diff would write "Binary files ... differ" for it. A binary file adds
+// no line, and a line added to one adds none. Each row with a zero byte follows main's patch of the
+// same commit: diff set, a driver whose diff.<name>.binary is false, and the default driver's
+// diff.default.binary false, for no attribute or a driver no diff.<name> key defines, make it
+// text; a driver the config defines (binary true or auto, or any other key), python and -diff
+// leave it binary.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
@@ -80,6 +75,9 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 		// config is the repository's own config the case sets, each key to its value, with git
 		// config <key> <value> in the pushed repository after pushOf; nil for none.
 		config map[string]string
+		// numstatBound, where it is not 0, stands in for the guard's bound of path bytes a numstat
+		// call takes.
+		numstatBound int
 		// want is the report, and nil where the push passes.
 		want []string
 	}{
@@ -186,6 +184,15 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			added:  map[string]string{".gitattributes": "notes.lock -diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
 			config: map[string]string{"diff.unset.binary": "false"},
 		},
+		// One numstat call a path: a.lock, b.lock and d.lock are text under diff, c.bin binary by
+		// its content, so a call left out would read c.bin as text, and only d.lock names the host.
+		{
+			name: "more files with a zero byte than one numstat call takes, the last naming the host",
+			added: map[string]string{".gitattributes": "*.lock diff\n", "a.lock": "\x00a\n", "b.lock": "\x00b\n",
+				"c.bin": "\x00\n" + named, "d.lock": "\x00\n" + named},
+			numstatBound: 1,
+			want:         []string{"d.lock: " + leakguardtest.RulesHostClass},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
@@ -193,6 +200,9 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 				fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "config", key, tc.config[key])
 			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			if tc.numstatBound > 0 {
+				guard.numstatBound = tc.numstatBound
+			}
 			wantReport(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)), tc.want...)
 		})
 	}
@@ -528,12 +538,10 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var records []Record
-			ctx := bound(t)
-			attrs := &diffAttrs{g: guard, ctx: ctx, dir: repo}
-			err := attrs.close(guard.commitRecords(ctx, repo, tc.commit, attrs, func(record Record) error {
+			err := guard.commitRecords(bound(t), repo, tc.commit, func(record Record) error {
 				records = append(records, record)
 				return nil
-			}))
+			})
 			if err != nil {
 				t.Fatalf("read the commit: %v", err)
 			}

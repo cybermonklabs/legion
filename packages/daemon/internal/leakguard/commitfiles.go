@@ -3,6 +3,7 @@ package leakguard
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -10,47 +11,40 @@ import (
 )
 
 // fileLines hands emit the lines one commit of at most one parent adds, each as a record of the
-// file it is added to and of the line of that file it stands at, read from the commit's blobs. The
-// files are the entries of diff-tree's raw listing of the commit against its parent, a root
-// commit's against the tree that holds nothing (diffTree's --root), read as git writes them, one
-// field at a time (eachField), so that a commit that renames thousands of files holds one entry
-// at a time and no git's command line grows with them:
+// file it is added to and of its line in that file, read from the commit's blobs. The files are
+// the entries of diff-tree's raw listing against the parent, a root commit's against the tree
+// that holds nothing, read one field at a time (eachField), so that a commit that renames
+// thousands of files holds one entry at a time:
 //
 //	git diff-tree -r -M --no-commit-id [--root] --raw -z <commit>
 //
-// Renames are found (-M), so that a file the commit renames is compared with the file it is
-// renamed from (rawHead says which file each entry is compared with). A line the commit adds is a
-// line of its file, blank ones aside, that the file it is compared with does not hold, each
-// compared with its line ending off (lineText): a line that file holds is text the destination
-// holds already, wherever the commit puts it, since the rules read a line's text alone. Its
-// record carries the commit's path and its line of the commit's file, counted from 1 with blank
-// lines among them, and the records come in the order the listing names the files and, within a
-// file, in the file's own order.
+// A line the commit adds is a line of its file, blank ones aside, that the file it is compared
+// with (rawHead) does not hold, compared with its line ending off (lineText): a line that file
+// holds the destination holds already. Its record carries the commit's path and its line, counted
+// from 1, in the listing's order and the file's own, but for the entries held back (below).
 //
-// The files are read as blobs, through one cat-file --batch (blobBatch), which applies no
-// attribute, so a file .gitattributes marks -diff or binary is read as any other is, the pushed
-// commit's own .gitattributes included, but for one attribute: a file is binary as git's own diff
-// tells one, a zero byte in its first 8000 bytes (xdiff-interface.c's buffer_is_binary), unless
-// its diff attribute or its driver's config makes it text (diffAttrs.textual). A binary file of the
-// commit's adds no line, and a binary file it is compared with holds none; either is passed over
-// unkept, whatever its size. A file diff makes text is read as any text file is, bound included.
+// The files are read as blobs through one cat-file --batch (blobBatch), which applies no
+// attribute. The guard reads no attribute and no config of its own: a file whose first 8000 bytes
+// hold a zero byte is binary or text as git's own diff decides (Guard.binaries), and every other
+// file is text. A binary file adds no line and holds none, passed over unkept, whatever its size.
+// git is asked once the listing has been read, at most twice a commit (Guard.heldLines): the
+// listing holds back each entry whose own file's head holds a zero byte, and each whose own file
+// has a line left to compare with a file whose head holds one. What is held is entries, never a
+// blob, and their records come after every other entry's, in the listing's order.
 //
-// The read is bounded, since an issue pod's roles share one memory limit. A text file it takes,
-// the commit's own or the one it is compared with, is read only where it is at most blobBound
-// bytes, and one above that refuses the push as a setup failure naming the file and its size: a
-// file passed over would pass every line of it, and a file read in part would pass the rest. The
-// commit's file is read whole, and the file it is compared with a line at a time, never whole:
-// once it has shown every line of the commit's file, the rest of it is passed over uncompared.
-// That file is never asked of cat-file where the commit's file holds no line to take, which is
-// every one where the commit's file is binary; so such a file the repository lacks, or that a
-// partial clone's fetch of fails, refuses nothing. The batch starts at the first entry that has a
-// blob to read, so a commit with none starts no cat-file, and a listing that holds an entry of a
-// shape diff-tree does not write fails the read (rawShape).
-func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, attrs *diffAttrs, emit func(Record) error) error {
+// A text file, the commit's own or the one it is compared with, is read only where it is at most
+// blobBound bytes, and one above that refuses the push: a file passed over, or read in part, would
+// pass lines unread. The commit's file is read whole, and the file it is compared with a line at a
+// time, passed over once it has shown every line of the commit's, and never asked of cat-file
+// where the commit's file has no line to take. A listing of a shape diff-tree does not write fails
+// the read (rawShape).
+func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
 	var batch *blobBatch
 	// entry is the listing's entry being read, and paths how many of its paths are still to come.
 	var entry rawEntry
 	paths := 0
+	// held are the entries the listing holds back, in its order.
+	var held []heldEntry
 	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
 		err := eachField(out, 0, func(field []byte) error {
 			field, ended := bytes.CutSuffix(field, []byte{0})
@@ -79,19 +73,26 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 				entry.from = entry.path
 			}
 			if batch == nil {
-				started, err := g.startGit(ctx, dir, nil, "cat-file", "--batch")
+				started, err := g.startGit(ctx, dir, "cat-file", "--batch")
 				if err != nil {
 					return err
 				}
 				batch = &blobBatch{gitBatch: started}
 			}
-			return g.entryLines(batch, attrs, commit, entry, emit)
+			on, err := g.entryLines(batch, commit, entry, nil, nil, emit)
+			if on != holdNone {
+				held = append(held, heldEntry{entry, on})
+			}
+			return err
 		})
 		if err == nil && paths > 0 {
 			err = rawShape(commit)
 		}
 		return err
 	}, diffTree(parents, "--raw", "-z", commit)...)
+	if err == nil && len(held) > 0 {
+		err = g.heldLines(ctx, dir, batch, commit, held, emit)
+	}
 	if batch != nil {
 		err = batch.close(err)
 	}
@@ -165,12 +166,12 @@ func rawShape(commit string) error {
 	return fmt.Errorf("git diff-tree of commit %s wrote an entry of a shape it does not write", short(commit))
 }
 
-// entryLines hands emit the lines the commit's file of entry adds (Guard.fileLines), its blob and
-// the parent's it is compared with read through batch, each asking attrs of its own path. A file
-// that could not be read fails naming the commit and the file's path, as a file above the bound
-// does. While the parent's file is read, own holds the commit's lines that file has not shown yet,
-// and once none is left the rest of the file is passed over uncompared.
-func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, entry rawEntry, emit func(Record) error) error {
+// entryLines hands emit the lines the commit's file of entry adds (Guard.fileLines). ours and
+// theirs are git's answers for the commit's files and the parent's (Guard.binaries): true is a
+// binary file, never asked of cat-file, and a nil map is git not yet asked, where a file whose head
+// holds a zero byte holds the entry back, its blob passed over, and entryLines answers that file.
+// own is the commit's lines the parent's file has not shown yet.
+func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, ours, theirs map[string]bool, emit func(Record) error) (hold, error) {
 	// unread is the failure of the read of the file at path, whose owner whose names: err, and
 	// where err is nil the file's size, size bytes, above the bound.
 	unread := func(whose, path string, size int64, err error) error {
@@ -179,13 +180,20 @@ func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, en
 		}
 		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a commit's file is read up to", whose, shownText(path), size, g.blobBound)
 	}
-	file, over, err := batch.text(entry.ours, g.blobBound, func() (bool, error) { return attrs.textual(entry.path) })
-	if err != nil || over > 0 {
-		return unread("commit "+short(commit)+"'s", entry.path, over, err)
+	if ours[entry.path] {
+		return holdNone, nil
 	}
-	// own is nil where the commit's file is compared with no file.
+	file, zero, over, err := batch.text(entry.ours, g.blobBound, ours != nil)
+	switch {
+	case err != nil || over > 0:
+		return holdNone, unread("commit "+short(commit)+"'s", entry.path, over, err)
+	case zero:
+		return holdOurs, nil
+	}
+	// own is nil where the commit's file is compared with no file, or with one git calls binary,
+	// which holds no line.
 	var own map[string]bool
-	if entry.theirs != "" {
+	if entry.theirs != "" && !theirs[entry.from] {
 		own = map[string]bool{}
 		for line := range strings.Lines(file) {
 			if text := lineText(line); strings.TrimSpace(text) != "" {
@@ -194,18 +202,20 @@ func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, en
 		}
 	}
 	if len(own) > 0 {
-		over, err := batch.eachLine(entry.theirs, g.blobBound, func() (bool, error) { return attrs.textual(entry.from) }, func(line []byte) bool {
+		zero, over, err := batch.eachLine(entry.theirs, g.blobBound, theirs != nil, func(line []byte) bool {
 			// The lookup reads the line without a copy of it, which delete makes.
 			if own[string(line)] {
 				delete(own, string(line))
 			}
 			return len(own) > 0
 		})
-		if err != nil || over > 0 {
-			return unread("the parent of commit "+short(commit)+"'s", entry.from, over, err)
-		}
-		if len(own) == 0 {
-			return nil
+		switch {
+		case err != nil || over > 0:
+			return holdNone, unread("the parent of commit "+short(commit)+"'s", entry.from, over, err)
+		case zero:
+			return holdTheirs, nil
+		case len(own) == 0:
+			return holdNone, nil
 		}
 	}
 	at := 0
@@ -216,10 +226,133 @@ func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, en
 			continue
 		}
 		if err := emit(Record{Label: entry.path, Text: text, Path: entry.path, FirstLine: at}); err != nil {
+			return holdNone, err
+		}
+	}
+	return holdNone, nil
+}
+
+// hold is the file of an entry whose head holds a zero byte git has not been asked about: none,
+// the commit's own, or the parent's file it is compared with (Guard.entryLines).
+type hold int
+
+const (
+	holdNone hold = iota
+	holdOurs
+	holdTheirs
+)
+
+// heldEntry is an entry the listing held back, and the file that holds it (Guard.fileLines).
+type heldEntry struct {
+	rawEntry
+	on hold
+}
+
+// heldLines hands emit the lines of held, in the listing's order (Guard.fileLines): those held on
+// the commit's file with git's answer for those files, then those held on the parent's file, some
+// of them by that read, with both answers.
+func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, commit string, held []heldEntry, emit func(Record) error) error {
+	var ours map[string]bool
+	var paths []string
+	for _, entry := range held {
+		if entry.on == holdOurs {
+			paths = append(paths, entry.path)
+		}
+	}
+	if len(paths) > 0 {
+		var err error
+		if ours, err = g.binaries(ctx, dir, commit, emptyTree(commit), commit, paths); err != nil {
 			return err
 		}
 	}
+	paths = paths[:0]
+	for i := range held {
+		if held[i].on == holdOurs {
+			var err error
+			if held[i].on, err = g.entryLines(batch, commit, held[i].rawEntry, ours, nil, emit); err != nil {
+				return err
+			}
+		}
+		if held[i].on == holdTheirs {
+			paths = append(paths, held[i].from)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	theirs, err := g.binaries(ctx, dir, commit, emptyTree(commit), commit+"^", paths)
+	if err != nil {
+		return err
+	}
+	for _, entry := range held {
+		if entry.on == holdTheirs {
+			if _, err := g.entryLines(batch, commit, entry.rawEntry, ours, theirs, emit); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// emptyTree is the tree that holds nothing, in the hash commit's id is of (64 hex digits: SHA-256).
+func emptyTree(commit string) string {
+	if len(commit) == 64 {
+		return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	}
+	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+}
+
+// binaries is which of paths git's own diff calls binary in to, commit or its parent, against the
+// tree that holds nothing, so that git decides each blob of to on its own, from its content, its
+// diff attribute and its driver's config, and reads no blob of another commit, which a partial
+// clone can lack:
+//
+//	git --literal-pathspecs diff-tree -r -z --numstat --no-renames <from> <to> -- <paths>
+//
+// Each field, "<added>\t<deleted>\t<path>\0", is cut at its first two tabs, a path can hold one,
+// and "-" for both counts is binary. A call takes at most numstatBound bytes of paths. A path git
+// calls text, or prints nothing for, is read as text. Another shape, or git's failure, fails.
+func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, paths []string) (map[string]bool, error) {
+	binary := map[string]bool{}
+	for len(paths) > 0 {
+		n, size := 0, 0
+		for n < len(paths) && (n == 0 || size+len(paths[n])+1 <= g.numstatBound) {
+			size += len(paths[n]) + 1
+			n++
+		}
+		var shape error
+		_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
+			return eachField(out, 0, func(field []byte) error {
+				added, rest, _ := bytes.Cut(field, []byte{'\t'})
+				deleted, path, ok := bytes.Cut(rest, []byte{'\t'})
+				path, ended := bytes.CutSuffix(path, []byte{0})
+				switch {
+				case !ok || !ended || len(path) == 0:
+				case string(added) == "-" && string(deleted) == "-":
+					binary[string(path)] = true
+					return nil
+				case counted(added) && counted(deleted):
+					return nil
+				}
+				shape = fmt.Errorf("git diff-tree --numstat of commit %s wrote a field of a shape it does not write", short(commit))
+				return shape
+			})
+		}, append([]string{"--literal-pathspecs", "diff-tree", "-r", "-z", "--numstat", "--no-renames", from, to, "--"}, paths[:n]...)...)
+		switch {
+		case err == nil:
+		case shape != nil && errors.Is(err, shape):
+			return nil, err
+		default:
+			return nil, fmt.Errorf("git diff-tree --numstat of commit %s: %w", short(commit), err)
+		}
+		paths = paths[n:]
+	}
+	return binary, nil
+}
+
+// counted is whether field is a count of lines as numstat writes one: decimal digits.
+func counted(field []byte) bool {
+	return len(field) > 0 && len(bytes.TrimLeft(field, "0123456789")) == 0
 }
 
 // lineText is line with its line ending off: a trailing "\n", then one trailing "\r". It is the

@@ -10,8 +10,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // binaryHead is how much of a file git's diff reads to tell whether it is binary
@@ -19,11 +17,11 @@ import (
 const binaryHead = 8000
 
 // gitBatch is one git that answers its reader one question at a time on its standard input, each
-// answer read as git writes it: cat-file --batch (blobBatch) and check-attr --stdin (diffAttrs). A
-// question is written just before its answer is read, so git answers nothing the reader does not
-// ask, and the batch ends with close, which stops git where the reader stopped early.
+// answer read as git writes it: cat-file --batch, read a blob at a time (blobBatch). A question is
+// written just before its answer is read, so git answers nothing the reader does not ask, and the
+// batch ends with close, which stops git where the reader stopped early.
 type gitBatch struct {
-	// program is the git command the batch runs, args[0] of startGit: cat-file or check-attr.
+	// program is the git command the batch runs, args[0] of startGit: cat-file.
 	program string
 	// in is git's standard input, which each question is written to, and asks the reading end of
 	// it, which this process holds until git has ended (close): a write to in then never fails for
@@ -40,9 +38,9 @@ type gitBatch struct {
 	stderr bytes.Buffer
 }
 
-// startGit starts git args in dir as a batch, with env beyond the guard's environment, in a
-// goroutine of its own, its standard output written into the batch's pipe (child.stdout).
-func (g *Guard) startGit(ctx context.Context, dir string, env []string, args ...string) (*gitBatch, error) {
+// startGit starts git args in dir as a batch, in a goroutine of its own, its standard output
+// written into the batch's pipe (child.stdout).
+func (g *Guard) startGit(ctx context.Context, dir string, args ...string) (*gitBatch, error) {
 	asks, in, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("git %s's standard input could not be made: %w", args[0], err)
@@ -51,7 +49,7 @@ func (g *Guard) startGit(ctx context.Context, dir string, env []string, args ...
 	pipe, into := io.Pipe()
 	batch := &gitBatch{program: args[0], in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
 	go func() {
-		_, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
+		_, err := g.gitFed(ctx, child{dir: dir, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
 		// A read past the last thing git wrote meets git's own failure, where it failed.
 		_ = into.CloseWithError(err)
 		batch.ran <- err
@@ -91,8 +89,8 @@ func (b *gitBatch) close(failed error) error {
 }
 
 // answerError is an answer of batch's that is not what was asked of it, which close follows with
-// what git wrote on its standard error: a header of no blob (blobBatch.head), a blob cut short
-// (blobBatch.cut), and check-attr's answer of another path or attribute, or one cut short.
+// what git wrote on its standard error: a header of no blob (blobBatch.head) and a blob cut short
+// (blobBatch.cut).
 type answerError struct {
 	batch *gitBatch
 	err   error
@@ -105,7 +103,7 @@ func (e *answerError) Error() string { return e.err.Error() }
 // apiece would be hundreds of processes. A blob the reader does not name (head) is never asked
 // for, so git neither writes it nor, in a partial clone, fetches it; cat-file --batch flushes each
 // answer before it reads the next id unless --buffer is given. A blob cat-file does not answer
-// whole is an error, never a file read as empty.
+// whole is an error, never a file read as empty. cat-file applies no attribute.
 type blobBatch struct {
 	*gitBatch
 	// id is the blob being read, the one head asked for, which a blob cut short is named by (cut).
@@ -116,12 +114,10 @@ type blobBatch struct {
 }
 
 // head asks for blob id and reads its header and its first binaryHead bytes, or all of it where it
-// is shorter, and answers how many bytes of it are left and whether it is binary as git's diff
-// tells one: a zero byte among those bytes, unless textual, asked only then, answers that the
-// diff attribute of the file's path makes it text (diffAttrs.textual). The bytes are the batch's
-// own, good until the next head. A header of no blob fails quoting what cat-file answered
-// (answerError).
-func (b *blobBatch) head(id string, textual func() (bool, error)) (rest int64, head []byte, binary bool, err error) {
+// is shorter, and answers how many bytes of it are left and whether those bytes hold a zero byte,
+// zero, which git's own diff then decides (Guard.binaries). The bytes are the batch's own, good
+// until the next head. A header of no blob fails quoting what cat-file answered (answerError).
+func (b *blobBatch) head(id string) (rest int64, head []byte, zero bool, err error) {
 	b.id = id
 	if _, err := io.WriteString(b.in, id+"\n"); err != nil {
 		return 0, nil, false, err
@@ -144,57 +140,50 @@ func (b *blobBatch) head(id string, textual func() (bool, error)) (rest int64, h
 		return 0, nil, false, b.cut(err)
 	}
 	rest = size - int64(len(head))
-	if bytes.IndexByte(head, 0) < 0 {
-		return rest, head, false, nil
-	}
-	text, err := textual()
-	return rest, head, !text, err
+	return rest, head, bytes.IndexByte(head, 0) >= 0, nil
 }
 
-// text reads blob id as a text file of at most bound bytes and answers its content. A binary blob
-// (head, which asks textual) it passes over, answering no content, as of a file that holds no
-// line. A text blob above bound it leaves unread and answers its size, over, which the caller
-// refuses the read with, naming the file in its own words; over is 0 for every other blob. The
-// batch reads nothing after a blob left unread, and the caller ends it there (close).
-func (b *blobBatch) text(id string, bound int64, textual func() (bool, error)) (file string, over int64, err error) {
-	rest, head, binary, err := b.head(id, textual)
+// text reads blob id as a text file of at most bound bytes and answers its content. A blob whose
+// head holds a zero byte it reads only where textual, git having called it text, and else passes
+// over and answers zero. A text blob above bound it leaves unread and answers its size, over, 0 for
+// every other blob; the batch reads nothing after it, and the caller ends it there (close).
+func (b *blobBatch) text(id string, bound int64, textual bool) (file string, zero bool, over int64, err error) {
+	rest, head, zero, err := b.head(id)
 	if err != nil {
-		return "", 0, err
+		return "", false, 0, err
 	}
-	if binary {
-		return "", 0, b.skip(rest)
+	if zero && !textual {
+		return "", true, 0, b.skip(rest)
 	}
 	if size := int64(len(head)) + rest; size > bound {
-		return "", size, nil
+		return "", false, size, nil
 	}
 	var content strings.Builder
 	content.Grow(len(head) + int(rest))
 	content.Write(head)
 	if _, err := io.CopyN(&content, b.out, rest); err != nil {
-		return "", 0, b.cut(err)
+		return "", false, 0, b.cut(err)
 	}
-	return content.String(), 0, b.end()
+	return content.String(), false, 0, b.end()
 }
 
 // errEnough stops a read of a blob's lines whose reader wants no more of them (blobBatch.eachLine).
 var errEnough = errors.New("no more of the blob's lines are wanted")
 
-// eachLine reads blob id as text does, a text file of at most bound bytes, without holding it
-// whole: it hands fn each line of it as git writes it, one line held at a time (eachField), with
-// its line ending off (lineText), until fn answers false, and passes over the rest of the blob
-// unread. The line is the batch's own, good until fn returns. A binary blob (head, which asks
-// textual) it passes over, handing fn no line, and a text blob above bound it leaves unread and
-// answers its size, over, as text does.
-func (b *blobBatch) eachLine(id string, bound int64, textual func() (bool, error), fn func(line []byte) bool) (over int64, err error) {
-	rest, head, binary, err := b.head(id, textual)
+// eachLine reads blob id as text does, without holding it whole: it hands fn each line of it as
+// git writes it (eachField), its line ending off (lineText), until fn answers false, and passes
+// over the rest unread. The line is the batch's own, good until fn returns. A zero byte, a blob
+// above bound and textual are answered as text answers them.
+func (b *blobBatch) eachLine(id string, bound int64, textual bool, fn func(line []byte) bool) (zero bool, over int64, err error) {
+	rest, head, zero, err := b.head(id)
 	if err != nil {
-		return 0, err
+		return false, 0, err
 	}
-	if binary {
-		return 0, b.skip(rest)
+	if zero && !textual {
+		return true, 0, b.skip(rest)
 	}
 	if size := int64(len(head)) + rest; size > bound {
-		return size, nil
+		return false, size, nil
 	}
 	left := &io.LimitedReader{R: b.out, N: rest}
 	err = eachField(io.MultiReader(bytes.NewReader(head), left), '\n', func(line []byte) error {
@@ -204,11 +193,11 @@ func (b *blobBatch) eachLine(id string, bound int64, textual func() (bool, error
 		return nil
 	})
 	if err != nil && !errors.Is(err, errEnough) {
-		return 0, b.cut(err)
+		return false, 0, b.cut(err)
 	}
 	// What eachField read ahead of the line it stopped at is gone with it, so left holds just what
 	// git has still to write of the blob; where git's output ended early, skip finds it cut short.
-	return 0, b.skip(left.N)
+	return false, 0, b.skip(left.N)
 }
 
 // skip passes over the rest of the blob head read, rest bytes of it, unread.
@@ -239,72 +228,4 @@ func (b *blobBatch) cut(err error) error {
 		return &answerError{b.gitBatch, fmt.Errorf("git cat-file answered blob %s cut short", b.id)}
 	}
 	return err
-}
-
-// diffAttrs answers for one push whether gitattributes(5)'s diff makes a path text (textual),
-// through one git check-attr --stdin -z diff (gitBatch) in the push's repository, dir, started at
-// the first path asked and ended with the push's read (gitBatch.close). With no --source it reads
-// the work tree's .gitattributes, the index's and git's other attribute files, as git's own diff
-// does. GIT_FLUSH=1 has git answer each path as it reads it, as "<path>\0diff\0<value>\0".
-type diffAttrs struct {
-	// gitBatch is the check-attr, nil until the first path is asked.
-	*gitBatch
-	g   *Guard
-	ctx context.Context
-	dir string
-	// drivers is textual's answer for each value it has looked up, made with the check-attr.
-	drivers map[string]bool
-}
-
-// textual is whether diff makes a file with a zero byte at path text, as git's diff reads it: set
-// does, and any other value does where git config --type=bool --get diff.<value>.binary, run in
-// dir as every git of the push is and once a value (drivers), prints false; a key the config does
-// not hold leaves the file binary, and any other failure of git config, a bad bool among them,
-// fails naming the key and quoting git's standard error. check-attr answers a driver named set,
-// unset or unspecified as it answers diff, -diff and no attribute, so the first is read as text
-// with no lookup, and a file under -diff or no attribute as text where diff.unset.binary or
-// diff.unspecified.binary is false: more than git's diff reads, never less. An answer of another
-// path or attribute, or one cut short, fails naming path (answerError).
-func (a *diffAttrs) textual(path string) (bool, error) {
-	if a.gitBatch == nil {
-		var err error
-		if a.gitBatch, err = a.g.startGit(a.ctx, a.dir, []string{"GIT_FLUSH=1"}, "check-attr", "--stdin", "-z", "diff"); err != nil {
-			return false, err
-		}
-		a.drivers = map[string]bool{}
-	}
-	asked := path + "\x00"
-	if _, err := io.WriteString(a.in, asked); err != nil {
-		return false, err
-	}
-	// Each field keeps the zero byte that ends it, which one cut short lacks.
-	var answer [3]string
-	for i := range answer {
-		field, err := a.out.ReadString(0)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return false, err
-		}
-		answer[i] = field
-	}
-	value, ended := strings.CutSuffix(answer[2], "\x00")
-	if answer[0] != asked || answer[1] != "diff\x00" || !ended {
-		return false, &answerError{a.gitBatch, fmt.Errorf("git check-attr answered %q for the diff attribute of %s", strings.Join(answer[:], ""), shownText(path))}
-	}
-	if value == "set" {
-		return true, nil
-	}
-	if text, ok := a.drivers[value]; ok {
-		return text, nil
-	}
-	key := "diff." + value + ".binary"
-	var stderr bytes.Buffer
-	status, out, err := a.g.run(a.ctx, child{argv: gitArgv("config", "--type=bool", "--get", key), dir: a.dir, stderr: &stderr})
-	switch {
-	case err != nil:
-		return false, fmt.Errorf("git config --get %s: %w", shownText(key), procgroup.Said(err, gitSaid(stderr.String())))
-	case status > 1:
-		return false, fmt.Errorf("git config --get %s exited %d: %s", shownText(key), status, gitSaid(stderr.String()))
-	}
-	a.drivers[value] = status == 0 && strings.TrimSpace(out) == "false"
-	return a.drivers[value], nil
 }
