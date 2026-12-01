@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
-	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -69,16 +68,15 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const apiTestParallelism = 8
 
-// TestMain runs the package's tests through the Dispatch harness's Main, which drops their
-// databases and their templates, inside the broker harness's Run, which then drops the database
-// brokerstoretest.URL made the contract rows' broker schemas in. Both waits end at the bound
-// testdb.TeardownDeadline gives the test binary, and the broker's, which begins where the Dispatch
-// harness's may have reached that bound, still waits testdb's floor for its own drop.
+// TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
+// the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
+// The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
+// test's cleanup, so no broker harness wraps the run.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(brokerstoretest.Run(func() int { return storetest.Main(m) }))
+	os.Exit(storetest.Main(m))
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -155,6 +153,11 @@ type testServerOptions struct {
 	// settlement passes a delay that cannot fire before it finishes, because that
 	// settlement locks the same row and would otherwise queue behind the test.
 	settle time.Duration
+	// documentClock is the document service's Deps.Clock, which each room's settlement timer runs
+	// on beside the service's other bounds and waits (docs.Deps.Clock): nil is the real clock, and
+	// a test that drives a settlement passes a clocktest fake and moves it past settle. Set, it is
+	// also the moment the reference excerpt reconciliation stamps and judges its retries at.
+	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
@@ -216,7 +219,9 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on: nil is clock.Real(), and a test that drives a timer passes a clocktest.Fake.
+	// on, and which the deploy routes and every agent-state cutoff read their now from: nil is
+	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
+	// passes a clocktest.Fake.
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -262,6 +267,12 @@ type testServerOptions struct {
 	// answered gives that lookup a bound no run reaches, so a loaded machine cannot turn the
 	// answer into an unanswered lookup.
 	mentionLookupBound func(target string) time.Duration
+	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
+	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
+	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
+	// as live however long a loaded machine takes to reach the read; production's fifteen seconds
+	// would read a slow run's process as gone.
+	processLiveWindow time.Duration
 	// afterIssueLoad is the hold writeIssue runs once it has read the issue it writes under that
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
@@ -406,7 +417,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, Clock: options.documentClock,
 	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {
@@ -492,6 +503,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.mentionLookupBound = options.mentionLookupBound
+	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
 	served.withRelatedBound(options.relatedBound)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
@@ -1082,6 +1094,7 @@ func TestEventNotifyRules(t *testing.T) {
 		{name: "project creation", event: model.Event{Type: "project.created", Actor: user}, want: false},
 		{name: "repository project mapping", event: model.Event{Type: "settings.repo_project.updated", Actor: user}, want: false},
 		{name: "architecture source", event: model.Event{Type: "settings.architecture_source.updated", Actor: user}, want: false},
+		{name: "spec source", event: model.Event{Type: "settings.spec_source.updated", Actor: user}, want: false},
 		{name: "project default assignee", event: model.Event{Type: "settings.project_default_assignee.updated", Actor: user}, want: false},
 		{name: "user state", event: model.Event{Type: "user_state.updated", Actor: user}, want: false},
 		{name: "user thread state", event: model.Event{Type: "user_thread_state.updated", Actor: user}, want: false},
@@ -2258,6 +2271,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 // A link to a tab of an issue that is a view of the issue (the dashboard's pages file: the
 // Activity tab, `dispatch://<KEY>/activity`) is an edge to the issue, as a link to the issue is.
 func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",

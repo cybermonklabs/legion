@@ -121,6 +121,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Plugins":                             "runtime.kubernetes.plugins",
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
+	"Kubernetes.TestPostgresDisk":                    "runtime.kubernetes.test_postgres_disk (absent while the file sets none)",
 	"Kubernetes.RepositoryCache":                     "runtime.kubernetes.repository_cache",
 	"Kubernetes.IdleRelease":                         "runtime.kubernetes.idle_release",
 	"IdleReleaseConfig.IdleMinutes":                  "runtime.kubernetes.idle_release.idle_minutes",
@@ -404,7 +405,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"agent_secrets", "plugins", "setup", "test_postgres", "repository_cache", "idle_release",
+		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache", "idle_release",
 		"memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
@@ -720,6 +721,31 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), token[:10]) {
 		t.Fatalf("the settings hold the launch prefix's token: %s", encoded)
+	}
+}
+
+// The settings list a provider_keys variable that holds a token's run in any case by its entry
+// (`provider_keys entry <n>`), never as written: providerVarName takes capitals, so an upper-case
+// token pasted where the variable goes, such as an access key's id, passes the loader, and the
+// state route serves the settings to any caller and each boot sends them to Dispatch. An ordinary
+// variable is listed as written. The ids are made up, and joined so that no scanner of this file
+// reads one.
+func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
+	pasted := []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"}
+	cfg := minimalSettingsConfig(t)
+	cfg.ProviderKeys = []config.ProviderKey{{Env: pasted[0], Secret: "a"}, {Env: "OPENAI_API_KEY", Secret: "b"}, {Env: pasted[1], Secret: "c"}}
+	settings := SettingsOf(cfg)
+	if want := []string{"provider_keys entry 1", "OPENAI_API_KEY", "provider_keys entry 3"}; !slices.Equal(settings.ProviderKeys, want) {
+		t.Errorf("provider_keys = %q, want %q", settings.ProviderKeys, want)
+	}
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, token := range pasted {
+		if bytes.Contains(bytes.ToLower(encoded), []byte(strings.ToLower(token))) {
+			t.Errorf("the settings hold the variable pasted from a token: %s", encoded)
+		}
 	}
 }
 
@@ -1109,6 +1135,37 @@ func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
 			}
 			if string(encoded) != want {
 				t.Fatalf("settings.runtime.kubernetes.agent_secrets = %s, want %s", encoded, want)
+			}
+		})
+	}
+}
+
+// runtime.kubernetes.test_postgres_disk reaches the settings as the size the file wrote where it
+// sets one, and is absent where it does not, so a deployment that never set it reads byte for byte
+// as before the key existed. The maximal fixture sets the test database and its disk, so that
+// the answer's field walk realises the key; each case takes those two lines out and writes its own
+// after the fixture's last line, which is in the runtime.kubernetes block.
+func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T) {
+	base := strings.Replace(settingsFixtureFile, "    test_postgres: true\n    test_postgres_disk: 8Gi\n", "", 1)
+	if base == settingsFixtureFile {
+		t.Fatal("the maximal settings fixture no longer sets the test database and its disk")
+	}
+	for name, tc := range map[string]struct{ block, want string }{
+		"set":   {"    test_postgres: true\n    test_postgres_disk: 20Gi\n", "20Gi"},
+		"unset": {"    test_postgres: true\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, base+tc.block)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kubernetes := keysOf(t, keysOf(t, keysOf(t, encoded)["runtime"])["kubernetes"])
+			got, set := kubernetes["test_postgres_disk"]
+			switch {
+			case tc.want == "" && set:
+				t.Errorf("settings.runtime.kubernetes.test_postgres_disk = %s, want the key absent", got)
+			case tc.want != "" && string(got) != `"`+tc.want+`"`:
+				t.Errorf("settings.runtime.kubernetes.test_postgres_disk = %s, want %q", got, tc.want)
 			}
 		})
 	}

@@ -301,8 +301,9 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	}
 }
 
-// The worker image is proven after the runtime is built and before the boot is recorded; a refusal
-// refuses the boot.
+// The worker image is proven after the runtime is built and before the daemon is ready, so before
+// a daemon without the workflow, as this one is, records its boot; a refusal refuses the boot,
+// which then records none.
 func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -1109,7 +1110,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox TerminationGrace", opts.TerminationGrace, cfg.WorkerStopTimeout},
 		{"sandbox BootTimeout", opts.BootTimeout, cfg.WorkerBootTimeout},
 		{"sandbox ProbeInterval", opts.ProbeInterval, cfg.ProbeInterval},
-		{"sandbox AdoptTimeout", opts.AdoptTimeout, cfg.SlowCommandTimeout},
+		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
 		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},

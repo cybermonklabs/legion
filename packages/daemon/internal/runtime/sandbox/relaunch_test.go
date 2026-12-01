@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -1514,7 +1515,7 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 					}
 					return staticCredential(ctx, role, repo)
 				}
-				return withOptions(func(o *Options) { o.GitHubCredential = credential }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
+				return withOptions(func(o *Options) { o.GitHubBundles = appauth.BundlesOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
 			want: "write its launcher secrets: write the github credential for " + string(claim.Roles[0]) + ": no installation token",
 		},
@@ -2325,6 +2326,15 @@ func (s *supervisedSandboxStore) PutClaimStep(_ context.Context, token claim.Tok
 	}
 	s.claim.Step = step
 	return true, nil
+}
+
+// ReadClaim is the one row this store keeps, as the store's own read answers it; it keeps no
+// delivery.
+func (s *supervisedSandboxStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if s.claim.Token != token {
+		return supervise.Claim{}, false, nil
+	}
+	return s.claim, true, nil
 }
 
 // A Running patch the server applied but whose answer never arrived (a client timeout) is as

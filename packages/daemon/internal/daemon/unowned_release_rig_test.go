@@ -240,7 +240,7 @@ func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRig
 	idleRigEventually(t, "the rig's other pods standing as pods the idle release would take", func() bool {
 		claims := rig.api.claims()
 		for _, issue := range issues {
-			if candidate, read := idleRigCandidate(t, rig, claims, issue); !candidate {
+			if candidate, _, read := idleRigCandidate(t, rig, claims, issue); !candidate {
 				stood = read
 				return false
 			}
@@ -252,22 +252,50 @@ func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRig
 // idleRigIdleCandidatesStand reads that each of those pods stands as the wait above left it: the
 // pass released the pod no role can use and left every pod a live claim holds alone, which is
 // the shut gate holding the idle release off.
+//
+// A phase task can reach a ready claim after the candidates wait. Wait only for that turn, owed
+// or running, to end. A missing pod or Sandbox, or any state other than ready, idle or working,
+// is a failure even on the first reading.
 func idleRigIdleCandidatesStand(t *testing.T, rig *idleWakeRig, issues []idleRigIssue) {
 	t.Helper()
-	claims := rig.api.claims()
-	for _, issue := range issues {
-		if candidate, read := idleRigCandidate(t, rig, claims, issue); !candidate {
-			t.Errorf("after the release %s, want the claim ready or idle holding no task, in the pod it stood in: the gate the idle release reads is shut",
-				read)
+	broken, inTurn := "", ""
+	defer func() {
+		// Each poll clears inTurn, and a poll that holds reads it empty, so a reading is left
+		// here only by a wait that gave up.
+		if broken == "" && inTurn != "" {
+			t.Logf("the rig's other pods in a turn, as the wait last read them: %s", inTurn)
 		}
+	}()
+	idleRigEventually(t, "the rig's other pods standing ready or idle, holding no task, after the release", func() bool {
+		claims := rig.api.claims()
+		inTurn = ""
+		for _, issue := range issues {
+			switch candidate, turn, read := idleRigCandidate(t, rig, claims, issue); {
+			case candidate:
+			case turn:
+				if inTurn != "" {
+					inTurn += "; "
+				}
+				inTurn += read
+			default:
+				broken = read
+				return true
+			}
+		}
+		return inTurn == ""
+	})
+	if broken != "" {
+		t.Errorf("after the release %s, want the claim ready or idle holding no task, in the pod it stood in: the gate the idle release reads is shut",
+			broken)
 	}
 }
 
 // idleRigCandidate is whether the issue's pod is one the idle release would take but for the
 // listener gate, and what it read: a live claim ready or idle (workflow's idleStateReleasable)
 // that holds no task (api.OperatorClaim.Pending, held from its queueing until the turn it starts
-// ends), standing in its pod and its Sandbox.
-func idleRigCandidate(t *testing.T, rig *idleWakeRig, claims []api.OperatorClaim, issue idleRigIssue) (bool, string) {
+// ends), standing in its pod and its Sandbox. inTurn is whether the pod stands with a turn owed
+// or running instead: the claim working, or ready or idle holding a task.
+func idleRigCandidate(t *testing.T, rig *idleWakeRig, claims []api.OperatorClaim, issue idleRigIssue) (candidate, inTurn bool, read string) {
 	t.Helper()
 	listed := listedClaim(t, claims, rig.token(issue))
 	pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
@@ -275,8 +303,12 @@ func idleRigCandidate(t *testing.T, rig *idleWakeRig, claims []api.OperatorClaim
 	if listed.Pending != nil {
 		task = fmt.Sprintf("task %s, queued %s", listed.Pending.ID, listed.Pending.QueuedAt.Format(time.RFC3339Nano))
 	}
-	read := fmt.Sprintf("%s is %s holding %s, with pod %t and sandbox %t", issue.key, listed.State, task, pod, sandbox)
-	return idleRigReleasable(listed.State) && listed.Pending == nil && pod && sandbox, read
+	read = fmt.Sprintf("%s is %s holding %s, with pod %t and sandbox %t", issue.key, listed.State, task, pod, sandbox)
+	standing := pod && sandbox
+	releasable := idleRigReleasable(listed.State)
+	candidate = standing && releasable && listed.Pending == nil
+	inTurn = standing && (listed.State == string(supervise.StateWorking) || (releasable && listed.Pending != nil))
+	return candidate, inTurn, read
 }
 
 // idleRigReleasable is whether a claim's state is one the idle release may suspend: an agent

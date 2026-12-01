@@ -370,8 +370,8 @@ func TestLoadReadsTheDrainSeconds(t *testing.T) {
 // TestLoadRefusesALeaseAnOutageCanRunOut pins the exact boundary of the lease refusal at the two
 // sweeps the documents and the tests name, from the model of the renewers' own retry schedules
 // (internal/cipher/leasetime): the largest refused lease is refused naming both settings, the
-// gap and the floor, and one second more is accepted. The defaults pass, and so does the pair
-// cmd/cipherd's outage test runs at, so no deployment and no test stops on this refusal.
+// gap and the floor, and one second more is accepted. The defaults pass, so no deployment stops on
+// this refusal.
 func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	model := leasetime.Production()
 	for _, sweep := range []int{5, 60} {
@@ -401,12 +401,9 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 		}
 		t.Logf("lease %s at a sweep of %d is accepted", accepted, sweep)
 	}
-	// The defaults, and the lease and sweep TestABrokerOutageLongerThanALease runs at, which it
-	// takes from the same model.
-	outageLease := int(model.Shortest(time.Second) / time.Second)
+	// The defaults, and the default lease at the longest sweep.
 	for _, c := range []struct{ lease, sweep string }{
 		{"", ""},
-		{strconv.Itoa(outageLease), "1"},
 		{"900", "60"},
 	} {
 		e := validEnv()
@@ -419,6 +416,33 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 			continue
 		}
 		t.Logf("lease %d at a sweep of %d is accepted", cfg.LeaseSeconds, cfg.SweepSeconds)
+	}
+}
+
+// TestLoadReadsTheLeaseTestSeconds pins BROKER_LEASE_TEST_SECONDS: unset it is 0, and
+// BROKER_LEASE_SECONDS holds; a whole number of seconds from 1 to 3600 is read, a lease the floor
+// refuses as BROKER_LEASE_SECONDS at the same sweep among them; anything else refuses the start
+// naming the variable.
+func TestLoadReadsTheLeaseTestSeconds(t *testing.T) {
+	if cfg, err := Load(env(validEnv())); err != nil || cfg.LeaseTestSeconds != 0 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load with BROKER_LEASE_TEST_SECONDS unset = (test %d, lease %d, %v), want 0 and the default 900", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	e := validEnv()
+	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS (30) is too short") {
+		t.Fatalf("Load(BROKER_LEASE_SECONDS=30, BROKER_SWEEP_SECONDS=1) = %v, want the floor's refusal", err)
+	}
+	e = validEnv()
+	e["BROKER_LEASE_TEST_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if cfg, err := Load(env(e)); err != nil || cfg.LeaseTestSeconds != 30 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30, BROKER_SWEEP_SECONDS=1) = (test %d, lease %d, %v), want 30 read beside the default lease", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	for _, bad := range []string{"0", "3601", "thirty", "-1", "2.5"} {
+		e := validEnv()
+		e["BROKER_LEASE_TEST_SECONDS"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") {
+			t.Errorf("BROKER_LEASE_TEST_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
+		}
 	}
 }
 
@@ -2990,10 +3014,14 @@ func TestLoadReadsTheExchangeWorkflows(t *testing.T) {
 }
 
 // TestLoadReadsTheExchangeResultWorkflows pins BROKER_EXCHANGE_RESULT_WORKFLOWS:
-// <repository>=<workflow>=<ref pattern>=<project>=<person> entries in order, none when unset,
-// one workflow under two patterns, and refusals naming the setting and the entry for one that is
-// not of that form, a ref pattern exchange.CheckRefPattern refuses, and one workflow under one
-// pattern twice. It needs GitHub's issuer and audience, whose tokens its runs present.
+// <repository>=<workflow>=<workflow ref>=<ref pattern>=<project>=<person> entries in order, none
+// when unset, one workflow under two patterns, and refusals naming the setting and the entry for
+// one that is not of that form, a workflow ref exchange.CheckWorkflowRef refuses, a ref pattern
+// exchange.CheckRefPattern refuses, and one workflow under one pattern twice. An entry of the old
+// five-field form, with no workflow ref, is refused naming the setting, the entry and the new
+// form: the defect it catches is a broker reading the old form's pattern as the workflow ref, or
+// taking the entry with no ref to take its workflow at, so a branch's own copy of the workflow
+// writes results again. It needs GitHub's issuer and audience, whose tokens its runs present.
 func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -3008,7 +3036,7 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		e["BROKER_EXCHANGE_GITHUB_AUDIENCE"] = "dispatch-exchange"
 		return e
 	}
-	const workflow = "example-org/example-repo=.github/workflows/ci-results.yaml"
+	const workflow = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main"
 	e := withGitHub()
 	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = workflow + "=refs/heads/*=EXAMPLE=ada@example.com\n " + workflow + "=refs/heads/*/*=EXAMPLE=ada@example.com "
 	cfg, err = Load(env(e))
@@ -3016,8 +3044,8 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []exchange.ResultWorkflowEntry{
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
+		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
+		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
 	}
 	if !slices.Equal(cfg.ExchangeResultWorkflows, want) {
 		t.Fatalf("ExchangeResultWorkflows = %v, want %v", cfg.ExchangeResultWorkflows, want)
@@ -3026,11 +3054,23 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		"example-org/example-repo", workflow + "=refs/heads/*=EXAMPLE",
 		workflow + "==EXAMPLE=ada@example.com", workflow + "=refs/heads/*=EXAMPLE=ada@example.com=a-session",
 		workflow + "=refs/*/main=EXAMPLE=ada@example.com", workflow + "=refs/heads/[x=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/ci-results.yaml=main=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/tags/v1=refs/heads/*=EXAMPLE=ada@example.com",
 	} {
 		e := withGitHub()
 		e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = bad
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
 			t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
+		}
+	}
+	const oldForm = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
+	e = withGitHub()
+	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = oldForm
+	_, err = Load(env(e))
+	for _, named := range []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS", strconv.Quote(oldForm), "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"} {
+		if err == nil || !strings.Contains(err.Error(), named) {
+			t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS of the old form %q: err = %v, want a refusal naming %s", oldForm, err, named)
 		}
 	}
 	e = withGitHub()

@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -54,7 +55,7 @@ func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler
 		t.Fatalf("bind the durable: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(context.Background(), client, consumer, 25*time.Millisecond, 10*time.Second); err != nil {
+	if err := awaitDurableBound(context.Background(), clock.Real(), client, consumer, 25*time.Millisecond, 10*time.Second); err != nil {
 		t.Fatalf("wait for the server to report the durable bound: %v", err)
 	}
 	return sub
@@ -125,6 +126,7 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 		defer close(done)
 		runSelfHealthMonitor(
 			ctx,
+			clock.Real(),
 			logger,
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },

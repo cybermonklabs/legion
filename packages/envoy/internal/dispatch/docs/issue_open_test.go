@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Closing or reopening an issue changes every process's rooms of its documents (plan
@@ -115,27 +116,24 @@ func connectWithScope(t *testing.T, serverURL, artifactID, login, scope, text st
 // (connectBrowserAsync).
 func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text string) *docstest.Peer {
 	t.Helper()
-	granted, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), roomWait(t))
+	granted, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
 	if err != nil {
 		t.Fatalf("authenticate %s's browser: %v", login, err)
 	}
 	if granted != scope {
 		t.Fatalf("%s's browser was granted %q, want %q", login, granted, scope)
 	}
-	if err := peer.WaitForText(peerMarkdown, text, roomWait(t)); err != nil {
+	if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 		t.Fatalf("%s's browser: %v", login, err)
 	}
 	return peer
 }
 
-// requireEnds fails unless peer's socket is closed by its room within roomWait.
+// requireEnds fails unless the room closes peer's socket, waiting for that through the shared
+// wait (testwait.Receive).
 func requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	select {
-	case <-peer.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("%s: the browser's socket was still open after %v", what, roomWait(t))
-	}
+	testwait.Receive(t, fmt.Sprintf("the room to close the browser's socket (%s)", what), peer.Ended)
 }
 
 // residentRoomMarkdown is what service's resident room of artifactID renders, "" with none resident.
@@ -630,16 +628,18 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 }
 
 // A writer of a closed issue's documents flushes the room before its own write, and the close can
-// cut that run: WriteIssueAskStates writes each withdrawn ask's state into the document, on the
-// issue's row and owner-verified, through a live write whose Ledger.flushThrough stores the room's
-// queued keystrokes first. The gate admits the keystroke the room took in time and refuses the one
-// it took after the margin, and the write must fail there rather than carry on: its own update is
-// derived from a room that holds the refused keystroke, so stored on top of the admitted prefix it
-// would store a document the store refused the makings of. Nothing of the run is stored, no ask
-// state with it, and both keystrokes are left to the room's own call.
+// cut that run: while another build serves (serveTwoBuilds), WriteIssueAskStates writes each
+// withdrawn ask's state into the document, on the issue's row and owner-verified, through a live
+// write whose Ledger.flushThrough stores the room's queued keystrokes first. The gate admits the
+// keystroke the room took in time and refuses the one it took after the margin, and the write
+// must fail there rather than carry on: its own update is derived from a room that holds the
+// refused keystroke, so stored on top of the admitted prefix it would store a document the store
+// refused the makings of. Nothing of the run is stored, no ask state with it, and both keystrokes
+// are left to the room's own call.
 func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
