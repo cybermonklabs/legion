@@ -21,6 +21,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci_filter_sources.py", "ci_job_reads.py reads the gate files and the //ci: lines through it"),
     (".github/scripts/check-workflow-files.sh",
      at("ci-filters", "Check every workflow file GitHub can read and its size")),
+    (".github/scripts/check-workflow-secrets.py",
+     at("ci-filters", "Check no job a pull request can change names a stored secret")),
     (".github/scripts/postgres-service-settings.sh", "check-workflow-files.sh runs its --command for rule 7, "
                                                      "the command line every Postgres service must carry"),
     (".github/scripts/bun_test_steps.py", "check-workflow-files.sh imports its rule 10 from it"),
@@ -30,12 +32,15 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                 "from the project it runs in"),
     (".github/actions/**", f"{at('ci-filters', ACTIONLINT_STEP)}: actionlint reads the action.yml of every "
                            "local action a step's `uses:` names, for the inputs it checks. Rule 10 of "
-                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml"),
+                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml, and its rule 11 "
+                           "reads every action file under the directory"),
     (".github/scripts/ci_filter_coverage.py", "check-ci-filters.sh's engine"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
+    (".github/scripts/ci_report_rule.py", "check-ci-filters.sh's report rule, rule 26, which "
+                                          "ci_filter_coverage.main() runs"),
     (".github/scripts/workflow_paths.py", "ci_filter_coverage.py reads filters through it, and "
                                           "check-workflow-files.sh imports its repeated-key test, its node "
                                           "readers and REQUIRED_CHECKS"),
@@ -55,7 +60,9 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/workflows/**", "ci_workflow_rules.py reads every workflow of the directory: "
                              "check_one_merge_group_workflow, which refuses a new one and so has to run on the change "
                              "that adds it, check_cache_round_trip, which holds every restore of a filled family to "
-                             "the fill's key, and ci_only_documents, which finds the files only ci.yaml calls"),
+                             "the fill's key, and ci_only_documents, which finds the files only ci.yaml calls; so does "
+                             "ci_report_rule.py's check_report_steps, which holds a job of any of them that runs the "
+                             "results action to its list of go test lines"),
     # Every filter is computed from two sets this check reads in every Go file: the //ci: lines
     # of the tests, and the repository's Go test files the `!` patterns keep a filter off. A test
     # file added, deleted or given a //ci: line anywhere changes what the changes job computes, so
@@ -70,6 +77,10 @@ GATE = with_reads(GATE, [
     Read('**/*.go', "filter ci_filters held **/*.go by hand before the filters were computed: it selected 78 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('**/go.mod', "filter ci_filters held **/go.mod by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),
     Read('**/go.sum', "filter ci_filters held **/go.sum by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),
+    # The check asks each workspace a Run names for its workspace file (`go env GOWORK`, `go work
+    # edit -json`) and lists the closures through it, so the go.work of any workspace moves what it
+    # computes: the one under tools, which binds a module no Run of this gate lists, among them.
+    Read('**/go.work', "check-ci-filters.sh reads each workspace's go.work, whose use lines move every closure it lists"),
     Read('packages/daemon/**', "filter ci_filters held packages/daemon/** by hand before the filters were computed: it selected 808 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/**', "filter ci_filters held packages/envoy/** by hand before the filters were computed: it selected 1536 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])
