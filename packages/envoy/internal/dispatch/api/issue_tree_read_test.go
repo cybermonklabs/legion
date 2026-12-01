@@ -1142,11 +1142,15 @@ func TestAKeepReachesADecisionOfAnIssueRoom(t *testing.T) {
 // TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee: a project risk under alice's
 // author-only pre-mortem lens on a requirement stands under the lens in alice's read; in bob's it
 // stands under the requirement, after the requirement's own children, and the lens's id and its
-// verdict are nowhere in his answer, no node, parent or tuple naming it.
+// verdict are nowhere in his answer, no node, parent or tuple naming it. Once alice moves the
+// requirement under a second lens of hers, which she then reserves for herself, a child whose
+// check serves the requirement carries it in its spec view as context under that lens in alice's
+// answer, and under its own issue in bob's, which names the lens nowhere.
 //
 // The store refuses to write a project node under an author-only one (graphstore's
-// ErrVisibilityWiderThanParent), so the test writes the lens and the risk project-visible through
-// their routes and then reserves the lens for alice by SQL, the shape the spec names.
+// ErrVisibilityWiderThanParent), so the test writes those two lenses and the risk project-visible
+// through their routes, moves the requirement under the second through its route, and then
+// reserves each of the two for alice by SQL, the shape the spec names.
 func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T) {
 	rig := newReasoningRig(t)
 	ctx := context.Background()
@@ -1214,6 +1218,34 @@ func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T
 	}
 	if strings.Contains(bob.body, reserved.ID) || strings.Contains(bob.body, reservedRisk.ID) {
 		t.Errorf("bob's answer names alice's reserved lens %s or its risk %s: %s", reserved.ID, reservedRisk.ID, bob.body)
+	}
+
+	child := createDigestChild(t, rig.handler, rig.database, "RSN", "The child", "The child's design.\n", rig.issue, false)
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+child.Key, "verification.md", checkServing("cc1", rig.requirement))
+	holding := rig.invoke(rig.paragraph, "trade-off", "alice", nil)
+	_, tag := placementOf(t, rig.database, refs.BlockNodeKind, rig.requirementNode)
+	if moved := patchNode(t, rig.handler, rig.issue, rig.requirementNode, tag, map[string]any{"parent": graphstore.KindLens + "/" + holding.ID}, "alice"); moved.Code != http.StatusOK {
+		t.Fatalf("move the requirement %s under alice's lens %s: status=%d body=%s", rig.requirementNode, holding.ID, moved.Code, moved.Body.String())
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update graph_nodes set visibility = $3 where kind = $1 and id = $2`,
+		graphstore.KindLens, holding.ID, graphstore.VisibilityAuthor); err != nil {
+		t.Fatalf("reserve alice's lens %s for her: %v", holding.ID, err)
+	}
+	aliceView := treeRead(t, rig.handler, child.Key, "?view=spec", "alice", false)
+	if node, _ := aliceView.node(t, refs.BlockNodeKind, rig.requirementNode); node.Role != treeRoleContext || node.Parent == nil ||
+		node.Parent.Kind != graphstore.KindLens || node.Parent.ID != holding.ID {
+		t.Errorf("alice's ?view=spec of %s answers the requirement %s as %q under %+v, want it as context under her lens %s",
+			child.Key, rig.requirementNode, node.Role, node.Parent, holding.ID)
+	}
+	bobView := treeRead(t, rig.handler, child.Key, "?view=spec", "bob", false)
+	if node, _ := bobView.node(t, refs.BlockNodeKind, rig.requirementNode); node.Role != treeRoleContext || node.Parent == nil ||
+		node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != rig.issue {
+		t.Errorf("bob's ?view=spec of %s answers the requirement %s as %q under %+v, want it as context under its issue %s",
+			child.Key, rig.requirementNode, node.Role, node.Parent, rig.issue)
+	}
+	if strings.Contains(bobView.body, holding.ID) {
+		t.Errorf("bob's ?view=spec of %s names alice's lens %s, which she reserved for herself, as the parent of the requirement it carries: %s",
+			child.Key, holding.ID, bobView.body)
 	}
 }
 

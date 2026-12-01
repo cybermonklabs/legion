@@ -551,7 +551,7 @@ func (b *issueTreeBuilder) queueViewTextComments(batch *pgx.Batch) {
 // textComments, textThreads and textOrder beside the issue's own, each thread with the issue it is
 // written on and on the node whose text it is on; pages them (pageOtherText); and adds each its
 // page holds, every one of a view, to the answer's candidates (addTextComments), reads what each
-// states and whether the reader may see it (readFacts), and keeps it as keep would (keepAdded). A
+// states and whether the reader may see it (readFacts), and keeps it as keep would (keepTargets). A
 // comment holds no has_kind, constrained_by, changed_by_run or decided_by, so it brings in no
 // context.
 func (b *issueTreeBuilder) readOtherText() error {
@@ -610,7 +610,7 @@ func (b *issueTreeBuilder) readOtherText() error {
 	if err := b.readFacts(added); err != nil {
 		return err
 	}
-	b.keepAdded(added)
+	b.keepTargets(slices.Values(added))
 	return nil
 }
 

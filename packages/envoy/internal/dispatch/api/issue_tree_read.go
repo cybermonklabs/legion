@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"math"
@@ -751,11 +752,11 @@ func issueTreeCut(ctx context.Context, q pgx.Tx, key, view string, version int) 
 	err := q.QueryRow(ctx, `
 		select v.artifact_id is not null, r.read_seq, r.at
 		from artifacts a
-		join graph_nodes n on n.kind = $4 and n.id = a.ref_key and n.supertag = $5 and n.attributes->>$6 = $2
+		join graph_nodes n on `+graphstore.QueryNodeSQL("n", "a")+` and n.attributes->>'`+graphstore.AttributeQuery+`' = $2
 		left join artifact_versions v on v.artifact_id = a.id and v.number = $3
 		left join version_renders r on r.artifact_id = a.id and r.number = $3
 		where a.issue_key = $1`,
-		key, view, version, graphstore.KindArtifact, graphstore.SupertagQuery, graphstore.AttributeQuery).Scan(&held, &readSeq, &at)
+		key, view, version).Scan(&held, &readSeq, &at)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !held {
 		return refs.TreeCut{}, errorf(http.StatusNotFound, "QUERY_VERSION_NOT_FOUND", "the %s query of %s holds no version %d", view, key, version)
 	}
@@ -1467,29 +1468,42 @@ func (b *issueTreeBuilder) hiddenBlock(target refs.Target) bool {
 }
 
 // keep decides which candidates the answer holds - each the reader may see and that no query of
-// the tree leaves out - and under which node each stands (standing). The read answers nothing of a
-// node it leaves out, so the answer is the one it would be if that node did not exist. A comment
-// on text no person wrote in stands so under the nearest node the answer holds at or above the
-// node it is on, as a child of that node's own. A comments_before read with no view and no kind
-// then keeps the comments of its page and the nodes under them but their own blocks, once it holds
-// the comments on the text of other issues' nodes too (keepCommentsAlone); one with a view or
-// kinds keeps them, with the nodes under them, once its filter has run (ordered).
+// the tree leaves out - and under which node each stands (keepTargets, over every node the read
+// holds but its context, the issue's own node among them). The read answers nothing of a node it
+// leaves out, so the answer is the one it would be if that node did not exist. A comments_before
+// read with no view and no kind then keeps the comments of its page and the nodes under them but
+// their own blocks, once it holds the comments on the text of other issues' nodes too
+// (keepCommentsAlone); one with a view or kinds keeps them, with the nodes under them, once its
+// filter has run (ordered).
 func (b *issueTreeBuilder) keep() {
 	b.kept = make(map[refs.Target]bool, len(b.entries))
-	for target, entry := range b.entries {
-		if entry.role == treeRoleContext {
-			continue
+	b.effective = make(map[refs.Target]refs.Target, len(b.entries))
+	b.keepTargets(func(yield func(refs.Target) bool) {
+		for target, entry := range b.entries {
+			if entry.role != treeRoleContext && !yield(target) {
+				return
+			}
 		}
+	})
+}
+
+// keepTargets keeps each of targets that the reader may see and that no query of the tree leaves
+// out, and the issue's own node whatever it is, and stands each it keeps but the issue's node under
+// the node standing finds for it. A comment on text no person wrote in stands so under the nearest
+// node the answer holds at or above the node it is on, as a child of that node's own. keep runs it
+// over the read's nodes, and readOtherText over the comments on the text of other issues' nodes it
+// adds once keep has run, and their blocks, so one rule keeps and places both.
+func (b *issueTreeBuilder) keepTargets(targets iter.Seq[refs.Target]) {
+	for target := range targets {
 		b.kept[target] = target == b.root() || b.visible(target) && !b.excluded(target)
 	}
-	b.effective = make(map[refs.Target]refs.Target, len(b.entries))
-	for target, kept := range b.kept {
-		if kept && target != b.root() {
-			b.effective[target] = b.standing(target)
+	for target := range targets {
+		if !b.kept[target] || target == b.root() {
+			continue
 		}
-	}
-	for target, entry := range b.entries {
-		if parent, standing := b.effective[target]; standing && entry.onText && target.Kind == graphstore.KindComment {
+		parent := b.standing(target)
+		b.effective[target] = parent
+		if entry := b.entries[target]; entry.onText && target.Kind == graphstore.KindComment {
 			entry.parent = parent
 		}
 	}
@@ -1522,26 +1536,6 @@ func (b *issueTreeBuilder) standing(target refs.Target) refs.Target {
 		return b.root()
 	}
 	return parent
-}
-
-// keepAdded keeps each of added, the comments on the text of other issues' nodes and their blocks
-// (readOtherText), which the read adds once keep has run, as keep keeps a node: each the reader may
-// see and that no query of the tree leaves out, under the node it stands under (standing), a
-// comment of a thread no person wrote in so as a child of that node's own.
-func (b *issueTreeBuilder) keepAdded(added []refs.Target) {
-	for _, target := range added {
-		b.kept[target] = b.visible(target) && !b.excluded(target)
-	}
-	for _, target := range added {
-		if !b.kept[target] {
-			continue
-		}
-		parent := b.standing(target)
-		b.effective[target] = parent
-		if entry := b.entries[target]; entry.onText && target.Kind == graphstore.KindComment {
-			entry.parent = parent
-		}
-	}
 }
 
 // keepCommentsAlone leaves out of a comments_before read with no view and no kind, and of no other
@@ -1641,8 +1635,7 @@ func (b *issueTreeBuilder) readContext() error {
 			return err
 		}
 	}
-	b.placeContext()
-	return nil
+	return b.placeContext()
 }
 
 // addContext reads what each of wanted states and whether the reader may see it, and adds each
@@ -1787,8 +1780,13 @@ func (b *issueTreeBuilder) viewContext() []refs.Target {
 
 // placeContext gives each context node its type, its rank and its time, and a context node of a
 // view its own parent, which every node a view answers carries; a catalogue node, an interaction
-// and a person stand under none.
-func (b *issueTreeBuilder) placeContext() {
+// and a person stand under none. A context node with a parent stands as keep stands a node: under
+// the node standing finds for it where the answer holds that node or the reader may see it, and
+// under its own issue otherwise, so no answer names a node its reader may not see - a lens its
+// author reserved for herself, say - as the parent of a node it carries. It reads, once, what the
+// store and the loaders answer of each such node the answer does not hold, which visible tests.
+func (b *issueTreeBuilder) placeContext() error {
+	var outside []refs.Target
 	for _, target := range b.context {
 		entry := b.entries[target]
 		held := b.facts[target]
@@ -1802,10 +1800,27 @@ func (b *issueTreeBuilder) placeContext() {
 		if b.view != "" && entry.parent == (refs.Target{}) && target.Kind == refs.BlockNodeKind {
 			entry.parent = lastPartOf(held.Relations)
 		}
-		if entry.parent != (refs.Target{}) {
-			b.effective[target] = entry.parent
+		if entry.parent == (refs.Target{}) {
+			continue
+		}
+		parent := b.standing(target)
+		b.effective[target] = parent
+		if _, entered := b.entries[parent]; !entered {
+			outside = append(outside, parent)
 		}
 	}
+	if err := b.readFacts(outside); err != nil {
+		return err
+	}
+	for _, target := range b.context {
+		if parent, standing := b.effective[target]; standing && parent != b.root() && !b.visible(parent) {
+			b.effective[target] = b.root()
+			if issue := b.entries[target].issue; issue != "" {
+				b.effective[target] = refs.Target{Kind: graphstore.KindIssue, ID: issue}
+			}
+		}
+	}
+	return nil
 }
 
 // servesTupleKind is the relation a check and a plan node serve a requirement by, and a
@@ -2482,7 +2497,9 @@ func (b *issueTreeBuilder) countDocuments(s *server) error {
 }
 
 // node is target as the answer carries it (model.IssueTreeNode). A comment of a thread on text no
-// person wrote in, and each block of one, is context in every read (onText).
+// person wrote in, and each block of one, is context in every read (onText). It names no parent the
+// reader may not see (visible): a node that stands under one answers no parent, so not even the
+// parent's kind and id reach a reader the parent is hidden from.
 func (b *issueTreeBuilder) node(target refs.Target) model.IssueTreeNode {
 	entry := b.entries[target]
 	held := b.facts[target]
@@ -2530,7 +2547,9 @@ func (b *issueTreeBuilder) node(target refs.Target) model.IssueTreeNode {
 		if skeleton, held := b.named[target]; held && !b.inAnswer[skeleton] && b.visible(skeleton) {
 			parent = skeleton
 		}
-		node.Parent = b.parentOf(parent)
+		if parent == b.root() || b.visible(parent) {
+			node.Parent = b.parentOf(parent)
+		}
 	}
 	node.NoConversation = b.noConversation(target)
 	if row, documented := b.roleBlock(target); documented {

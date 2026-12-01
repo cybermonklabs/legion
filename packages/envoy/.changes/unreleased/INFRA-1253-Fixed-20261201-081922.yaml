@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A view of the tree read (`GET /api/v1/issues/{key}/tree?view=...`) now names, as the `parent` of
+  a context node it carries, such as the requirement of an issue above that a child's check
+  serves, only a node its reader may see: where the context node stands under a node reserved for
+  another reader, a lens its author keeps for herself among them, the view answers it under its
+  own issue. Before, the view answered that parent's kind, id and supertag to every reader. No
+  node of any read now answers a parent its reader may not see.
+time: 2026-12-01T08:19:22Z
+custom:
+    Issue: INFRA-1253
