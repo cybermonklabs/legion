@@ -1,11 +1,13 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -174,23 +176,39 @@ func TestArtifactChangesNamesADispatchWithoutTheRoute(t *testing.T) {
 
 // The approved version before a version is read from the document's review history, which
 // Dispatch serves newest first with every review, changes requests among them. The answer is the
-// highest version below the one asked about that a review approved: a changes request names no
-// approved version however high it stands, an approval at or above the version asked about is not
-// before it, and a history with no approval below it answers 0, the version a document with no
-// earlier approval is read from.
+// highest version below the one asked about that a person approved (Review.ByPerson), a carry of a
+// person's approval among them: a changes request names no approved version however high it
+// stands, an approval at or above the version asked about is not before it, and a history with no
+// approval below it answers 0, the version a document with no earlier approval is read from.
+// Every `approved` review below the version asked that is no person's, a session's, an App's
+// (`github_app`) or a plan review, is passed over and returned, each once, whatever its version and
+// wherever Dispatch's list, ordered by when each review was made, holds it: one of the very version
+// a person also approved, and one below the version taken, in either order.
 func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.T) {
+	alice := map[string]string{"kind": "user", "id": "alice"}
+	architect := map[string]string{"kind": "session", "id": "ses_architect"}
+	checks := map[string]string{"kind": "github_app", "id": "acme-checks"}
+	approval := func(id string, version int, kind string, actor map[string]string) map[string]any {
+		return map[string]any{"id": id, "artifact_id": "doc-7", "version": version, "state": "approved", "kind": kind, "actor": actor}
+	}
+	passed := func(version int, kind string, actor map[string]string) Review {
+		return Review{Version: version, State: "approved", Actor: Actor{Kind: actor["kind"], ID: actor["id"]}, Kind: new(kind)}
+	}
+	carry := approval("c6", 6, "person", alice)
+	carry["carries_version"] = 5
 	history := []map[string]any{
-		{"id": "r6", "artifact_id": "doc-7", "version": 6, "state": "approved", "kind": "person", "actor": map[string]string{"kind": "user", "id": "alice"}},
+		approval("r6", 6, "person", alice),
 		{"id": "r5", "artifact_id": "doc-7", "version": 5, "state": "changes_requested", "kind": "person", "reason": "Name the rollback."},
-		{"id": "r4", "artifact_id": "doc-7", "version": 4, "state": "approved", "kind": "person"},
+		approval("r4", 4, "person", alice),
 		{"id": "r3", "artifact_id": "doc-7", "version": 3, "state": "changes_requested", "kind": "person", "reason": "Too broad."},
-		{"id": "r2", "artifact_id": "doc-7", "version": 2, "state": "approved", "kind": "person"},
+		approval("r2", 2, "person", alice),
 	}
 	for _, tc := range []struct {
 		name    string
 		reviews []map[string]any
 		version int
 		want    int
+		passed  []Review
 	}{
 		{name: "the newest approval below the version", reviews: history, version: 7, want: 6},
 		{name: "past a changes request above the newest approval below it", reviews: history, version: 6, want: 4},
@@ -198,6 +216,32 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 		{name: "no approval below the version", reviews: history, version: 2, want: 0},
 		{name: "a history of changes requests alone", reviews: history[1:2], version: 9, want: 0},
 		{name: "no review at all", reviews: []map[string]any{}, version: 3, want: 0},
+		{name: "a session's approval of version 6 above a person's of version 4",
+			reviews: []map[string]any{approval("s6", 6, "person", architect), approval("p4", 4, "person", alice)}, version: 7, want: 4,
+			passed: []Review{passed(6, "person", architect)}},
+		{name: "a github_app's approval of version 6 above a person's of version 4",
+			reviews: []map[string]any{approval("a6", 6, "person", checks), approval("p4", 4, "person", alice)}, version: 7, want: 4,
+			passed: []Review{passed(6, "person", checks)}},
+		{name: "a plan review of version 6 above a person's approval of version 4",
+			reviews: []map[string]any{approval("pr6", 6, "plan_review", alice), approval("p4", 4, "person", alice)}, version: 7, want: 4,
+			passed: []Review{passed(6, "plan_review", alice)}},
+		{name: "a session's approval of version 6 made after a person's of version 6",
+			reviews: []map[string]any{approval("s6", 6, "person", architect), approval("p6", 6, "person", alice)}, version: 7, want: 6,
+			passed: []Review{passed(6, "person", architect)}},
+		{name: "a session's approval of version 6 made before a person's of version 6",
+			reviews: []map[string]any{approval("p6", 6, "person", alice), approval("s6", 6, "person", architect)}, version: 7, want: 6,
+			passed: []Review{passed(6, "person", architect)}},
+		{name: "a session's approval of version 6, a github_app's of version 5 and a person's of version 5",
+			reviews: []map[string]any{approval("s6", 6, "person", architect), approval("a5", 5, "person", checks), approval("p5", 5, "person", alice)},
+			version: 7, want: 5, passed: []Review{passed(5, "person", checks), passed(6, "person", architect)}},
+		{name: "a session's approval of version 4 made after a person's of version 6",
+			reviews: []map[string]any{approval("s4", 4, "person", architect), approval("p6", 6, "person", alice)}, version: 7, want: 6,
+			passed: []Review{passed(4, "person", architect)}},
+		{name: "a session's approval of version 4 made before a person's of version 6",
+			reviews: []map[string]any{approval("p6", 6, "person", alice), approval("s4", 4, "person", architect)}, version: 7, want: 6,
+			passed: []Review{passed(4, "person", architect)}},
+		{name: "a person's carry to version 6 above a person's approval of version 4",
+			reviews: []map[string]any{carry, approval("p4", 4, "person", alice)}, version: 7, want: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,12 +253,19 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 			}))
 			defer server.Close()
 
-			got, _, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", tc.version)
+			got, refused, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", tc.version)
 			if err != nil {
 				t.Fatalf("read the review history: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("approved version before %d = %d, want %d", tc.version, got, tc.want)
+				t.Errorf("approved version before %d = %d, want %d", tc.version, got, tc.want)
+			}
+			// The order of the reviews passed over is not the rule's; each is returned once.
+			slices.SortFunc(refused, func(a, b Review) int {
+				return cmp.Or(cmp.Compare(a.Version, b.Version), cmp.Compare(a.Actor.Name(), b.Actor.Name()))
+			})
+			if len(refused) != len(tc.passed) || (len(refused) != 0 && !reflect.DeepEqual(refused, tc.passed)) {
+				t.Errorf("the reviews passed over before %d = %v, want %v", tc.version, recordsOfReviews(refused), recordsOfReviews(tc.passed))
 			}
 		})
 	}
