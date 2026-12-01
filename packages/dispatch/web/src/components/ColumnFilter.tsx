@@ -1,12 +1,7 @@
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedHoverBg,
-  tableFilterActive,
-  textMutedOnCanvas,
-} from "../theme/classes";
+import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
+import { borderDefault, surfaceBg } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
