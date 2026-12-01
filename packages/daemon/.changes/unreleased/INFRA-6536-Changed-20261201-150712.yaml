@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The worker image carries Oh My Pi `18.18.6-sami.20261201-143614` of cybermonklabs/oh-my-pi, which `.omp-pin` names, in place of `18.18.6-sami.20261130-161159` (dispatch://INFRA-6536). Every kind of run start applies the extensions' `before_agent_start` system prompt: a run that a triggered custom message, an IRC wake, a background result or a batch of agent messages starts, and not only a run that a prompt starts. So a Legion session's requests keep one system prompt, and the provider reads the cached prefix instead of writing it again. A resumed session keeps its stored system prompt when only the instruction texts changed (the appended deployment and role text, a context file, the skills list), and tells each changed section in one message at the request's tail. The current texts go into the system prompt at the next compaction, at a lapse of the cache entry or at a change of the model. The build also carries the fork releases `18.18.6-sami.20261201-023749`, `18.18.6-sami.20261201-054619` and `18.18.6-sami.20261201-121057`. Its SQL session store makes and checks the same tables, columns and indexes as `18.18.6-sami.20261130-161159`, so a deployment already on that pin needs no owner run before this one.
+time: 2026-12-01T15:07:12Z
+custom:
+  Issue: INFRA-6536
