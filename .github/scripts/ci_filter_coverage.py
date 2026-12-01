@@ -1237,11 +1237,6 @@ EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 TWO_BUILDS_OUTPUT = "two_builds_alone"
 TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
 TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
-# The scope step's formal_models_deep output is true on a dispatch that runs only the deeper
-# formal-models checks. Only the formal-models output may read it, right after the every-job term.
-FORMAL_MODELS_DEEP_OUTPUT = "formal_models_deep"
-FORMAL_MODELS_DEEP_OUTPUTS = ("formal_models",)
-FORMAL_MODELS_DEEP_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{FORMAL_MODELS_DEEP_OUTPUT} && 'true' || "
 
 
 def handed_on(document: dict) -> set:
@@ -1269,8 +1264,6 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
     them with, and any other read of it is refused, since it would select another job on a
     dispatch that runs the two-build job alone.
-    Likewise, only FORMAL_MODELS_DEEP_OUTPUTS may read FORMAL_MODELS_DEEP_OUTPUT, as the term
-    FORMAL_MODELS_DEEP_TERM opens it, so a deep dispatch selects only formal-models.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1382,11 +1375,6 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                     f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
                                                     f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
                                                     f"previous build runs that job alone"))
-            elif step_id == SCOPE_STEP_ID and name == FORMAL_MODELS_DEEP_OUTPUT and step_id not in filter_steps:
-                if output not in FORMAL_MODELS_DEEP_OUTPUTS or not " ".join(text.split()).startswith(FORMAL_MODELS_DEEP_TERM):
-                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
-                                                    f"steps.{SCOPE_STEP_ID}.outputs.{FORMAL_MODELS_DEEP_OUTPUT}, which only "
-                                                    f"{' and '.join(FORMAL_MODELS_DEEP_OUTPUTS)} may read, opening with `{FORMAL_MODELS_DEEP_TERM}`"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
@@ -2100,8 +2088,6 @@ ENV_ALLOWED = frozenset({
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
-    # These select model checks or locate their pinned tools. They do not change a Go build.
-    "MODELS_ALL", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
@@ -4269,8 +4255,8 @@ def check() -> int:
     rules.check_binaries_fill(data.BINARIES_FILLS, problems)
     rules.check_workspace_table(data.WORKSPACES, problems)
     rules.check_one_merge_group_workflow(problems)
-    # Rule 27: what ci-results.yaml holds, and that each program check of .dispatch/spec names a
-    # job of it that reports.
+    # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
+    # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
     rules.check_ci_results_workflow(problems)
     # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
