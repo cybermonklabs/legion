@@ -6,6 +6,7 @@ import { installTextLayout } from "../../__tests__/evals-fixture";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SectionColumn, useSectionLayout } from "./sectionLayout";
 import type { BoxLayout } from "./sectionSizes";
+import { TEXT_CLASSES, type TextKind } from "./textLayout";
 
 // What the tab's column reads for its sections' boxes (dispatch://INFRA-2918, the architect's
 // (i), dispatch://INFRA-2918/comment/797ea6fe-22b8-4fa4-8614-7814688d2af0): the page's style is
@@ -160,4 +161,31 @@ test("the viewport crossing the controls' floor reads the style again", () => {
   expect(readStyle()).toBe(true);
   expect(next?.width).toBe(800);
   expect(next?.text).not.toBe(first.text);
+});
+
+test("a face's font and letter spacing are set on its canvas once, however the faces alternate", () => {
+  // Each canvas context the page makes, its font and letter spacing sets noted.
+  const sets: string[] = [];
+  const base = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+    const context: unknown = Reflect.apply(base, this, args);
+    if (typeof context !== "object" || context === null) return context;
+    return new Proxy(context, {
+      set: (target, key, value) => {
+        if (key === "font" || key === "letterSpacing") sets.push(key);
+        return Reflect.set(target, key, value);
+      },
+    });
+  } as unknown as typeof base;
+  restores.push(() => {
+    HTMLCanvasElement.prototype.getContext = base;
+  });
+  const { text } = renderColumn();
+  // Words of every face one after another, as a chart's figures are: a value, its label, a change.
+  const kinds = Object.keys(TEXT_CLASSES) as TextKind[];
+  for (let at = 0; at < 10; at += 1) {
+    for (const kind of kinds) text.width(kind, `words ${kind} ${at}`);
+  }
+  expect(sets.filter((set) => set === "font").length).toBeLessThanOrEqual(kinds.length);
+  expect(sets.filter((set) => set === "letterSpacing").length).toBeLessThanOrEqual(kinds.length);
 });

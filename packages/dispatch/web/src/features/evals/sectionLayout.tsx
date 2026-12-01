@@ -45,12 +45,13 @@ function hiddenHolder(): HTMLDivElement {
  * The face of each part a box measures, read once from the computed style of a stand-in of the
  * part's classes inside `column`, so each inherits what the part inherits there (the page's
  * family, and the line height of a size class that sets none, `text-[11px]`'s), and each face's
- * ascent and descent from `context` (its font box, which Chromium's layout reads the same font's
- * metrics for). The stand-ins stand out of the flow, hidden, and go before the next paint.
+ * ascent and descent from its canvas, `canvasOf` (its font box, which Chromium's layout reads the
+ * same font's metrics for). The stand-ins stand out of the flow, hidden, and go before the next
+ * paint.
  */
 function readFonts(
   column: HTMLElement,
-  context: CanvasRenderingContext2D | null
+  canvasOf: (font: string, letterSpacing: string) => CanvasRenderingContext2D | null
 ): Record<TextKind, TextFont> {
   const holder = hiddenHolder();
   const probes = KINDS.map((kind) => {
@@ -65,10 +66,10 @@ function readFonts(
       probes.map(([kind, probe]) => {
         const style = window.getComputedStyle(probe);
         const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const context = canvasOf(font, style.letterSpacing);
         let ascent = 0;
         let descent = 0;
         if (context !== null) {
-          context.font = font;
           const metrics = context.measureText("");
           ascent = Math.round(metrics.fontBoundingBoxAscent);
           descent = Math.round(metrics.fontBoundingBoxDescent);
@@ -92,25 +93,35 @@ function readFonts(
   }
 }
 
-/** The words of `column`'s parts' faces (`readFonts`) measured on a canvas of their own, its font
- *  and letter spacing set only where a run of words is in a face other than the last; every width
- *  0 where the page has no canvas, which is no browser the page runs in, so each text there is
- *  one line. */
+/** The words of `column`'s parts' faces (`readFonts`) measured, each face on a canvas of its own
+ *  whose font and letter spacing are set when the canvas is made and never again: a run of words
+ *  in another face than the last, which the boxes' figures and captions alternate in at every
+ *  step, resets nothing on the canvas it is measured on. Every width is 0 where the page has no
+ *  canvas, which is no browser the page runs in, so each text there is one line. */
 function measuredIn(column: HTMLElement): TextLayout {
-  const context = document.createElement("canvas").getContext("2d");
-  const fonts = readFonts(column, context);
-  let set: TextFont | null = null;
-  return textLayout(fonts, (font, text) => {
-    if (context === null) return 0;
-    if (font !== set) {
-      context.font = font.font;
-      if ("letterSpacing" in context) {
-        context.letterSpacing = font.letterSpacing === "normal" ? "0px" : font.letterSpacing;
+  const canvases = new Map<string, CanvasRenderingContext2D | null>();
+  const canvasOf = (font: string, letterSpacing: string) => {
+    const face = `${font}\u0000${letterSpacing}`;
+    let context = canvases.get(face);
+    if (context === undefined) {
+      context = document.createElement("canvas").getContext("2d");
+      if (context !== null) {
+        context.font = font;
+        if ("letterSpacing" in context) {
+          context.letterSpacing = letterSpacing === "normal" ? "0px" : letterSpacing;
+        }
       }
-      set = font;
+      canvases.set(face, context);
     }
-    return context.measureText(text).width;
-  });
+    return context;
+  };
+  const fonts = readFonts(column, canvasOf);
+  const measuring = new Map<TextFont, CanvasRenderingContext2D | null>(
+    KINDS.map(
+      (kind) => [fonts[kind], canvasOf(fonts[kind].font, fonts[kind].letterSpacing)] as const
+    )
+  );
+  return textLayout(fonts, (font, text) => measuring.get(font)?.measureText(text).width ?? 0);
 }
 
 /** A length a computed style gives, in px: 0 for `auto` or none. */

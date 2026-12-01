@@ -98,6 +98,47 @@ export function boxViewsOf(
   );
 }
 
+/** Whether the evals of two reads are the same ones, in the same order. An evals view of several
+ *  pages hands a new array of the same evals at each render. */
+function sameItems(kept: readonly EvalLayoutItem[], next: readonly EvalLayoutItem[]): boolean {
+  return (
+    kept === next || (kept.length === next.length && kept.every((item, at) => item === next[at]))
+  );
+}
+
+/** Whether two reads of a view stand alike: its kind, state, source, answer and evals the same
+ *  objects, its facets the same words. */
+function sameBoxView(kept: BoxView, next: BoxView): boolean {
+  return (
+    kept.kind === next.kind &&
+    kept.status === next.status &&
+    kept.source === next.source &&
+    kept.answer === next.answer &&
+    kept.facets?.set === next.facets?.set &&
+    kept.facets?.loading === next.facets?.loading &&
+    sameItems(kept.items, next.items)
+  );
+}
+
+/**
+ * The boxes' views of a render (`next`, `boxViewsOf`), each the object `kept`, those of the render
+ * before, holds where it stands alike, and `kept` itself where every one does. A section renders
+ * again at each render of the tab and at each frame of a view that moves something else, and
+ * `useEvalsViews` hands it new arrays of new objects each time, so a box memoized on what it reads
+ * (`SectionBox`) runs its part functions again only if what it reads is the objects it read
+ * before: a render that moved none of it sizes nothing.
+ */
+export function keepBoxViews(kept: readonly BoxView[], next: BoxView[]): readonly BoxView[] {
+  let stands = kept.length === next.length;
+  const views = next.map((view, at) => {
+    const before = kept[at];
+    if (before !== undefined && sameBoxView(before, view)) return before;
+    stands = false;
+    return view;
+  });
+  return stands ? kept : views;
+}
+
 /** One eval as a target card reads it: its slug, its verdict and its series. */
 interface CardItem {
   readonly definition: { readonly slug: string };

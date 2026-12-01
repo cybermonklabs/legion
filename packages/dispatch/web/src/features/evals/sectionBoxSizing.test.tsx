@@ -4,16 +4,20 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import {
+  answerView,
   evalItem,
   evalSeries,
   evalsView,
   installTextLayout,
   logged,
+  openLiveSocket,
 } from "../../__tests__/evals-fixture";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import type { EvalKind } from "../../api/queries";
 import type { EvalLayoutItem } from "../../api/types";
 import { boxViewsOf } from "./boxViews";
 import * as chartModel from "./chart-model";
+import { EvalsSection } from "./EvalsSection";
 import { JOB_LISTS } from "./jobLists";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
@@ -133,8 +137,9 @@ test("a box builds no chart model, and a view's arrival sizes none of the evals 
   for (const builder of builders) expect(builder).not.toHaveBeenCalled();
 });
 
-// The CI box renders again at every render of its views, its scope the same object (`EvalsTab`):
-// its job lists' queries stand, so no observer is told its options anew (`useEvalsViews`' row).
+// The CI box renders again whenever its views do, its scope the same object (`EvalsTab`), as it
+// does here, where each render hands it new views: its job lists' queries stand, so no observer is
+// told its options anew (`useEvalsViews`' row).
 test("a render with the same scope hands each job list's observer of the CI box the options it holds", () => {
   const sockets = installFakeLiveSockets();
   restores.push(installTextLayout(1000), () => sockets.restore());
@@ -152,4 +157,39 @@ test("a render with the same scope hands each job list's observer of the CI box 
   // A new array of the same view, as a frame of another view hands the box: it renders again.
   rerender(page(client, { ...views, ci: [ci] }));
   expect(told).toEqual([]);
+});
+
+/** The kinds the section of the next row reads: one array, as the tab hands its sections'. */
+const LEGION: readonly EvalKind[] = ["legion"];
+
+// A section renders again at each render of the tab and at each frame of a view that moves
+// something else, its views as they were. What its box reads of them (`boxViewsOf`) is then the
+// same objects, so the box, memoized on them, runs none of its part functions again
+// (dispatch://INFRA-2918's first paint: a section's box sized once, not once a render).
+test("a render of a section whose views stand runs no box part function again", async () => {
+  const sockets = installFakeLiveSockets();
+  restores.push(installTextLayout(1000), () => sockets.restore());
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // A new `children` function at each render, as the tab hands its sections its own.
+  const tree = () => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <SectionColumn className="flex flex-col">
+          <EvalsSection id="legion" kinds={LEGION} scope={SCOPE} title="Legion">
+            {(_, boxes) => <SectionBox id="legion" scope={SCOPE} views={boxes} />}
+          </EvalsSection>
+        </SectionColumn>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const { container, rerender } = render(tree());
+  await answerView(await openLiveSocket(sockets), "legion", [
+    evalItem("legion-work-time", "legion", [stated("hours", "hours", { median: 4, n: 3, p90: 9 })]),
+  ]);
+  await waitFor(() => expect(container.querySelector("[data-section-box]")).not.toBeNull());
+  const parts = spyOn(sectionCharts, "heldCharts");
+  restores.push(() => parts.mockRestore());
+  rerender(tree());
+  rerender(tree());
+  expect(parts).not.toHaveBeenCalled();
 });

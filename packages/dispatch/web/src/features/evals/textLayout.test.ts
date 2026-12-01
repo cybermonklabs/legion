@@ -173,3 +173,24 @@ test("a text layout measures each run of words once in a face, and counts each t
   // The second line is the last piece: it needs no measure of its own.
   expect(measured).toEqual(["aa bb cc", "aa bb"]);
 });
+
+test("a text's lines in a layout are the line breaker's, whether the text fits its room whole or not", () => {
+  const text = textLayout(FONTS, (_, words) => width(words));
+  const texts = [
+    "",
+    "   ",
+    "aa",
+    "aa bb cc",
+    "  aa   bb  ",
+    "roll-up job",
+    "abcdefgh ij",
+    "2026-11-02 to x",
+  ];
+  for (const words of texts) {
+    for (const room of [0, 10, 19, 20, 49, 50, 79, 80, 81, 200]) {
+      expect(text.lines("xs", words, room), `${JSON.stringify(words)} in ${room}`).toBe(
+        countLines(width, words, room)
+      );
+    }
+  }
+});

@@ -307,34 +307,53 @@ export interface TextLayout {
 }
 
 /** The text layout of `fonts`, whose words `measure` draws (a canvas's `measureText`), each
- *  measure, piece and line count remembered by face, width and text. */
+ *  measure, piece and line count remembered by face, width and text. A face's measures are shared
+ *  by every kind that sets its words in it, and a text that fits its room whole is counted one
+ *  line from its measured width, as `countLines` counts it first, with nothing kept by room. */
 export function textLayout(
   fonts: Readonly<Record<TextKind, TextFont>>,
   measure: (font: TextFont, text: string) => number
 ): TextLayout {
-  const widths = new Map<string, number>();
+  const faces = new Map<string, Map<string, number>>();
   const least = new Map<string, number>();
   const counts = new Map<string, number>();
+  const readers = new Map<TextKind, (text: string) => number>();
+  const widthsOf = (face: string) => {
+    let widths = faces.get(face);
+    if (widths === undefined) {
+      widths = new Map();
+      faces.set(face, widths);
+    }
+    return widths;
+  };
+  // The width of a run of words in face `kind`: one function a kind, made when it is first asked.
   const widthIn = (kind: TextKind) => {
-    const font = fonts[kind];
-    const face = `${font.font}\u0000${font.letterSpacing}\u0000`;
-    return (text: string) => {
-      const key = face + text;
-      let width = widths.get(key);
-      if (width === undefined) {
-        width = measure(font, text);
-        widths.set(key, width);
-      }
-      return width;
-    };
+    let read = readers.get(kind);
+    if (read === undefined) {
+      const font = fonts[kind];
+      const widths = widthsOf(`${font.font}\u0000${font.letterSpacing}`);
+      read = (text) => {
+        let width = widths.get(text);
+        if (width === undefined) {
+          width = measure(font, text);
+          widths.set(text, width);
+        }
+        return width;
+      };
+      readers.set(kind, read);
+    }
+    return read;
   };
   return {
     fonts,
     lines: (kind, text, room) => {
-      const key = `${kind}\u0000${room}\u0000${text}`;
+      const words = collapsed(text);
+      if (words === "") return 0;
+      if (snappedWidth(widthIn(kind)(words)) <= room) return 1;
+      const key = `${kind}\u0000${room}\u0000${words}`;
       let lines = counts.get(key);
       if (lines === undefined) {
-        lines = countLines(widthIn(kind), text, room);
+        lines = countLines(widthIn(kind), words, room);
         counts.set(key, lines);
       }
       return lines;
