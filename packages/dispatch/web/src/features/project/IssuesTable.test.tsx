@@ -1290,8 +1290,8 @@ test("after a selection that marked a row has ended, a select-all from the table
   restores.push(() => boxRect.mockRestore());
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
-  // Its scroll is only noted: down, a write of its `scrollTop` (readers-place.ts's moveTheBox),
-  // and across, its own `scrollBy`.
+  // Its scroll is only noted: down, a write of its `scrollTop`, and across, a write of its
+  // `scrollLeft` (readers-place.ts's moveTheBox).
   const { moved } = scrollBoxBy(box, () => undefined);
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
@@ -1401,9 +1401,9 @@ const tableBox = () => document.querySelector<HTMLElement>('[data-testid="issues
 const drawnRows = () => [...(tableBox()?.querySelectorAll("[data-issue-row]") ?? [])];
 
 /** Scrolls `box`, the List's own, as a browser does where the List's landing scrolls it - down by
- *  a write of its `scrollTop`, which readers-place.ts's `moveTheBox` makes, and across by its own
- *  `scrollBy` - handing each move to `move`, by how far it moves the box down, and noting it in
- *  `moved`. `place` stands the box where the case puts it, as the reader's own scroll would,
+ *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which readers-place.ts's
+ *  `moveTheBox` makes - handing each move to `move`, by how far it moves the box down, and noting
+ *  it in `moved`. `place` stands the box where the case puts it, as the reader's own scroll would,
  *  moving and noting nothing. happy-dom scrolls nothing it lays out, so `move` moves what the case
  *  lays out by hand. */
 function scrollBoxBy(
@@ -1412,23 +1412,28 @@ function scrollBoxBy(
 ): { moved: ScrollToOptions[]; place: (top: number) => void } {
   const moved: ScrollToOptions[] = [];
   let top = box.scrollTop;
-  Object.defineProperty(box, "scrollTop", {
-    configurable: true,
-    get: () => top,
-    set: (value: number) => {
-      moved.push({ top: value - top });
-      move(value - top);
-      top = value;
+  let left = box.scrollLeft;
+  Object.defineProperties(box, {
+    scrollLeft: {
+      configurable: true,
+      get: () => left,
+      set: (value: number) => {
+        moved.push({ left: value - left });
+        left = value;
+      },
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        moved.push({ top: value - top });
+        move(value - top);
+        top = value;
+      },
     },
   });
-  const across = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by !== "object") return;
-    moved.push(by);
-    move(by.top ?? 0);
-    top += by.top ?? 0;
-  });
   restores.push(() => {
-    across.mockRestore();
+    Reflect.deleteProperty(box, "scrollLeft");
     Reflect.deleteProperty(box, "scrollTop");
   });
   return {

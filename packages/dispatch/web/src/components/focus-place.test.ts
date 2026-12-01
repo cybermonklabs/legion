@@ -1972,15 +1972,16 @@ test("an input method's Enter at keyCode 229 arms a component's hand-off at its 
 const LIST_BOX = { bottom: 500, headBottom: 140, top: 100 } as const;
 
 /** Where a landing below a list's sticky head (`landNearest`) leaves a checkbox laid out 13 px
- *  tall at `top` px down the window, in a list's box (`LIST_BOX`) whose own scroll padding is
- *  `padding`, set as its inline style. happy-dom lays nothing out and scrolls nothing, so the
- *  box's own scroll moves the checkbox by hand. Answers how far the checkbox then stands below the
- *  box's top and above its bottom, every move of the box - a write of its `scrollTop`, by how far
- *  it moved the box, or a `scrollBy` - and every scroll asked of the window, once the landing has
- *  looked again after its commit (`land`). */
+ *  square at `top` px down the window and `left` px across it, in a list's box (`LIST_BOX`),
+ *  400 px wide, whose own scroll padding is `padding`, set as its inline style. happy-dom lays
+ *  nothing out and scrolls nothing, so the box's own scroll moves the checkbox by hand. Answers
+ *  how far the checkbox then stands below the box's top and above its bottom, every move of the
+ *  box - a write of its `scrollTop` or its `scrollLeft`, by how far it moved the box - and every
+ *  scroll asked of the window, once the landing has looked again after its commit (`land`). */
 async function landedInBox(
   top: number,
-  padding: Readonly<Record<string, string>>
+  padding: Readonly<Record<string, string>>,
+  left = 10
 ): Promise<{ above: number; below: number; box: ScrollToOptions[]; window: unknown[] }> {
   const box = document.createElement("div");
   // happy-dom does not expand the `overflow` shorthand, so the case sets the two values the
@@ -1997,26 +1998,34 @@ async function landedInBox(
   mark.type = "checkbox";
   mark.setAttribute("aria-label", "Select CORE-7");
   let markTop = top;
-  mark.getBoundingClientRect = () => new DOMRect(10, markTop, 13, 13);
+  let markLeft = left;
+  mark.getBoundingClientRect = () => new DOMRect(markLeft, markTop, 13, 13);
   box.append(head, mark);
   document.body.append(box);
-  // The landing moves the box down through readers-place.ts's moveTheBox, which writes the box's
-  // `scrollTop`, and across through its own `scrollBy`: each moves the checkbox by as much.
+  // The landing moves the box through readers-place.ts's moveTheBox, which writes the box's
+  // `scrollTop` down and its `scrollLeft` across: each moves the checkbox by as much.
   const boxMoves: ScrollToOptions[] = [];
   let boxTop = 0;
-  Object.defineProperty(box, "scrollTop", {
-    configurable: true,
-    get: () => boxTop,
-    set: (value: number) => {
-      boxMoves.push({ top: value - boxTop });
-      markTop -= value - boxTop;
-      boxTop = value;
+  let boxLeft = 0;
+  Object.defineProperties(box, {
+    scrollLeft: {
+      configurable: true,
+      get: () => boxLeft,
+      set: (value: number) => {
+        boxMoves.push({ left: value - boxLeft });
+        markLeft -= value - boxLeft;
+        boxLeft = value;
+      },
     },
-  });
-  const boxScroll = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by !== "object") return;
-    boxMoves.push(by);
-    markTop -= by.top ?? 0;
+    scrollTop: {
+      configurable: true,
+      get: () => boxTop,
+      set: (value: number) => {
+        boxMoves.push({ top: value - boxTop });
+        markTop -= value - boxTop;
+        boxTop = value;
+      },
+    },
   });
   const windowScroll = spyOn(window, "scrollBy").mockImplementation(() => {});
   try {
@@ -2032,7 +2041,6 @@ async function landedInBox(
     };
   } finally {
     windowScroll.mockRestore();
-    boxScroll.mockRestore();
     box.remove();
   }
 }
@@ -2087,6 +2095,18 @@ test("a landing on a control already whole in sight inside a box's scroll paddin
   }).toEqual({
     "in the bottom strip": { above: 37, below: 350, box: [], window: [] },
     "in the top strip": { above: 337, below: 50, box: [], window: [] },
+  });
+});
+
+// Across, the box moves as it does down: a checkbox the box's right edge cuts, 8 px of its 13
+// past the edge, lands whole by the least scroll across of the box, and the window does not
+// scroll.
+test("a landing on a control the box's right edge cuts scrolls the box across by the cut alone", async () => {
+  expect(await landedInBox(200, {}, 395)).toEqual({
+    above: 287,
+    below: 100,
+    box: [{ left: 8 }],
+    window: [],
   });
 });
 

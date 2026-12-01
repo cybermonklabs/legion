@@ -14,9 +14,10 @@
 # reader wherever a late-drawn diagram or panel pushed them.
 #
 # Nothing in the type system says so. Each of these is one plain line, every browser offers it on
-# every element, and the two packages had seventy-nine of them between them at the commit this
-# check was added onto (0fb5a4e5), counted there by the patterns below: each one read right on
-# the page it was written for and wrongly on the other surface.
+# every element, and the two packages had seventy-nine of them between them, seventy-six with no
+# reason above them, at the commit this check is merged onto (`main` bb1df612), counted there by
+# the patterns below: each one read right on the page it was written for and wrongly on the other
+# surface.
 # Closing a class of defect in the tree does not keep it closed, so this check holds the tree to
 # the one module.
 #
@@ -76,16 +77,14 @@
 #
 # The escape is the one the fireEvent gate has (`check-fireevent-reasons.sh`): a comment on the
 # line directly above the site, saying why this site is not the page's place-keeping. Three
-# kinds of site have one at the commit this check was added onto, each a scroll it really makes:
+# kinds of site have one at the commit this check is merged onto, each a scroll it really makes:
 # a ProseMirror transaction's own `scrollIntoView()` flag, applied to the text the reader has
 # just typed (packages/proof-editor/src/ask-content.ts and trailing-newline-input.ts); the
 # editor's own focus scroll of a mark or a block (`focusMark` and `focusBlock`,
 # packages/proof-editor/src/lib.ts); and a scroll of a box no place-keeping of the page watches -
 # a popover's, a drawer's or an open panel's own scroll box (features/agent-view/
 # ReferenceTriggers.tsx, features/issue-page/identity-block.ts,
-# `packages/dispatch/web/src/components/AnchoredPanel.tsx#scrollToShow`), and the inline axis of
-# a box, which is how far across it stands rather than where a reader is
-# (`packages/dispatch/web/src/components/focus-place.ts#scrollAcross`). Why each is not the
+# `packages/dispatch/web/src/components/AnchoredPanel.tsx#scrollToShow`). Why each is not the
 # page's place-keeping is written above each site, and only there, since that line is what this
 # check reads.
 # The window is one line rather than the five the fireEvent gate allows, because each of these

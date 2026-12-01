@@ -1207,18 +1207,29 @@ for (const edge of ["bottom", "header"] as const) {
     Object.defineProperties(list, { clientHeight: { value: height }, clientWidth: { value: 200 } });
     const hit = drawOver(head, 70, "[data-row]", 9, { at: height, element: list });
     // The landing moves the list through readers-place.ts's moveTheBox, which writes its
-    // `scrollTop`: each write is noted by how far it moved the list.
-    const moved: number[] = [];
+    // `scrollTop` down and its `scrollLeft` across: each write is noted by how far it moved the
+    // list.
+    const moved: ScrollToOptions[] = [];
     let listTop = 0;
-    Object.defineProperty(list, "scrollTop", {
-      configurable: true,
-      get: () => listTop,
-      set: (value: number) => {
-        moved.push(value - listTop);
-        listTop = value;
+    let listLeft = 0;
+    Object.defineProperties(list, {
+      scrollLeft: {
+        configurable: true,
+        get: () => listLeft,
+        set: (value: number) => {
+          moved.push({ left: value - listLeft });
+          listLeft = value;
+        },
+      },
+      scrollTop: {
+        configurable: true,
+        get: () => listTop,
+        set: (value: number) => {
+          moved.push({ top: value - listTop });
+          listTop = value;
+        },
       },
     });
-    const scroll = spyOn(list, "scrollBy").mockImplementation(() => {});
     const moves = watchMoves();
     try {
       pressInBar("Dismiss");
@@ -1228,11 +1239,9 @@ for (const edge of ["bottom", "header"] as const) {
       const mark = rowBox(next);
       expect(mark).toHaveFocus();
       expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-      expect(moved).toEqual([atBottom ? 70 : -70]);
-      expect(scroll).not.toHaveBeenCalled();
+      expect(moved).toEqual([{ top: atBottom ? 70 : -70 }]);
     } finally {
       moves.restore();
-      scroll.mockRestore();
       hit();
       view.unmount();
       laidOut();
@@ -2431,33 +2440,38 @@ function mountEndRoomPage({
   });
   list.getBoundingClientRect = () => new DOMRect(0, 300, 800, boxHeight);
   line.getBoundingClientRect = () => new DOMRect(0, viewHeight - 20, 800, 20);
+  let markLeft = 10;
   const layOutMark = (node: HTMLElement) => {
-    node.getBoundingClientRect = () => new DOMRect(10, markTop, 16, 16);
+    node.getBoundingClientRect = () => new DOMRect(markLeft, markTop, 16, 16);
   };
   if (mark !== null) layOutMark(mark);
-  // The landing moves the box down through readers-place.ts's moveTheBox, which writes its
-  // `scrollTop`, and across through its own `scrollBy`: each moves the checkbox by as much, and is
-  // noted (`moved`), a write by how far it moved the box. Where the case itself puts the box
-  // (`placeBox`), as the reader's own scroll or the table's would, nothing is moved or noted.
+  // The landing moves the box through readers-place.ts's moveTheBox, which writes its `scrollTop`
+  // down and its `scrollLeft` across: each moves the checkbox by as much, and is noted (`moved`)
+  // by how far it moved the box. Where the case itself puts the box (`placeBox`), as the reader's
+  // own scroll or the table's would, nothing is moved or noted.
   let boxTop = 0;
+  let boxLeft = 0;
   const moved: ScrollToOptions[] = [];
-  Object.defineProperty(list, "scrollTop", {
-    configurable: true,
-    get: () => boxTop,
-    set: (value: number) => {
-      moved.push({ top: value - boxTop });
-      markTop -= value - boxTop;
-      boxTop = value;
+  Object.defineProperties(list, {
+    scrollLeft: {
+      configurable: true,
+      get: () => boxLeft,
+      set: (value: number) => {
+        moved.push({ left: value - boxLeft });
+        markLeft -= value - boxLeft;
+        boxLeft = value;
+      },
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => boxTop,
+      set: (value: number) => {
+        moved.push({ top: value - boxTop });
+        markTop -= value - boxTop;
+        boxTop = value;
+      },
     },
   });
-  const scrolled = spyOn(list, "scrollBy").mockImplementation(
-    (options?: ScrollToOptions | number) => {
-      if (typeof options !== "object") return;
-      moved.push(options);
-      boxTop += options.top ?? 0;
-      markTop -= options.top ?? 0;
-    }
-  );
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,
     value: () => {
@@ -2481,7 +2495,6 @@ function mountEndRoomPage({
     restore: () => {
       boxTop = 0;
       document.documentElement.scrollTop = 0;
-      scrolled.mockRestore();
       headBox.mockRestore();
       disarm();
       view.unmount();
@@ -2848,7 +2861,18 @@ test("the bar's Dismiss with the row marked last at the window's bottom edge scr
       top -= y ?? 0;
     }
   );
-  const scrollBox = spyOn(list, "scrollBy").mockImplementation(() => {});
+  // A write of the list's `scrollLeft`, which readers-place.ts's moveTheBox makes across, is noted
+  // by how far it moved the list.
+  const movedAcross: number[] = [];
+  let listLeft = 0;
+  Object.defineProperty(list, "scrollLeft", {
+    configurable: true,
+    get: () => listLeft,
+    set: (value: number) => {
+      movedAcross.push(value - listLeft);
+      listLeft = value;
+    },
+  });
   const moves = watchMoves();
   try {
     pressInBar("Dismiss");
@@ -2857,14 +2881,13 @@ test("the bar's Dismiss with the row marked last at the window's bottom edge scr
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
     expect(mark.getBoundingClientRect().bottom).toBe(window.innerHeight);
     expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 7]]);
-    // The list moves through its own `scrollBy` across, and through a write of its `scrollTop`
-    // down (readers-place.ts's moveTheBox), which happy-dom keeps.
-    expect(scrollBox).not.toHaveBeenCalled();
+    // The list moves through readers-place.ts's moveTheBox: across by a write of its
+    // `scrollLeft`, noted above, and down by a write of its `scrollTop`, which happy-dom keeps.
+    expect(movedAcross, "the landing moved the list across").toEqual([]);
     expect(list.scrollTop, "the landing scrolled the list").toBe(0);
     expect(moves.scrolled).toEqual([]);
   } finally {
     moves.restore();
-    scrollBox.mockRestore();
     scroll.mockRestore();
     style.scrollPaddingBottom = padding;
     view.unmount();

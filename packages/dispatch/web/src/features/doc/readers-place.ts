@@ -185,15 +185,24 @@ export function thePageLeftIt(scroller: HTMLElement | null): void {
  *  section it was opened at put back at the top on every pass, and the start of the column
  *  written for an approval request - so that writing is the page holding the reader's place,
  *  and every landing correction watching the same column reads it as such rather than as the
- *  reader taking the column over (`refocus-when-settled.ts`). */
-export function moveTheBox(scroller: HTMLElement | null, moved: number): void {
-  if (moved === 0) {
+ *  reader taking the column over (`refocus-when-settled.ts`). It can also move the box `across`
+ *  pixels, where a landing brings a control the box's side cuts into view (`focus-place.ts`'s
+ *  `scrollAcross`). A move across moves no place a watch reads - a reader's place is how far
+ *  down the box they are, which is what is recorded - so it is recorded as the block axis
+ *  stands, and the scroll it makes is told as the page's own like any other here. */
+export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
+  if (moved === 0 && across === 0) {
     return;
   }
   if (scroller === null) {
-    window.scrollBy(0, moved);
+    window.scrollBy(across, moved);
   } else {
-    scroller.scrollTop += moved;
+    if (moved !== 0) {
+      scroller.scrollTop += moved;
+    }
+    if (across !== 0) {
+      scroller.scrollLeft += across;
+    }
   }
   thePageLeftIt(scroller);
 }

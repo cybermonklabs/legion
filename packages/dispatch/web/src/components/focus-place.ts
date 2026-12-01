@@ -567,10 +567,10 @@ function land(element: HTMLElement, show: () => void): boolean {
 }
 
 /** Shows a generic component hand-off at its nearest edge. A control wholly in sight scrolls
- *  nothing, as does one wholly out of sight when the hand-off only shows cut controls. Down, it
- *  is placed as the browser's own `scrollIntoView({ block: "nearest" })` places it, through the
- *  call that records the page's own move (`placeInView`); across, each box around it and then the
- *  window scrolls the least that shows it whole (`scrollAcross`). */
+ *  nothing, as does one wholly out of sight when the hand-off only shows cut controls. Both axes
+ *  go through a call that records the page's own move: down, it is placed as the browser's own
+ *  `scrollIntoView({ block: "nearest" })` places it (`placeInView`); across, each box around it
+ *  and then the window scrolls the least that shows it whole (`scrollAcross`, by `moveTheBox`). */
 function showWhole(element: HTMLElement, clips: Map<Element, boolean>, onlyCut: boolean): void {
   const boxes = clippingBoxes(element, clips);
   const sight = sightOf(boxes);
@@ -657,8 +657,8 @@ export function landNearest(
  *  A target that lies whole in `sight` once scrolled by `from` moves by `from` alone, so one
  *  already whole in sight is not moved where `from` is 0; any other moves the least distance from
  *  `from` that brings it into `room`, the part of `sight` clear of a box's own scroll padding
- *  (`roomIn`), which is all of it for the window. Down, the move goes through the call that
- *  records the page's own move (`moveTheBox`); across, through `scrollAcross`. */
+ *  (`roomIn`), which is all of it for the window. Both axes go through the call that records the
+ *  page's own move (`moveTheBox`): down here, and across in `scrollAcross`. */
 function scrollNearestIn(
   scroller: HTMLElement | null,
   drawn: Edges,
@@ -675,13 +675,10 @@ function scrollNearestIn(
 }
 
 /** Scrolls `scroller` - the window where null - the least distance across that shows `drawn`
- *  whole in `sight`, and not at all where it stands whole across. */
+ *  whole in `sight`, and not at all where it stands whole across, through the call that records
+ *  the page's own move (`moveTheBox`). */
 function scrollAcross(scroller: HTMLElement | null, drawn: Edges, sight: Edges): void {
-  const left = nearestDelta(drawn.left, drawn.right, sight.left, sight.right);
-  // A scroll across is not where the reader is in a document, which is how far down it they
-  // are, and the page's own calls move the block axis alone (`readers-place.ts`): this moves
-  // the inline one, which no place-keeping of the page's reads.
-  if (left !== 0) (scroller ?? window).scrollBy({ left });
+  moveTheBox(scroller, 0, nearestDelta(drawn.left, drawn.right, sight.left, sight.right));
 }
 
 /** The closest scroll delta to `from` that fits the target between the two visible edges.
