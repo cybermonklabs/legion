@@ -442,6 +442,10 @@
       "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go, bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, pgrep, mkfifo and python3"
     },
     {
+      "script": "forward-count.sh",
+      "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
+    },
+    {
       "script": "leak-guard-image-job.sh",
       "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with the base branch's digest as the negative control (--control); it starts one Job of that image and nothing of its own"
     },
