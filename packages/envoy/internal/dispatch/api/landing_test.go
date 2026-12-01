@@ -511,9 +511,9 @@ func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 	}
 }
 
-// landingServiceSpecBound is the one second R5 of dispatch://INFRA-6276/spec gives a landing
-// beside a silent service. It is written out here rather than read from landingServiceBound, the
-// constant under test, so a bound raised past R5's second fails these tests on a landing's time.
+// landingServiceSpecBound is the most a silent service may cost a landing: one second. It is
+// written out here rather than read from landingServiceBound, the constant under test, so a bound
+// raised past that second fails these tests on a landing's time.
 const landingServiceSpecBound = time.Second
 
 // landingServiceTestLimit is where a test ends the request of a landing it holds to
@@ -668,17 +668,17 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 }
 
 // A part whose route would answer a not-found - an issue key that is no issue, a slug that is no
-// document of the project, a slug that names a file, which has no text and no blocks - is left
-// null and written to no log: the routes the landing stands in for answer each of these as the
-// caller's own miss and log none of them, and a warn line an operator reads must be a read that
-// failed. A part that did fail is still named, which the last case proves with a listener that
-// refuses its interests list.
+// document of the project, a filename two documents of the project share, a slug that names a
+// file, which has no text and no blocks - is left null and written to no log: the routes the
+// landing stands in for answer each of these as the caller's own miss and log none of them, and a
+// warn line an operator reads must be a read that failed. A part that did fail is still named,
+// which the last case proves with a listener that refuses its interests list.
 func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	listenerURL, listener := newFakeListener(t, nil, nil)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listenerURL})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listenerURL})
 	createTestProject(t, handler, "LAND")
 	uploaded := multipartRequest(t, handler, "/api/v1/projects/LAND/artifacts", map[string]string{"name": "diagram.png"},
 		"diagram.png", "image/png", pngBytes("diagram"), "alice")
@@ -688,6 +688,25 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 	image := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact
+	// A second document named notes.md is written straight to the table, as
+	// TestDocumentRoutesRejectAmbiguousFilenameWithSlugChoices writes one: an upload under a name
+	// the project already has is that document's next version, so no route makes two. The route
+	// the document part stands in for must refuse the name as ambiguous, or the case below could
+	// pass on some other answer.
+	shared := createProjectDocument(t, handler, "LAND", "notes.md", "# Notes\n")
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values (null, $1, $2, $3, 'doc', false, '{"kind":"user","id":"alice"}'::jsonb)
+	`, "LAND", shared.Slug+"-2", shared.Name); err != nil {
+		t.Fatalf("insert a second document named %s: %v", shared.Name, err)
+	}
+	ambiguous := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LAND/artifacts/"+shared.Name, nil, "alice")
+	if refusal := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, ambiguous); ambiguous.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_REFERENCE_AMBIGUOUS" {
+		t.Fatalf("GET /api/v1/projects/LAND/artifacts/%s: status=%d body=%s, want 400 ARTIFACT_REFERENCE_AMBIGUOUS",
+			shared.Name, ambiguous.Code, ambiguous.Body.String())
+	}
 
 	for _, landing := range []struct {
 		name   string
@@ -698,6 +717,8 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 	}{
 		{"an issue key that is no issue", "/api/v1/landing?page=issue&key=LAND-404", "issue", []string{"issue"}},
 		{"a slug that is no document", "/api/v1/landing?page=document&project=LAND&slug=no-such-document", "document", []string{"artifact"}},
+		{"a filename two documents share", "/api/v1/landing?page=document&project=LAND&slug=" + shared.Name, "document",
+			[]string{"artifact", "text", "blocks", "asks", "subscribers", "comments"}},
 		{"a slug that names a file", "/api/v1/landing?page=document&project=LAND&slug=" + image.Slug, "document", []string{"text", "blocks"}},
 	} {
 		t.Run(landing.name, func(t *testing.T) {

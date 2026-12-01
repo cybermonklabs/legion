@@ -23,8 +23,7 @@
 // and a connection mark of its own, and is left null when its service has not answered within
 // landingServiceBound (landingServicePart). Read in line with the rest, a listener or a broker
 // that accepted the connection and never answered held the whole landing for each client's own
-// window in turn, and with it the first paint of every cold page, where before the landing only
-// the one chip that service draws had waited (dispatch://INFRA-1109).
+// window in turn, and with it the first paint of every cold page.
 //
 // The listener answers the route roster too, which the agents and every database part that shows
 // a route read: the landing reads it once, under the same bound, for all of them
@@ -75,20 +74,19 @@ var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, 
 // show a route (startLandingRoster). A part left null costs far less: the page reads it from the
 // route it stands in for once it has drawn, and that read waits on the service under the client's
 // own window (envoy.defaultTimeout and cipher.defaultTimeout, five seconds each) while it
-// holds the one chip that part draws and nothing else, which is how every page read the part
-// before the landing existed. A route read unknown is what the route's own read answers for a
-// listener silent past routeRosterTimeout, two seconds. A listener that answers between one and
-// two seconds is the case the bound trades away: the landing seeds the route chips as unknown
-// where the route's own read would have shown the route, and the page shows them unknown until
-// those keys go stale (the client's 30,000 ms staleTime) and a later read of them answers. So the
-// bound trades a late page against a late or an unknown chip, and it is short. Read in line with
-// the database parts, a listener and a broker that accept a connection and never answer held the
-// landing for the broker's window, then the roster fetch's (routeRosterTimeout, two seconds),
-// then the listener's window again for the subscribers. One second is below routeRosterTimeout,
-// so the landing's roster read never waits a roster fetch out. It is no shorter because the bound
-// must be one a healthy service does not meet: a part a healthy service misses is null on every
-// landing, which buys back the read the landing exists to save and writes a warning about a
-// service that was answering.
+// holds the one chip that part draws and nothing else. A route read unknown is what the route's
+// own read answers for a listener silent past routeRosterTimeout, two seconds. A listener that
+// answers between one and two seconds is the case the bound trades away: the landing seeds the
+// route chips as unknown where the route's own read would have shown the route, and the page
+// shows them unknown until those keys go stale (the client's 30,000 ms staleTime) and a later
+// read of them answers. So the bound trades a late page against a late or an unknown chip, and it
+// is short. Read in line with the database parts, a listener and a broker that accept a
+// connection and never answer held the landing for the broker's window, then the roster fetch's
+// (routeRosterTimeout, two seconds), then the listener's window again for the subscribers. One
+// second is below routeRosterTimeout, so the landing's roster read never waits a roster fetch
+// out. It is no shorter because the bound must be one a healthy service does not meet: a part a
+// healthy service misses is null on every landing, which buys back the read the landing exists
+// to save and writes a warning about a service that was answering.
 const landingServiceBound = time.Second
 
 // landingResponse is the body GET /api/v1/landing answers: the viewer, the shell every page
@@ -389,10 +387,10 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 // that went wrong:
 //
 //   - A not-found (landingNotFound): an issue key that is no issue, a slug that is no document of
-//     the project, a slug that names a file, which has no text and no blocks. Each is the
-//     caller's own miss, which the route answers 404 or 400 NOT_DOCUMENT and writes no line for;
-//     logged, every visit to an issue that was never filed or a document since renamed would
-//     write one.
+//     the project, a filename two documents of the project share, a slug that names a file,
+//     which has no text and no blocks. Each is the caller's own miss, which the route answers
+//     404, 400 NOT_DOCUMENT or 400 ARTIFACT_REFERENCE_AMBIGUOUS and writes no line for; logged,
+//     every visit to an issue that was never filed or a document since renamed would write one.
 //   - A part read once the request's own context had ended (ctx is the request's): the page went
 //     away, and every part not yet read fails on that alone. The head read above the parts skips
 //     such a request for the same reason (getLanding). Logged, one closed tab would write a line
@@ -428,19 +426,26 @@ func landingPart[T any](ctx context.Context, name string, value T, err error) T 
 }
 
 // landingNotFound is whether err is a part's not-found: what the route the part stands in for
-// answers 404 or 400 NOT_DOCUMENT for, which no route logs (writeHandlerError logs an apiError
-// only when it is a 500). The loaders report one in three ways, and each is taken here: readIssue
-// answers pgx.ErrNoRows for an issue key that is no issue, which writeHandlerError answers 404
-// NOT_FOUND; loadArtifactByDocumentReference answers a 404 ARTIFACT_NOT_FOUND apiError for a slug
-// that is no document; and loadArtifactText and loadArtifactBlocks answer a 400 NOT_DOCUMENT
-// apiError for an artifact that is a file. An apiError whose code /api/v1 answers 404 is taken
-// whatever the code, since the code only names what was missing: the landing is a /api/v1 route.
+// answers 404, 400 NOT_DOCUMENT or 400 ARTIFACT_REFERENCE_AMBIGUOUS for, which no route logs
+// (writeHandlerError logs an apiError only when it is a 500). The loaders report one in four
+// ways, and each is taken here: readIssue answers pgx.ErrNoRows for an issue key that is no
+// issue, which writeHandlerError answers 404 NOT_FOUND; loadArtifactByDocumentReference answers a
+// 404 ARTIFACT_NOT_FOUND apiError for a slug that is no document, and a 400
+// ARTIFACT_REFERENCE_AMBIGUOUS apiError for a filename two documents of the project share, which
+// the caller must name by one of the slugs that refusal lists; and loadArtifactText and
+// loadArtifactBlocks answer a 400 NOT_DOCUMENT apiError for an artifact that is a file. An
+// apiError whose code /api/v1 answers 404 is taken whatever the code, since the code only names
+// what was missing: the landing is a /api/v1 route.
 func landingNotFound(err error) bool {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true
 	}
 	var refused *apiError
-	return errors.As(err, &refused) && (refused.code.V1Status() == http.StatusNotFound || refused.code == apicode.NotDocument)
+	if !errors.As(err, &refused) {
+		return false
+	}
+	return refused.code.V1Status() == http.StatusNotFound || refused.code == apicode.NotDocument ||
+		refused.code == apicode.ArtifactReferenceAmbiguous
 }
 
 // landingServicePart is one part a service outside the database answers, read on a goroutine of
@@ -764,14 +769,13 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 // primarySpec picks, so the two cannot open different documents. An issue with no primary
 // document has no document part at all.
 //
-// The artifact itself is the row the issue read already carries, and is not read a second time
-// (dispatch://INFRA-1109). The two rows are the same row by construction, not by luck: readIssue
-// selects the issue's artifacts with issueArtifactsStatement and builds each through
-// collectArtifacts -> scanArtifact, queueing the detail batch queueArtifactDetails fills, while
-// loadArtifact selects one row and builds it through the same scanArtifact and then
-// loadArtifactDetails - the same columns, the same scan and the same details either way. So a
-// second read would answer what this function is already holding, which is what its first
-// sentence says it answers.
+// The artifact itself is the row the issue read already carries, and is not read a second time.
+// The two rows are the same row by construction, not by luck: readIssue selects the issue's
+// artifacts with issueArtifactsStatement and builds each through collectArtifacts ->
+// scanArtifact, queueing the detail batch queueArtifactDetails fills, while loadArtifact selects
+// one row and builds it through the same scanArtifact and then loadArtifactDetails - the same
+// columns, the same scan and the same details either way. So a second read would answer what
+// this function is already holding, which is what its first sentence says it answers.
 //
 // The issue arrives by pointer because this reads two of its fields and the detail behind them
 // is the whole issue: its artifacts, its labels and its relations. Taken by value it
