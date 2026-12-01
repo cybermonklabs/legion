@@ -203,6 +203,7 @@ func TestGoingInProcessRequestsRefuseAMemberTheirRouteDoesNotDeclare(t *testing.
 // is answered 503 SHUTTING_DOWN, writing nothing. Before that wait the table is kept, which is the
 // control.
 func TestAServerLetsGoOfItsRouteTableOnceItsBackgroundWorkIsDone(t *testing.T) {
+	t.Parallel()
 	rig := newGoingWritesRig(t)
 	table := weak.Make(rig.served.inProcess.Load())
 	runtime.GC()

@@ -584,6 +584,7 @@ func cleanupReleasing[T any](t testing.TB, value T, f func(T)) {
 // subtest's T is held here as the run holds it. The control adds a cleanup that captures the
 // server, as the helper's own did, and that one keeps the server.
 func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
+	t.Parallel()
 	for _, captured := range []bool{false, true} {
 		name := "the helper's cleanups"
 		if captured {
