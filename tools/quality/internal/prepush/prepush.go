@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,7 +36,8 @@ type Options struct {
 	mutateTarget func(*run.CIPlan) error
 	// Out, when set, is where the run's result is written as JSON. It is never read.
 	Out string
-	// Jobs bounds the step processes that run at once; 0 is this machine's CPUs, at most eight.
+	// Jobs bounds the step processes that run at once; 0 is defaultJobs of this machine's CPUs and
+	// memory.
 	Jobs int
 	// GH is the gh program that reads the pull request and the repository's variables, and that
 	// answers the steps' reads of GitHub through their gh shim (startStepShims); with "" nothing is
@@ -310,7 +312,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	jobs := o.Jobs
 	if jobs <= 0 {
 		// GOMAXPROCS is the CPUs this process may use, a container's CPU limit among them.
-		jobs = min(runtime.GOMAXPROCS(0), 8)
+		jobs = defaultJobs(runtime.GOMAXPROCS(0), machineMemory())
 	}
 	started = true
 	execOpts := run.ExecOptions{
@@ -736,4 +738,39 @@ func targetSelection(sel run.CISelection, checked gitx.Checked, ws string) run.C
 	gh["event_name"], gh["sha"], gh["ref"], gh["ref_name"], gh["workspace"] = "pull_request_target", checked.Target, "refs/heads/"+checked.TargetRef, checked.TargetRef, ws
 	t.Contexts.Github, t.Contexts.Workspace = gh, ws
 	return t
+}
+
+// slotMemory is the memory one slot's step may take: a Go step of the local memory table peaked at
+// 5.4 GiB with its setting, and two Go steps side by side OOMKilled a pod of 8Gi.
+const slotMemory = int64(6) << 30
+
+// defaultJobs is the slots a run takes with no --jobs: cpus, at most eight, and at most as many
+// as mem (the machine's memory, 0 when unknown) holds at slotMemory each, one at least.
+func defaultJobs(cpus int, mem int64) int {
+	n := min(cpus, 8)
+	if mem > 0 {
+		n = max(1, min(n, int(mem/slotMemory)))
+	}
+	return n
+}
+
+// machineMemory is the memory this process may use: the cgroup's limit (a container's), else the
+// machine's total, or 0 when neither can be read.
+func machineMemory() int64 {
+	var total int64
+	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+				if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+					total = kb << 10
+				}
+			}
+		}
+	}
+	if raw, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
+		if limit, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && limit > 0 && (total == 0 || limit < total) {
+			return limit
+		}
+	}
+	return total
 }

@@ -507,3 +507,26 @@ jobs:
 		t.Errorf("the verdicts are %v, want both steps'", res.Filters.Verdicts)
 	}
 }
+
+// The default slots are the CPUs, at most eight, and no more than the machine's memory holds at
+// slotMemory a step: a default issue pod (2 CPU, 8Gi) runs one step at a time, since two Go steps
+// of a few GiB side by side OOMKilled it, and a machine with no known memory takes the CPUs.
+func TestDefaultJobsFitTheMemory(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct {
+		cpus int
+		mem  int64
+		want int
+	}{
+		{2, 8 * gib, 1},
+		{4, 16 * gib, 2},
+		{4, 32 * gib, 4},
+		{288, 2196 * gib, 8},
+		{2, 2 * gib, 1},
+		{4, 0, 4},
+	} {
+		if got := defaultJobs(tc.cpus, tc.mem); got != tc.want {
+			t.Errorf("defaultJobs(%d CPUs, %d GiB) = %d, want %d", tc.cpus, tc.mem/gib, got, tc.want)
+		}
+	}
+}

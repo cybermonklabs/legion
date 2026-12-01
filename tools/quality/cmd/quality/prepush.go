@@ -22,7 +22,7 @@ func newPrepush(stdout, stderr io.Writer) *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if o.Jobs < 0 {
-				return usageError{fmt.Errorf("--jobs is %d, and takes 0 (this machine's CPUs, at most eight) or more", o.Jobs)}
+				return usageError{fmt.Errorf("--jobs is %d, and takes 0 (this machine's CPUs, at most eight and one for each 6 GiB of its memory) or more", o.Jobs)}
 			}
 			if gh, err := exec.LookPath("gh"); err == nil {
 				o.GH = gh
@@ -39,7 +39,7 @@ func newPrepush(stdout, stderr io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.Repo, "repo", "", "the checkout to check (default: the repository of the working directory)")
 	cmd.Flags().StringVar(&o.Target, "target", "", "the branch the change merges into (default: the open pull request's base, else main)")
-	cmd.Flags().IntVar(&o.Jobs, "jobs", 0, "step processes at once (default: this machine's CPUs, at most eight)")
+	cmd.Flags().IntVar(&o.Jobs, "jobs", 0, "step processes at once (default: this machine's CPUs, at most eight and one for each 6 GiB of its memory)")
 	cmd.Flags().StringVar(&o.Out, "out", "", "write this run's result to this JSON file (never read back)")
 	return cmd
 }
