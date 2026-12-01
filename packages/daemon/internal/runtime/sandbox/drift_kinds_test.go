@@ -33,10 +33,14 @@ var testContracts = Contracts{Daemon: 300, Floor: api.DaemonAPIFloor, FirstFloor
 
 // facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
 // the floor, moved alone: the configuration the pod is built under (before), the one the restarted
-// daemon runs (now, or before where now is nil), and an edit of the stored objects after the restart.
+// daemon runs (now, or before where now is nil), an edit of the stored objects after the restart,
+// and the roles the pod's drift is read for: the tester's claim alone (PodDrift) where roles is
+// nil, and otherwise the issue's pod read for roles (IssuePodDrift), as the daemon reads it for
+// the roles of every claim of the issue.
 type facetCase struct {
 	before, now func(*Options)
 	edit        func(*testing.T, *rig, *Runtime, runtime.Locator)
+	roles       []claim.Role
 	kind        runtime.DriftKind
 }
 
@@ -107,6 +111,11 @@ func facetCases() map[string]facetCase {
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},
+		// A pod built before a role the deployment defines since, read for a claim of that role
+		// beside the tester's: that role cannot start in it, so the drift is of the kind a start
+		// waits on (rolesDrift). Read for the tester's claim alone, the same pod drifts on no kind
+		// (TestAPodBuiltBeforeARoleDriftsOnItsRoles).
+		"a role the deployment defined since": {now: withChecker, roles: []claim.Role{claim.RoleTester, "checker"}, kind: runtime.DriftRoles},
 	}
 }
 
@@ -131,6 +140,22 @@ func (tc facetCase) staged(t *testing.T, options ...rigOption) (*rig, *Runtime, 
 	return g, r2, loc
 }
 
+// drift is the pod's drift as tc reads it: for the tester's claim (driftReasonsOf), or for
+// tc.roles by the issue (IssuePodDrift) once that read has waited for r2's stores to hold the
+// trackers' objects.
+func (tc facetCase) drift(t *testing.T, g *rig, r2 *Runtime, loc runtime.Locator) runtime.DriftReasons {
+	t.Helper()
+	drifted := driftReasonsOf(t, g, r2, loc)
+	if tc.roles == nil {
+		return drifted
+	}
+	byIssue, err := r2.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, tc.roles)
+	if err != nil {
+		t.Fatalf("IssuePodDrift(%v): %v", tc.roles, err)
+	}
+	return byIssue
+}
+
 // For each facet of the four sources, the recorded shape that cannot be read and the floor, a pod
 // drifted on that facet alone gives reasons of that facet's own kind alone, each with its phrase.
 func TestPodDriftGivesEachKind(t *testing.T) {
@@ -138,7 +163,7 @@ func TestPodDriftGivesEachKind(t *testing.T) {
 	for name, tc := range facetCases() {
 		t.Run(name, func(t *testing.T) {
 			g, r2, loc := tc.staged(t)
-			drifted := driftReasonsOf(t, g, r2, loc)
+			drifted := tc.drift(t, g, r2, loc)
 			if got := drifted.Kinds(); !slices.Equal(got, []runtime.DriftKind{tc.kind}) {
 				t.Fatalf("PodDrift = %+v, want reasons of the one kind %q", drifted, tc.kind)
 			}
@@ -148,6 +173,28 @@ func TestPodDriftGivesEachKind(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A pod built before a role the deployment defines since, read for the claims of Legion's own
+// roles alone, by claim or by the issue, drifts on no kind at all: every role it is read for keeps
+// working in it, and the role it lacks needs it only once a start or a claim of that role waits
+// (internal/daemon's groupDrift). So a role added to the deployment opens no round over a pod whose
+// issue runs no start of that role.
+func TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind(t *testing.T) {
+	t.Parallel()
+	tc := facetCases()["a role the deployment defined since"]
+	tc.roles = nil
+	g, r2, loc := tc.staged(t)
+	if drifted := tc.drift(t, g, r2, loc); len(drifted) > 0 {
+		t.Errorf("PodDrift of the tester's claim = %+v, want no reason", drifted)
+	}
+	byIssue, err := r2.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, claim.Roles)
+	if err != nil {
+		t.Fatalf("IssuePodDrift(%v): %v", claim.Roles, err)
+	}
+	if len(byIssue) > 0 {
+		t.Errorf("IssuePodDrift read for %v = %+v, want no reason", claim.Roles, byIssue)
 	}
 }
 
@@ -175,7 +222,7 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g, r2, loc := tc.staged(t)
 			ageBy(t, g, r2, loc.Sandbox.Name, 30*24*time.Hour)
-			if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Contains(kinds, tc.kind) {
+			if kinds := tc.drift(t, g, r2, loc).Kinds(); !slices.Contains(kinds, tc.kind) {
 				t.Fatalf("PodDrift names kinds %v, want %q among them, or this case proves nothing", kinds, tc.kind)
 			}
 			reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))

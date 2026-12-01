@@ -393,6 +393,7 @@ var rebuildFields = map[string]string{
 	"relaunch":               built + ", and set for a row that names a launch no process carries (D4)",
 	"podRoundWaiting":        built,
 	"awaitsPod":              built,
+	"awaitsPodSince":         built,
 	"wake":                   built,
 	"pluginRelaunch":         built,
 	"heldNames":              built,

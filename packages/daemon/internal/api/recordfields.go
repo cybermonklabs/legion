@@ -129,6 +129,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the wake pacing's own reading of a role with an Envoy message waiting, which sorts its paced wake into the first queue; the message itself is Envoy's, and a reader decides nothing on when the daemon saw it"},
 	{Field: "AwaitsPod", Column: ColumnWithheld,
 		Reason: "the update round's own reading of a claim that records no process, which the store never writes and a restart forgets; the claim's lastStartFailure names the same pod in the runtime's words"},
+	{Field: "AwaitsPodSince", Column: ColumnWithheld,
+		Reason: "when the wait AwaitsPod names began, the update round's own reading of a claim that records no process, which the store never writes and a restart forgets"},
 	{Field: "RegisteredPods", Column: ColumnWithheld,
 		Reason: "the update round's own record of the pods an agent of the claim registered a session in, which only the claim's machine holds, in memory: the store never writes it, and a restart reads no pod of it back, only whether the stored claim shows a session it held, which leaves the set unknown"},
 	{Field: "PluginContract", Column: ColumnAgents, Keys: []string{"pluginContract"},
