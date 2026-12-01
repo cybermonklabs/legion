@@ -516,8 +516,8 @@ type CatchUpRecord struct {
 // text of those decisions that an older daemon wrote, which this daemon writes no more. Relaunch is
 // the sentence of what the architect's last process ended, which a row main's release queued
 // carries in the catch-up: this daemon writes none, since the facts of that are CatchUpRecord's
-// own Relaunch, and the key is here so that such a row still queued decodes, and is published
-// with the sentence as the row holds it (record.CatchUp's Relaunch says what the delivery tells).
+// own Relaunch, and the key is here so that such a row still queued decodes (record.CatchUp says
+// why, and the daemon's recomposedCatchUp.told what the delivery tells of it).
 type CatchUpFacts struct {
 	Generation uint64            `json:"generation"`
 	Launch     uint64            `json:"launch"`

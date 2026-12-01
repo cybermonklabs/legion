@@ -142,14 +142,13 @@ type recomposedCatchUp struct {
 // would disagree with the fields beside it. The sentence such a row carries of why the
 // architect's previous process ended stays in catch_up.relaunch as the row holds it, and a row
 // with no such sentence tells none, so a published catch-up is a fixed point of this read: the
-// copy a listener's report of it re-holds (exceptionNotice) tells it again as it stands, whichever
-// release published it, and never reads the prose of the tree as that sentence. The notice is a
-// copy, since the row's own payload keeps what the row claimed, which the settling reads and the
-// copy a receipt timeout re-holds is built from (noticeAnswered, over Notice.Published). A copy
-// re-held from a listener's exception report decodes the notice as it was published instead
-// (exceptionNotice), so it carries the decisions as they were told here, narrowed. A row that
-// names no kept decisions is told with its fields as it holds them, and so is every notice that is
-// no catch-up, for which c is nil.
+// copy a listener's report of it re-holds decodes the notice as it was published
+// (exceptionNotice), so it carries the decisions as they were told here, narrowed, and it is told
+// again as it stands, whichever release published it, and never reads the prose of the tree as
+// that sentence. The notice is a copy, since the row's own payload keeps what the row claimed,
+// which the settling reads and the copy a receipt timeout re-holds is built from (noticeAnswered,
+// over Notice.Published). A row that names no kept decisions is told with its fields as it holds
+// them, and so is every notice that is no catch-up, for which c is nil.
 func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
 	if c == nil || notice.CatchUp == nil {
 		return notice

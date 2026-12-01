@@ -499,9 +499,6 @@ type reportedNotice struct {
 // false for a report about anything else, a lane of another project among them. A role message
 // to an architect goes under the same summary, and its record's keys can all be keys of a
 // notice, as a CI settlement's are; its kind is no notice, so its report is never re-held as one.
-// The notice is the payload as it was published and nothing is put back into it: a catch-up's
-// own delivery tells its payload as it stands (recomposedCatchUp.told), whichever release
-// published it.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
