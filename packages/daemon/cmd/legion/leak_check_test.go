@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -234,7 +235,51 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 	}
 	record := filepath.Join(t.TempDir(), "gh")
 	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
-	// The visibility read still names GitHub, but the destination's ref read stays offline.
+	capture, err := os.ReadFile(forkReadFixture(t, "not-a-fork.http"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const separator = "\r\n\r\n"
+	headers, body, ok := strings.Cut(string(capture), separator)
+	const fullName = `"full_name": "Outside-Org/sample-library"`
+	if !ok || !strings.Contains(body, fullName) {
+		t.Fatal("not-a-fork.http does not have the expected headers and full_name")
+	}
+	lengthHeader := "content-length: " + strconv.Itoa(len(body)) + "\r\n"
+	if !strings.Contains(headers, lengthHeader) {
+		t.Fatal("not-a-fork.http does not have the expected content-length")
+	}
+	body = strings.Replace(body, fullName, `"full_name": "acme/widgets"`, 1)
+	headers = strings.Replace(headers, lengthHeader, "content-length: "+strconv.Itoa(len(body))+"\r\n", 1)
+	answer := filepath.Join(t.TempDir(), "not-a-fork.http")
+	if err := os.WriteFile(answer, []byte(headers+separator+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	curl := newFakeGitHub(t, "ghs_acme_write", printsAnswer(answer, 0))
+	bin := gitWithNoAdvertisedTips(t)
+	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
+		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
+		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,
+		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+		testCurlEnv:            curl.program,
+	}, line, "https://github.com/acme/widgets.git")
+	if code != leakguard.StatusClean || printed != "" {
+		t.Errorf("legion leak-check pre-push under %s = exit %d, stderr %q; want exit 0 and nothing printed", leakguard.RunByRealGhVar, code, printed)
+	}
+	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; readRecord(t, record) != want {
+		t.Errorf("gh recorded %q, want the guard's REST read, %q", readRecord(t, record), want)
+	}
+	if got := len(curl.runs(t)); got != 1 {
+		t.Errorf("curl ran %d times, want one fork lookup", got)
+	}
+}
+
+// gitWithNoAdvertisedTips keeps ls-remote offline and models an empty destination. The guard
+// still uses real git to read the local clone and walk the push.
+func gitWithNoAdvertisedTips(t *testing.T) string {
+	t.Helper()
 	bin := t.TempDir()
 	if err := execfile.Write(filepath.Join(bin, "git"), []byte(`#!/bin/sh
 case " $* " in
@@ -244,18 +289,40 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
-		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
-		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
-	}, line, "https://github.com/acme/widgets.git")
-	if code != leakguard.StatusClean || printed != "" {
-		t.Errorf("legion leak-check pre-push under %s = exit %d, stderr %q; want exit 0 and nothing printed", leakguard.RunByRealGhVar, code, printed)
+	return bin
+}
+
+// TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead checks that a fork lookup's 404
+// reaches the command's stderr writer without refusing a clean push to a public destination.
+func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
+	// Not parallel: it changes the environment, working directory, leakguardCurl and leakCheckStdin.
+	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
+	bin := gitWithNoAdvertisedTips(t)
+	visibilityArgs := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
+	if err := execfile.Write(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n[ \"$*\" = "+shellWord(visibilityArgs)+" ] || exit 1\nprintf 'public\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; readRecord(t, record) != want {
-		t.Errorf("gh recorded %q, want the guard's REST read, %q", readRecord(t, record), want)
+	const token = "ghs_acme_write"
+	curl := newFakeGitHub(t, token, curlNotFound(t))
+	previousCurl := leakguardCurl
+	leakguardCurl = curl.program
+	t.Cleanup(func() { leakguardCurl = previousCurl })
+
+	t.Chdir(dir)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GH_TOKEN", token)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
+	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
+
+	code, printed := leakCheck(t, line, "pre-push", "origin", "https://github.com/acme/widgets.git")
+	const want = "legion leak-check: the push to origin: the fork parent of acme/widgets was not read, " +
+		"so only the destination's tips count as held: the fork lookup: " +
+		"GitHub answered the read of acme/widgets with the status 404 (Not Found)\n"
+	if code != leakguard.StatusClean || printed != want {
+		t.Errorf("legion leak-check pre-push = exit %d, stderr %q; want exit 0, stderr %q", code, printed, want)
 	}
 }
 
