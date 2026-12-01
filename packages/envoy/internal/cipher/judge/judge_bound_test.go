@@ -1,6 +1,8 @@
-// Every read of Dispatch a run makes is under the one bound, requests.JudgeDispatchOn, and the
-// run's request.judged row is written on a context of its own, so neither a slow Dispatch nor the
-// run's own deadline can leave a run that asked the model without its row.
+// Every read of Dispatch a run makes before the ask (the policy check's, the project check's and
+// the issue read's two GETs) is under the one bound of its Dispatch phase, requests.JudgeDispatchOn,
+// and the ask read has a dispatchBound of its own. The run's request.judged row is written on a
+// context of its own, so neither a slow Dispatch nor the run's own deadline can leave a run that
+// asked the model without its row.
 package judge
 
 import (
