@@ -101,11 +101,11 @@ func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *
 	return newFakeServerRuntimeWith(t, credential, log, nil)
 }
 
-// stubTmuxBin is the directory of the stub tmux every fake server runtime's PATH names, made once
-// for the whole test binary and removed with the stand-ins (TestMain). It is one directory and not
-// one per runtime because New resolves tmux to an absolute path (resolveTmuxBinary) and the pane's
-// marker command names it: two runtimes whose panes a test compares must resolve the same tmux.
-// Nothing here ever runs it.
+// stubTmuxBin is the directory of the stub tmux every fake server runtime is told boot resolved
+// (Options.TmuxPath), made once for the whole test binary and removed with the stand-ins
+// (TestMain). It is one directory and not one per runtime because a pane's marker command names
+// that path: two runtimes whose panes a test compares must name the same tmux. Nothing here ever
+// runs it.
 var stubTmuxBin = sync.OnceValues(func() (string, error) {
 	dir, err := os.MkdirTemp("", "lgt-stub-tmux")
 	if err != nil {
@@ -129,7 +129,7 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
 		GH: fakeGH, ClaimRepository: acmeWidgets, Log: log,
 	}

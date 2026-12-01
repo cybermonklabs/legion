@@ -64,7 +64,7 @@
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
 | a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
-| a value holding a URL with a password | removes | A value holding `scheme://user:password@…` anywhere in it, whatever its name: the daemon's database URL is one, and so is a NATS URL with credentials. |
+| a value holding a URL with a password | removes | A value holding `scheme://user:password@…`, or a URL whose query sets the `password` parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`), anywhere in it, whatever its name: the daemon's database URL is one either way, and so is a NATS URL with credentials. |
 | `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
 | `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
 | `PGPORT` | removes | The database port of that connection. |

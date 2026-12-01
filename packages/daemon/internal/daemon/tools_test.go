@@ -544,6 +544,70 @@ func TestTheDaemonsToolsArePastItsLauncherDirectory(t *testing.T) {
 	}
 }
 
+// The tmux the daemon runs is LEGION_TMUX_PATH where its own environment names one, and otherwise
+// the first tmux on its PATH past its launcher directory, which holds Legion's own wrappers and
+// never the real tmux: boot resolves it as it resolves the daemon's git, jj and gh (resolveTmux
+// over resolveTool), so `legion config check` makes the same read. A LEGION_TMUX_PATH that is
+// relative, or that names no executable file, is refused naming the variable, and a host with no
+// tmux past that directory is refused naming the directory and the PATH, before a pane is opened
+// on a tmux the operator did not mean.
+func TestTheDaemonRunsTheTmuxLegionTmuxPathNames(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	launcher := workerbin.LauncherDir(stateDir)
+	if err := os.MkdirAll(launcher, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A tmux in the launcher directory is what workerbin would write there, never the real one:
+	// the resolution must pass over it and find the next.
+	onPath, named := t.TempDir(), t.TempDir()
+	executable(t, launcher, "tmux")
+	real := executable(t, onPath, "tmux")
+	pinned := executable(t, named, "tmux")
+	notes := filepath.Join(named, "notes.txt")
+	if err := os.WriteFile(notes, []byte("not a program\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := launcher + string(filepath.ListSeparator) + onPath
+
+	for _, tc := range []struct {
+		name    string
+		env     map[string]string
+		want    string
+		refusal string
+	}{
+		{name: "LEGION_TMUX_PATH names it", env: map[string]string{"PATH": path, "LEGION_TMUX_PATH": pinned}, want: pinned},
+		{name: "unset, the first past the launcher directory", env: map[string]string{"PATH": path}, want: real},
+		{name: "empty, the first past the launcher directory", env: map[string]string{"PATH": path, "LEGION_TMUX_PATH": ""}, want: real},
+		{name: "relative", env: map[string]string{"PATH": path, "LEGION_TMUX_PATH": "tmux"},
+			refusal: `LEGION_TMUX_PATH is not an absolute executable path: "tmux"`},
+		{name: "not an executable", env: map[string]string{"PATH": path, "LEGION_TMUX_PATH": notes},
+			refusal: `LEGION_TMUX_PATH is not an absolute executable path: "` + notes + `"`},
+		{name: "nothing but the launcher directory", env: map[string]string{"PATH": launcher},
+			refusal: "tmux is on no entry of the daemon's PATH past its launcher directory " + launcher + " (" + launcher + "); install tmux, or set LEGION_TMUX_PATH to an absolute executable path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lookup := func(name string) (string, bool) { value, ok := tc.env[name]; return value, ok }
+
+			found, err := resolveTmux(lookup, stateDir)
+
+			if tc.refusal != "" {
+				if err == nil || err.Error() != tc.refusal {
+					t.Fatalf("resolveTmux = %q, %v; want the refusal %q", found, err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveTmux: %v", err)
+			}
+			if found != tc.want {
+				t.Fatalf("the daemon's tmux = %q, want %q", found, tc.want)
+			}
+		})
+	}
+}
+
 // Provisioning relies on jj 0.38's configuration layout (minimumJJ), so boot refuses a jj older
 // than 0.38, or one whose version it cannot read, naming what it found and LEGION_JJ_PATH, whether
 // the jj came from the override or from PATH; 0.38 itself and later releases, a build's suffix

@@ -37,11 +37,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -190,6 +188,14 @@ type Options struct {
 	// standing in its own account for the pane user asks for (paneuser.NewSwitch says the same
 	// of its own sudo).
 	PaneSudo string
+	// TmuxPath is the tmux every command of this runtime runs and every pane's marker command
+	// names (shimShellCommand), as boot resolved it: LEGION_TMUX_PATH, else the first tmux on
+	// the daemon's PATH past its launcher directory, under the one rule the daemon's own git, jj
+	// and gh are resolved by (daemon's resolveTmux over resolveTool), which `legion config
+	// check` runs too. It is an absolute path and not a name: the marker runs under the pane's
+	// own PATH, which an operator may lead with anything, and the pane must mark its window with
+	// the very tmux whose server the daemon drives.
+	TmuxPath string
 	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. A
 	// pane gets it less the names Legion owns and, under a pane user, less the names of the
 	// daemon's own account (PaneUserEnvironment).
@@ -387,9 +393,11 @@ func New(opts Options) (*Runtime, error) {
 			return nil, fmt.Errorf("tmux runtime: Oh My Pi overlay %q is not an absolute path PI_CONFIG_FILES can name", path)
 		}
 	}
-	tmuxPath, err := resolveTmuxBinary(environ, paneEnv["PATH"], opts.StateDir)
-	if err != nil {
-		return nil, err
+	// Where this runtime resolved its own tmux before boot did (daemon's resolveTmux), so a
+	// runtime built by anything else — a test, the skill-scenario rig — is held to the absolute
+	// path a pane's marker command must name.
+	if !filepath.IsAbs(opts.TmuxPath) {
+		return nil, fmt.Errorf("tmux runtime: the tmux this daemon runs is %q, which is no absolute path (boot resolves it, as it resolves the daemon's git, jj and gh)", opts.TmuxPath)
 	}
 	for backend := range opts.Launchers {
 		if !runtime.Backends[backend].LaunchedBy(runtime.RuntimeTmux) {
@@ -424,7 +432,7 @@ func New(opts Options) (*Runtime, error) {
 		paneSudo:                opts.PaneSudo,
 		paneSwitch:              opts.PaneSwitch,
 		ownEnviron:              environ,
-		tmuxPath:                tmuxPath,
+		tmuxPath:                opts.TmuxPath,
 		legion:                  legion,
 		now:                     opts.Now,
 		clock:                   opts.Clock,
@@ -466,57 +474,6 @@ func New(opts Options) (*Runtime, error) {
 			"takeOver", opts.TakeOver, "takesOver", r.takeOver)
 	}
 	return r, nil
-}
-
-// tmuxPathVariable is the operator's own word for the tmux this daemon runs, read from the
-// daemon's own environment: an absolute executable, refused naming the variable when it is
-// anything else (resolveTmuxBinary).
-const tmuxPathVariable = "LEGION_TMUX_PATH"
-
-// resolveTmuxBinary is the tmux every command of this runtime runs and every pane's marker
-// command names (shimShellCommand): LEGION_TMUX_PATH where the daemon's own environment sets it,
-// else the first tmux on the daemon's PATH past the launcher directory under stateDir. The
-// launcher directory is passed over because the daemon's own programs are never the wrappers it
-// writes there, as `legion controller start` passes over it for the real gh (controllerRealGH).
-//
-// It is resolved to an absolute path rather than left as the name: the marker runs under the
-// pane's own PATH, which an operator may lead with anything, and the pane must mark its window
-// with the very tmux whose server the daemon drives. An empty LEGION_TMUX_PATH is no override,
-// as an empty LEGION_<TOOL>_PATH is none for the daemon's own tools (daemon's resolveTool).
-func resolveTmuxBinary(environ []string, path, stateDir string) (string, error) {
-	if configured, ok := environValue(environ, tmuxPathVariable); ok && configured != "" {
-		if !filepath.IsAbs(configured) {
-			return "", fmt.Errorf("tmux runtime: %s %q is not an absolute path", tmuxPathVariable, configured)
-		}
-		info, err := os.Stat(configured)
-		switch {
-		case err != nil:
-			return "", fmt.Errorf("tmux runtime: %s %q: %w", tmuxPathVariable, configured, err)
-		case !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0:
-			return "", fmt.Errorf("tmux runtime: %s %q is not an executable file", tmuxPathVariable, configured)
-		}
-		return configured, nil
-	}
-	launcher := workerbin.LauncherDir(stateDir)
-	past := slices.DeleteFunc(filepath.SplitList(path), func(dir string) bool { return filepath.Clean(dir) == launcher })
-	found, ok := lookpath.On(strings.Join(past, string(filepath.ListSeparator)), "tmux")
-	if !ok {
-		return "", fmt.Errorf("tmux runtime: tmux is on no entry of the daemon's PATH past its launcher directory %s (%s); install tmux, or set %s to an absolute executable path", launcher, path, tmuxPathVariable)
-	}
-	return found, nil
-}
-
-// environValue is what environ, an os.Environ() list, gives name, and whether it names it at all.
-// The last entry of a name wins, as it does for the pane environment this runtime reads from the
-// same list (PaneEnvironment) and for the daemon's own lookup over it (daemon's envValue): a
-// caller that appends a variable to a copy of its environment means the one it appended.
-func environValue(environ []string, name string) (string, bool) {
-	for i := len(environ) - 1; i >= 0; i-- {
-		if entryName, value, ok := strings.Cut(environ[i], "="); ok && entryName == name {
-			return value, true
-		}
-	}
-	return "", false
 }
 
 // Socket is the private server's socket and session name, `legion-<project>`.

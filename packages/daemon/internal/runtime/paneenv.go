@@ -100,9 +100,18 @@ const SessionExclusiveValue = "1"
 // rather than going unchecked.
 var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
-// urlPassword is a URL whose userinfo carries a password, `scheme://user:password@`, anywhere in
-// a value: a database URL, a NATS URL with credentials, one of a comma-separated list of either.
-var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s/?#@]+@`)
+// urlPassword is a URL that carries a password, anywhere in a value: a database URL, a NATS URL
+// with credentials, one of a comma-separated list of either. A password stands in one of two
+// places, and both are this one rule (dispatch://INFRA-3930 R1 point 1): the userinfo,
+// `scheme://user:password@`, and the query, `scheme://host/db?password=…`, which is the
+// connection parameter libpq and pgx read the password from. The query key is `password`, exact
+// and case-sensitive, standing right after the `?` or an `&`, as pgx reads it (v5.13.0's
+// pgconn/parse_url.go, written to match libpq's conninfo_uri_parse_params: `&`-separated pairs,
+// the key looked up in the settings map it fills, where `PASSWORD` is another parameter
+// altogether). An empty `password=` carries no password and is no match, and a key is read as
+// written: pgx and libpq percent-decode a query key before they compare it, so one spelled with
+// a percent escape is not read here.
+var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#@:]*:[^\s/?#@]+@|[^\s?#]*\?(?:[^\s#]*&)?password=[^\s&#])`)
 
 // PaneVariableRefusal is why the operator may not add name, set to value, to every pane of the tmux
 // runtime (`runtime.tmux.pane_env`), or "" when nothing here refuses it. The loader asks it at load
@@ -117,10 +126,10 @@ var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s
 // without a word, a launch secret's pointer, which every launch sets to a file of its own and
 // the runtime then refuses at every launch, and the table of every role's identity
 // (RoleIdentitiesVariable), which every workflow launch sets for the push step of `legion jj` and
-// which an operator's value would forge. A value that is a URL carrying a password is refused
-// too: a pane variable is a value on tmux's command line, which every process on the host can
-// read, and a secret reaches a pane as a file. The reason names the variable's role and never the
-// value.
+// which an operator's value would forge. A value that is a URL carrying a password, in its
+// userinfo or in its query, is refused too: a pane variable is a value on tmux's command line,
+// which every process on the host can read, and a secret reaches a pane as a file. The reason
+// names the variable's role and never the value.
 func PaneVariableRefusal(name, value string) string {
 	switch {
 	case slices.Contains(SessionPlacingNames, name):

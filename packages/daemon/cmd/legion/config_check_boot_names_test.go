@@ -29,9 +29,11 @@ type bootNameRow struct {
 	passes     bool
 }
 
-// providerKeyPath is where a row's `provider_keys` entry stands in its extra before the row knows
-// its own directory, and providerKeyFile the file it is replaced by: a real file, so a row's
-// refusal is the name's and never a missing path's.
+// providerKeyPath is where a row names the real file of its own directory before it knows that
+// directory, and providerKeyFile the file it is replaced by, in the row's `extra`, in a value of
+// its `environ` and in what it `says`: a `provider_keys` entry reads it, so a row's refusal is
+// the name's and never a missing path's, and the LEGION_TMUX_PATH row names it as the file that
+// is no executable (mode 0600).
 const (
 	providerKeyPath = "<the provider key's file>"
 	providerKeyFile = "provider-key"
@@ -104,6 +106,16 @@ func bootNameRows() []bootNameRow {
 			name:  "a pane variable whose value is a URL carrying a password",
 			extra: paneEnv("WIDGETS_URL", plantedPaneEnvURL),
 			says:  "runtime.tmux.pane_env entry 1: its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n",
+		},
+		{
+			name:    "a relative LEGION_TMUX_PATH",
+			environ: map[string]string{"LEGION_TMUX_PATH": "tmux"},
+			says:    "LEGION_TMUX_PATH is not an absolute executable path: \"tmux\"\n",
+		},
+		{
+			name:    "a LEGION_TMUX_PATH naming a file that is not executable",
+			environ: map[string]string{"LEGION_TMUX_PATH": providerKeyPath},
+			says:    `LEGION_TMUX_PATH is not an absolute executable path: "` + providerKeyPath + "\"\n",
 		},
 		{
 			name:  "a pane variable whose name is no environment variable's",
@@ -228,9 +240,12 @@ func paneVariableRefusal(name string) string {
 // class of it a row, and the one name the Kubernetes boot refuses in an operator's pod. A check
 // that passed a name boot refuses would send an operator to a daemon that will not start, which
 // is what the check exists to prevent, and one that refused in other words would not match the
-// troubleshooting page an operator greps. The last row is the other half of the rule: a
-// credential-shaped name in the daemon's own environment reaches no pane (PaneEnvironment drops
-// it), so a provider key of that name is no collision and is not refused.
+// troubleshooting page an operator greps. Two rows are of another read boot and the check share:
+// the tmux the daemon runs, which boot resolves from LEGION_TMUX_PATH where the daemon's own
+// environment names one (daemon's resolveTmux), relative and non-executable each a row. The last
+// row is the other half of the name rule: a credential-shaped name in the daemon's own
+// environment reaches no pane (PaneEnvironment drops it), so a provider key of that name is no
+// collision and is not refused.
 func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState, and each
 	// row's own daemon environment).
@@ -252,7 +267,7 @@ func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
 				rewrite(t, config, providerKeyPath, key)
 			}
 			for name, value := range tc.environ {
-				t.Setenv(name, value)
+				t.Setenv(name, strings.ReplaceAll(value, providerKeyPath, key))
 			}
 
 			var out, errb bytes.Buffer
@@ -267,7 +282,7 @@ func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
 				}
 				return
 			}
-			if want := "legion config check: " + tc.says; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
+			if want := "legion config check: " + strings.ReplaceAll(tc.says, providerKeyPath, key); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
 			}
 		})

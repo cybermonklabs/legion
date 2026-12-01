@@ -1050,7 +1050,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
 | a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
-| a value holding a URL with a password | removes | A value holding `scheme://user:password@…` anywhere in it, whatever its name: the daemon's database URL is one, and so is a NATS URL with credentials. |
+| a value holding a URL with a password | removes | A value holding `scheme://user:password@…`, or a URL whose query sets the `password` parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`), anywhere in it, whatever its name: the daemon's database URL is one either way, and so is a NATS URL with credentials. |
 | `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
 | `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
 | `PGPORT` | removes | The database port of that connection. |
@@ -1114,8 +1114,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   `OMP_SESSION_SQL_DSN_FILE`, `OMP_CONFIG_ROOT`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), a provider key or its
   `_FILE` pointer, any credential-shaped name (`…_TOKEN`, `…_KEY`, `…_SECRET`, `…_SEED`,
   `…_PASSWORD`, `…_PAT`, `…_GRANT`, `…_CREDENTIALS`, `PRIVATE_KEY`), and any value holding a URL
-  with a password in it (`scheme://user:password@…`). A value on tmux's command line is readable by
-  every process of the host, so a secret reaches a pane as a file. The loader refuses these at load
+  with a password in it, in its userinfo (`scheme://user:password@…`) or in its query
+  (`scheme://host/db?password=…`, the parameter libpq and pgx read).
+  A value on tmux's command line is readable by every process of the host, so a secret reaches a
+  pane as a file. The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
   variable or secret pointer collides with a `pane_env` name is refused.
   `PATH` and the four `XDG_*` directories are the operator's to set here, since the runtime sets

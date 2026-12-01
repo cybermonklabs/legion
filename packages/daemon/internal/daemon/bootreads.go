@@ -239,11 +239,12 @@ func (c natsConnection) log(log *slog.Logger) {
 }
 
 // tmuxReads is what a daemon on this host needs that readBoot reads: a launch for each harness its
-// roles run on (resolveLaunchers), and the host's git and jj its own provisioning runs
-// (daemonTools), which no pane is told; and, where the deployment names a pane user, that user's
-// account and the sudo every act as it runs through.
+// roles run on (resolveLaunchers), the tmux every pane runs in (resolveTmux), and the host's git
+// and jj its own provisioning runs (daemonTools), which no pane is told; and, where the
+// deployment names a pane user, that user's account and the sudo every act as it runs through.
 type tmuxReads struct {
 	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
+	tmuxPath string                          // the tmux this daemon's runtime runs (tmux.Options.TmuxPath)
 	tools    map[string]string               // nil without a repository
 	paneUser paneuser.Account                // the zero Account where the deployment names no pane user
 	sudo     string                          // the sudo every helper runs through, "" with no pane user
@@ -280,6 +281,12 @@ type tmuxReads struct {
 // runtime runs the same rule again when it is built, over the keys it reads from the
 // provider-env directory the daemon wrote; here they are the names `provider_keys` holds, so a
 // check that opens no secret store refuses what boot will.
+//
+// The tools come after the names: the tmux every pane of this runtime runs (resolveTmux),
+// whatever the configuration's projects are, and then, for a configuration with a repository,
+// the host's git, jj and gh (resolveTools). Both are the one rule LEGION_<TOOL>_PATH is read
+// by, so `legion config check` refuses the tmux a start would refuse rather than leaving it to
+// the runtime's first build.
 //
 // The probe comes last, and only under a pane user: the switch is built over the environment
 // that user's helpers run under, and it then runs as that user once to prove the operator's
@@ -329,6 +336,9 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		if err := checkRoleConfigFiles(cfg); err != nil {
 			return tmuxReads{}, err
 		}
+	}
+	if r.tmuxPath, err = resolveTmux(lookup, cfg.StateDir); err != nil {
+		return tmuxReads{}, err
 	}
 	if _, ok := cfg.Projects[cfg.Project]; ok {
 		if r.tools, err = resolveTools(lookup, cfg.StateDir); err != nil {

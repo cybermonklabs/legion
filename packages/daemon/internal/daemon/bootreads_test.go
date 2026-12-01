@@ -29,9 +29,11 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
 	// Two directories an operator's PATH could lead with: one holding a gh and a git, one holding
-	// nothing of the three. Both are refused, and only the first is named in the reason.
+	// nothing of the three. Both are refused, and only the first is named in the reason. The
+	// first also holds a tmux, which the row that passes needs: boot resolves the daemon's tmux
+	// from this same PATH (resolveTmux), and the refusal names gh, git and jj alone.
 	withGH, empty := t.TempDir(), t.TempDir()
-	for _, tool := range []string{"gh", "git"} {
+	for _, tool := range []string{"gh", "git", "tmux"} {
 		if err := execfile.Write(filepath.Join(withGH, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}

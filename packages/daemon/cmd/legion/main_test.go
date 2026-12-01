@@ -1152,9 +1152,10 @@ func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The git and the jj a check that gets past the PATH test resolves for itself; its gh is the
-	// LEGION_GH_PATH projectsConfig sets. The jj answers a release the daemon runs (minimumJJ).
-	for tool, body := range map[string]string{"git": "#!/bin/sh\nexit 0\n", "jj": "#!/bin/sh\nprintf 'jj 0.46.0\\n'\n"} {
+	// The git, the jj and the tmux a check that gets past the PATH test resolves for itself; its
+	// gh is the LEGION_GH_PATH projectsConfig sets. The jj answers a release the daemon runs
+	// (minimumJJ), and nothing here runs the tmux: boot resolves it and stats it alone.
+	for tool, body := range map[string]string{"git": "#!/bin/sh\nexit 0\n", "jj": "#!/bin/sh\nprintf 'jj 0.46.0\\n'\n", "tmux": "#!/bin/sh\nexit 0\n"} {
 		if err := execfile.Write(filepath.Join(tools, tool), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}

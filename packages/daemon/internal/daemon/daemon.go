@@ -1891,7 +1891,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], o.environment(), reads.paneUser, reads.sudo, reads.host, p.repositories.servesRepository, p.installed, p.left,
+		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], reads.tmuxPath, o.environment(), reads.paneUser, reads.sudo, reads.host, p.repositories.servesRepository, p.installed, p.left,
 			p.deploymentApps, log)
 	}
 	return nil
@@ -1999,15 +1999,16 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 //
 // account, sudo and host are the pane user boot read, the sudo a pane's own command switches to
 // it through and the switch every act the daemon may no longer make itself runs through
-// (tmuxReads), each the zero value for a deployment that names no pane user. The sudo is handed
-// over here beside the worker stream, rather than in tmuxOptions, because it is boot's own read
-// of this host and no part of the configuration.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, environ []string, account paneuser.Account, sudo string, host paneuser.Switch, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
+// (tmuxReads), each the zero value for a deployment that names no pane user. The sudo and
+// tmuxPath, the tmux every command of the runtime runs and every pane's marker command names
+// (resolveTmux), are handed over here beside the worker stream, rather than in tmuxOptions,
+// because each is boot's own read of this host and no part of the configuration.
+func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh, tmuxPath string, environ []string, account paneuser.Account, sudo string, host paneuser.Switch, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
 	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, account, host, log)
-		opts.StreamAddress, opts.Conns, opts.PaneSudo = streamAddress, listener, sudo
+		opts.StreamAddress, opts.Conns, opts.PaneSudo, opts.TmuxPath = streamAddress, listener, sudo, tmuxPath
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
@@ -2070,9 +2071,10 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 //
 // environ is the daemon's own environment as boot read it (overrides.environment()), which every
 // pane inherits less the names Legion owns and, under a pane user, less the names of the
-// daemon's own account (tmux.PaneUserEnvironment), and which the runtime resolves
-// its tmux on (LEGION_TMUX_PATH, else PATH): the runtime reads the environment readBoot checked,
-// never this process's own, so a test and a daemon are told the same thing.
+// daemon's own account (tmux.PaneUserEnvironment): the runtime reads the environment readBoot
+// checked, never this process's own, so a test and a daemon are told the same thing. The tmux
+// the runtime runs is no part of this: boot resolved it from that same environment (resolveTmux)
+// and tmuxRuntime hands it over beside the sudo.
 func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, account paneuser.Account, host paneuser.Switch, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,

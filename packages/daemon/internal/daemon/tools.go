@@ -112,6 +112,32 @@ func resolveSudo(lookupEnv func(string) (string, bool), stateDir, paneUser strin
 	return sudo, nil
 }
 
+// resolveTmux is the tmux the tmux runtime runs: every command of the daemon's own private
+// server, and the marker command of every pane (tmux's shimShellCommand). It is
+// LEGION_TMUX_PATH, else the first tmux on the daemon's PATH past its launcher directory
+// (resolveTool, as every other tool of the daemon's is resolved), and a refusal naming the
+// variable where the host has neither. Boot resolves it here, where it resolves git, jj and gh,
+// so that the boot and `legion config check` read it under one rule and the check refuses the
+// LEGION_TMUX_PATH a start would refuse, before a pane is opened on a tmux the operator did not
+// mean (dispatch://INFRA-3930 R2: a check mode runs the start's own checks). The runtime is
+// handed the path boot resolved (tmux.Options.TmuxPath) and resolves nothing itself.
+//
+// It is no entry of daemonTools because those are resolved only for a configuration with a
+// repository — the git and jj of workspace provisioning, and the real gh a pane's `legion gh`
+// runs — while every daemon of this runtime runs tmux whatever its projects are.
+func resolveTmux(lookupEnv func(string) (string, bool), stateDir string) (string, error) {
+	found, err := resolveTool(lookupEnv, stateDir, "tmux")
+	if err != nil {
+		return "", err
+	}
+	if found == "" {
+		path, _ := lookupEnv("PATH")
+		return "", fmt.Errorf("tmux is on no entry of the daemon's PATH past its launcher directory %s (%s); install tmux, or set %s to an absolute executable path",
+			workerbin.LauncherDir(stateDir), path, toolEnv("tmux"))
+	}
+	return found, nil
+}
+
 // RefuseScriptGH refuses gh, the first gh on PATH, when it is a script, a file whose first two
 // bytes are `#!`. The real gh is a compiled program, so a script there is a gh wrapper: a
 // machine's own shim, which picks a token of its own (or loops back through the `legion gh`

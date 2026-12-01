@@ -80,11 +80,15 @@ func runRemovingTheStandins(m *testing.M) int {
 	return m.Run()
 }
 
-func requireTmux(t *testing.T) {
+// requireTmux is the tmux of this host, which a real-tmux test runs and a runtime of one is told
+// boot resolved (Options.TmuxPath); a run without one is skipped.
+func requireTmux(t *testing.T) string {
 	t.Helper()
-	if _, err := exec.LookPath("tmux"); err != nil {
+	path, err := exec.LookPath("tmux")
+	if err != nil {
 		t.Skip("tmux is not on PATH: the real-tmux runtime tests need a tmux binary")
 	}
+	return path
 }
 
 // standins builds the real `legion` (whose worker-shim every pane runs) and the stand-in OMP (as
@@ -567,6 +571,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 	r.t.Helper()
 	opts := Options{
+		TmuxPath:      requireTmux(r.t),
 		Project:       r.project,
 		StateDir:      r.stateDir,
 		StreamAddress: "unix://" + filepath.Join(r.dir, "stream.sock"),

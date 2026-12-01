@@ -55,8 +55,9 @@ type shimCommand struct {
 // With provider keys, the shim is also pointed at the daemon-held directory whose files it
 // exports into OMP's environment alone (`--provider-env-dir`); "" passes no such flag.
 //
-// tmux is the absolute tmux the daemon resolved (resolveTmuxBinary), so the marker runs the very
-// tmux whose server the daemon drives, whatever the pane's own PATH leads with.
+// tmux is the absolute tmux boot resolved (Options.TmuxPath, from the daemon's resolveTmux), so
+// the marker runs the very tmux whose server the daemon drives, whatever the pane's own PATH
+// leads with.
 //
 // sudo and paneUser are the deployment's pane user and the sudo boot resolved (Options.PaneSudo,
 // Options.PaneUser), and the shell then execs `<sudo> -n -E -H -u <paneUser> --` before the

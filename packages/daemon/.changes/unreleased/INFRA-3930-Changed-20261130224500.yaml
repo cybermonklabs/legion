@@ -4,7 +4,8 @@ body: |-
     Legion needs it, and a deployment may run its panes as a Unix user of their own. Before this
     release a pane was built from an allow-list of names (`HOME`, `OMP_PROFILE`, `PATH`, the
     locale and the proxies); it is now the daemon's own environment less what Legion owns: a
-    credential-shaped name and its `_FILE` pointer, a value holding a URL with a password, every
+    credential-shaped name and its `_FILE` pointer, a value holding a URL with a password, in
+    its userinfo or in its query (`?password=`, the parameter libpq and pgx read), every
     `LEGION_*` name, the 25 `PG*` names the daemon's database connection reads, the names that
     place Oh My Pi's sessions, the names of another agent's session (`DISPATCH_SESSION_ID`,
     `ENVOY_SESSION_ID`, `PI_SESSION_FILE`, …), git's environment configuration (`GIT_CONFIG_COUNT`
@@ -30,7 +31,9 @@ body: |-
     resumes either way: a launch searches the pane's own sessions directory and then the one this
     daemon's panes used before it, warning when it resumes from the older one. Third, the daemon
     runs the tmux `LEGION_TMUX_PATH` names, which must be an absolute executable, and otherwise
-    the first `tmux` on its `PATH` past `<state_dir>/bin`. Fourth, every pane now carries
+    the first `tmux` on its `PATH` past `<state_dir>/bin`; boot resolves it where it resolves the
+    daemon's git, jj and gh, so `legion config check` refuses the `LEGION_TMUX_PATH` a start
+    would refuse and a host with no tmux at all. Fourth, every pane now carries
     `PERSON_SIGNIN_TRADE=off`, which holds it off the person sign-in an operator made on the
     machine, since it reads the operator's `XDG_STATE_HOME`.
 

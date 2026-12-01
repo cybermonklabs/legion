@@ -15,11 +15,11 @@ import (
 // Release takes the claim once. A claim paired with another claim's locator is refused before tmux
 // is asked anything: releasing one claim never stops a pane recorded for another.
 func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
-	requireTmux(t)
+	tmuxPath := requireTmux(t)
 	rt, err := New(Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + os.Getenv("PATH")},
+		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + os.Getenv("PATH")}, TmuxPath: tmuxPath,
 		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
 	})

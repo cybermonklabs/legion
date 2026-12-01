@@ -136,6 +136,12 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …": func(t *testing.T) string {
 		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      PATH: /usr/bin:/bin\n"}.refuse(t)
 	},
+	// The tmux boot resolves, which `legion config check` resolves too (daemon's resolveTmux):
+	// a relative LEGION_TMUX_PATH is refused whatever tmux this host has.
+	`LEGION_TMUX_PATH is not an absolute executable path: "<path>"`: func(t *testing.T) string {
+		t.Setenv("LEGION_TMUX_PATH", "tmux")
+		return refusalFile{}.refuse(t)
+	},
 	// A pane user this host has no account for. The rows the probe makes, and the group row, need
 	// a second Unix account and the operator's sudo rule (refusalsNoFixtureDrives).
 	`runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first (docs/deployment.md)`: func(t *testing.T) string {
@@ -280,8 +286,6 @@ var refusalsNoFixtureDrives = map[string]string{
 		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
 	`capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"`: "the row marks it a report rather than a refusal: " +
 		"the check prints it after the Config OK line and exits 0, so no fixture makes it the message a refusal carries",
-	`tmux runtime: LEGION_TMUX_PATH "<path>" is not an absolute path`: "the runtime resolves its tmux when the daemon builds the runtime, which is after every read " +
-		"`legion config check` makes (resolveTmuxBinary, internal/runtime/tmux): internal/runtime/tmux's TestTheDaemonRunsTheTmuxLegionTmuxPathNames drives each of these refusals",
 	"runtime.tmux.pane_user is <name>, and this daemon could not run …": "the probe runs `legion worker-shim host self-test` as a second Unix user through the operator's sudo rule, " +
 		"which no CI host and no issue pod has: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each of these refusals with a fake switch, and " +
 		"TestRealBootProbeThroughTheSudoRule runs the real one where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a second account, its rule's sudo and the legion that rule admits",
