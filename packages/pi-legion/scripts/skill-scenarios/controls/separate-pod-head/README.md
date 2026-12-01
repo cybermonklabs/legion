@@ -1,9 +1,9 @@
-# COPIES of two files of `main`, at its commit `bb1df612dd2b`
+# COPIES of two files of `main`, at its commit `a234db1517ba`
 
 `architect-common.md` and `worker-common.md` here are copies, byte for byte, of
 `packages/daemon/internal/prompts/go/architect-common.md` and
 `packages/daemon/internal/prompts/go/worker-common.md` at `main`'s commit
-`bb1df612dd2b10f335b504e2b8b4b4af73d0bb92`, the commit `../patches/separate-pod.patch` was made
+`a234db1517baaf9d512d4dddaa6a4b63646ab64e`, the commit `../patches/separate-pod.patch` was made
 against. They are fixtures of separate-pod's control, not guidance: do not edit them.
 `../patches/README.md` names their blobs, their sha256 and the command that made the patch.
 

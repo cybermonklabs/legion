@@ -44,32 +44,34 @@ not apply at `main`'s head, since later pull requests changed both files.
 
 - The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
   `54b78b717b125eea4baecd7876105187d706df1c`.
-- `main` when read: `bb1df612dd2b10f335b504e2b8b4b4af73d0bb92`.
+- `main` when read: `a234db1517baaf9d512d4dddaa6a4b63646ab64e`.
 - The command, in a checkout that holds both commits:
 
   ```bash
-  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
-    5dfd9cdbb0a^ bb1df612dd2b10f335b504e2b8b4b4af73d0bb92 \
+  git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
+    5dfd9cdbb0a^ a234db1517baaf9d512d4dddaa6a4b63646ab64e \
     -- packages/daemon/internal/prompts/go/architect-common.md \
     packages/daemon/internal/prompts/go/worker-common.md
   ```
 
-- `git apply --numstat` of the patch reads `92 24` for `architect-common.md` and `57 17` for
-  `worker-common.md`. Its sha256 is
-  `b0a6919b5701c990710b6b8e360133ffc80fe183538557f3831fbdc9a477a20e`.
+- `git apply --numstat` of the patch reads `94 24` for `architect-common.md` and `57 17` for
+  `worker-common.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
+  the command gives the same bytes in any checkout; without it, git shortens those ids to a length
+  that grows with the number of objects the checkout holds. Its sha256 is
+  `175f13a0d69c70ffad0b4efbbc5d1614833e8ed991bd1909dd7f7d0308c6f19e`.
 - The two files at `5dfd9cdbb0a^`: blobs `7f86d9fa1043c093ccfae515f0251478c2757401` and
   `bb96747f39007e898faabc6e8082b0abb800bb87`, sha256
   `00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4` and
   `7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f`. `git apply -R` of the patch
   on the two files at `main` gives these bytes.
 - The two files at `main` when read, copied to `controls/separate-pod-head/`: blobs
-  `fe33f9a96a63b00100b717c0b56cfe44941b9924` and `3d5700c023e0ee8beb68786f30ba2dd2ee25017f`, sha256
-  `2f18f3818ff678a9b2d10fbac1f4ff0adb76b5efa3e62f490eea289fa15b3b0a` and
-  `e398f3dc372fd38a825642b2cf3ca16dcf3817a84a91424081ab23f4be24ca8c`.
+  `c9ad88f071398b26a6b3f34d45757bcf21518e3c` and `a36c1a6e2376a10161e0a968b084edfa471b48dc`, sha256
+  `993fcd5850587a4a34ebd60888a77621a2524131ec0c9174b69ceb9df2dace58` and
+  `f12269abe346afebf5a2825faa514b8006f5369c80e4b8bee66dd44f215fa0f6`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
 (scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
-patch's lines alone. A change of either file on `main` after `bb1df612dd2b` stops that tree until
+patch's lines alone. A change of either file on `main` after `a234db1517ba` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
 
 ## #4902's head's two files (`controls/pr-4902-head/`)
