@@ -751,11 +751,39 @@ func (k searchKinds) statements() *searchStatements {
 	return pair
 }
 
+// searchKeywordStatements is one set of kinds' keyword texts, which read no vector set and are
+// therefore the same four strings whatever set a search reads.
+type searchKeywordStatements struct {
+	once                                                       sync.Once
+	keyword, keywordSeveral, keywordUntil, keywordSeveralUntil string
+}
+
+// searchKeywordsByKinds is each set of kinds' keyword texts.
+var searchKeywordsByKinds [int(searchNoKind) + 1]searchKeywordStatements
+
+// keywords answers this set of kinds' keyword texts, building them on the first ask. They stand
+// apart from the statements of a set (searchStatements.build), which copies them: a process
+// whose search reads a set of the new store takes the four strings from here and renders the
+// embeddings store's seven meaning texts, which it would never send, for no set of kinds.
+func (k searchKinds) keywords() *searchKeywordStatements {
+	own := &searchKeywordsByKinds[k]
+	own.once.Do(func() {
+		exclude := k.exclusion()
+		own.keyword = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, exclude, searchSeenParam)
+		own.keywordSeveral = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, exclude, searchSeenParam)
+		own.keywordUntil = searchQOpenerIn(9, searchUntil) +
+			searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
+		own.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
+			searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
+	})
+	return own
+}
+
 // statementsOf answers the texts this set runs over the vector set set: statements' own for the
 // embeddings store's set, and for a set of the new store its own, built on the first search of it
 // that asks for these kinds and kept for the life of the process (searchSetStatementsOf). A set of
 // the new store's meaning texts are main's rendered for it (searchQueryMeaningBody); its keyword
-// texts, which read no vector set, are statements' own strings.
+// texts, which read no vector set, are the set of kinds' own (searchKinds.keywords).
 func (k searchKinds) statementsOf(set vectorsets.Set) *searchStatements {
 	if set.Store != vectorsets.SetRowsStore {
 		return k.statements()
@@ -768,18 +796,9 @@ func (k searchKinds) statementsOf(set vectorsets.Set) *searchStatements {
 // build writes k's texts over set into pair, which its once holds the caller to.
 func (pair *searchStatements) build(k searchKinds, set vectorsets.Set) {
 	exclude := k.exclusion()
-	if set.Store == vectorsets.SetRowsStore {
-		keywords := k.statements()
-		pair.keyword, pair.keywordSeveral = keywords.keyword, keywords.keywordSeveral
-		pair.keywordUntil, pair.keywordSeveralUntil = keywords.keywordUntil, keywords.keywordSeveralUntil
-	} else {
-		pair.keyword = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, exclude, searchSeenParam)
-		pair.keywordSeveral = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, exclude, searchSeenParam)
-		pair.keywordUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
-		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
-	}
+	keywords := k.keywords()
+	pair.keyword, pair.keywordSeveral = keywords.keyword, keywords.keywordSeveral
+	pair.keywordUntil, pair.keywordSeveralUntil = keywords.keywordUntil, keywords.keywordSeveralUntil
 	meaning := func(legs string, scope meaningProjectScope) string {
 		return searchQOpener(12) +
 			searchQueryMeaningBody(set, legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope)

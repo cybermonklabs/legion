@@ -592,6 +592,34 @@ func TestReloadReadsAMoveFromTheCurrentSetToTheNext(t *testing.T) {
 	}
 }
 
+// MovedSet is what a measurement of a database reads to know which set a server of it searches
+// (api's readsHeadSet): the set of the new store the newest recorded move went to, and no set
+// where no move is recorded or the catalog row of the set it went to is dropped, where search
+// reads the embeddings store's set again.
+func TestMovedSetIsTheLiveSetTheNewestMoveWentTo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	sets := register(t, database, Setup{
+		Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536),
+		Next:    key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024),
+	})
+	state := sets.State()
+	if set, ok, err := MovedSet(ctx, database); err != nil || ok {
+		t.Fatalf("with no move recorded MovedSet is %s, %t, %v; want no set", set, ok, err)
+	}
+	mustExec(t, database, `insert into embedding_set_moves (from_set_id, to_set_id, to_lacking, to_failed, from_failed) values ($1, $2, 0, 0, 0)`,
+		state.Current.ID, state.Next.ID)
+	set, ok, err := MovedSet(ctx, database)
+	if err != nil || !ok || set != *state.Next {
+		t.Fatalf("after the move MovedSet is %s, %t, %v; want the set it moved to, %s", set, ok, err, state.Next)
+	}
+	mustExec(t, database, `update public.embedding_sets set dropped_at = now() where id = $1`, state.Next.ID)
+	if set, ok, err := MovedSet(ctx, database); err != nil || ok {
+		t.Fatalf("once the set the move went to is dropped MovedSet is %s, %t, %v; want no set", set, ok, err)
+	}
+}
+
 // Two reloads run at once - the listener's, on the notification a move makes (Follow), and the
 // counts loop's, after each fold - so one can read the catalog before the move is recorded and
 // publish after the other published it. The state the process keeps is the move: search never

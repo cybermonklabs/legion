@@ -23,10 +23,12 @@ import (
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// five tests here write files the repository commits: packages/contracts/fixtures/live,
+// four tests here write files the repository commits: packages/contracts/fixtures/live,
 // packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/
-// dispatch-version-blocks, testdata/status-change and testdata/main_meaning_statements.
-var updateFixtures = flag.Bool("update", false, "rewrite the fixtures the tests of this package commit: packages/contracts/fixtures/live, packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/dispatch-version-blocks, testdata/status-change and testdata/main_meaning_statements")
+// dispatch-version-blocks and testdata/status-change. The goldens of main's meaning statements
+// have a flag of their own (updateMainMeaningStatements), since they are captured from main and
+// never from this tree.
+var updateFixtures = flag.Bool("update", false, "rewrite the fixtures the tests of this package commit: packages/contracts/fixtures/live, packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/dispatch-version-blocks and testdata/status-change")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {

@@ -25,11 +25,11 @@ import (
 // connection of its own, which a saturated server may refuse. A statement ended at that bound
 // counted nothing, and the route answers it 503 SEARCH_COVERAGE_TIMEOUT. Until the counts loop's
 // first fill ends (embedqueue.RunCounts) there are no counts to read, and while the current set is
-// a set of the new store that is not filled yet its counts are not whole: the route answers either
-// 503 SEARCH_COVERAGE_NOT_FILLED. With more delta rows waiting for the fold than the read reads
-// (embedqueue's coverageDeltaBound) it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each tells a caller
-// to ask again later rather than read a failure; every other error answers as the handler's errors
-// do.
+// a set of the new store that is not filled yet its counts are not whole: in both the route
+// answers 503 SEARCH_COVERAGE_NOT_FILLED. With more delta rows waiting for the fold than the read
+// reads (embedqueue's coverageDeltaBound) it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each tells a
+// caller to ask again later rather than read a failure; every other error answers as the
+// handler's errors do.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

@@ -36,14 +36,16 @@ func readsAVectorSet(statement string) bool {
 	return false
 }
 
-// migrationFunctionStatement matches, in a migration with its comments taken out, one create
-// function with its name and its dollar-quoted body, or one drop function with its name, so the
-// migrations read in order leave each function's newest body and no function a later migration
-// dropped. It is keyed_write_guard_test.go's sqlFunctionDefinition with the schema a name may
-// carry (`public.search_coverage_issue_refresh`) and the drops; that file is behind the `!race`
-// tag and this one is not.
+// migrationFunctionStatement matches, in a migration with its comments taken out, the head of one
+// create function, with its name and the tag that opens its dollar-quoted body (`$$`, `$guard$`,
+// `$body$`), or one drop function with its name, so the migrations read in order leave each
+// function's newest body and no function a later migration dropped. The body itself is taken by
+// its closing tag (newestMigrationFunctions), which no regexp of RE2 can match, since it has no
+// backreference. It is keyed_write_guard_test.go's sqlFunctionDefinition with the schema a name
+// may carry (`public.search_coverage_issue_refresh`), the tagged quotes and the drops; that file
+// is behind the `!race` tag and this one is not.
 var migrationFunctionStatement = regexp.MustCompile(
-	`(?is)\bcreate\s+(?:or\s+replace\s+)?function\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$` +
+	`(?is)\bcreate\s+(?:or\s+replace\s+)?function\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(.*?(\$[a-z0-9_]*\$)` +
 		`|\bdrop\s+function\s+(?:if\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
 
 // migrationLineComment is a migration's `--` comment, which says in prose what the statements do
@@ -58,7 +60,9 @@ type migrationFunction struct {
 
 // newestMigrationFunctions is every SQL function Dispatch's migrations under root create and no
 // later migration drops, each with the newest body a migration gives it. The migrations are read
-// in the order of their names, which is the order the runner applies them in.
+// in the order of their names, which is the order the runner applies them in. Each create is read
+// from its head (migrationFunctionStatement) to the tag that closes its body, and the scan goes
+// on after that tag, so nothing a body holds is read as a statement of the migration.
 func newestMigrationFunctions(root string) (map[string]migrationFunction, error) {
 	directory := filepath.Join(root, "internal", "dispatch", "store", "migrations")
 	paths, err := filepath.Glob(filepath.Join(directory, "*.up.sql"))
@@ -76,15 +80,37 @@ func newestMigrationFunctions(root string) (map[string]migrationFunction, error)
 			return nil, err
 		}
 		text := migrationLineComment.ReplaceAllString(string(data), "")
-		for _, statement := range migrationFunctionStatement.FindAllStringSubmatch(text, -1) {
-			if statement[3] != "" {
-				delete(functions, strings.ToLower(statement[3]))
+		group := func(at []int, index int) string {
+			if at[2*index] < 0 {
+				return ""
+			}
+			return text[at[2*index]:at[2*index+1]]
+		}
+		for from := 0; from < len(text); {
+			at := migrationFunctionStatement.FindStringSubmatchIndex(text[from:])
+			if at == nil {
+				break
+			}
+			for index := range at {
+				if at[index] >= 0 {
+					at[index] += from
+				}
+			}
+			if dropped := group(at, 3); dropped != "" {
+				delete(functions, strings.ToLower(dropped))
+				from = at[1]
 				continue
 			}
-			functions[strings.ToLower(statement[1])] = migrationFunction{
-				migration: filepath.Base(path),
-				body:      sqlWhitespace.ReplaceAllString(strings.ToLower(statement[2]), " "),
+			tag := group(at, 2)
+			end := strings.Index(text[at[1]:], tag)
+			if end < 0 {
+				return nil, fmt.Errorf("%s: the body of %s opens with %s and is never closed by it", path, group(at, 1), tag)
 			}
+			functions[strings.ToLower(group(at, 1))] = migrationFunction{
+				migration: filepath.Base(path),
+				body:      sqlWhitespace.ReplaceAllString(strings.ToLower(text[at[1]:at[1]+end]), " "),
+			}
+			from = at[1] + end + len(tag)
 		}
 	}
 	return functions, nil
@@ -228,13 +254,14 @@ var vectorSetReaders = map[string]map[string]string{
 //
 // The second half is the set each meaning producer of search and of the related-item check reads
 // (meaningStatementsOf, every statement TestMainMeaningStatementsGolden holds): rendered for the
-// embeddings store's set, whatever the id of its catalog row, each equals its golden byte for byte
-// (testdata/main_meaning_statements), and rendered for a set of the new store at 1,024 dimensions
-// each reads embedding_set_rows alone, names the set's id as a literal in every read of it, orders
-// by the set's own vector expression, compares the bound identity with the set's, and names no
-// embeddings and no model column. The coverage route's statement of the embeddings store's set is
-// held to main's by embedqueue's TestMainCoverageStatementGolden; a set of the new store has a
-// statement of its own there (setCoverageStatement, on the census above).
+// embeddings store's set, whatever the id of its catalog row, each is the text rendered for the
+// set that names no id, which that golden test holds to main's byte for byte; and rendered for a
+// set of the new store at 1,024 dimensions each reads embedding_set_rows alone and holds every
+// one of those reads to the set on its own - the set's id as a literal and the set's identity in
+// that read's predicate, and that read ordered by the set's own vector expression at its size -
+// and names no embeddings and no model column. The coverage route's statement of the embeddings
+// store's set is held to main's by embedqueue's TestMainCoverageStatementGolden; a set of the new
+// store has a statement of its own there (setCoverageStatement, on the census above).
 func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -322,15 +349,23 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 			"Delete it, or name the symbol that reads the store now.", strings.Join(stale, "\n\t"))
 	}
 
-	const rewrite = "`cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update` in a checkout of main holding that test alone"
+	// The id of the embeddings store's catalog row reaches no statement: every statement rendered
+	// for a set of that store whose id is not 0 is the text rendered for searchEmbeddingsStore,
+	// which TestMainMeaningStatementsGolden holds to main's goldens byte for byte.
 	embeddings := vectorsets.Set{ID: 3, Store: vectorsets.EmbeddingsStore, TextVersion: itemblocks.TextOne, Dimension: 1536}
 	mains := meaningStatementsOf(embeddings)
-	requireMainMeaningStatementsManifest(t, mains, mainMeaningStatementsManifestOf(mains), rewrite)
+	for name, main := range mainMeaningStatements() {
+		if mains[name].text != main.text {
+			t.Errorf("%s rendered for %s is not the text rendered for the embeddings store's set: the set's id reaches the statement",
+				name, embeddings)
+		}
+	}
 
 	const identity = "azure:example.services.ai.azure.com/embed-v-5-0"
 	next := vectorsets.Set{ID: 4711, Store: vectorsets.SetRowsStore, Identity: identity, TextVersion: itemblocks.TextTwo, Dimension: 1024}
 	nexts := meaningStatementsOf(next)
 	setID := strconv.FormatInt(next.ID, 10)
+	quotedIdentity := strings.ToLower(store.QuoteLiteral(identity))
 	embeddingsRead := regexp.MustCompile(`\bembeddings\b`)
 	for _, name := range slices.Sorted(maps.Keys(mains)) {
 		rendered, ok := nexts[name]
@@ -339,20 +374,51 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 			continue
 		}
 		text := sqlWhitespace.ReplaceAllString(strings.ToLower(rendered.text), " ")
-		reads, named := strings.Count(text, "from embedding_set_rows "), strings.Count(text, ".set_id = "+setID+" and ")
+		fault := func(what string, args ...any) {
+			t.Helper()
+			t.Errorf("%s (%s, %s) rendered for %s "+what+":\n%s",
+				append(append([]any{name, rendered.set, rendered.form, next}, args...), rendered.text)...)
+		}
+		// Each read of the set's store is held to the set on its own: the arm it stands in names
+		// the set's id, the hash of its rows and the set's identity in its own predicate, and
+		// orders by the vector cast to the set's size in its own select list, which stands
+		// between the read before it and this one. A count over the whole text would take one
+		// arm's predicate for another's.
+		reads := vectorSetRead.FindAllStringIndex(text, -1)
 		switch {
-		case reads == 0:
-			t.Errorf("%s (%s, %s) rendered for %s reads no embedding_set_rows:\n%s", name, rendered.set, rendered.form, next, rendered.text)
-		case reads != named:
-			t.Errorf("%s (%s, %s) rendered for %s reads embedding_set_rows %d times and names the set's id %s as a literal %d times:\n%s",
-				name, rendered.set, rendered.form, next, reads, setID, named, rendered.text)
-		case strings.Count(text, "::text = "+strings.ToLower(store.QuoteLiteral(identity))) != reads:
-			t.Errorf("%s (%s, %s) rendered for %s does not compare the bound identity with %s in each read:\n%s",
-				name, rendered.set, rendered.form, next, identity, rendered.text)
-		case !strings.Contains(text, "embedding::vector(1024)"):
-			t.Errorf("%s (%s, %s) rendered for %s orders by no vector at the set's size:\n%s", name, rendered.set, rendered.form, next, rendered.text)
+		case len(reads) == 0:
+			fault("reads no embedding_set_rows")
+			continue
 		case embeddingsRead.MatchString(text) || strings.Contains(text, ".model "):
-			t.Errorf("%s (%s, %s) rendered for %s names embeddings or a model column:\n%s", name, rendered.set, rendered.form, next, rendered.text)
+			fault("names embeddings or a model column")
+			continue
+		}
+		for index, at := range reads {
+			alias, _, _ := strings.Cut(strings.TrimLeft(text[at[1]:], " "), " ")
+			before, after := text[:at[0]], text[at[1]:]
+			if index > 0 {
+				before = text[reads[index-1][1]:at[0]]
+			}
+			if index+1 < len(reads) {
+				after = text[at[1]:reads[index+1][0]]
+			}
+			// The select list of this read is what stands between the select that opens its arm
+			// and the read, and it ends in the distance the arm orders by; the rest of before
+			// is the arm above, whose own order by names the same alias.
+			if opener := strings.LastIndex(before, "select "); opener >= 0 {
+				before = before[opener:]
+			}
+			switch {
+			case !strings.Contains(after, alias+".set_id = "+setID+" and "+alias+".embedded_hash is not null and "):
+				fault("reads embedding_set_rows under %s (read %d of %d) without the set's id %s as a literal in that read's predicate",
+					alias, index+1, len(reads), setID)
+			case !strings.Contains(after, "::text = "+quotedIdentity):
+				fault("does not compare the bound identity with %s in the read under %s (read %d of %d)",
+					identity, alias, index+1, len(reads))
+			case !strings.Contains(before, alias+".embedding::vector(1024)"):
+				fault("takes the distance of the read under %s (read %d of %d) from no vector at the set's size",
+					alias, index+1, len(reads))
+			}
 		}
 	}
 }

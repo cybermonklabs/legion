@@ -1788,6 +1788,20 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, size := range []string{"0", "2001", "-1", "1.5", "large"} {
 				refusedWith(t, map[string]string{"DISPATCH_EMBED_SIZE": size}, `DISPATCH_EMBED_SIZE="`+size+`" (expected an integer from 1 to 2000, the size of the embedder's vectors)`)
 			}
+			// Bedrock's model answers four sizes alone (bedrockEmbedSizes): each of them boots,
+			// and any other size inside the bound above is refused there, since a Bedrock
+			// embedder asked for it fills no row of its set. A next embedder is azure, whose
+			// sizes are its deployment's (resolveNextEmbedder), so this refusal is the current
+			// embedder's; the dev embedder above takes 768, and so does Azure.
+			for _, size := range bedrockEmbedSizes {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_EMBED_SIZE": strconv.Itoa(size)}); boot.Embedder.Size != size {
+					t.Errorf("DISPATCH_EMBED_SIZE=%d with no place set, which is bedrock: Size = %d, want %d", size, boot.Embedder.Size, size)
+				}
+			}
+			for _, size := range []string{"768", "1023", "2000"} {
+				refusedWith(t, map[string]string{"DISPATCH_EMBED_SIZE": size},
+					`DISPATCH_EMBED_SIZE="`+size+`", where Bedrock's Cohere Embed v4 answers 256, 512, 1024 or 1536: give it one of those sizes, or another place (DISPATCH_EMBEDDER)`)
+			}
 		},
 		"DISPATCH_EMBED_TEXT_VERSION": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.Embedder.TextVersion != itemblocks.TextOne {

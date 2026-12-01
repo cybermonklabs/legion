@@ -84,21 +84,26 @@ func vectorSetMarks(t *testing.T, database *store.Store, setID int64) []string {
 	return marks
 }
 
-// reconcileUntilIdle runs the block-index reconciliation until a pass indexes nothing and windows
-// nothing, which is every write of the fixture indexed and every owner's windows written in every
-// set owed them.
-func reconcileUntilIdle(t *testing.T, service *docs.Service) {
+// renameReconcileTicks bounds the passes a fixture of this file takes to settle: far past what
+// one document, its comment and its ask need, so a pass that never runs out of work fails the
+// test rather than hang it.
+const renameReconcileTicks = 20
+
+// reconcileUntilIdle runs the block-index reconciliation until a pass does nothing at all, which
+// is every write of the fixture indexed and every owner's windows written in every set owed them,
+// and fails the test after ticks passes that still find work.
+func reconcileUntilIdle(t *testing.T, service *docs.Service, ticks int) {
 	t.Helper()
-	for range 20 {
+	for range ticks {
 		tick, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Fatalf("a pass of the block-index reconciliation: %v", err)
 		}
-		if tick.Documents == 0 && tick.ItemBlocks == 0 && tick.Windows == 0 {
+		if tick.Documents+tick.Items+tick.ItemBlocks+tick.Texts+tick.Windows == 0 {
 			return
 		}
 	}
-	t.Fatal("the block-index reconciliation still indexes or windows something after 20 passes")
+	t.Fatalf("the block-index reconciliation still has work after %d passes", ticks)
 }
 
 // A rename of a project document through PATCH /api/v1/artifacts/{id} marks every passage whose
@@ -109,6 +114,9 @@ func reconcileUntilIdle(t *testing.T, service *docs.Service) {
 // version 2 under the new name, the ask's under the project's key and the new name, and rewrites no
 // row of the embeddings store or of the set of text version 1 (RC1 of dispatch://INFRA-5538, the
 // check cc-rename).
+//
+// A rename to the name the document holds marks nothing and rewrites no passage: the mark
+// statement compares the name it writes with the row's own.
 //
 // The control is renameArtifactTo as it was, which writes the name alone: no mark below, and every
 // passage of the set keeps the old name.
@@ -152,7 +160,7 @@ func TestARenameMarksEveryPassageUnderTheDocumentOwedInTheTextTwoSetAlone(t *tes
 		{refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(decodeBody[written](t, commented).ID), "Rollout notes\n\n"},
 		{refs.ItemAsk.WindowKind(), refs.ItemAsk.WindowOwnerKey(decodeBody[written](t, asked).ID), "RNAM: Rollout notes\n\n"},
 	}
-	reconcileUntilIdle(t, service)
+	reconcileUntilIdle(t, service, renameReconcileTicks)
 	var everyOwner []string
 	before := map[string]map[string]vectorSetWindow{}
 	for _, owner := range owners {
@@ -198,7 +206,8 @@ func TestARenameMarksEveryPassageUnderTheDocumentOwedInTheTextTwoSetAlone(t *tes
 		}
 	}
 
-	reconcileUntilIdle(t, service)
+	reconcileUntilIdle(t, service, renameReconcileTicks)
+	twos := map[string]map[string]vectorSetWindow{}
 	for _, owner := range owners {
 		for _, set := range []int64{0, textOne} {
 			kept := before[fmt.Sprint(set, owner.ownerKey)]
@@ -206,7 +215,17 @@ func TestARenameMarksEveryPassageUnderTheDocumentOwedInTheTextTwoSetAlone(t *tes
 				t.Errorf("%s: the rename rewrote its windows in set %d: %v, then %v", owner.ownerKey, set, kept, after)
 			}
 		}
-		for id, window := range vectorSetWindows(t, database, textTwo, owner.kind, owner.ownerKey) {
+		// The windows of the set at text version 2 are the ones the owner held before the
+		// rename, written again: a pass that deleted them all and cleared the mark would leave
+		// the loop below nothing to read, and the rename would be held to nothing.
+		kept := before[fmt.Sprint(textTwo, owner.ownerKey)]
+		after := vectorSetWindows(t, database, textTwo, owner.kind, owner.ownerKey)
+		twos[owner.ownerKey] = after
+		if ids, keptIDs := slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(kept)); !slices.Equal(ids, keptIDs) {
+			t.Errorf("%s holds the windows %v in the set at text version 2 after the rename, want the %v it held before", owner.ownerKey, ids, keptIDs)
+			continue
+		}
+		for id, window := range after {
 			if !strings.HasPrefix(window.text, owner.context) {
 				t.Errorf("window %s of the set at text version 2 holds %q after the rename, want it to start with %q", id, window.text, owner.context)
 			}
@@ -214,5 +233,22 @@ func TestARenameMarksEveryPassageUnderTheDocumentOwedInTheTextTwoSetAlone(t *tes
 	}
 	if marks := vectorSetMarks(t, database, textTwo); len(marks) != 0 {
 		t.Errorf("the set at text version 2 is still owed %v once the window arm has run", marks)
+	}
+
+	// A PATCH that sends the name the document now holds changes nothing, so it marks nothing:
+	// marking every passage again would have each of them windowed and embedded for the text it
+	// already holds.
+	if again := correctTitle(t, handler, document.ID, "Rollout notes"); again.Code != http.StatusOK {
+		t.Fatalf("rename the document to the name it holds: status=%d body=%s", again.Code, again.Body.String())
+	}
+	if marks := vectorSetMarks(t, database, textTwo); len(marks) != 0 {
+		t.Errorf("a rename to the name the document holds owes the set at text version 2 %v, want nothing", marks)
+	}
+	reconcileUntilIdle(t, service, renameReconcileTicks)
+	for _, owner := range owners {
+		if after := vectorSetWindows(t, database, textTwo, owner.kind, owner.ownerKey); !maps.Equal(twos[owner.ownerKey], after) {
+			t.Errorf("%s: a rename to the name the document holds rewrote its windows in the set at text version 2: %v, then %v",
+				owner.ownerKey, twos[owner.ownerKey], after)
+		}
 	}
 }

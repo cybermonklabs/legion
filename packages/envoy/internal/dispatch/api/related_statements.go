@@ -35,8 +35,8 @@ var (
 	relatedKeywordStatement = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
 
 	// relatedEmbeddingsMeaning is the check's meaning statements over the embeddings store's set,
-	// main's texts (relatedMeaningStatementsFor).
-	relatedEmbeddingsMeaning = relatedMeaningStatementsFor(searchEmbeddingsStore)
+	// main's texts (buildRelatedMeaningStatements).
+	relatedEmbeddingsMeaning = buildRelatedMeaningStatements(searchEmbeddingsStore)
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
 	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf and $14
@@ -67,10 +67,10 @@ type relatedMeaningStatements struct {
 	otherProjects         string
 }
 
-// relatedMeaningStatementsFor renders the check's meaning statements over set: the meaning query
+// buildRelatedMeaningStatements renders the check's meaning statements over set: the meaning query
 // in each scope, plain and leaving out the owners the check excludes (relatedExcludedOwners over
 // $14, which moves the acting credential to $15), and the cross-project leg.
-func relatedMeaningStatementsFor(set vectorsets.Set) relatedMeaningStatements {
+func buildRelatedMeaningStatements(set vectorsets.Set) relatedMeaningStatements {
 	of := func(scope meaningProjectScope) relatedStatement {
 		return relatedStatement{
 			plain: relatedQOpener + relatedTermWeights(12) +
@@ -95,7 +95,7 @@ func relatedMeaningStatementsOf(set vectorsets.Set) *relatedMeaningStatements {
 		return &relatedEmbeddingsMeaning
 	}
 	own := searchSetStatementsOf(set)
-	own.relatedOnce.Do(func() { own.related = relatedMeaningStatementsFor(set) })
+	own.relatedOnce.Do(func() { own.related = buildRelatedMeaningStatements(set) })
 	return &own.related
 }
 

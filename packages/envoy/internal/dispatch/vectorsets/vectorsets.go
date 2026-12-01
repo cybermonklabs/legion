@@ -454,3 +454,31 @@ func missingID(state *State, currentID, nextID int64) string {
 	}
 	return strconv.FormatInt(nextID, 10)
 }
+
+// movedSetRead is the set of the new store the newest move of search went to, while its catalog
+// row is not dropped: the row of embedding_set_moves with the newest moment, and for two moves
+// recorded in one moment the one to the greater id.
+const movedSetRead = selectSets + ` s
+	join public.embedding_set_moves m on m.to_set_id = s.id
+	where s.dropped_at is null and s.store = 'embedding_set_rows'
+	order by m.moved_at desc, m.to_set_id desc
+	limit 1`
+
+// MovedSet is the set a server of this database reads once its setup names that set
+// (movedSetRead): the set of the new store the newest move of search went to. ok is false where
+// no such move is recorded, and search reads the embeddings store's set, the one set main reads.
+// A measurement of a seeded database reads it to know which set it is measuring.
+func MovedSet(ctx context.Context, database *store.Store) (set Set, ok bool, err error) {
+	rows, err := database.Pool.Query(ctx, movedSetRead)
+	if err != nil {
+		return Set{}, false, fmt.Errorf("read the vector set search moved to: %w", err)
+	}
+	set, err = pgx.CollectExactlyOneRow(rows, scanSet)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Set{}, false, nil
+	case err != nil:
+		return Set{}, false, fmt.Errorf("read the vector set search moved to: %w", err)
+	}
+	return set, true, nil
+}

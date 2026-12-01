@@ -24,8 +24,7 @@ const longSpecRunes = 40000
 // two bytes, so a cut by bytes and a cut by characters fall in different places.
 func longSpec() string {
 	const paragraph = "Requirement: the café's next set embeds the start of this spec.\n\n"
-	runes := []rune(strings.Repeat(paragraph, longSpecRunes/utf8.RuneCountInString(paragraph)+1))
-	return string(runes[:longSpecRunes])
+	return text.HeadRunes(strings.Repeat(paragraph, longSpecRunes/utf8.RuneCountInString(paragraph)+1), longSpecRunes)
 }
 
 // issueWithLongSpec writes, through POST /api/v1/issues, an issue under title with longSpec as its

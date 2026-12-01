@@ -42,9 +42,8 @@ type Subjects struct {
 	// the new store the newest move of search went to (embedding_set_moves), while its catalog row
 	// is not dropped, and 0 for the embeddings store's set, the one set main reads, as
 	// refs.BlockEmbeddingStates names a set. This package names no vectorsets.Set, since refs'
-	// tests import it and vectorsets imports refs. VectorSetDimension is that set's size.
-	VectorSetID        int64
-	VectorSetDimension int
+	// tests import it and vectorsets imports refs.
+	VectorSetID int64
 	// EmbeddingModel and QueryVector are the identity of Issue's vector in that set and that
 	// vector as a pgvector literal, which is the query vector of every meaning arm: a vector drawn
 	// around one of the seed's cluster centres scores above the set's floor, where a random one
@@ -152,7 +151,7 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 	if len(subjects.Sessions) == 0 {
 		t.Fatal("the database holds no event written by a session, so the agents list has no subject")
 	}
-	subjects.VectorSetID, subjects.VectorSetDimension, subjects.EmbeddingModel = movedSet(t, conn)
+	subjects.VectorSetID, subjects.EmbeddingModel = movedSet(t, conn)
 	// The vector and its model come from the one row of the set, read by its primary key, so the
 	// model is the one that embedded this vector rather than whichever row a scan met first. A set
 	// of the new store names its identity, which its rows do not carry, and its id as a literal, as
@@ -166,7 +165,6 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		where e.set_id = `+strconv.FormatInt(subjects.VectorSetID, 10)+` and e.kind = 'issue' and e.id = $1 and e.embedding is not null`,
 			subjects.Issue).Scan(&subjects.QueryVector)
 	} else {
-		subjects.VectorSetDimension = 1536
 		err = conn.QueryRow(ctx, `
 		select e.embedding::text, e.model
 		from embeddings e
@@ -237,24 +235,26 @@ func answerSubjects(t *testing.T, conn *pgx.Conn) (time.Time, []AnswerSession) {
 }
 
 // movedSet is the vector set the meaning arms read on the database conn reads
-// (Subjects.VectorSetID): the id, the size and the identity of the set of the new store the newest
-// row of embedding_set_moves moved search to, while its catalog row is not dropped, and 0 with
-// none such, for the embeddings store's set, whose catalog row names no identity.
-func movedSet(t *testing.T, conn *pgx.Conn) (id int64, dimension int, identity string) {
+// (Subjects.VectorSetID): the id and the identity of the set of the new store the newest row of
+// embedding_set_moves moved search to, while its catalog row is not dropped, and 0 with none
+// such, for the embeddings store's set, whose catalog row names no identity. It is
+// vectorsets.MovedSet's rule, read here without that package, which this one cannot import
+// (Subjects.VectorSetID says why).
+func movedSet(t *testing.T, conn *pgx.Conn) (id int64, identity string) {
 	t.Helper()
 	err := conn.QueryRow(context.Background(), `
-		select s.id, s.dimension, s.identity
+		select s.id, s.identity
 		from embedding_set_moves m join embedding_sets s on s.id = m.to_set_id
 		where s.dropped_at is null and s.store = 'embedding_set_rows'
 		order by m.moved_at desc, m.to_set_id desc
-		limit 1`).Scan(&id, &dimension, &identity)
+		limit 1`).Scan(&id, &identity)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return 0, 0, ""
+		return 0, ""
 	case err != nil:
 		t.Fatalf("read the vector set search moved to: %v", err)
 	}
-	return id, dimension, identity
+	return id, identity
 }
 
 // word reads one of the three frequencies. A project whose term statistics are not built has no

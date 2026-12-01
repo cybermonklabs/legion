@@ -21,8 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"many of it the database holds. These fields count the current embedder's vector set alone. next is " +
 			"present only while a next embedder is configured beside the current one: the next embedder's vector " +
 			"set counted alone, with its identity, place and model, the text version its texts are embedded at (1 " +
-			"or 2), the size of its vectors, whether it is filled (its indexes are built, every owner has its " +
-			"windows in it, it holds every issue, and its counts are folded; a filled set stays filled), and its " +
+			"or 2), the size of its vectors, whether it is filled - its fill is recorded (every owner has its " +
+			"windows in it, it holds every issue, and its counts are folded) and every index of it stands; the " +
+			"record of the fill is made once and never taken back, and filled is false again while an index of " +
+			"the set is gone, until it is built - and its " +
 			"total and kinds. last_move is present once search has moved from one vector set to the next: the " +
 			"moment of the newest move (moved_at), each set's identity and text version (from, to), and at that " +
 			"moment the next set's lacking and failed items (to_lacking, to_failed) and the current set's failed " +

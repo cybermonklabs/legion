@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -21,7 +22,7 @@ import (
 // related-item check (mainMeaningStatements): the manifest of every statement's sha256
 // (mainMeaningStatementsManifest), and the whole text of each statement kept as text, in the file
 // its form names. It holds nothing else: TestMainMeaningStatementsGolden fails for any other file,
-// and -update removes it.
+// and a capture (-update-main-meaning-statements) removes it.
 const mainMeaningStatementsDir = "testdata/main_meaning_statements"
 
 // mainMeaningStatementsManifest is the file of mainMeaningStatementsDir that holds the sha256 of
@@ -108,18 +109,21 @@ func mainMeaningStatements() map[string]mainMeaningStatement {
 	return meaningStatementsOf(searchEmbeddingsStore)
 }
 
-// meaningStatementSum is the sha256 of a statement's text, in hex.
-func meaningStatementSum(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
-}
+// updateMainMeaningStatements is the -update flag of testdata/main_meaning_statements alone: the
+// goldens are captured from main (TestMainMeaningStatementsGolden says how), so the package-wide
+// -update, which rewrites the four fixtures of this package that are this tree's own
+// (updateFixtures), neither writes these from this tree nor truncates the manifest under the
+// tests that read it beside it (mainMeaningForms, and the full-text goldens
+// TestSearchReadsNoMoreBuffersThanMain reads).
+var updateMainMeaningStatements = flag.Bool("update-main-meaning-statements", false,
+	"rewrite testdata/main_meaning_statements, the goldens of main's meaning statements, from the tree this runs in")
 
-// mainMeaningStatementsManifestOf is the manifest of statements as -update writes it: one line
+// mainMeaningStatementsManifestOf is the manifest of statements as a capture writes it: one line
 // `<sha256 hex>  <form>` for each, sorted by form.
 func mainMeaningStatementsManifestOf(statements map[string]mainMeaningStatement) []byte {
 	var manifest bytes.Buffer
 	for _, name := range slices.Sorted(maps.Keys(statements)) {
-		fmt.Fprintf(&manifest, "%s  %s\n", meaningStatementSum(statements[name].text), name)
+		fmt.Fprintf(&manifest, "%s  %s\n", sha256Hex(statements[name].text), name)
 	}
 	return manifest.Bytes()
 }
@@ -128,7 +132,7 @@ func mainMeaningStatementsManifestOf(statements map[string]mainMeaningStatement)
 // statements: a line not of the form `<sha256 hex>  <form>`, a form named twice, a form with no
 // line, a form whose sha256 is not its line's (naming its set and its form, with the text this
 // tree builds), and a line naming no form; and, when it holds no such fault, for a manifest that
-// is not want, the bytes -update writes (an order or a spacing of its own).
+// is not want, the bytes a capture writes (an order or a spacing of its own).
 func requireMainMeaningStatementsManifest(t *testing.T, statements map[string]mainMeaningStatement, want []byte, rewrite string) {
 	t.Helper()
 	path := filepath.Join(mainMeaningStatementsDir, mainMeaningStatementsManifest)
@@ -158,7 +162,7 @@ func requireMainMeaningStatementsManifest(t *testing.T, statements map[string]ma
 	}
 	for _, name := range slices.Sorted(maps.Keys(statements)) {
 		statement := statements[name]
-		got := meaningStatementSum(statement.text)
+		got := sha256Hex(statement.text)
 		sum, ok := listed[name]
 		switch {
 		case !ok:
@@ -175,7 +179,7 @@ func requireMainMeaningStatementsManifest(t *testing.T, statements map[string]ma
 		}
 	}
 	if !faulted && !bytes.Equal(committed, want) {
-		t.Errorf("%s holds every form's sha256 but not as -update writes it (one `<sha256 hex>  <form>` line each, sorted by form); write it again with %s",
+		t.Errorf("%s holds every form's sha256 but not as a capture writes it (one `<sha256 hex>  <form>` line each, sorted by form); write it again with %s",
 			path, rewrite)
 	}
 }
@@ -217,15 +221,24 @@ func meaningGoldenDifference(got, want []byte) string {
 // dispatch://INFRA-5538, whose tree is main with this test alone, so the tests that change how a
 // statement names its vector set compare the embeddings store's texts with what main sends.
 // After each merge of main that changes a meaning statement, they are captured again from main's
-// tip in a separate checkout (under $TMPDIR) holding this test alone, and committed with the
-// merge's follow-up; they are never written from a tree that holds this branch's other changes.
-// This command, run in that checkout, writes the full-text goldens and SHA256SUMS again
-// (-update, updateFixtures) and removes every other file of the directory:
+// tip in a separate checkout (under $TMPDIR) holding that capture test alone, and committed with
+// the merge's follow-up; they are never written from a tree that holds this branch's other
+// changes. The test that compiles on main is this file as that first commit wrote it, which
+// names no vector set and calls none of this branch's builders: on main, this file does not
+// build. Write it into the checkout, and run the capture there, which writes the full-text
+// goldens and SHA256SUMS again under main's own -update (updateFixtures) and removes every other
+// file of the directory:
 //
+//	git show 2a313aace:packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go >packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go
 //	cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update
+//
+// In this tree the goldens are written by -update-main-meaning-statements alone
+// (updateMainMeaningStatements), so the package's -update, which the other fixtures of this
+// package are rewritten with, neither blesses a changed meaning statement from this tree nor
+// truncates SHA256SUMS under the parallel tests that read it.
 func TestMainMeaningStatementsGolden(t *testing.T) {
 	t.Parallel()
-	const rewrite = "`cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update` in a checkout of main holding this test alone"
+	const rewrite = "a capture from main's tip (this test's comment gives the two commands)"
 	statements := mainMeaningStatements()
 	manifest := mainMeaningStatementsManifestOf(statements)
 	goldens := map[string][]byte{mainMeaningStatementsManifest: manifest}
@@ -234,7 +247,7 @@ func TestMainMeaningStatementsGolden(t *testing.T) {
 			goldens[name] = []byte(statement.text)
 		}
 	}
-	if *updateFixtures {
+	if *updateMainMeaningStatements {
 		if err := os.MkdirAll(mainMeaningStatementsDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +266,7 @@ func TestMainMeaningStatementsGolden(t *testing.T) {
 			continue
 		}
 		path := filepath.Join(mainMeaningStatementsDir, entry.Name())
-		if *updateFixtures {
+		if *updateMainMeaningStatements {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
@@ -262,7 +275,7 @@ func TestMainMeaningStatementsGolden(t *testing.T) {
 		t.Errorf("%s is neither the manifest nor the full-text golden of a statement kept as text; remove it, or write the directory again with %s",
 			path, rewrite)
 	}
-	if *updateFixtures {
+	if *updateMainMeaningStatements {
 		t.Logf("wrote the sha256 of the %d statements and %d of their texts to %s", len(statements), len(goldens)-1, mainMeaningStatementsDir)
 		return
 	}

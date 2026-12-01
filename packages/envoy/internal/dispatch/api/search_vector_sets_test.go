@@ -407,6 +407,37 @@ func decodedAsMain(t *testing.T, body []byte) mainSearchCoverage {
 	return decoded
 }
 
+// mainCountsOf is one set of counts in main's contract, field by field: the answer a reader of
+// main's shape must read.
+func mainCountsOf(counts model.SearchCoverageCounts) mainSearchCoverageCounts {
+	return mainSearchCoverageCounts{
+		Items: counts.Items, Current: counts.Current, Lacking: counts.Lacking, Failed: counts.Failed,
+		OldestLackingSeconds: counts.OldestLackingSeconds,
+	}
+}
+
+// mainsShapeOf is report in main's contract, built field by field rather than encoded with this
+// tree's tags and decoded again: a member this tree renamed is then a member main's reader no
+// longer finds, which the comparison fails on, where a round trip through the current encoder
+// would leave both sides without it.
+func mainsShapeOf(report model.SearchCoverage) mainSearchCoverage {
+	shape := mainSearchCoverage{
+		Identity: report.Identity, Place: report.Place, Model: report.Model,
+		Total: mainCountsOf(report.Total),
+		Kinds: mainSearchCoverageKinds{
+			Issue:         mainCountsOf(report.Kinds.Issue),
+			DocumentBlock: mainCountsOf(report.Kinds.DocumentBlock),
+			CommentBlock:  mainCountsOf(report.Kinds.CommentBlock),
+			MessageBlock:  mainCountsOf(report.Kinds.MessageBlock),
+			AskPart:       mainCountsOf(report.Kinds.AskPart),
+		},
+	}
+	for _, kind := range report.NotIndexed {
+		shape.NotIndexed = append(shape.NotIndexed, mainSearchCoverageNotIndexed{Kind: kind.Kind, Items: kind.Items})
+	}
+	return shape
+}
+
 // RC4's "so its deployed readers still read it" (dispatch://INFRA-5538, cc-next-set): the answer
 // while the next set fills (with next and no last_move) and the answer after the move (with both),
 // each decoded with a copy of main's model.SearchCoverage kept here, hold in every field of main's
@@ -415,12 +446,7 @@ func decodedAsMain(t *testing.T, body []byte) mainSearchCoverage {
 func TestTheCoverageAnswerDecodesWithMainsShapeDuringTheSwitchAndAfterTheMove(t *testing.T) {
 	t.Parallel()
 	handler, database, sets, _ := switchingServer(t)
-	current := currentSetsCoverage(t, database, embed.BedrockModel)
-	encoded, err := json.Marshal(current)
-	if err != nil {
-		t.Fatalf("encode the current set's report: %v", err)
-	}
-	want := decodedAsMain(t, encoded)
+	want := mainsShapeOf(currentSetsCoverage(t, database, embed.BedrockModel))
 	read := func(when string, members ...string) {
 		t.Helper()
 		status, body := coverageAnswer(t, handler, "/api/v1/search/coverage")
@@ -433,7 +459,7 @@ func TestTheCoverageAnswerDecodesWithMainsShapeDuringTheSwitchAndAfterTheMove(t 
 		}
 		for _, member := range []string{"next", "last_move"} {
 			_, held := top[member]
-			if wanted := strings.Contains(strings.Join(members, " "), member); held != wanted {
+			if wanted := slices.Contains(members, member); held != wanted {
 				t.Errorf("%s the answer holds %s %t, want %t: %s", when, member, held, wanted, body)
 			}
 		}
@@ -1094,7 +1120,7 @@ func TestWithNoNextEmbedderTheFloorAndEveryAnswerAreMains(t *testing.T) {
 		if !readsAVectorSet(sqlWhitespace.ReplaceAllString(strings.ToLower(statement.sql), " ")) {
 			continue
 		}
-		form, mains := forms[meaningStatementSum(statement.sql)]
+		form, mains := forms[sha256Hex(statement.sql)]
 		if !mains {
 			t.Errorf("the server sent a statement that reads a vector set and is none of main's:\n%s", statement.sql)
 			continue

@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -18,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -42,32 +40,24 @@ type readsSubjects struct {
 
 // readsHeadSet is the set this head's search reads on the database measured, as a server whose
 // setup names that set reads it: the set of the new store the newest move went to, while its
-// catalog row is not dropped (benchtime's movedSet), else the embeddings store's; and the state
+// catalog row is not dropped (vectorsets.MovedSet), else the embeddings store's; and the state
 // the measurement is in, for its log.
 func readsHeadSet(t *testing.T, database *store.Store) (vectorsets.Set, string) {
 	t.Helper()
 	ctx := context.Background()
-	var set vectorsets.Set
-	var version int16
-	err := database.Pool.QueryRow(ctx, `
-		select s.id, s.identity, s.text_version, s.dimension
-		from embedding_set_moves m join embedding_sets s on s.id = m.to_set_id
-		where s.dropped_at is null and s.store = 'embedding_set_rows'
-		order by m.moved_at desc, m.to_set_id desc
-		limit 1`).Scan(&set.ID, &set.Identity, &version, &set.Dimension)
-	switch {
-	case err == nil:
-		set.Store = vectorsets.SetRowsStore
-		if set.TextVersion, err = itemblocks.TextVersionOf(int(version)); err != nil {
-			t.Fatal(err)
-		}
-		return set, fmt.Sprintf("after the move to %s", set)
-	case !errors.Is(err, pgx.ErrNoRows):
-		t.Fatalf("read the vector set search moved to: %v", err)
+	set, moved, err := vectorsets.MovedSet(ctx, database)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if moved {
+		return set, fmt.Sprintf("after the move to %s", set)
+	}
+	// The counts are of a column, not of the whole row: a whole-row datum detoasts every vector
+	// and every text snapshot it meets, for a log line. set_id is not null, so a row counts once
+	// and a set with no row of its own counts none.
 	var sets, rows, embedded int64
 	if err := database.Pool.QueryRow(ctx, `
-		select count(distinct s.id), count(r.*), count(r.*) filter (where r.embedding is not null)
+		select count(distinct s.id), count(r.set_id), count(r.set_id) filter (where r.embedding is not null)
 		from embedding_sets s left join embedding_set_rows r on r.set_id = s.id
 		where s.store = 'embedding_set_rows' and s.dropped_at is null`).Scan(&sets, &rows, &embedded); err != nil {
 		t.Fatalf("read the live sets of the new store: %v", err)

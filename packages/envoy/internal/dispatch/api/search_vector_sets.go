@@ -13,7 +13,8 @@ import (
 // The vector set each meaning read names (dispatch://INFRA-5538, RC4 and RC7, the plan's
 // "Readers"). A search and a related-item check take one snapshot of the process's sets
 // (searchSnapshot) before they embed their query, and that snapshot decides the embedder, the
-// statement, the floor and the set refs.BlockEmbeddingStates reads, so no request mixes two sets.
+// statement and the floor, so no request mixes two sets. A blocks read takes a snapshot of its
+// own (blockEmbeddingStates), so a block reads embedded in the set a search would read now.
 // The embeddings store's set is read by main's statements, byte for byte; a set of the new store
 // is read by the same builders, rendered for it here.
 
@@ -37,11 +38,11 @@ func (s *server) searchSnapshot() (read vectorsets.Snapshot, ok bool) {
 // so a block reads embedded in the set a search of it reads: the embeddings store's set, read in
 // main's words, for a process with no set of the new store to read, or none at all.
 func (s *server) blockEmbeddingStates(ctx context.Context, kind, ownerKey string) (map[string]string, error) {
+	// The snapshot's ok is left aside: a block reads embedded in the set search reads whether or
+	// not that set has an embedder to embed a query with.
 	var setID int64
-	if s.deps.VectorSets != nil {
-		if read := s.deps.VectorSets.Snapshot().Set; read.Store == vectorsets.SetRowsStore {
-			setID = read.ID
-		}
+	if read, _ := s.searchSnapshot(); read.Set.Store == vectorsets.SetRowsStore {
+		setID = read.Set.ID
 	}
 	return refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, setID, kind, ownerKey)
 }
@@ -105,21 +106,16 @@ type searchSetStatements struct {
 
 // searchSetStatementsBySet is the statements of every set of the new store this process has read,
 // keyed by the whole catalog row rather than its id alone, since a test binary reads the sets of
-// many databases, whose ids repeat.
-var searchSetStatementsBySet = struct {
-	sync.Mutex
-	of map[vectorsets.Set]*searchSetStatements
-}{of: map[vectorsets.Set]*searchSetStatements{}}
+// many databases, whose ids repeat. It is a sync.Map, whose load takes no lock: every search and
+// every related-item check of a set of the new store reads it, and only the first of them writes.
+var searchSetStatementsBySet sync.Map // map[vectorsets.Set]*searchSetStatements
 
 // searchSetStatementsOf is set's entry of searchSetStatementsBySet, made empty the first time it is
 // asked for; each statement of it is built on its own first ask.
 func searchSetStatementsOf(set vectorsets.Set) *searchSetStatements {
-	searchSetStatementsBySet.Lock()
-	defer searchSetStatementsBySet.Unlock()
-	own := searchSetStatementsBySet.of[set]
-	if own == nil {
-		own = &searchSetStatements{}
-		searchSetStatementsBySet.of[set] = own
+	if own, held := searchSetStatementsBySet.Load(set); held {
+		return own.(*searchSetStatements)
 	}
-	return own
+	own, _ := searchSetStatementsBySet.LoadOrStore(set, &searchSetStatements{})
+	return own.(*searchSetStatements)
 }
