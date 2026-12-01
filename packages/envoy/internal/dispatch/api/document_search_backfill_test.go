@@ -94,7 +94,8 @@ func countRows(t *testing.T, database *store.Store, statement string, args ...an
 // written in the window between 20261101182454 and the fill, which the trigger catches, and the
 // fill writes the rest. Search then answers what the release before this change answers over
 // the same rows, which is what says the filled table holds each document's latest version and
-// no older one.
+// no older one, but for the one row RB5's placement moves or adds: the issue, directly above the
+// better of its documents.
 func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -137,24 +138,35 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 			// filters and the issues a query names by key beside them (searchQueryArguments),
 			// which this subject leaves empty. Search's own statement fuses its keyword list by
 			// rank (RB4 of dispatch://INFRA-5537/spec), which keeps main's order and changes the
-			// score alone, so the rows are compared in order with the score left out.
+			// score alone, and then stands the issue directly above the best of its own documents
+			// on the list (RB5, searchPlacement), which main's statement does not. So the rows are
+			// compared in order with the score left out and the issue's placed row accounted for
+			// (placedAgainstMain): moved from main's row of it, or added, and then counted once
+			// more in the total and in the reachable. The search narrows by nothing, so the
+			// placement must stand the issue above the first of its documents on the list.
 			arguments := []any{word, "FILL", searchDefaultLimit, firstTerm(word), headlineOptions,
 				0, contracts.SearchKindDepth, searchFusionK}
-			want := documentSearchUnscoredRows(t, ctx, database, mainSearchQuery, arguments, nil)
-			got := documentSearchUnscoredRows(t, ctx, database, searchQuery, searchQueryArguments(
+			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments, nil)
+			got := readStatementAnswer(t, ctx, database, searchQuery, searchQueryArguments(
 				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}), nil)
-			if !slices.Equal(got, want) {
-				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
+			gotRows, wantRows, added := placedAgainstMain(t, got.values, want.values, true)
+			if !slices.Equal(gotRows, wantRows) {
+				t.Fatalf("search for %q over the filled table answered\n%s\nwant main's rows\n%s",
+					word, strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
 			}
-			answer := strings.Join(want, "\n")
+			if got.total != want.total+int64(added) || got.reachable != want.reachable+int64(added) {
+				t.Fatalf("search for %q answered total %d and reachable %d, want main's %d and %d and the %d issues the placement added",
+					word, got.total, got.reachable, want.total, want.reachable, added)
+			}
+			answer := strings.Join(want.rows, "\n")
 			switch word {
 			case "quagga":
 				if strings.Contains(answer, notes.ID) {
-					t.Fatalf("search for %q named the field notes, whose first version alone holds it:\n%v", word, want)
+					t.Fatalf("search for %q named the field notes, whose first version alone holds it:\n%v", word, answer)
 				}
 			default:
 				if !strings.Contains(answer, notes.ID) || !strings.Contains(answer, atlas.ID) {
-					t.Fatalf("search for %q named neither document, so the comparison decided nothing:\n%v", word, want)
+					t.Fatalf("search for %q named neither document, so the comparison decided nothing:\n%v", word, answer)
 				}
 			}
 		})

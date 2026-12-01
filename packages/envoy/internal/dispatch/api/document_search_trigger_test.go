@@ -90,7 +90,12 @@ func requireDocumentSearchRow(t *testing.T, database *store.Store, artifactID st
 
 // A3, the first case. A word only an old version of a document holds is in no version search
 // reads, so the route answers nothing for it, and the document's row holds the latest version's
-// words alone.
+// words alone. The search for the latest version's word asks for documents alone (kind=document),
+// so every row it answers is one the document arms found in document_search. In a search of every
+// kind RB5's placement also stands the document's issue directly above it, and under kind=document
+// it adds none; TestSearchPutsAnIssueDirectlyAboveItsBestOwnDocument holds both (rows 3 and 4).
+// The search for the old word asks for every kind, since the placement stands an issue only above
+// a document the search found, so nothing at all is what it must answer.
 func TestAWordOnlyAnOldVersionHoldsFindsNothing(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchTriggerFixture(t)
@@ -99,9 +104,9 @@ func TestAWordOnlyAnOldVersionHoldsFindsNothing(t *testing.T) {
 		t.Fatalf("search for %q answered %+v, want nothing: only the document's first version holds it",
 			triggerOldWord, response.Results)
 	}
-	if response := searchResponse(t, fixture.handler, "q="+triggerWord); len(response.Results) != 1 ||
+	if response := searchResponse(t, fixture.handler, "q="+triggerWord+"&kind=document"); len(response.Results) != 1 ||
 		response.Results[0].ID != fixture.document {
-		t.Fatalf("search for %q answered %+v, want the document %s alone", triggerWord, response.Results, fixture.document)
+		t.Fatalf("search for %q among documents answered %+v, want the document %s alone", triggerWord, response.Results, fixture.document)
 	}
 }
 

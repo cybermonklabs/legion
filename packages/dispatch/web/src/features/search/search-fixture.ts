@@ -1,5 +1,6 @@
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
 import type { SearchResponse, SearchResult, SearchResultsPage } from "../../api/types";
+import { addressPath, copyAddress } from "../../lib/page-address";
 
 /**
  * The server's answer when `hits` are every match: one page holding the whole list, read as a
@@ -52,6 +53,10 @@ const placedIssueOwner = {
   title: "Harbour crane maintenance",
 } as const;
 
+/** The query Go's `searchHref` writes into a document hit's href: the text the search read. */
+const placedDocumentQuery = copyAddress();
+placedDocumentQuery.set("q", "capstan");
+
 /**
  * An issue hit that Dispatch's placement stood directly above one of the issue's own documents
  * (Go's `searchPlacement`, RB5 of dispatch://INFRA-5537/spec), then that document's own hit, as a
@@ -72,7 +77,7 @@ export const placedIssueHits: SearchResult[] = [
   },
   {
     artifact: { name: "plan.md", slug: "plan" },
-    href: "/issues/LEGION-4/artifacts/plan?q=capstan",
+    href: addressPath("/issues/LEGION-4/artifacts/plan", placedDocumentQuery),
     id: "document-4",
     issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
     kind: "document",
