@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,7 +44,7 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 
 	result := make(chan error, 1)
 	end, bounded := testwait.GiveUpAt(t)
-	c, lockTimeout := templateClock(end, bounded), templateLockTimeout(end, bounded)
+	c, lockTimeout := templateClock(end, bounded), testdb.LockTimeoutUntil(end, bounded)
 	go func() {
 		result <- migrateTemplate(ctx, database, c, lockTimeout)
 		reachFirst()

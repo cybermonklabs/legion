@@ -3,7 +3,6 @@ package storetest
 import (
 	"context"
 	"errors"
-	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,10 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal holds templateClock to its two
-// halves, and templateLockTimeout to the first: every bound it arms, and the lock_timeout, ends at
-// the give-up it was made with, and its timers and each pause that ends before that give-up run on
-// the wall clock, so a lock-timeout retry still runs there, while a pause past it ends at once.
+// TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal checks that every bound
+// templateClock arms ends at its give-up. Its timers and pauses run on the wall clock, so a
+// lock-timeout retry still runs there, while a pause past the give-up ends at once.
 func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testing.T) {
 	t.Parallel()
 	t.Run("bounds use the give-up", func(t *testing.T) {
@@ -49,26 +47,6 @@ func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testin
 				check("WithDeadline", func(c clock.Clock) (context.Context, context.CancelFunc) {
 					return c.WithDeadline(ctx, now)
 				})
-			}
-		})
-	})
-	t.Run("lock timeout uses the give-up", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			const span = 7*time.Second + 250*time.Microsecond
-			const capTimeout = math.MaxInt32 * time.Millisecond
-			now := time.Now()
-			if got := templateLockTimeout(now.Add(span), true); got%time.Millisecond != 0 || got < span || got > span+time.Millisecond {
-				t.Errorf("bounded lock timeout = %v; want %v rounded up to whole milliseconds", got, span)
-			}
-			if got := templateLockTimeout(now.Add(-time.Second), true); got != time.Millisecond {
-				t.Errorf("past lock timeout = %v; want 1ms", got)
-			}
-			if got := templateLockTimeout(time.Time{}, false); got != capTimeout {
-				t.Errorf("unbounded lock timeout = %v; want %v", got, capTimeout)
-			}
-			if got := templateLockTimeout(now.AddDate(300, 0, 0), true); got != capTimeout {
-				t.Errorf("lock timeout past the cap = %v; want %v", got, capTimeout)
 			}
 		})
 	})

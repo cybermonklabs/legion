@@ -261,11 +261,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 // MigrateOn runs Migrate with the store's lock discipline on c and lockTimeout, without changing s:
 // each bound and pause the runner arms on the store's clock (locking, lockMigrations) runs on c,
-// and each of its lock waits, with the close of a connection it ends (closeBounded), is bounded by
-// lockTimeout, a Timeout pgmigrate.Locking takes. Only storetest's template build calls it, with a
-// clock whose bounds end where the test binary gives up rather than at durations that load on the
-// machine can outlast, and with the span to that give-up as lockTimeout. Deployments call Migrate,
-// on the real clock and pgmigrate.LockTimeout.
+// and lockTimeout is the Timeout pgmigrate.Locking takes. Only storetest's template build calls
+// it. Deployments call Migrate, on the real clock and pgmigrate.LockTimeout.
 func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout time.Duration) error {
 	on := *s
 	on.clock = c

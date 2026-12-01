@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts holds the build of Open's template to
-// INFRA-3149's answer on its lock_timeout (templateLockTimeout): a session that holds a lock a
-// migration of the template needs for longer than production's attempts and pauses, and less than
-// the give-up, is waited out in one wait, and the build passes; at production's value the runner
+// TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts checks the build's lock_timeout
+// (testdb.LockTimeoutUntil): a lock held longer than production's attempts and pauses, but less
+// than the give-up, is waited out in one wait, and the build passes; at production's value the runner
 // gives up after three waits. A holder that never lets go fails the build at the give-up, with an
 // error that names it. The test cannot wait for its own binary's give-up, so that case gives the
 // clock and the lock_timeout one give-up a few seconds ahead, as the build gives both the binary's.
@@ -28,16 +28,16 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 	t.Run("one wait outlasts production attempts", func(t *testing.T) {
 		t.Parallel()
 		const hold = 21 * time.Second
-		attempts := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + (pgmigrate.LockTimeoutAttempts-1)*pgmigrate.LockTimeoutRetryPause
-		if hold <= attempts {
-			t.Fatalf("the holder releases after %s of waiting, which does not outlast production's %s of attempts and pauses", hold, attempts)
+		production := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + (pgmigrate.LockTimeoutAttempts-1)*pgmigrate.LockTimeoutRetryPause
+		if hold <= production {
+			t.Fatalf("the holder releases after %s of waiting, which does not outlast production's %s of attempts and pauses", hold, production)
 		}
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		database, holder, _ := holdAsksForTemplateBuild(t, ctx)
 		end, bounded := testwait.GiveUpAt(t)
 		c := templateClock(end, bounded)
-		lockTimeout := templateLockTimeout(end, bounded)
+		lockTimeout := testdb.LockTimeoutUntil(end, bounded)
 		result := make(chan error, 1)
 		go func() { result <- migrateTemplate(ctx, database, c, lockTimeout) }()
 
@@ -87,7 +87,7 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		ctx := testwait.Context(t)
 		database, _, pid := holdAsksForTemplateBuild(t, ctx)
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
-		c, lockTimeout := templateClock(giveUp, true), templateLockTimeout(giveUp, true)
+		c, lockTimeout := templateClock(giveUp, true), testdb.LockTimeoutUntil(giveUp, true)
 		err := migrateTemplate(ctx, database, c, lockTimeout)
 		if returned := time.Now(); returned.Before(giveUp) || !returned.Before(giveUp.Add(pgmigrate.LockTimeoutRetryPause)) {
 			t.Errorf("template build returned %v after the give-up; want once its one wait ended there, before a retry's %v pause", returned.Sub(giveUp), pgmigrate.LockTimeoutRetryPause)
@@ -111,22 +111,11 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 // pid: version 2 of a template build on the store then waits for that session.
 func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, pgx.Tx, uint32) {
 	t.Helper()
-	database, err := store.Open(ctx, Empty(t))
-	if err != nil {
-		t.Fatalf("open a store on the empty database: %v", err)
-	}
-	testcleanup.Add(t, database.Pool.Close)
+	database := openEmpty(t)
 	// Version 1 creates asks. Version 2 drops its custom column, which requires an
 	// AccessExclusiveLock that conflicts with the holder's ACCESS SHARE lock.
 	if err := database.MigrateThrough(ctx, 1); err != nil {
 		t.Fatalf("migrate through version 1 for the lock on asks: %v", err)
-	}
-	var exists bool
-	if err := database.Pool.QueryRow(ctx, "select to_regclass('asks') is not null").Scan(&exists); err != nil {
-		t.Fatalf("check for asks after migration through version 1: %v", err)
-	}
-	if !exists {
-		t.Fatal("asks does not exist after migration through version 1")
 	}
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
@@ -137,9 +126,22 @@ func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, 
 	if err != nil {
 		t.Fatalf("begin the lock holder's transaction: %v", err)
 	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, "lock table asks in access share mode"); err != nil {
 		t.Fatalf("lock asks in access share mode: %v", err)
 	}
 	return database, holder, conn.PgConn().PID()
+}
+
+// openEmpty returns a store on a database of its own that carries no migration (Empty), its pool
+// closed after t ends: for a rig row whose statements read no table of the migrated schema - select
+// pg_current_xact_id(), select 1, tables of the row's own - so the row pays for no migration of a
+// schema it never reads.
+func openEmpty(t testing.TB) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), Empty(t))
+	if err != nil {
+		t.Fatalf("open a store on the empty database: %v", err)
+	}
+	testcleanup.Add(t, database.Pool.Close)
+	return database
 }

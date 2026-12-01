@@ -8,10 +8,10 @@
 // otherwise do, so a package's wall time would scale with its test count times the speed of the
 // Postgres it runs against. A clone creates the database and disables JIT on one admin
 // connection. Open's template is one of the templates made once per key, as OpenFrom's are
-// (makeTemplate): Open's key is openKey. Its migration clock bounds and Postgres lock_timeout
-// reach the test binary's give-up (templateClock, templateLockTimeout). A filled template (Filled)
-// is a copy of Open's into which a Fill writes rows once, for tests that each need the same rows.
-// OpenFilled clones it.
+// (makeTemplate): Open's key is openKey, and this tree's runner migrates it on a clock whose bounds
+// end at the test binary's give-up (templateClock; its lock_timeout ends there too,
+// testdb.LockTimeoutUntil). A filled template (Filled) is a copy of Open's into which a Fill
+// writes rows once, for tests that each need the same rows; OpenFilled clones it.
 //
 // Under Main, the default, each template is made by the first test that asks for it, and that test
 // pays for it: Open's took 3.8 to 8.5 s in CI's envoy-go job. A package whose TestMain is MainEager
@@ -98,17 +98,24 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen)
 }
 
-// migrateWithThisTree builds Open's template with clock bounds and a Postgres lock_timeout that
-// reach the test binary's give-up (testwait.MainGiveUpAt). It closes its pool before returning.
+// migrateWithThisTree builds Open's template on a clock whose bounds end at the test binary's
+// give-up (testwait.MainGiveUpAt, templateClock; its lock_timeout ends there too,
+// testdb.LockTimeoutUntil). It closes its pool before returning, leaving no connection.
+//
+// With production's 5 s lock_timeout, the runner gives up after three waits and two pauses,
+// about 19 s. A holder slowed by load can outlast that, and a failed template build fails every
+// Postgres-backed test of the binary. The span to the give-up is read once as the build begins:
+// a lock wait that starts later ends later by as much. It still ends within the 30 s the binary
+// keeps past the give-up if it starts within 30 s of the build starting. A retry pause past the
+// give-up ends at once (templateMigrationClock.Sleep).
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		return migrateTemplate(ctx, database, templateClock(end, bounded), templateLockTimeout(end, bounded))
+		return migrateTemplate(ctx, database, templateClock(end, bounded), testdb.LockTimeoutUntil(end, bounded))
 	})
 }
 
-// migrateTemplate runs this tree's migrations on c with lockTimeout and turns autovacuum off for
-// embeddings.
+// migrateTemplate runs this tree's migrations on c and turns autovacuum off for embeddings.
 func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout time.Duration) error {
 	if err := database.MigrateOn(ctx, c, lockTimeout); err != nil {
 		return err
@@ -943,10 +950,11 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // pool with that end, as ready would with a test's (openAdmin), so the pool's new connections take
 // it for the rest of the run; each of its admin statements' wait ends by it (adminExecUntil); and
 // each template's migrate and Fill are given a connection string bounded by it
-// (testdb.WithConnectEnd). Open's migration clock bounds and Postgres lock_timeout reach that
-// same give-up (templateClock, templateLockTimeout). go test's alarm starts only in m.Run, so a
-// statement that hangs once it has its connection is bounded here only by cmd/go's kill. The time
-// RunEager takes is the binary's before Run, which testdb.TeardownGrace's margin under that kill counts.
+// (testdb.WithConnectEnd), and the bounds the migration runner arms in the build of Open's
+// template end by it (templateClock; its lock_timeout ends there too, testdb.LockTimeoutUntil).
+// go test's alarm starts only in m.Run, so a statement that hangs once it has its connection is
+// bounded here only by cmd/go's kill; the time RunEager takes is the binary's before Run, which
+// testdb.TeardownGrace's margin under that kill counts.
 func RunEager(run func() int, filled ...Filled) int {
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)

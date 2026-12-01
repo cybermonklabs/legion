@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -149,12 +149,7 @@ func waitedSince(t *testing.T, store *Store, since time.Time) time.Duration {
 // test ends it, or after the test has failed by name.
 func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
 	t.Helper()
-	const largest = math.MaxInt32 * time.Millisecond
-	giveUp, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return largest
-	}
-	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
+	return testdb.LockTimeoutUntil(testwait.GiveUpAt(t))
 }
 
 // migrationKeyHeld reports whether a session of store's database holds migrationLockKey: one
