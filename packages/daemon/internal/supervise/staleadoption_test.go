@@ -26,7 +26,7 @@ const (
 // task naming it, as an operator reads it.
 const staleAdoptionLine = "supervise: the adoption brought a stale working copy up to date and left the edits no jj command had recorded in a commit; the task names it"
 
-// The two Warn lines of leftEdits, whole, as an operator reads them: leftEditsMovedOnLine where the
+// Two of leftEdits' Warn lines, whole, as an operator reads them: leftEditsMovedOnLine where the
 // send that named the commit is no longer the pending task's (leftEditsUnchanged), and
 // leftEditsOwedLine where the write of the commit and the task's new id failed for a cause the rule
 // owes.

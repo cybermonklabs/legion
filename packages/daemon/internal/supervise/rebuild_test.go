@@ -541,11 +541,12 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 	}
 }
 
-// sendMemory is what memory alone holds of the pending task's sends among the fields build
-// builds: the agent's answer kept for the wait of a prompt's turn (waitAnswer), the count of the
-// task's answered failures and the task it counts (answeredFailures, answeredTask), the hold of
-// the task behind another claim of its issue (issueHold), and the task the stale-plugin gate last
-// logged holding (staleHeldDelivery).
+// sendMemory is five of the fields in which memory alone holds something of the pending task's
+// sends and that build resets, the five the row of an operator's suspension sets: the agent's
+// answer kept for the wait of a prompt's turn (waitAnswer), the count of the task's answered
+// failures and the task it counts (answeredFailures, answeredTask), the hold of the task behind
+// another claim of its issue (issueHold), and the task the stale-plugin gate last logged holding
+// (staleHeldDelivery).
 type sendMemory struct {
 	waitAnswer        keptAnswer
 	answeredFailures  int
@@ -562,12 +563,11 @@ func sendMemoryOf(m *Machine) sendMemory {
 
 // A refused write leaves the machine as a daemon start builds it over the row the store holds: one
 // row for each claim state with a table row that makes a claim write, named by that row, one whose
-// memory holds something of the pending task's sends in each field build builds for them
-// (sendMemory), set before the decision and still held at its refused write, and two that a
-// start's machine alone would leave stuck. Every field of Machine is compared, by reflection, with
-// the machine NewMachine builds over the row, but for those the rebuild keeps (rebuildFields), so
-// a field added to Machine fails this test until the build builds it or the list keeps it with its
-// reason.
+// memory holds something of the pending task's sends in each field of sendMemory, set before the
+// decision and still held at its refused write, and two that a start's machine alone would leave
+// stuck. Every field of Machine is compared, by reflection, with the machine NewMachine builds
+// over the row, but for those the rebuild keeps (rebuildFields), so a field added to Machine fails
+// this test until the build builds it or the list keeps it with its reason.
 //
 // A process memory records and the row does not — the locator write of a start refused — is
 // stopped and becomes the process the claim last ran, and a row live with no process is left to be
@@ -591,9 +591,8 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		decide func(h *harness) error
 		// relaunch is a row that names a launch no process carries.
 		relaunch bool
-		// memory sets what memory alone holds of the pending task's sends (sendMemory), each
-		// field non-zero, under the machine's lock before the decision, for the rebuild to build
-		// again as a daemon start does.
+		// memory sets each field of sendMemory non-zero, under the machine's lock before the
+		// decision, for the rebuild to build again as a daemon start does.
 		memory func(m *Machine)
 	}{
 		{

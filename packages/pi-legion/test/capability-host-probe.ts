@@ -92,12 +92,13 @@ function probeHost(): CapabilityHost {
 }
 
 /** The budgets the probe measures under, far above the production ones
- *  (`CAPABILITY_CHECK_TIMEOUT_MS`, 8 s, and `CAPABILITY_REPORT_TIMEOUT_MS`, 10 s). The probe runs
- *  on the host's event loop while the host is still starting, and under load that start can hold
- *  a check past 8 s: the row would then read "did not finish within 8 s", a measure of the host's
- *  start and not of what the row reads. They stay below each case's guard of 300 s
- *  (`COLD_START_GUARD_MS` in `extensions/capability-host-omp.test.ts`), so a check that never
- *  finishes still ends as a row that says so before the case gives up. */
+ *  (`CAPABILITY_CHECK_TIMEOUT_MS` and `CAPABILITY_REPORT_TIMEOUT_MS` in
+ *  `src/capability-report.ts`). The probe runs on the host's event loop while the host is still
+ *  starting, and under load that start can hold a check past the production check budget: the row
+ *  would then read that the check did not finish within it, a measure of the host's start and not
+ *  of what the row reads. They stay below each case's guard (`COLD_START_GUARD_MS` in
+ *  `extensions/capability-host-omp.test.ts`), so a check that never finishes still ends as a row
+ *  that says so before the case gives up. */
 const PROBE_BUDGETS: CapabilityBudgets = { checkMs: 120_000, reportMs: 150_000 };
 
 async function measured<T>(measure: () => Promise<T>): Promise<T | ProbeFailure> {
