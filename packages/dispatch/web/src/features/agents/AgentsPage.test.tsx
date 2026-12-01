@@ -5123,6 +5123,68 @@ test("a send that lands after a live update took away the control the reader mov
   }
 });
 
+// The row above, with the reader's move made before the page has drawn the send out. Ctrl+Enter
+// sends in the key's own task, and React draws the send out only in a later render, so a move of
+// the reader's can come between the two. Here the key and the move to another agent's mark are
+// made in one `act`, which renders only as it ends; the registry then takes that agent away with
+// no act of theirs, the focus falls to the body, and the send landing leaves it there. A send
+// whose watch began only once the page drew it out would miss the move and pull the reader back
+// into the box they sent from.
+test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<Message>();
+  const page = renderAgents();
+  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    const choose = () =>
+      within(planner).getByRole("button", { name: pickNamed("Choose issue") }) as HTMLButtonElement;
+    await type(user, field(), "Status please");
+
+    const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+    act(() => {
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          code: "Enter",
+          ctrlKey: true,
+          key: "Enter",
+        })
+      );
+      // The page has not drawn the send out yet: the Issue toggle is not held for it.
+      expect(choose().disabled).toBe(false);
+      mark.focus();
+    });
+    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    // The page has drawn the send out, and the reader's move stands.
+    expect(choose().disabled).toBe(true);
+    expect(mark).toHaveFocus();
+
+    page.listAgents.mockResolvedValue([agents[0]]);
+    await refetchAgents(page.queryClient);
+    await waitFor(() => expect(mark).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Status please"));
+      await sent.promise;
+    });
+    await waitFor(() => expect(field()).toHaveValue(""));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(field()).not.toHaveFocus();
+  } finally {
+    sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // The send's own loss is still the composer's to give back. The field holds the focus through a
 // send (its fieldset is held, never disabled), so the send takes it only by its press: here a
 // press that takes the focus off the field and leaves it on the page's body before the form

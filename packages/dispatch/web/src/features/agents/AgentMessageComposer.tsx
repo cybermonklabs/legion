@@ -1,5 +1,13 @@
 import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type SyntheticEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
@@ -128,29 +136,34 @@ export function AgentMessageComposer({
   // `MentionComposer` holds its control fieldset while a send is in flight (`aria-disabled`, each
   // text field read-only), never disabled, so the field the reader sent from keeps the focus
   // through the send. A focus the send took is the send's to give back once it lands, while the
-  // reader has not moved the focus out of this composer's form since the send (`sentHere`,
-  // `useLeavingWatch`): one on the document, from a field disabled under it, and one on an element
-  // that holds the form (`focusIsLoose`). Safari focuses no button a pointer presses, so its press
-  // of Send puts the focus on the row (`<article tabIndex={-1}>`), which holds the form, and that
-  // focus is the send's own while its watch is live. The session's other sends, drawn in the same
-  // box with their own Stop trying, Retry and Discard, and the Issue toggle are no place a send of
-  // this composer leaves the focus in. A composer that mounts with a send already out holds no
-  // watch, since no send of this mount took the focus, and gives nothing back.
+  // reader has not moved the focus out of this composer's form since the act of theirs that sent
+  // it (`sentHere`, `useLeavingWatch`): one on the document, from a field disabled under it, and
+  // one on an element that holds the form (`focusIsLoose`). The watch runs from that act, so a
+  // move of theirs made before the page draws the send out still ends it (`watchFromAct`). Safari
+  // focuses no button a pointer presses, so its press of Send puts the focus on the row
+  // (`<article tabIndex={-1}>`), which holds the form, and that focus is the send's own while its
+  // watch is live. The session's other sends, drawn in the same box with their own Stop trying,
+  // Retry and Discard, and the Issue toggle are no place a send of this composer leaves the focus
+  // in. A composer that mounts with a send already out starts no watch for it, since no act of
+  // the reader's in its form sent it.
   const sentHere = useLeavingWatch();
   // A field disabled as the send lands is given the focus once it is enabled again - watched,
   // rather than guessed at with a frame or timer.
   const refocusWatcher = useRef<MutationObserver | null>(null);
-  /** Starts the watch of a send from this composer (`sentHere`) as it goes out - by Ctrl+Enter in
-   *  the field, Send or Retry, all of which the row's hold reads as the send going out. Read in an
-   *  effect, from the render that draws the send out: no move of the focus comes between the press
-   *  and that render. */
-  const wasSending = useRef(sending);
-  useEffect(() => {
-    const wentOut = sending && !wasSending.current;
-    wasSending.current = sending;
-    if (!wentOut) return;
+  /** Starts the watch of a send from this composer (`sentHere`) at each act of the reader's in its
+   *  form - a key, a click or a pointer press, as Ctrl+Enter in the field, Send and Retry are -
+   *  rather than at the render that draws the send out: the act sends in its own task and the page
+   *  draws the send out only in a later render, so a move of the reader's made between the two
+   *  still ends the watch. A `pointerdown` reaches this capture after the document's, so a watch
+   *  started here does not know of that press, and Safari's walk to the row at its `mousedown`
+   *  would end it. A live watch saw the press at the document and keeps through the walk, so the
+   *  `pointerdown` leaves it be, and the press's `click`, after the walk, starts the watch its
+   *  send goes out under. The capture is React's, on an ancestor of the held fieldset, so it runs
+   *  before the fieldset's own capture stops a key or a click bound for a control in it. */
+  const watchFromAct = (event: SyntheticEvent) => {
+    if (event.type === "pointerdown" && sentHere.held() !== undefined) return;
     sentHere.start(true, (node) => form.current?.contains(node) === true);
-  }, [sending, sentHere]);
+  };
   /** Gives a focus the send took back to the field. A reader who has moved the focus while the
    *  send was out keeps where they went - otherwise the next keys, `Ctrl+Enter` included, would
    *  land in the composer they have already sent from, addressed to another agent - and a focus
@@ -321,7 +334,13 @@ export function AgentMessageComposer({
       {others.map((held) => (
         <PendingSendTurn held={held} key={held.id} sends={sends} />
       ))}
-      <div className="contents" ref={form}>
+      <div
+        className="contents"
+        onClickCapture={watchFromAct}
+        onKeyDownCapture={watchFromAct}
+        onPointerDownCapture={watchFromAct}
+        ref={form}
+      >
         <MentionComposer
           box="agents-row-composer"
           // The channel decides which mention the message needs - an issue comment reaches this
