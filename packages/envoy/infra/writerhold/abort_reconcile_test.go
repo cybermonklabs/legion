@@ -44,7 +44,7 @@ func (h *heldStack) provenHubRestore() string {
 	h.disks.Remake(0)
 	code, _, _ := h.run(actionAbort, "--hold", id, "--reason", "abort over a restore")
 	require.Equal(h.t, 1, code)
-	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Zero(h.t, code, "the prove of the restored claim")
 	_, err := h.s.Records.PutCutover(context.Background(), "daemon/P", "done", id)
 	require.NoError(h.t, err)

@@ -34,9 +34,10 @@ func PlacementRefused(err error) bool {
 // RetryPlacement runs fn, a create of a stream or bucket after a hold's restart, and runs it again
 // while JetStream refuses to place it (PlacementRefused): the operator holds no $SYS user, so
 // nothing it can read says every restarted peer is back, and the create's own refusal is the only
-// signal. Each retry waits the restart's poll (restartPoll) and prints one line on out naming op and
-// the refusal. Within bound (the restart's limit, PlacementBound) it answers fn's first other
-// answer at once, nil or any other error. Past bound it is UNKNOWN, naming op, the code and the last
+// signal. Each retry waits the restart's poll (restartPoll) and prints, just before it runs, one
+// line on out naming op and the refusal; the last refusal, which no retry follows, prints none.
+// Within bound (the restart's limit, PlacementBound) it answers fn's first other answer at once,
+// nil or any other error. Past bound it is UNKNOWN, naming op, the code and the last
 // refusal, whose text an operator reads: JetStream answers the same code for a stream no retry can
 // place, such as more copies than the cluster has members. `envoy-infra buckets create` and
 // `recreate` run their creates through it, and `streams update` its whole run; `buckets restore`'s
@@ -66,7 +67,6 @@ func RetryPlacementUntil(ctx context.Context, deadline time.Time, op string, out
 		if err == nil || !PlacementRefused(err) {
 			return err
 		}
-		fmt.Fprintf(out, "%s: JetStream could not place it yet (attempt %d): %v; trying again\n", op, attempt, err)
 		select {
 		case <-within.Done():
 			if ctx.Err() != nil {
@@ -76,5 +76,6 @@ func RetryPlacementUntil(ctx context.Context, deadline time.Time, op string, out
 				op, placementCode, deadline.UTC().Format(time.RFC3339))
 		case <-time.After(restartPoll):
 		}
+		fmt.Fprintf(out, "%s: JetStream could not place it yet (attempt %d): %v; trying again\n", op, attempt, err)
 	}
 }

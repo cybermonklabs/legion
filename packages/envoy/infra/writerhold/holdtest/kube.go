@@ -108,7 +108,7 @@ func NewKube(t testing.TB, cluster *testnats.Cluster) *Kube {
 	}}
 	for i := range cluster.Servers {
 		objects = append(objects, k.pod(i))
-		claim, volume := Claim(i), "pvc-"+Pod(i)
+		claim, volume := Claim(i), Name(i)
 		objects = append(objects,
 			&corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: claim, Namespace: Namespace, UID: types.UID(claim + "-uid")},
@@ -159,9 +159,9 @@ func (k *Kube) pod(i int) *corev1.Pod {
 			Name: Pod(i), Namespace: Namespace,
 			UID: types.UID(fmt.Sprintf("%s-uid-%d", Pod(i), k.generation[i])),
 			Labels: map[string]string{
-				"app.kubernetes.io/name":             "nats",
-				"controller-revision-hash":           Revision,
-				"statefulset.kubernetes.io/pod-name": Pod(i),
+				"app.kubernetes.io/name":              "nats",
+				appsv1.ControllerRevisionHashLabelKey: Revision,
+				"statefulset.kubernetes.io/pod-name":  Pod(i),
 			},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: StatefulSet, UID: types.UID(StatefulSet + "-uid")}},
 		},

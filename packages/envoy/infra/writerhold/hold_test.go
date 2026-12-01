@@ -152,8 +152,9 @@ var commonArgs = []string{"--broker-url", "https://broker.holdtest", "--token-fi
 	"--verify-keys", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--signing-key-secret", "projects/holdtest/secrets/" + SigningKeySecret}
 
 // run runs `envoy-infra hold <args>` in the stack, with the common flags, for prepare and set, a
-// new minter auditor Job (mintersJob), and for set and broker-check, the serving broker's selection
-// (broker), and returns its exit code and output.
+// new minter auditor Job (mintersJob), for each word that reaches the hub, its client URLs, and for
+// set and broker-check, the serving broker's selection (broker), and returns its exit code and
+// output.
 func (h *heldStack) run(args ...string) (int, string, string) {
 	h.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
@@ -161,7 +162,10 @@ func (h *heldStack) run(args ...string) (int, string, string) {
 		full = append(full, "--minters-job", h.mintersJob())
 	}
 	if args[0] == actionSet || args[0] == actionProve {
-		full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
+		full = append(full, "--probe-token-file", "/dev/null")
+	}
+	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort {
+		full = append(full, "--nats", h.s.Cluster.URL())
 	}
 	if args[0] == actionSet || args[0] == actionBrokerCheck {
 		full = append(full, brokerArgs(h.broker)...)

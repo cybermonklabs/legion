@@ -37,7 +37,7 @@ func TestCommandOnRunsTheHoldOnTheCallersStack(t *testing.T) {
 	id := strings.TrimSpace(stdout)
 	require.Equal(t, natsgrant.OperatorPhasePrepare, h.row().Phase)
 	require.Equal(t, id, h.row().HoldID)
-	code, _, _ = runOn(deps, actionAbort, "--hold", id, "--reason", "the seam's hold")
+	code, _, _ = runOn(deps, actionAbort, "--hold", id, "--reason", "the seam's hold", "--nats", h.s.Cluster.URL())
 	require.Zero(t, code, "abort through CommandOn")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 

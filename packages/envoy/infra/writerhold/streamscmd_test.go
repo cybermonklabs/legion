@@ -317,8 +317,8 @@ func TestHoldTheStreamsWordsRunOnlyInTheirHolds(t *testing.T) {
 	id = h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
 	h.s.HoldWithoutTheSteps(t, id)
 	before = h.journalCommands(id)
-	code, _, stderr = h.streamsRun(func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil },
-		"census", "--hold", id, "--family", "session")
+	code, _, stderr = h.streamsRunWith(func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }, noStores,
+		"census", "--hold", id)
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "streams census")
 	require.Equal(t, before, h.journalCommands(id), "the refused census wrote to the journal")
@@ -327,28 +327,32 @@ func TestHoldTheStreamsWordsRunOnlyInTheirHolds(t *testing.T) {
 // `hold release` succeeds after a streams-census hold: the census, its only command, writes its
 // intent and its done entry, which completes the record. The census runs with the stack's every
 // family converted (each cutover row done) and a stub reader of the recorded session consumers.
-// A census with no reader is UNKNOWN (exit 2) and, as every command can, writes a stop entry, whose
-// record is the UNKNOWN's account with this hold's barrier key, which the census put before its
-// reader, never `unchanged`. The control is a census killed after its intent, with no stop: release
-// is refused while that intent is pending.
+// A census whose reader fails is UNKNOWN (exit 2) and, as every command can, writes a stop entry,
+// whose record is the UNKNOWN's account with this hold's barrier key, which the census put before
+// its reader, never `unchanged` (a census with no reader at all sets no hold:
+// TestHoldACensusThatCannotRunSetsNoHold). The control is a census killed after its intent, with no
+// stop: release is refused while that intent is pending.
 func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
 	ctx := context.Background()
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
+	failing := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) {
+		return nil, errors.New("the recorded session consumers cannot be read")
+	}
 
-	// No reader: UNKNOWN, and a stop entry naming the barrier key it left.
-	code, _, stderr := h.streamsRun(nil, "census")
+	// The first census sets its hold and stops at its convert check; the session family's cutover
+	// row is then written done under that hold.
+	code, _, _ := h.streamsRunWith(stub, noStores, "census")
+	require.Equal(t, 1, code, "the census before the family is converted")
 	id := h.row().HoldID
 	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
 	require.NoError(t, err)
-	if code != 2 {
-		// The first run may stop at its cutover check before the reader; with the row done the
-		// census reaches the reader.
-		code, _, stderr = h.streamsRun(nil, "census", "--hold", id, "--family", "session")
-	}
-	require.Equal(t, 2, code, "a census with no reader")
-	require.Contains(t, stderr, ErrNoRecordReader.Error())
+
+	// A reader that fails: UNKNOWN, and a stop entry naming the barrier key it left.
+	code, _, stderr := h.streamsRunWith(failing, noStores, "census", "--hold", id, "--family", "session")
+	require.Equal(t, 2, code, "a census whose reader fails")
+	require.Contains(t, stderr, "the recorded session consumers cannot be read")
 	last := h.journal(id).Ops[len(h.journal(id).Ops)-1]
 	require.Equal(t, CommandStreamsCensus+" "+holdrecord.StateStop, last.Command+" "+last.State)
 	require.True(t, strings.HasPrefix(last.Outputs["left"], "unknown: read "), "the stop's left: %q", last.Outputs["left"])

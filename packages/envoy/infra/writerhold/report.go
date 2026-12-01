@@ -7,14 +7,15 @@ import (
 	"strings"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// connzLimit is the /connz page the report asks for: nats-server's own default and its largest
-// page (DefaultConnListSize, 1,024).
-const connzLimit = 1024
+// connzLimit is the /connz page the report asks for: nats-server's own default page
+// (DefaultConnListSize, 1,024).
+const connzLimit = natsserver.DefaultConnListSize
 
 // connzTries bounds the readings of one server's /connz until one holds every connection.
 const connzTries = 3
@@ -110,7 +111,7 @@ func (r Report) Run(ctx context.Context, caller *nats.Conn) (*ReportReading, err
 	}
 	wait := r.Wait
 	if wait == nil {
-		wait = sleep
+		wait = pause
 	}
 	again := r.Declared.AuthTimeout() + time.Second
 	reading, unresolved, err := r.read(ctx, caller)
@@ -234,9 +235,8 @@ func (r Report) read(ctx context.Context, nc *nats.Conn) (*ReportReading, []list
 	if !callerSeen {
 		return nil, nil, unknownf(StepReport, nil, "the reading does not see the caller's own connection, server %s cid %d", caller.ServerID, caller.CID)
 	}
-	if after, err := callerOf(nc); err != nil || after != caller {
-		return nil, nil, unknownf(StepReport, err, "the caller's connection moved during the reading, from server %s cid %d to server %s cid %d",
-			caller.ServerID, caller.CID, after.ServerID, after.CID)
+	if err := callerUnmoved(nc, caller); err != nil {
+		return nil, nil, err
 	}
 	var unresolved []listedConn
 	for _, server := range result.Servers {
@@ -247,6 +247,21 @@ func (r Report) read(ctx context.Context, nc *nats.Conn) (*ReportReading, []list
 		}
 	}
 	return result, unresolved, nil
+}
+
+// callerUnmoved is UNKNOWN unless nc, the caller's connection, is still caller, its connection
+// before the reading: a reading during which the caller reconnected is not one reading, and a
+// caller that cannot be read after it is named by that error alone, never as a move.
+func callerUnmoved(nc *nats.Conn, caller ConnRef) error {
+	after, err := callerOf(nc)
+	switch {
+	case err != nil:
+		return unknownf(StepReport, err, "the caller's own connection after the reading")
+	case after != caller:
+		return unknownf(StepReport, nil, "the caller's connection moved during the reading, from server %s cid %d to server %s cid %d",
+			caller.ServerID, caller.CID, after.ServerID, after.CID)
+	}
+	return nil
 }
 
 // connz is every open connection of pod's server. An answer counts only when its total is at most
@@ -330,16 +345,4 @@ func sameConnections(a, b []ConnInfo) bool {
 		return out
 	}
 	return slices.Equal(ids(a), ids(b))
-}
-
-// sleep waits d, or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

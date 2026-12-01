@@ -57,7 +57,7 @@ func TestHoldReleaseReadsTheDisksAgainAfterItsMove(t *testing.T) {
 	ctx := context.Background()
 	id := h.hubRestoreHold()
 	h.disks.Remake(0)
-	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Zero(t, code, "the prove of claim 0: %s", stderr)
 	_, err := h.s.Records.Admit(ctx, id, holdrecord.Request{Command: CommandStreamsCensus}, nil)
 	require.NoError(t, err, "the census's admission")

@@ -151,7 +151,7 @@ func protected() []string {
 
 // writer is a listener of machine that writes key after key into bucket until stopped, as a
 // listener does, reconnecting; it records each write the hub acknowledged, and when the hub refused
-// its reconnect.
+// its reconnect. It stops at end, or when the test ends.
 type writer struct {
 	nc      *natsgo.Conn
 	refused chan struct{}
@@ -161,6 +161,7 @@ type writer struct {
 	// refusedAt is when the hub first refused the writer's reconnect, unix nano.
 	refusedAt atomic.Int64
 	stop      chan struct{}
+	stopOnce  sync.Once
 	finished  chan struct{}
 }
 
@@ -200,12 +201,14 @@ func (h *heldBuckets) startWriter(machine, name, bucket string) *writer {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
+	h.t.Cleanup(w.end)
 	testwait.Eventually(h.t, "the writer's first acknowledged write", func() bool { return w.acked.Load() > 0 })
 	return w
 }
 
+// end stops the writer and waits for its last write; a second end returns at once.
 func (w *writer) end() {
-	close(w.stop)
+	w.stopOnce.Do(func() { close(w.stop) })
 	<-w.finished
 }
 
@@ -258,7 +261,6 @@ func TestHoldBypassUnlistedMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer nc.Close()
 	before := w.acked.Load()
 	// Under the released grant the operator cannot delete; the change runs as the test's own
 	// operator under a hold of no steps (HoldWithoutTheSteps), which restarts nothing.

@@ -114,10 +114,10 @@ func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 			id := h.hubRestoreHold()
 			h.disks.Remake(0)
 			h.brokerFails(journalWrite(holdrecord.CommandProve, holdrecord.StateDone))
-			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 			return id, code, stderr
 		}, func(h *heldStack, id string) {
-			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 			require.Zero(h.t, code, "prove's rerun after its stop: %s", stderr)
 			require.Equal(h.t, holdrecord.StateDone, latestState(h.journal(id), holdrecord.CommandProve))
 		}},

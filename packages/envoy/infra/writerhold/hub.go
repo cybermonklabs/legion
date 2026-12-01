@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -56,7 +56,7 @@ func (h *HubFlags) Register(flags *flag.FlagSet) {
 	flags.StringVar(&h.VerifyKeys, "verify-keys", "", "BROKER_NATS_HOLD_SIGNING_KEYS")
 	flags.StringVar(&h.KeySecret, "signing-key-secret", "", "projects/<project>/secrets/"+SigningKeySecret)
 	flags.StringVar(&h.MintersJob, "minters-job", "", "the Job to create from CronJob envoy-minters-audit/minters-auditor, whose log is the minter report")
-	flags.Func("nats", "a hub client URL, repeatable", func(v string) error { h.NATS = append(h.NATS, v); return nil })
+	flags.Var((*flagerr.StringList)(&h.NATS), "nats", "a hub client URL, repeatable")
 	flags.StringVar(&h.ProbeTokenFile, "probe-token-file", "", "the hold probe's platform token")
 	flags.StringVar(&h.Namespace, "kube-namespace", h.Namespace, "the hub's namespace")
 	flags.StringVar(&h.StatefulSet, "statefulset", h.StatefulSet, "the hub's StatefulSet")
@@ -137,17 +137,6 @@ func (h HubFlags) Records(ctx context.Context, signing bool) (*holdrecord.Client
 // client URLs, with the operator's and the probe's credentials.
 func (h HubFlags) Operator(ctx context.Context) (*Operator, error) { return openOperator(ctx, h) }
 
-// SigningKey reads the private half of the operator's hold signing key from h.KeySecret's served
-// version in Secret Manager, as Records does when signing. A command that signs a record of its
-// own outside the hold's routes (t-7's consumer-names backup) reads it here.
-func (h HubFlags) SigningKey(ctx context.Context) (ed25519.PrivateKey, error) {
-	store, err := openKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return signingKey(ctx, store, h.KeySecret)
-}
-
 // signingKey reads the private half from store's served version of secret.
 func signingKey(ctx context.Context, store KeyStore, secret string) (ed25519.PrivateKey, error) {
 	_, value, err := store.Current(ctx, secret)
@@ -172,8 +161,10 @@ func openRecords(ctx context.Context, h HubFlags, signing bool, keys func(contex
 		return nil, err
 	}
 	cfg := holdrecord.Config{
-		BrokerURL:  h.BrokerURL,
-		Token:      tokenFromFile(h.TokenFile),
+		BrokerURL: h.BrokerURL,
+		// The token is read at each request: the kubelet rewrites a projected token in place. Its
+		// read error names the flag, never the file's path, where a pasted token would sit.
+		Token:      func(context.Context) (string, error) { return natscred.ServiceFile(h.TokenFile, "--token-file").Read() },
 		VerifyKeys: verify,
 		HTTP:       &http.Client{Timeout: 30 * time.Second},
 	}
@@ -187,22 +178,6 @@ func openRecords(ctx context.Context, h HubFlags, signing bool, keys func(contex
 		}
 	}
 	return holdrecord.New(cfg)
-}
-
-// tokenFromFile reads the token at path at each call: the kubelet rewrites a projected token in
-// place.
-func tokenFromFile(path string) func(context.Context) (string, error) {
-	return func(context.Context) (string, error) {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return "", fmt.Errorf("read the token file %s: %w", path, err)
-		}
-		token := strings.TrimSpace(string(raw))
-		if token == "" {
-			return "", fmt.Errorf("the token file %s is empty", path)
-		}
-		return token, nil
-	}
 }
 
 // openKeys opens Secret Manager, as `envoy-infra seed --store gcp-secret-manager` does.

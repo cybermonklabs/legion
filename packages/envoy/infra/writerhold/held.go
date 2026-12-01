@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"time"
 
@@ -48,9 +47,10 @@ type HeldCommand struct {
 // RunHeld runs c inside its hold and returns the hold's id. With no HoldID it prepares a hold of
 // c's workflow and sets it (Set), its preflight recording c's targets as expected absence; with one
 // whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold prepare` made or
-// `hold set`'s rerun. Every set it runs runs the minter auditor and checks its report first, as
-// `hold set` does (PreflightMinters), printing each allowance, credit, residual and render on
-// stderr and recording each allowance and render in the set's done entry. Then, on
+// `hold set`'s rerun. Every set it runs reads the row first, refusing one the set would refuse
+// anyway, then runs the minter auditor and checks its report, as `hold set` does
+// (preflightMinters), printing each allowance, credit, residual and render on stderr and recording
+// each allowance and render in the set's done entry. Then, on
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
@@ -63,20 +63,21 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	if id == "" && c.Workflow == "" {
 		return "", refusef(StepPreflight, "%s names no hold and no workflow to set one of", c.Command)
 	}
-	// recorded is the minter preflight's allowances, which the set's done entry records; checked
-	// says the preflight ran in this run.
+	// recorded is the minter preflight's allowances and renders, which the set's done entry
+	// records; nil until the preflight runs in this run (minterOutputs is never nil).
 	var recorded map[string]string
-	checked := false
 	preflight := func() error {
-		minters, err := PreflightMinters(ctx, op, c.MintersJob, now)
+		minters, err := preflightMinters(ctx, op, c.MintersJob, now, stderr)
 		if err != nil {
 			return err
 		}
-		printMinterReading(stderr, minters)
-		recorded, checked = minterOutputs(minters), true
+		recorded = minterOutputs(minters)
 		return nil
 	}
 	if id == "" {
+		if _, err := releasedRow(ctx, records); err != nil {
+			return "", err
+		}
 		if err := preflight(); err != nil {
 			return "", err
 		}
@@ -94,7 +95,14 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, refusef(StepPreflight, "hold %s is a %s hold: %s runs only in a %s hold", id, d.Workflow, c.Command, c.Workflow)
 	}
 	if !latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-		if !checked {
+		if recorded == nil {
+			row, err := records.Row(ctx)
+			if err != nil {
+				return id, err
+			}
+			if err := settableRow(row, id); err != nil {
+				return id, err
+			}
 			if err := preflight(); err != nil {
 				return id, err
 			}
@@ -236,11 +244,7 @@ func describeChanges(changes map[string]Change) string {
 	if len(changes) == 0 {
 		return holdrecord.LeftUnchanged
 	}
-	names := make([]string, 0, len(changes))
-	for stream := range changes {
-		names = append(names, stream)
-	}
-	sort.Strings(names)
+	names := sortedKeys(changes)
 	parts := make([]string, len(names))
 	for i, stream := range names {
 		change := changes[stream]

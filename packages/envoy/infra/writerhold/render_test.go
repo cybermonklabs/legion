@@ -379,30 +379,30 @@ func TestHoldPreflightNoEnvoyMove(t *testing.T) {
 	require.NoError(t, err, "the control: the same render without envoy-move")
 }
 
-// t11Right is one read t-11's Role and ClusterRole grant the operator (plan v62 line 937): get on
-// resource by name in namespace, or on every name when name is "".
-type t11Right struct {
+// operatorRight is one read the hold's Role and ClusterRole grant the operator (plan v62 line
+// 937): get on resource by name in namespace, or on every name when name is "".
+type operatorRight struct {
 	resource, namespace, name string
 }
 
-// t11PreconditionRights are t-11's reads of the precondition and of step 1's claims: get on
-// ConfigMap envoy-nats-config and StatefulSet envoy-nats, get on the three JetStream claims, and
-// get on persistentvolumes, which are cluster-scoped.
-func t11PreconditionRights() []t11Right {
-	rights := []t11Right{
+// operatorPreconditionRights are the operator's reads of the precondition and of step 1's claims:
+// get on ConfigMap envoy-nats-config and StatefulSet envoy-nats, get on the three JetStream claims,
+// and get on persistentvolumes, which are cluster-scoped.
+func operatorPreconditionRights() []operatorRight {
+	rights := []operatorRight{
 		{"configmaps", DefaultNamespace, DefaultConfigMap},
 		{"statefulsets", DefaultNamespace, DefaultStatefulSet},
 		{"persistentvolumes", "", ""},
 	}
 	for i := range 3 {
-		rights = append(rights, t11Right{"persistentvolumeclaims", DefaultNamespace, fmt.Sprintf("envoy-nats-js-envoy-nats-%d", i)})
+		rights = append(rights, operatorRight{"persistentvolumeclaims", DefaultNamespace, fmt.Sprintf("envoy-nats-js-envoy-nats-%d", i)})
 	}
 	return rights
 }
 
 // grantOnly makes client answer Forbidden to every request but a get rights grants, as the API
 // server's RBAC answers the operator's ServiceAccount, and records each request it answered.
-func grantOnly(client *fake.Clientset, rights []t11Right) *[]string {
+func grantOnly(client *fake.Clientset, rights []operatorRight) *[]string {
 	var mu sync.Mutex
 	asked := &[]string{}
 	client.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -439,7 +439,7 @@ func TestHoldThePreconditionReads(t *testing.T) {
 		chartStatefulSet(renderImage, holdtest.ChartEnv(3)),
 	}, claimObjects()...)
 	disks := renderDisks()
-	run := func(rights []t11Right) (*[]string, error) {
+	run := func(rights []operatorRight) (*[]string, error) {
 		hub, client := renderHub(objects...)
 		asked := grantOnly(client, rights)
 		r, err := Precondition(t.Context(), hub)
@@ -450,7 +450,7 @@ func TestHoldThePreconditionReads(t *testing.T) {
 		return asked, err
 	}
 
-	asked, err := run(t11PreconditionRights())
+	asked, err := run(operatorPreconditionRights())
 	require.NoError(t, err, "the reads under exactly t-11's rights")
 	require.Equal(t, []string{
 		"get configmaps envoy/envoy-nats-config",
@@ -463,9 +463,9 @@ func TestHoldThePreconditionReads(t *testing.T) {
 		"get persistentvolumes /pv-envoy-nats-2",
 	}, *asked, "every request the reader made")
 
-	for i, right := range t11PreconditionRights() {
+	for i, right := range operatorPreconditionRights() {
 		t.Run("without get "+right.resource+" "+right.name, func(t *testing.T) {
-			rights := append(append([]t11Right{}, t11PreconditionRights()[:i]...), t11PreconditionRights()[i+1:]...)
+			rights := append(append([]operatorRight{}, operatorPreconditionRights()[:i]...), operatorPreconditionRights()[i+1:]...)
 			_, err := run(rights)
 			what := map[string]string{
 				"configmaps":   "read ConfigMap envoy/envoy-nats-config",
@@ -478,4 +478,27 @@ func TestHoldThePreconditionReads(t *testing.T) {
 			require.True(t, apierrors.IsForbidden(unknown.Err), "the refusal is the API server's Forbidden: %v", unknown.Err)
 		})
 	}
+}
+
+// A variable the render references is read only as the pod's nats container declares it: one the
+// container does not declare is UNKNOWN naming it when this process's own environment holds it, so
+// no value of the operator's stands in for the pod's (parsePod). The render references $HOME, which
+// the chart's container does not declare and the test's environment sets. A variable the render
+// defines itself, and this process does not hold, still resolves. The control is the parse as it
+// stood, which unset only the names the container declares, so nats-server's conf parser read
+// $HOME from this process and the render passed.
+func TestHoldARenderVariableTheContainerDoesNotDeclareIsUnknown(t *testing.T) {
+	t.Setenv("HOME", "/home/operator")
+	keys := testnats.NewCalloutKeys(t)
+	authConf := holdtest.AuthConf(t, keys)
+	with := func(lines string) string {
+		conf := strings.Replace(holdtest.ChartNatsConf, "\"http_port\": 8222,\n", "\"http_port\": 8222,\n"+lines, 1)
+		require.NotEqual(t, holdtest.ChartNatsConf, conf)
+		return conf
+	}
+	_, err := precondition(t, with("  \"server_tags\": [$HOME],\n"), authConf)
+	requireUnknown(t, err, StepPreflight, "$HOME", "does not declare")
+
+	_, err = precondition(t, with("  \"writerhold_render_tag\": \"edge\",\n  \"server_tags\": [$writerhold_render_tag],\n"), authConf)
+	require.NoError(t, err, "a variable the render defines itself")
 }

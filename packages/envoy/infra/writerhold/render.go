@@ -56,7 +56,7 @@ var (
 // cannot say which version /varz must report.
 func parseImageRef(reference string) (ImageRef, error) {
 	name, digest, found := strings.Cut(reference, "@")
-	if !found || strings.Contains(digest, "@") || !imageDigest.MatchString(digest) {
+	if !found || !imageDigest.MatchString(digest) {
 		return ImageRef{}, unknownf(StepPreflight, nil, "the nats image %q is not pinned by a sha256 digest (<repository>:<major>.<minor>.<patch>[-<suffix>]@sha256:<64 hex>)", reference)
 	}
 	colon := strings.LastIndex(name, ":")
@@ -315,9 +315,14 @@ type podEnv struct {
 // dir, with each variable the render references set to the value pod's nats container gives it.
 // It sets only the variables the parse asks for, each found from the parser's own "can not be
 // found" error, and unsets every name the container declares for the parse's length, so no value of
-// the operator's own process stands in for the pod's. A variable the container takes from a source
-// the operator cannot read (a Secret) gets a placeholder and is returned in unresolved, with its
-// source: the parse still checks the render around it, and its digest is then not the pod's. A
+// the operator's own process stands in for the pod's. A name the container does not declare is
+// left as the process holds it, since other goroutines read the environment too; so before the
+// parse it reads every name the render references (variableReferences), and one the container does
+// not declare that this process's environment holds is UNKNOWN, since the conf parser would read the
+// operator's value for it (a name the render defines itself and the environment also holds is
+// UNKNOWN too: the scan does not read the render's scopes). A variable the container takes from a
+// source the operator cannot read (a Secret) gets a placeholder and is returned in unresolved, with
+// its source: the parse still checks the render around it, and its digest is then not the pod's. A
 // variable the container does not declare, a parse that fails, or a value read from a file the
 // ConfigMap does not hold is UNKNOWN.
 func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any, string, []string, error) {
@@ -344,6 +349,20 @@ func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any,
 			}
 		}
 	}()
+	for _, name := range sortedKeys(r.Files) {
+		for _, ref := range variableReferences(r.Files[name]) {
+			if _, declared := env[ref]; declared {
+				continue
+			}
+			if _, held := os.LookupEnv(ref); held {
+				what := "which the nats container's env does not declare, and this process's environment holds, so the parse would read the operator's value for the pod's"
+				if spec.envFrom {
+					what += " (the container also takes envFrom, whose names the reader does not list)"
+				}
+				return nil, "", nil, unknownf(StepPreflight, nil, "the render %s/%s references $%s in %s, %s", r.Namespace, r.ConfigMapName, ref, name, what)
+			}
+		}
+	}
 	file := filepath.Join(dir, r.ConfigFile)
 	var unresolved []string
 	set := map[string]bool{}
@@ -382,6 +401,56 @@ func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any,
 		_ = os.Setenv(name, `"writerhold-unresolved-`+name+`"`)
 		unresolved = append(unresolved, "$"+name+" ("+value.source+")")
 	}
+}
+
+// bcryptVariable begins a reference nats-server's conf parser reads as a bcrypt hash, not a
+// variable (conf/parse.go lookupVariable's bcryptPrefix).
+const bcryptVariable = "2a$"
+
+// variableReferences are the names text references as variables, as nats-server's conf lexer
+// reads one (conf/lex.go isVariable): an unquoted value that begins with $, the name running to
+// the value's end. A $ inside a quoted string, a comment (# or //, from a token's start to the line's
+// end) or a raw block (from a token's opening `(` to a `)` alone on its line) is no reference, and
+// neither is a bcrypt hash ($2a$…). A key that begins with $ reads as a reference too, which can
+// only make a render UNKNOWN, never pass one.
+func variableReferences(text string) []string {
+	var refs []string
+	boundary := func(c byte) bool { return strings.IndexByte(" \t\r\n,;:=[]{}", c) >= 0 }
+	for i := 0; i < len(text); i++ {
+		if i > 0 && !boundary(text[i-1]) {
+			continue
+		}
+		switch c := text[i]; {
+		case c == '#', c == '/' && strings.HasPrefix(text[i:], "//"):
+			if end := strings.IndexByte(text[i:], '\n'); end >= 0 {
+				i += end
+			} else {
+				i = len(text)
+			}
+		case c == '"' || c == '\'':
+			for i++; i < len(text) && text[i] != c; i++ {
+				if c == '"' && text[i] == '\\' {
+					i++
+				}
+			}
+		case c == '(':
+			if end := strings.Index(text[i:], "\n)"); end >= 0 {
+				i += end + 1
+			} else {
+				i = len(text)
+			}
+		case c == '$':
+			end := i + 1
+			for end < len(text) && !boundary(text[end]) && text[end] != '#' {
+				end++
+			}
+			if name := text[i+1 : end]; name != "" && !strings.HasPrefix(name, bcryptVariable) {
+				refs = append(refs, name)
+			}
+			i = end - 1
+		}
+	}
+	return refs
 }
 
 // configDigest is the digest nats-server 2.15.1 reports as /varz config_digest for a configuration
@@ -892,11 +961,12 @@ func serviceGrantFindings(label string, perms any, has bool) []string {
 	var f []string
 	publish := keysOf(m, "pub", "publish", "import")
 	subscribe := keysOf(m, "sub", "subscribe", "export")
-	for _, k := range keysOf(m, "publish_allow_responses", "allow_responses") {
+	responses := keysOf(m, "publish_allow_responses", "allow_responses")
+	for _, k := range responses {
 		f = append(f, fmt.Sprintf("the auth service's user %s is granted %s", label, k))
 	}
 	for _, k := range sortedKeys(m) {
-		if !slices.Contains(publish, k) && !slices.Contains(subscribe, k) && !slices.Contains(keysOf(m, "publish_allow_responses", "allow_responses"), k) {
+		if !slices.Contains(publish, k) && !slices.Contains(subscribe, k) && !slices.Contains(responses, k) {
 			f = append(f, fmt.Sprintf("the auth service's user %s has a permission %s the hold does not read", label, k))
 		}
 	}

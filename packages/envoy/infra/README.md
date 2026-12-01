@@ -3982,7 +3982,7 @@ and its refusals, and how to read a hold with `envoy-infra hold status`.
 envoy-infra hold status   [--hold ID]
 envoy-infra hold prepare  --workflow W --reason R --minters-job J
 envoy-infra hold set      (--hold ID | --workflow W --reason R) --minters-job J [--restored T=D]... [--snapshot T=S]...
-envoy-infra hold abort    --hold ID --reason R
+envoy-infra hold abort    --hold ID --reason R --nats URL...
 envoy-infra hold release  --hold ID --reason R
 envoy-infra hold restore  [--bootstrap | --hold ID] --reason R
 envoy-infra hold prove    --hold ID --restored T=D...
@@ -3992,7 +3992,8 @@ envoy-infra hold keygen   --signing-key-secret projects/P/secrets/operator-only-
 Every command but `keygen` takes `--broker-url`, `--token-file` (the operator's ServiceAccount
 token, read at each use) and `--verify-keys` (`BROKER_NATS_HOLD_SIGNING_KEYS`); every command that
 writes the hold takes `--signing-key-secret`; `set` and `prove` take `--nats` (repeatable) and
-`--probe-token-file`; the hub's Kubernetes objects are `--kube-namespace` (`envoy`),
+`--probe-token-file`, and `abort` takes `--nats` too, since a hub-restore abort connects to the hub
+to reconcile the daemon stores; the hub's Kubernetes objects are `--kube-namespace` (`envoy`),
 `--statefulset` (`envoy-nats`) and `--configmap` (`envoy-nats-config`), read with the in-cluster
 configuration or KUBECONFIG's. `prepare` and `set` take `--minters-job J`: they create the Job `J`
 from the CronJob `envoy-minters-audit/minters-auditor`, as `kubectl create job --from=cronjob` does,

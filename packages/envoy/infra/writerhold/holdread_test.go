@@ -447,8 +447,10 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 		}
 	}
 	require.ErrorIs(t, expired, nats.ErrAuthExpired, "the operator's connection closed for another reason; its last error %v", op.LastError())
+	// The user lapses about 15 s after its connect; the bound is half a minute past that, under the
+	// wait's own minute, so a user that outlived its 10 minutes by more fails here.
 	lived := time.Since(connected)
-	require.Less(t, lived, 10*time.Minute, "the operator's user outlived 10 minutes")
+	require.Less(t, lived, 10*time.Minute-behind+30*time.Second, "the operator's user outlived 10 minutes from its decision")
 	require.True(t, listener.IsConnected(), "control: the listener admitted before the operator was closed too")
 	t.Logf("the operator's user, admitted while the row was unknown by a replica %s behind, expired %s after its connect (%v); the listener admitted before it is still connected",
 		behind, lived.Round(100*time.Millisecond), expired)

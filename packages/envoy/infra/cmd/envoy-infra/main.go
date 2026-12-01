@@ -89,6 +89,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	writerhold.Command(ctx, []string{"--help"}, stdout, stderr, writerhold.CensusReaders{})
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	streams.Command(ctx, []string{"--help"}, stdout, stderr)
+	writerhold.StreamsCommand(ctx, []string{"--help"}, stdout, stderr, writerhold.CensusReaders{})
 	if help {
 		return 0
 	}

@@ -2,9 +2,11 @@ package writerhold
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -52,4 +54,40 @@ func TestStreamInfoIsSentAgainUntilAnswered(t *testing.T) {
 	defer cancelLimited()
 	_, _, err = StreamInfo(limited, nc, roles)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// The replies to one STREAM.INFO are read until the window's own deadline, and only that deadline
+// ends the reading cleanly: a reading the connection's close cuts short is an error, so the census
+// that asked is UNKNOWN, and never takes the replies it got before the close as every member's.
+// Scripted on a plain server: one member answers the leftover absent (10059), then the census's
+// connection closes inside the window. absentAssignments, which accepts a declared-absent missing
+// entry only when no member finds it, is UNKNOWN. The control is streamInfoReplies taking any error
+// as the window's end, under which the one 10059 reply read as every reply and the missing stream
+// was accepted as absent.
+func TestTheRepliesWindowEndsCleanlyOnlyAtItsDeadline(t *testing.T) {
+	_, url := testnats.StartConfig(t, "", nil, true)
+	nc, err := testnats.ConnectSeed(t, url, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	leftover := kvStreamPrefix + bus.SessionConsumersBucket
+	answered := make(chan struct{})
+	responder, err := testnats.ConnectSeed(t, url, "")
+	require.NoError(t, err)
+	t.Cleanup(responder.Close)
+	_, err = responder.Subscribe(fmt.Sprintf(natsserver.JSApiStreamInfoT, leftover), func(msg *nats.Msg) {
+		_ = msg.Respond([]byte(streamNotFound))
+		close(answered)
+	})
+	require.NoError(t, err)
+	require.NoError(t, responder.Flush())
+	go func() {
+		<-answered
+		// The reply is on its way; the close comes after it, inside the window.
+		time.Sleep(500 * time.Millisecond)
+		nc.Close()
+	}()
+	start := time.Now()
+	err = absentAssignments(t.Context(), nc, StepCensus, []string{leftover}, []string{leftover})
+	requireUnknown(t, err, StepCensus, leftover)
+	require.Less(t, time.Since(start), jsRequest, "the reading waited the whole window after its connection closed")
 }

@@ -249,8 +249,9 @@ func (o options) usageProblem(given []string) string {
 			return "--break-glass is create's alone: it creates a missing bucket and does nothing else"
 		}
 		var hold []string
+		holdOnly := holdFlags()
 		for _, name := range given {
-			if slices.Contains(holdFlags(), name) || name == "from" || name == "to" {
+			if slices.Contains(holdOnly, name) || name == "from" || name == "to" || name == "workflow" {
 				hold = append(hold, "--"+name)
 			}
 		}
@@ -281,6 +282,14 @@ func (o options) usageProblem(given []string) string {
 	}
 	problems = append(problems, o.HubFlags.Problems(o.holdID)...)
 	need("reason", o.reason)
+	// Every flag the word does not read is refused, as every other flag is: --workflow is backup's
+	// alone, and --replicas, the copies a bucket is made with, create's and recreate's.
+	if o.action != "backup" && o.workflow != "" {
+		add("--workflow is backup's")
+	}
+	if (o.action == "restore" || o.action == "backup") && slices.Contains(given, "replicas") {
+		add("--replicas is create's and recreate's")
+	}
 	switch o.action {
 	case "backup":
 		need("to", o.to)
@@ -497,7 +506,7 @@ func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []st
 		return nil, nil, &writerhold.Left{What: strings.Join(append(left, what), ", "), Err: err}
 	}
 	for _, bucket := range buckets {
-		if err := js.DeleteStream("KV_" + bucket); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+		if err := js.DeleteStream("KV_"+bucket, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 			return failed("KV_"+bucket+" possibly deleted", fmt.Errorf("delete %s: %w", bucket, err))
 		}
 		fmt.Fprintf(stdout, "deleted %s\n", bucket)

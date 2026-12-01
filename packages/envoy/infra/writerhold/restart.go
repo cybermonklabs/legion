@@ -144,13 +144,8 @@ func (r Restart) Run(ctx context.Context, nc *nats.Conn) ([]Restarted, error) {
 	return restarted, nil
 }
 
-// limit is each pod's limit: Limit, or PodRestartLimit when zero.
-func (r Restart) limit() time.Duration {
-	if r.Limit == 0 {
-		return PodRestartLimit
-	}
-	return r.Limit
-}
+// limit is each pod's limit: Limit, or PodRestartLimit when zero (PlacementBound).
+func (r Restart) limit() time.Duration { return PlacementBound(r.Limit) }
 
 // presentStreams are the protected streams present before the first eviction, in
 // ProtectedStreams' order, each read until its group is led with every copy current, within one

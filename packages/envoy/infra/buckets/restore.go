@@ -92,8 +92,9 @@ func Backup(ctx context.Context, nc *nats.Conn, dir string, buckets []string, st
 	if err != nil {
 		return nil, err
 	}
+	raw = append(raw, '\n')
 	tmp := filepath.Join(dir, ManifestFile+".tmp")
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return nil, err
 	}
 	path, err := filepath.Abs(filepath.Join(dir, ManifestFile))
@@ -103,12 +104,9 @@ func Backup(ctx context.Context, nc *nats.Conn, dir string, buckets []string, st
 	if err := os.Rename(tmp, path); err != nil {
 		return nil, err
 	}
-	sum, err := fileSHA256(path)
-	if err != nil {
-		return nil, err
-	}
+	// The sha256 is of the bytes this backup wrote, never of a second read of the file.
 	outputs[BackupManifestOutput] = path
-	outputs[BackupManifestSHA256Output] = sum
+	outputs[BackupManifestSHA256Output] = bytesSHA256(raw)
 	return outputs, nil
 }
 
@@ -123,10 +121,12 @@ const (
 // covers it by its signed record, never by the manifest file alone: the latest done `buckets
 // backup` entry of the hold's journal d names a manifest that hashes to the sha256 the entry
 // records, the entry records the bucket's archive sha256, and the archive is there, readable, of
-// stream KV_<bucket>, and hashes to that sha256 and to the manifest's (ReadManifest). No such
-// entry, and a manifest that is missing or hashes to another sha256 (one edited to name a bucket
-// the backup never took), refuse every bucket. `buckets recreate` runs it before its first delete,
-// so it deletes no bucket whose only copy the hold's backup cannot restore.
+// stream KV_<bucket>, and hashes to that sha256 and to the manifest's (decodeManifest). The
+// manifest is read once, and the bytes hashed are the bytes decoded, so a manifest replaced after
+// that read is never read in its place. No such entry, and a manifest that is missing or hashes to
+// another sha256 (one edited to name a bucket the backup never took), refuse every bucket. `buckets
+// recreate` runs it before its first delete, so it deletes no bucket whose only copy the hold's
+// backup cannot restore.
 func backupCovers(d holdrecord.Done, buckets []string) error {
 	refuse := func(format string, args ...any) error {
 		return &writerhold.Refusal{Step: writerhold.StepPreflight, What: "recreate deletes only what its hold's backup covered: " + fmt.Sprintf(format, args...)}
@@ -140,11 +140,11 @@ func backupCovers(d holdrecord.Done, buckets []string) error {
 	if path == "" || signed == "" {
 		return refuse("the hold's done buckets backup entry names no manifest and its sha256, so none of %s is covered", all)
 	}
-	sum, err := fileSHA256(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return refuse("read the backup's manifest %s: %v, so none of %s is covered", path, err, all)
 	}
-	if sum != signed {
+	if sum := bytesSHA256(raw); sum != signed {
 		return refuse("the backup's manifest %s hashes to %s, not the sha256 its signed done entry records (%s), so none of %s is covered", path, sum, signed, all)
 	}
 	var problems, recorded []string
@@ -155,7 +155,7 @@ func backupCovers(d holdrecord.Done, buckets []string) error {
 		}
 		recorded = append(recorded, bucket)
 	}
-	if m, err := ReadManifest(filepath.Dir(path), recorded); err != nil {
+	if m, err := decodeManifest(filepath.Dir(path), raw, recorded); err != nil {
 		problems = append(problems, err.Error())
 	} else {
 		for _, bucket := range recorded {
@@ -174,7 +174,8 @@ func backupCovers(d holdrecord.Done, buckets []string) error {
 	return nil
 }
 
-// readArchive reads the archive in bucketDir: its files' sha256 and the state its meta file holds.
+// readArchive reads the archive in bucketDir: its files' sha256 and the state its meta file holds,
+// the meta file read once, its sha256 that of the bytes decoded.
 func readArchive(bucketDir string) (Archive, error) {
 	data, err := jsm.SnapshotDataPath(bucketDir)
 	if err != nil {
@@ -185,10 +186,6 @@ func readArchive(bucketDir string) (Archive, error) {
 		return Archive{}, err
 	}
 	metaPath := filepath.Join(bucketDir, jsm.SnapshotMetaFile)
-	metaSum, err := fileSHA256(metaPath)
-	if err != nil {
-		return Archive{}, err
-	}
 	raw, err := os.ReadFile(metaPath)
 	if err != nil {
 		return Archive{}, err
@@ -197,7 +194,13 @@ func readArchive(bucketDir string) (Archive, error) {
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return Archive{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
 	}
-	return Archive{SHA256: sum, MetaSHA256: metaSum, LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}, nil
+	return Archive{SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}, nil
+}
+
+// bytesSHA256 is raw's sha256, in hex.
+func bytesSHA256(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func fileSHA256(path string) (string, error) {
@@ -213,14 +216,19 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ReadManifest reads dir's manifest and validates each of buckets' archives against it: the
-// archive is there and its data and meta files hash to what the manifest records. Anything else
-// refuses the restore, naming the bucket, before any hold is set.
+// ReadManifest reads dir's manifest and validates each of buckets' archives against it
+// (decodeManifest). Anything else refuses the restore, naming the bucket, before any hold is set.
 func ReadManifest(dir string, buckets []string) (*Manifest, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, ManifestFile))
 	if err != nil {
 		return nil, fmt.Errorf("read the backup's manifest: %w", err)
 	}
+	return decodeManifest(dir, raw, buckets)
+}
+
+// decodeManifest decodes raw, dir's manifest as read, and validates each of buckets' archives
+// against it: the archive is there and its data and meta files hash to what the manifest records.
+func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("the backup's manifest does not decode: %w", err)
@@ -465,15 +473,15 @@ func deleteLeftover(ctx context.Context, nc *nats.Conn, stream string) error {
 // is UNKNOWN naming the stream (a leftoverRemains), since the command cannot say whether the delete
 // will still land.
 func deleteNow(ctx context.Context, nc *nats.Conn, stream, what string) error {
-	err := withRequestBound(ctx, nc, func(js nats.JetStreamContext) error { return js.DeleteStream(stream) })
+	err := withRequestBound(ctx, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error { return js.DeleteStream(stream, bound) })
 	switch {
 	case err == nil, errors.Is(err, nats.ErrStreamNotFound):
 		return nil
 	case !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout):
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	readErr := withRequestBound(ctx, nc, func(js nats.JetStreamContext) error {
-		_, err := js.StreamInfo(stream)
+	readErr := withRequestBound(ctx, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error {
+		_, err := js.StreamInfo(stream, bound)
 		return err
 	})
 	switch {
@@ -488,16 +496,18 @@ func deleteNow(ctx context.Context, nc *nats.Conn, stream, what string) error {
 	}
 }
 
-// withRequestBound runs request on a JetStream context of nc whose requests wait restoreRequest
-// at most, within ctx.
-func withRequestBound(ctx context.Context, nc *nats.Conn, request func(nats.JetStreamContext) error) error {
+// withRequestBound runs request on a JetStream context of nc with bound, the option each of its
+// requests takes to wait restoreRequest at most, within ctx. The bound is passed on each call:
+// nats.go's DeleteStream and StreamInfo read their context from the call's options alone
+// (getJSContextOpts), never from the JetStream context's, and else wait its 5 s default.
+func withRequestBound(ctx context.Context, nc *nats.Conn, request func(js nats.JetStreamContext, bound nats.ContextOpt) error) error {
 	ctx, cancel := context.WithTimeout(ctx, restoreRequest)
 	defer cancel()
-	js, err := nc.JetStream(nats.Context(ctx))
+	js, err := nc.JetStream()
 	if err != nil {
 		return err
 	}
-	return request(js)
+	return request(js, nats.Context(ctx))
 }
 
 // leftoverRemains is a restore stopped where a delete of its stream did not complete, so the

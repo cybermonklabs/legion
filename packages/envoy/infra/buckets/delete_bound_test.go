@@ -22,9 +22,10 @@ import (
 // answerRelay relays a client's connections to a hub and acts on the client's requests on one
 // subject. Each such request is counted, and dropRequest keeps it from the hub. Each hub answer to
 // one of them is held for hold before it is passed on, or kept from the client for ever when
-// dropAnswer is set. The client's side is read a protocol message at a time (CONNECT, SUB, UNSUB,
-// PING, PONG and publishes, each publish followed by its bytes and a CRLF), and so is the hub's
-// (INFO, MSG, HMSG, PING, PONG, +OK, -ERR, each message followed by its bytes and a CRLF).
+// dropAnswer is set. Every publish the client sends is counted by its subject (sent). The client's
+// side is read a protocol message at a time (CONNECT, SUB, UNSUB, PING, PONG and publishes, each
+// publish followed by its bytes and a CRLF), and so is the hub's (INFO, MSG, HMSG, PING, PONG, +OK,
+// -ERR, each message followed by its bytes and a CRLF).
 type answerRelay struct {
 	url         string
 	subject     string
@@ -33,8 +34,16 @@ type answerRelay struct {
 	dropRequest bool
 	requests    atomic.Int32
 
-	mu      sync.Mutex
-	replies map[string]bool
+	mu        sync.Mutex
+	replies   map[string]bool
+	published map[string]int
+}
+
+// sent is how many publishes on subject the client sent.
+func (r *answerRelay) sent(subject string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.published[subject]
 }
 
 func startAnswerRelay(t *testing.T, target string, r *answerRelay) *answerRelay {
@@ -47,7 +56,7 @@ func startAnswerRelay(t *testing.T, target string, r *answerRelay) *answerRelay 
 	if err != nil {
 		t.Fatalf("listen for the answer relay: %v", err)
 	}
-	r.url, r.replies = "nats://"+listener.Addr().String(), map[string]bool{}
+	r.url, r.replies, r.published = "nats://"+listener.Addr().String(), map[string]bool{}, map[string]int{}
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
@@ -93,6 +102,9 @@ func (r *answerRelay) requestsTo(hub, client net.Conn) {
 		if _, err := io.ReadFull(reader, body); err != nil {
 			return
 		}
+		r.mu.Lock()
+		r.published[fields[1]]++
+		r.mu.Unlock()
 		if fields[1] == r.subject {
 			r.requests.Add(1)
 			headed := strings.EqualFold(fields[0], "HPUB")
@@ -202,9 +214,12 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 // A restore's delete waits its own bound, the restore's request bound, for the hub's answer, not
 // nats.go's 5 s default. In CI run 45074967422, at a load where the hub answered late, the delete of
 // a cut run's leftover had no answer within 5 s, and the restore stopped instead of running again
-// (TestHoldTheRestoresOneRerun). Here the hub's answer to the delete is held 7 s: the delete lands,
-// and the cut run's cleanup (deleteLeftover) completes with the stream gone, sending the delete
-// once while the stream was there.
+// (TestHoldTheRestoresOneRerun). Here the hub's answer to each delete is held 7 s, past the default
+// and inside the bound: each delete is waited for, so the cut run's cleanup (deleteLeftover)
+// completes with the stream gone, sending the delete once while the stream was there, and never
+// reads the stream back, which only a delete with no answer within its bound does. The control is
+// the bound set on the JetStream context, which DeleteStream does not read (nats.go's
+// getJSContextOpts): the delete gave up at 5 s and the stream was read back.
 func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	saved := leftoverWait
 	leftoverWait = time.Second
@@ -221,6 +236,9 @@ func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	}
 	if took < 7*time.Second {
 		t.Fatalf("the cleanup took %s, under the 7 s the answer was held: the hold did not take", took.Round(time.Millisecond))
+	}
+	if reads := relay.sent("$JS.API.STREAM.INFO." + stream); reads != 0 {
+		t.Fatalf("the cleanup read %s back %d times: a delete answered within its bound was given up on", stream, reads)
 	}
 	if streamThere(t, direct, stream) {
 		t.Fatalf("%s is still there after its cleanup", stream)

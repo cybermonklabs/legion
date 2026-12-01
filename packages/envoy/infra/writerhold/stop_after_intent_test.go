@@ -60,7 +60,7 @@ func TestHoldAProveRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
 	require.NoError(t, err, "setup: a prove killed after its intent")
 	h.probeWith(anotherProbeToken)
 
-	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Equal(t, 2, code, "the prove's rerun with a credential the record does not take: %s", stderr)
 	require.Contains(t, stderr, "UNKNOWN")
 	require.Equal(t, holdrecord.StateStop, latestState(h.journal(id), holdrecord.CommandProve), "the rerun's exit did not end prove's pending intent")

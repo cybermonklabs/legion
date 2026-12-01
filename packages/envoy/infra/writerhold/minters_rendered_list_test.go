@@ -1,13 +1,13 @@
 package writerhold
 
-// The t-11 tester's red test of finding 2, as the tester wrote it, with three adaptations for this
-// public repository and CI: the two fixtures are read from testdata (the tester read them from
-// T11_ACCEPTED_CM and T11_SCRIPT_REPORT, which CI does not set), and in both the private project
-// names are example-root and example-infra and the accepted list's answers example.invalid links
-// (testdata/minters-accepted-cm.json is t-11's rendered list at 9b2dfb0d23, as kind
-// served it; testdata/minters-script-report-row-m.json is operator-token-minters.sh's row-m report
-// at #4679's e171cc291a, as the script wrote it, for a project-level roles/container.admin
-// holder).
+// The minter check against the deployment's rendered accepted list and the script's own report,
+// first written as a red test of that list's reading, with three adaptations for this public
+// repository and CI: the two fixtures are read from testdata (first read from variables CI does not
+// set), and in both the private project names are example-root and example-infra and the accepted
+// list's answers example.invalid links (testdata/minters-accepted-cm.json is the rendered list at
+// 9b2dfb0d23, as kind served it; testdata/minters-script-report-row-m.json is
+// operator-token-minters.sh's row-m report at #4679's e171cc291a, as the script wrote it, for a
+// project-level roles/container.admin holder).
 
 import (
 	"context"
@@ -23,9 +23,11 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-const t11BrokerCI = "serviceAccount:broker-ci@example-root.iam.gserviceaccount.com"
+// brokerCIAccount is the CI account the rendered list accepts holding roles/container.admin.
+const brokerCIAccount = "serviceAccount:broker-ci@example-root.iam.gserviceaccount.com"
 
-func t11List(t *testing.T) *corev1.ConfigMap {
+// renderedListConfigMap is the deployment's rendered accepted list, as its ConfigMap.
+func renderedListConfigMap(t *testing.T) *corev1.ConfigMap {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "minters-accepted-cm.json"))
 	require.NoError(t, err)
@@ -34,13 +36,13 @@ func t11List(t *testing.T) *corev1.ConfigMap {
 	return &cm
 }
 
-// t11ScriptReport is the script's row-m report as it wrote it, every field kept, with its CI
-// account renamed to broker-ci@ and its project to example-infra, and run_at set to now.
-func t11ScriptReport(t *testing.T, now time.Time) map[string]any {
+// rowMScriptReport is the script's row-m report as it wrote it, every field kept, with its CI account
+// renamed to broker-ci@ and its project to example-infra, and run_at set to now.
+func rowMScriptReport(t *testing.T, now time.Time) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "minters-script-report-row-m.json"))
 	require.NoError(t, err)
-	text := strings.ReplaceAll(string(raw), "serviceAccount:ci-runner@example-project.iam.gserviceaccount.com", t11BrokerCI)
+	text := strings.ReplaceAll(string(raw), "serviceAccount:ci-runner@example-project.iam.gserviceaccount.com", brokerCIAccount)
 	text = strings.ReplaceAll(text, "example-project", "example-infra")
 	var report map[string]any
 	require.NoError(t, json.Unmarshal([]byte(text), &report))
@@ -58,26 +60,26 @@ func t11ScriptReport(t *testing.T, now time.Time) map[string]any {
 	return report
 }
 
-func TestT11TheRenderedListReadsWhole(t *testing.T) {
-	accepted, err := readAcceptedMinters(context.Background(), fake.NewSimpleClientset(t11List(t)))
+func TestMinterCheckReadsTheRenderedListWhole(t *testing.T) {
+	accepted, err := readAcceptedMinters(context.Background(), fake.NewClientset(renderedListConfigMap(t)))
 	require.NoError(t, err)
 	require.Len(t, accepted, 17)
 }
 
 // The requirement: broker-ci@'s roles/container.admin is on the rendered list, so the report the
 // script writes for exactly that holding is accepted.
-func TestT11AnAcceptedHoldingAsTheScriptReportsItIsAccepted(t *testing.T) {
+func TestMinterCheckAcceptsTheScriptsReportOfAnAcceptedHolding(t *testing.T) {
 	now := time.Now().UTC()
-	err := preflightErr(context.Background(), fake.NewSimpleClientset(t11List(t)),
-		minterReportFile(t, t11ScriptReport(t, now)), func() time.Time { return now })
-	require.NoError(t, err, "broker-ci@ holding roles/container.admin is accepted by t-11's list")
+	err := preflightErr(context.Background(), fake.NewClientset(renderedListConfigMap(t)),
+		minterReportFile(t, rowMScriptReport(t, now)), func() time.Time { return now })
+	require.NoError(t, err, "broker-ci@ holding roles/container.admin is accepted by the rendered list")
 }
 
 // Control: the same findings in the reader's own shape (no right, granted_at a time) are accepted,
 // so the list and the role match work, and a principal the list does not hold is refused.
-func TestT11ControlTheReadersShapeIsAccepted(t *testing.T) {
+func TestMinterCheckAcceptsTheReadersOwnShape(t *testing.T) {
 	now := time.Now().UTC()
-	report := t11ScriptReport(t, now)
+	report := rowMScriptReport(t, now)
 	var findings []map[string]any
 	for _, f := range report["findings"].([]any) {
 		f := f.(map[string]any)
@@ -85,36 +87,36 @@ func TestT11ControlTheReadersShapeIsAccepted(t *testing.T) {
 		f["granted_at"] = now.Add(-time.Hour).Format(time.RFC3339)
 		findings = append(findings, f)
 	}
-	ok := preflightErr(context.Background(), fake.NewSimpleClientset(t11List(t)),
+	ok := preflightErr(context.Background(), fake.NewClientset(renderedListConfigMap(t)),
 		minterReportFile(t, reportAt(now.Add(-time.Minute), findings, nil)), func() time.Time { return now })
 	require.NoError(t, ok)
 	findings[0]["principal"] = "serviceAccount:stranger@example-infra.iam.gserviceaccount.com"
-	refused := preflightErr(context.Background(), fake.NewSimpleClientset(t11List(t)),
+	refused := preflightErr(context.Background(), fake.NewClientset(renderedListConfigMap(t)),
 		minterReportFile(t, reportAt(now.Add(-time.Minute), findings, nil)), func() time.Time { return now })
 	require.ErrorContains(t, refused, "stranger@")
 }
 
 // The second difference: the script's report with its right field dropped and its granted_at kept
 // as the script writes it.
-func TestT11TheScriptsGrantedAtAlone(t *testing.T) {
+func TestMinterCheckTakesTheScriptsGrantedAtAlone(t *testing.T) {
 	now := time.Now().UTC()
-	report := t11ScriptReport(t, now)
+	report := rowMScriptReport(t, now)
 	for _, f := range report["findings"].([]any) {
 		delete(f.(map[string]any), "right")
 	}
-	err := preflightErr(context.Background(), fake.NewSimpleClientset(t11List(t)),
+	err := preflightErr(context.Background(), fake.NewClientset(renderedListConfigMap(t)),
 		minterReportFile(t, report), func() time.Time { return now })
 	t.Logf("result: %v", err)
 	require.NoError(t, err)
 }
 
-// Kept beside the tester's rows: a field the script does not write is still refused. The
-// script's report with one extra field in a finding is UNKNOWN, naming the field, so the reading
-// stays strict while it follows the script.
-func TestT11AFieldTheScriptDoesNotWriteIsRefused(t *testing.T) {
+// Kept beside the rows above: a field the script does not write is still refused. The script's
+// report with one extra field in a finding is UNKNOWN, naming the field, so the reading stays
+// strict while it follows the script.
+func TestMinterCheckRefusesAFieldTheScriptDoesNotWrite(t *testing.T) {
 	now := time.Now().UTC()
-	report := t11ScriptReport(t, now)
+	report := rowMScriptReport(t, now)
 	report["findings"].([]any)[0].(map[string]any)["scope"] = "the whole project"
-	requireUnknown(t, preflightErr(context.Background(), fake.NewSimpleClientset(t11List(t)),
+	requireUnknown(t, preflightErr(context.Background(), fake.NewClientset(renderedListConfigMap(t)),
 		minterReportFile(t, report), func() time.Time { return now }), StepPreflight, `unknown field "scope"`)
 }

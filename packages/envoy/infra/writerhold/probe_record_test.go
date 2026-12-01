@@ -47,7 +47,7 @@ func TestHoldAProveCountsTheProbesRefusalOnlyForTheRecordedToken(t *testing.T) {
 				h.probeWith(row.token)
 			}
 			before := h.journalCommands(id)
-			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 			if row.why == "" {
 				require.Zero(t, code, "the prove with the recorded token: %s", stderr)
 				require.Equal(t, holdrecord.StateDone, latestState(h.journal(id), holdrecord.CommandProve))

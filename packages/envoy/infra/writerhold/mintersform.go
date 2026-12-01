@@ -26,6 +26,11 @@ const (
 // mintersAuditorAccount is the run pod's ServiceAccount, which the pinned form names.
 const mintersAuditorAccount = "minters-auditor"
 
+// mintersAuditorFormCommit is the deployment's commit the pinned form is copied from (its
+// cluster-grants/mintersauditor.go, testdata/mintersauditor-partitions.go.txt), which a refusal of
+// the run pod names.
+const mintersAuditorFormCommit = "f8b3b79c06fc"
+
 // podForm is what the pinned form binds to the live CronJob minters-auditor: its pod template's one
 // container's image and its environment, in order, each entry a name and a value.
 type podForm struct {
@@ -224,9 +229,8 @@ func formResources(j *formJudge, path string, value any, ok bool) {
 		j.fault(path, "is %s; the pinned form takes it absent or an object", jsonText(value))
 		return
 	}
-	if claims, has := resources["claims"]; has && claims != nil && jsonSize(claims) != 0 {
-		j.fault(path+".claims", "is %s; the pinned form takes it absent or empty", jsonText(claims))
-	}
+	claims, has := resources["claims"]
+	formEmpty(j, path+".claims", claims, has && claims != nil)
 	for _, kind := range []string{"limits", "requests"} {
 		amounts, has := resources[kind]
 		if !has || amounts == nil {
@@ -255,9 +259,8 @@ func formCapabilities(j *formJudge, path string, value any, ok bool) {
 		j.fault(path, "is %s; the pinned form takes it absent or an object", jsonText(value))
 		return
 	}
-	if add, has := capabilities["add"]; has && add != nil && jsonSize(add) != 0 {
-		j.fault(path+".add", "is %s; the pinned form takes it absent or empty", jsonText(add))
-	}
+	add, has := capabilities["add"]
+	formEmpty(j, path+".add", add, has && add != nil)
 }
 
 // pinnedPodSecurityFields is mintersAuditorPinnedPodSecurityFields.

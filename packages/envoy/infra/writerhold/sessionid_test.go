@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nuid"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
 )
@@ -23,7 +21,7 @@ import (
 // when a hold id could hold a dot.
 func TestHoldRefusesASessionIdWithADot(t *testing.T) {
 	holdID := newHoldID()
-	if strings.Contains(holdID, ".") || len(nuid.Next()) == 0 {
+	if strings.Contains(holdID, ".") {
 		t.Fatalf("a hold id %q holds a dot", holdID)
 	}
 	barrier := "hold.barrier." + holdID

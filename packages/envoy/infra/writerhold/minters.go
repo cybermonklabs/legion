@@ -297,7 +297,6 @@ func readMinterReport(source string, data []byte) (time.Time, []MinterFinding, [
 			return fail("'s allowances[%d] lacks its %s", i, lacks)
 		}
 	}
-	findings := make([]MinterFinding, len(*report.Findings))
 	for i, f := range *report.Findings {
 		var lacks []string
 		for _, field := range []struct {
@@ -315,7 +314,6 @@ func readMinterReport(source string, data []byte) (time.Time, []MinterFinding, [
 		if len(lacks) > 0 {
 			return fail("'s findings[%d] lacks its %s", i, joinLacks(lacks))
 		}
-		findings[i] = MinterFinding(f)
 	}
 	for i, c := range *report.Credited {
 		if lacks := emptyFields("principal", c.Principal, "right", c.Right, "resource", c.Resource, "granted_at", c.GrantedAt,
@@ -334,20 +332,25 @@ func readMinterReport(source string, data []byte) (time.Time, []MinterFinding, [
 			return fail("'s renders[%d] lacks its %s", i, lacks)
 		}
 	}
-	return *report.RunAt, findings, *report.Unknown,
+	return *report.RunAt, *report.Findings, *report.Unknown,
 		MinterReading{Allowances: *report.Allowances, Credited: *report.Credited, Residuals: *report.Residuals, Renders: *report.Renders}, nil
 }
 
 // emptyFields names, as joinLacks does, each field of pairs (a name, then its value) whose value is
 // empty.
 func emptyFields(pairs ...string) string {
+	return joinLacks(emptyNames(pairs...))
+}
+
+// emptyNames are the names of pairs (a name, then its value) whose value is empty, in order.
+func emptyNames(pairs ...string) []string {
 	var lacks []string
 	for i := 0; i+1 < len(pairs); i += 2 {
 		if pairs[i+1] == "" {
 			lacks = append(lacks, pairs[i])
 		}
 	}
-	return joinLacks(lacks)
+	return lacks
 }
 
 // readAcceptedMinters reads the accepted list: the ConfigMap's AcceptedMintersKey, a JSON array of
@@ -394,14 +397,7 @@ func readAcceptedMinters(ctx context.Context, client kubernetes.Interface) ([]Ac
 // empty, so it is named the same way; an optional one, cluster or reason, is named only when it is
 // there and empty.
 func entryLacks(a AcceptedMinter) string {
-	var lacks []string
-	for _, f := range []struct{ name, value string }{
-		{"principal", a.Principal}, {"right", a.Right}, {"clause", a.Clause}, {"answer", a.Answer},
-	} {
-		if f.value == "" {
-			lacks = append(lacks, f.name)
-		}
-	}
+	lacks := emptyNames("principal", a.Principal, "right", a.Right, "clause", a.Clause, "answer", a.Answer)
 	for _, f := range []struct {
 		name  string
 		value *string

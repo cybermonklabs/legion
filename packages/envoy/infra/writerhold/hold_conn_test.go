@@ -178,16 +178,13 @@ func TestHoldTheReplySubject(t *testing.T) {
 	require.Zero(t, code)
 	h.op.Connect = connect
 
-	requests := 0
-	for _, pub := range spy.requests() {
-		if pub[1] == "" {
-			continue
-		}
-		requests++
+	// The spy records each publish that names a reply subject, and only those.
+	requests := spy.requests()
+	for _, pub := range requests {
 		require.True(t, strings.HasPrefix(pub[1], natsgrant.OperatorInbox+"."), "the request on %s asked for its answer on %s", pub[0], pub[1])
 	}
-	require.Greater(t, requests, 10, "the spy saw %d requests: it is blind to the hold's", requests)
-	t.Logf("the spy saw %d requests, each with its reply under %s.", requests, natsgrant.OperatorInbox)
+	require.Greater(t, len(requests), 10, "the spy saw %d requests: it is blind to the hold's", len(requests))
+	t.Logf("the spy saw %d requests, each with its reply under %s.", len(requests), natsgrant.OperatorInbox)
 
 	// The residual: under the held grant, a raw client aims $JS.API.INFO's answer at a KV key, and
 	// the bucket's stream stores it: its last_seq moves by one.

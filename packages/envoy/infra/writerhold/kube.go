@@ -150,9 +150,23 @@ func (f APIForwarder) Forward(ctx context.Context, namespace, pod string, port i
 		return "", nil, ctx.Err()
 	}
 	ports, err := forwarder.GetPorts()
-	if err != nil || len(ports) != 1 {
+	address, err := forwardedAddress(namespace, pod, port, ports, err)
+	if err != nil {
 		stop()
-		return "", nil, fmt.Errorf("port-forward to %s/%s:%d answered no local port: %v", namespace, pod, port, err)
+		return "", nil, err
 	}
-	return "127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), stop, nil
+	return address, stop, nil
+}
+
+// forwardedAddress is the local address of a port-forward to namespace/pod:port, from the
+// forwarder's GetPorts answer: its one local port on 127.0.0.1. An answer with an error is that
+// error; one that lists no port, or more than one, names how many it listed.
+func forwardedAddress(namespace, pod string, port int, ports []portforward.ForwardedPort, err error) (string, error) {
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("port-forward to %s/%s:%d answered no local port: %w", namespace, pod, port, err)
+	case len(ports) != 1:
+		return "", fmt.Errorf("port-forward to %s/%s:%d answered %d local ports, not one", namespace, pod, port, len(ports))
+	}
+	return "127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), nil
 }

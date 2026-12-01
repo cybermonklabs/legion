@@ -22,19 +22,16 @@ import (
 // The minter auditor as the deployment's cluster-grants/ declares it, and writerhold's preflight
 // reads it (restated because this package imports nothing of writerhold): the suspended CronJob
 // minters-auditor in namespace envoy-minters-audit, whose pod runs as the ServiceAccount
-// minters-auditor, and the writer hold's identity there, the ServiceAccount
-// envoy-operator/envoy-operator, as the API server names its user.
+// minters-auditor. The writer hold's identity there is the operator's, OperatorAccount (the
+// ServiceAccount envoy-operator/envoy-operator, as the API server names its user).
 const (
-	MintersAuditorNamespace = "envoy-minters-audit"
+	mintersAuditorNamespace = "envoy-minters-audit"
 	MintersAuditorCronJob   = "minters-auditor"
-	MintersAuditorAccount   = "minters-auditor"
-	MintersAuditorHoldUser  = "system:serviceaccount:envoy-operator:envoy-operator"
+	mintersAuditorAccount   = "minters-auditor"
 	// MintersAuditorImage is the CronJob's image, pinned by digest.
 	MintersAuditorImage = "registry.example/minters-auditor@sha256:0b5e2f7a9c1d3e4f6a8b0c2d4e6f8a0b1c3d5e7f9a1b3c5d7e9f0a2b4c6d8e0f"
 	// MintersAuditorNode is the node the scheduler binds the run pod to.
 	MintersAuditorNode = "gk3-example-pool-1-0a1b2c3d-x7k2"
-	// jobNameLabel is the label the Job controller sets on a Job's pods.
-	jobNameLabel = "batch.kubernetes.io/job-name"
 )
 
 // MintersAuditorEnv is the CronJob's container environment, in its order: names of the auditor's
@@ -86,7 +83,7 @@ var MintersAuditorGranted = []string{"list /pods", "get /pods/log", "get batch/c
 // TestMinterAuditorPinnedFormFence's admitted controls), with the Job's label and a controller
 // ownerReference to the Job's UID; answers each Job's state; lists the pods by a label selector,
 // raw; and answers each pod's log with Report's bytes. It answers only the calls
-// MintersAuditorGranted names, as MintersAuditorHoldUser, and refuses every other with 403 as RBAC
+// MintersAuditorGranted names, as OperatorAccount, and refuses every other with 403 as RBAC
 // does, and it records every call.
 type MintersAuditor struct {
 	server *httptest.Server
@@ -115,7 +112,7 @@ type fakeJob struct {
 }
 
 // NewMintersAuditor starts the fake, whose run pods' logs end with report's bytes, read at each
-// get of a log (an error there answers 500), in the auditor's entrypoint's form (EntrypointLog).
+// get of a log (an error there answers 500), in the auditor's entrypoint's form (entrypointLog).
 // Close stops it.
 func NewMintersAuditor(report func() ([]byte, error)) *MintersAuditor {
 	a := &MintersAuditor{report: report, jobs: map[string]*fakeJob{}, exit: AsTheScript}
@@ -126,18 +123,18 @@ func NewMintersAuditor(report func() ([]byte, error)) *MintersAuditor {
 	grace := int64(30)
 	a.cron = batchv1.CronJob{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "CronJob"},
-		ObjectMeta: metav1.ObjectMeta{Name: MintersAuditorCronJob, Namespace: MintersAuditorNamespace, UID: "cronjob-minters-auditor-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: MintersAuditorCronJob, Namespace: mintersAuditorNamespace, UID: "cronjob-minters-auditor-uid"},
 		Spec: batchv1.CronJobSpec{
 			Suspend: &suspend, Schedule: "0 0 1 1 *", TimeZone: &timeZone, ConcurrencyPolicy: batchv1.ForbidConcurrent,
 			JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{
 				BackoffLimit: &backoff,
 				Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-					ServiceAccountName:           MintersAuditorAccount,
+					ServiceAccountName:           mintersAuditorAccount,
 					AutomountServiceAccountToken: &automount,
 					EnableServiceLinks:           &links,
 					RestartPolicy:                corev1.RestartPolicyNever,
 					Containers: []corev1.Container{{
-						Name: MintersAuditorAccount, Image: MintersAuditorImage, Env: slices.Clone(MintersAuditorEnv),
+						Name: mintersAuditorAccount, Image: MintersAuditorImage, Env: slices.Clone(MintersAuditorEnv),
 						// The API server's defaults of a container.
 						TerminationMessagePath: "/dev/termination-log", TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 						ImagePullPolicy: corev1.PullIfNotPresent,
@@ -156,9 +153,9 @@ func NewMintersAuditor(report func() ([]byte, error)) *MintersAuditor {
 // Close stops the fake.
 func (a *MintersAuditor) Close() { a.server.Close() }
 
-// Client is a client of the fake as MintersAuditorHoldUser, by its bearer token.
+// Client is a client of the fake as OperatorAccount, by its bearer token.
 func (a *MintersAuditor) Client() kubernetes.Interface {
-	return a.ClientAs(MintersAuditorHoldUser)
+	return a.ClientAs(OperatorAccount)
 }
 
 // ClientAs is a client of the fake as user, in JSON, the one form the fake reads and writes (the
@@ -218,11 +215,11 @@ func scriptExit(report []byte) int {
 	return 0
 }
 
-// EntrypointLog is the run pod's log as the auditor's entrypoint writes it for report
+// entrypointLog is the run pod's log as the auditor's entrypoint writes it for report
 // (cybermonklabs/legion#5667, operator-token-minters/entrypoint.sh): the check's own lines, a PASS,
 // a FINDING for each finding and an UNKNOWN for each unknown step, then the report as jq prints it,
 // indented by two spaces; a report that is no JSON follows the lines as it is.
-func EntrypointLog(report []byte) []byte {
+func entrypointLog(report []byte) []byte {
 	var r struct {
 		Findings []struct{ Principal, Right string }
 		Unknown  []struct{ Step, Reason string }
@@ -275,7 +272,7 @@ func (a *MintersAuditor) Calls() []MintersAuditorCall {
 func (a *MintersAuditor) serve(w http.ResponseWriter, r *http.Request) {
 	call, namespace, ok := parseCall(r)
 	call.User = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	call.Refused = !ok || namespace != MintersAuditorNamespace || call.User != MintersAuditorHoldUser || !slices.Contains(MintersAuditorGranted, call.String())
+	call.Refused = !ok || namespace != mintersAuditorNamespace || call.User != OperatorAccount || !slices.Contains(MintersAuditorGranted, call.String())
 	a.mu.Lock()
 	a.calls = append(a.calls, call)
 	a.mu.Unlock()
@@ -379,7 +376,7 @@ func (a *MintersAuditor) createJob(w http.ResponseWriter, r *http.Request) {
 	a.serial++
 	uid := fmt.Sprintf("job-%s-uid-%d", name, a.serial)
 	meta["uid"] = uid
-	meta["namespace"] = MintersAuditorNamespace
+	meta["namespace"] = mintersAuditorNamespace
 	meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	exit := a.exit
 	if exit == AsTheScript {
@@ -456,11 +453,11 @@ func (a *MintersAuditor) runPod(job map[string]any, name, uid string, exit int) 
 		"kind":       "Pod",
 		"metadata": map[string]any{
 			"name":      fmt.Sprintf("%s-%05d", name, a.serial),
-			"namespace": MintersAuditorNamespace,
+			"namespace": mintersAuditorNamespace,
 			"uid":       fmt.Sprintf("pod-%s-uid-%d", name, a.serial),
 			"labels": map[string]any{
-				jobNameLabel: name, "job-name": name,
-				"batch.kubernetes.io/controller-uid": uid, "controller-uid": uid,
+				batchv1.JobNameLabel: name, "job-name": name,
+				batchv1.ControllerUidLabel: uid, "controller-uid": uid,
 			},
 			"ownerReferences": []any{map[string]any{
 				"apiVersion": "batch/v1", "kind": "Job", "name": name, "uid": uid,
@@ -480,13 +477,13 @@ func podStatus(spec map[string]any, exit int) map[string]any {
 	state := map[string]any{"running": map[string]any{"startedAt": "2026-11-21T01:20:00Z"}}
 	phase := "Running"
 	if exit != NeverExits {
-		reason, phase2 := "Completed", "Succeeded"
+		reason := "Completed"
+		phase = "Succeeded"
 		if exit != 0 {
-			reason, phase2 = "Error", "Failed"
+			reason, phase = "Error", "Failed"
 		}
 		state = map[string]any{"terminated": map[string]any{"exitCode": float64(exit), "reason": reason,
 			"startedAt": "2026-11-21T01:20:00Z", "finishedAt": "2026-11-21T01:25:00Z"}}
-		phase = phase2
 	}
 	return map[string]any{"phase": phase, "containerStatuses": []any{map[string]any{
 		"name": container["name"], "image": container["image"], "ready": false, "restartCount": 0.0, "state": state,
@@ -562,7 +559,7 @@ func (a *MintersAuditor) podLog(w http.ResponseWriter, name string) {
 		status(w, http.StatusInternalServerError, "InternalError", "the log cannot be read: "+err.Error())
 		return
 	}
-	log := EntrypointLog(report)
+	log := entrypointLog(report)
 	a.mu.Lock()
 	change := a.log
 	a.mu.Unlock()

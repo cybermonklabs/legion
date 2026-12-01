@@ -35,7 +35,7 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 	h.s.AdmitToken(rewritten, holdtest.ProbeAccount)
 	h.probeWith(rewritten)
 
-	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Zero(t, code, "the prove after the probe's token is rewritten: %s", stderr)
 	require.Equal(t, holdrecord.StateDone, latestState(h.journal(id), holdrecord.CommandProve))
 
@@ -112,7 +112,7 @@ func TestHoldAProveCountsARewrittenTokenOnlyForTheRecordedIdentity(t *testing.T)
 			h.s.AdmitToken(raw, holdtest.ProbeAccount)
 			h.probeWith(raw)
 			before := h.journalCommands(id)
-			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 			if row.why == nil {
 				require.Zero(t, code, "the prove with %s: %s", row.name, stderr)
 				return

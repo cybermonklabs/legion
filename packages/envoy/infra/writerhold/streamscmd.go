@@ -419,6 +419,11 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 			return streamChanges(r), nil, leftBy(r, nil, streamsRefusal(r, err))
 		}
 	case "census":
+		// What needs no write is checked before the census sets or takes any hold: a census that
+		// fails it leaves no intent, barrier key or stop behind.
+		if err := censusReady(ctx, records, d.Readers, o.families); err != nil {
+			return 0, err
+		}
 		c.Command = CommandStreamsCensus
 		if o.holdID == "" {
 			c.Workflow = holdrecord.WorkflowStreamsCensus
@@ -431,16 +436,16 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 			if err != nil {
 				return nil, nil, err
 			}
-			// The families are the cutover rows', checked against any --family value, before
-			// anything is read or removed.
+			// The families are the cutover rows', checked against any --family value again inside
+			// the hold, before anything is read or removed.
 			families, err := censusFamilies(ctx, records, o.families)
 			if err != nil {
 				return nil, nil, err
 			}
 			// The fresh names are read by streams.Census itself, after its phase and convert checks
 			// and its barrier on the selection bucket, so a record written before the barrier is
-			// read: with no reader, or one that cannot read a store, the census is UNKNOWN and
-			// removes nothing. The daemons' Deployments and the retired projects' entries, which both
+			// read: with a reader that cannot read a store, the census is UNKNOWN and removes
+			// nothing. The daemons' Deployments and the retired projects' entries, which both
 			// readers of the daemon stores check each store's address against, are read with the
 			// hold's own Kubernetes client.
 			deployments := KubeDaemonDeployments(op.Hub.Client)
@@ -470,9 +475,6 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 				},
 				Consumers: streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: o.machineIDs, Daemons: shapes}),
 				RecordedSessionConsumers: func(ctx context.Context) ([]streams.ConsumerShape, error) {
-					if d.Readers.Recorded == nil {
-						return nil, ErrNoRecordReader
-					}
 					shapes, err := d.Readers.Recorded(ctx, nc)
 					if err == nil {
 						censusReads = append(censusReads, "the recorded session consumers")
@@ -480,9 +482,6 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 					return shapes, err
 				},
 				RecordedFreshNames: func(ctx context.Context) (map[string][]string, map[string]string, error) {
-					if d.Readers.FreshNames == nil {
-						return nil, nil, ErrNoFreshNamesReader
-					}
 					fresh, err := d.Readers.FreshNames(ctx, nc, deployments, families, o.dispatchDatabaseFile, o.daemonDatabases)
 					if err == nil {
 						censusReads = append(censusReads, "the recorded fresh names")
@@ -752,6 +751,25 @@ func censusFamilies(ctx context.Context, records *holdrecord.Client, given []str
 	return recorded, nil
 }
 
+// censusReady is what a census checks before it sets or takes any hold, each a check that needs
+// no write: readers holds the census's three readers (the recorded session consumers, the recorded
+// fresh names and the daemon stores' stream-id writer), without any of which the census is UNKNOWN
+// whatever the hub holds, and the --family values given, if any, are the cutover rows' families
+// (censusFamilies). Either failing is UNKNOWN, with no hold prepared or set, no intent and no
+// barrier key, so nothing is left that only `hold abort` ends.
+func censusReady(ctx context.Context, records *holdrecord.Client, readers CensusReaders, given []string) error {
+	for _, reader := range []struct {
+		missing bool
+		err     error
+	}{{readers.Recorded == nil, ErrNoRecordReader}, {readers.FreshNames == nil, ErrNoFreshNamesReader}, {readers.Stores == nil, ErrNoStoreWriter}} {
+		if reader.missing {
+			return unknownf(StepPreflight, reader.err, "the census's readers")
+		}
+	}
+	_, err := censusFamilies(ctx, records, given)
+	return err
+}
+
 // placementFailure is the failure of an update's report that JetStream's refusal to place a stream
 // made (PlacementRefused of its Err, the server's own error), naming the stream; nil for none.
 func placementFailure(r streams.Report) error {
@@ -796,7 +814,10 @@ func streamChanges(r streams.Report) map[string]Change {
 }
 
 // daemonShapes reads each --daemon-consumer, <name>=<filter>[,<filter>...], as a Legion daemon's
-// pull consumer of the notification stream, acknowledged one message at a time.
+// pull consumer of the notification stream, acknowledged one message at a time. An empty filter,
+// between, before or after the commas, is refused: no daemon's consumer holds one, so as a filter
+// of the declared shape it would make the daemon's own consumer read as undeclared, which the
+// census deletes.
 func daemonShapes(entries []string) ([]streams.ConsumerShape, error) {
 	var shapes []streams.ConsumerShape
 	for _, entry := range entries {
@@ -804,8 +825,12 @@ func daemonShapes(entries []string) ([]streams.ConsumerShape, error) {
 		if !ok || name == "" || filters == "" {
 			return nil, fmt.Errorf("--daemon-consumer %q is not <name>=<filter>[,<filter>...]", entry)
 		}
+		subjects := strings.Split(filters, ",")
+		if slices.Contains(subjects, "") {
+			return nil, fmt.Errorf("--daemon-consumer %q has an empty filter: no daemon's consumer holds one", entry)
+		}
 		shapes = append(shapes, streams.ConsumerShape{
-			Stream: bus.Stream, Name: name, FilterSubjects: strings.Split(filters, ","), AckPolicy: nats.AckExplicitPolicy,
+			Stream: bus.Stream, Name: name, FilterSubjects: subjects, AckPolicy: nats.AckExplicitPolicy,
 		})
 	}
 	return shapes, nil

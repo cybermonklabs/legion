@@ -1,18 +1,21 @@
 package writerhold
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/portforward"
 )
 
 // The declared servers are the StatefulSet's pods by the ordinals its controller gives them: from
 // spec.ordinals.start, replicas of them. A StatefulSet whose ordinals start at 3 runs envoy-nats-3
 // to envoy-nats-5, and a reader that counted from 0 would read pods that do not exist and miss
-// every one that does. The render reader and KubeHub.Pods read the same names. It fails when
-// either counts from 0 whatever the StatefulSet says.
+// every one that does. The render reader and KubeHub.Pods each read exactly the row's names. It
+// fails when either counts from 0 whatever the StatefulSet says.
 func TestTheDeclaredPodsFollowTheOrdinalsStart(t *testing.T) {
 	replicas := int32(3)
 	for _, row := range []struct {
@@ -30,26 +33,30 @@ func TestTheDeclaredPodsFollowTheOrdinalsStart(t *testing.T) {
 			}
 			hub := KubeHub{Client: fake.NewClientset(set), Namespace: DefaultNamespace, StatefulSet: DefaultStatefulSet}
 			pods, err := hub.Pods(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(pods) != len(row.want) {
-				t.Fatalf("KubeHub.Pods = %v, want %v", pods, row.want)
-			}
-			for i := range pods {
-				if pods[i] != row.want[i] {
-					t.Fatalf("KubeHub.Pods = %v, want %v", pods, row.want)
-				}
-			}
+			require.NoError(t, err)
+			require.Equal(t, row.want, pods, "KubeHub.Pods")
 			named, err := statefulSetPods(set)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i := range named {
-				if named[i] != pods[i] {
-					t.Fatalf("the render reader's pods %v differ from KubeHub.Pods %v", named, pods)
-				}
-			}
+			require.NoError(t, err)
+			require.Equal(t, row.want, named, "the render reader's pods")
 		})
+	}
+}
+
+// A port-forward's local address is read from its forwarder's answer, one local port: an answer
+// with an error is refused naming that error, and one that lists no port, or more than one, is
+// refused naming how many it listed, never with a trailing "<nil>". The control is the two cases
+// as one message, which ended "answered no local port: <nil>" for a list of the wrong length.
+func TestAForwardThatAnswersNoOnePortSaysWhy(t *testing.T) {
+	address, err := forwardedAddress("envoy", "envoy-nats-0", MonitorPort, []portforward.ForwardedPort{{Local: 40001, Remote: MonitorPort}}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1:40001", address)
+
+	_, err = forwardedAddress("envoy", "envoy-nats-0", MonitorPort, nil, errors.New("the listener closed"))
+	require.ErrorContains(t, err, "the listener closed")
+	for _, ports := range [][]portforward.ForwardedPort{nil, {{Local: 40001}, {Local: 40002}}} {
+		_, err := forwardedAddress("envoy", "envoy-nats-0", MonitorPort, ports, nil)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "<nil>", "the refusal of %d ports", len(ports))
+		require.Contains(t, err.Error(), "envoy/envoy-nats-0:8222")
 	}
 }

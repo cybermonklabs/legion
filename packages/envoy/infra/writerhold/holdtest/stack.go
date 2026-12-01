@@ -100,11 +100,10 @@ func (tt *tokenTable) verify(_ context.Context, raw string) (string, bool, time.
 // and the probe's is signed by the stack's ProbeIssuer (MintProbeToken), as a projected token is,
 // since `hold set` records the identity it names and each later dial verifies a rewritten one
 // against that issuer's keys. The stack's auth service admits every token by its raw string alone.
-const measureToken = "holdtest-measure-token"
-
+//
 // MeasureToken is the measurement job's platform token, which `envoy-infra streams check` presents
 // as user `service`.
-const MeasureToken = measureToken
+const MeasureToken = "holdtest-measure-token"
 
 // ProbeToken is the stack's probe's platform token, which the stack's auth service admits as the
 // probe account.
@@ -178,7 +177,7 @@ func StartWith(t testing.TB, opts Options) *Stack {
 	tokens := &tokenTable{accounts: map[string]string{
 		holdrecordtest.OperatorToken: OperatorAccount,
 		probe:                        ProbeAccount,
-		measureToken:                 MeasureAccount,
+		MeasureToken:                 MeasureAccount,
 	}, life: 50 * time.Minute}
 	entries := []string{"operator/-/*=" + OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount}
 	for _, machine := range ListenerMachines {

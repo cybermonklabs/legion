@@ -74,8 +74,8 @@ func (s *Stack) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 	r := &Replica{Registry: metrics.New()}
 	deps := natscallout.Deps{ServiceToken: s.tokens.verify, Metrics: natscallout.NewMetrics(r.Registry), Now: cfg.Now}
 	if !cfg.NoHoldRead {
-		upstream := s.Broker.Pool.Config()
-		r.Postgres = testnats.StartProxy(t, "tcp://"+net.JoinHostPort(upstream.ConnConfig.Host, strconv.Itoa(int(upstream.ConnConfig.Port))))
+		poolConfig := s.Broker.Pool.Config()
+		r.Postgres = testnats.StartProxy(t, "tcp://"+net.JoinHostPort(poolConfig.ConnConfig.Host, strconv.Itoa(int(poolConfig.ConnConfig.Port))))
 		relay, err := url.Parse(r.Postgres.URL())
 		if err != nil {
 			t.Fatalf("holdtest: read the Postgres relay's address: %v", err)
@@ -84,7 +84,6 @@ func (s *Stack) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 		if err != nil {
 			t.Fatalf("holdtest: read the Postgres relay's port: %v", err)
 		}
-		poolConfig := s.Broker.Pool.Config()
 		poolConfig.ConnConfig.Host, poolConfig.ConnConfig.Port = relay.Hostname(), uint16(port)
 		poolConfig.ConnConfig.Fallbacks = nil
 		pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)

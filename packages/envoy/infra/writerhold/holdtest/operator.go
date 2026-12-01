@@ -34,7 +34,7 @@ type Disks struct {
 func NewDisks(n int) *Disks {
 	d := &Disks{ids: map[string]uint64{}}
 	for i := range n {
-		d.ids["pvc-"+Pod(i)] = uint64(7000000000000000000 + i)
+		d.ids[Name(i)] = uint64(7000000000000000000 + i)
 	}
 	return d
 }
@@ -58,7 +58,7 @@ func (d *Disks) ID(name string) (uint64, error) {
 func (d *Disks) Remake(i int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.ids["pvc-"+Pod(i)] += 1000
+	d.ids[Name(i)] += 1000
 }
 
 // Set gives disk name id, as a disk deleted and made again under its old name gets a new one.
@@ -72,10 +72,15 @@ func (d *Disks) Set(name string, id uint64) {
 func Name(i int) string { return "pvc-" + Pod(i) }
 
 // ConnectOperator connects to the hub as the operator, reconnecting as `envoy-infra hold` does, so
-// each reconnect is decided again under the row's phase at that moment.
+// each reconnect is decided again under the row's phase at that moment. The connection is closed
+// when the stack's test ends, so one a test leaves open stops reconnecting there.
 func (s *Stack) ConnectOperator(context.Context) (*nats.Conn, error) {
-	return nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
+	nc, err := nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
 		nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second))...)
+	if err == nil {
+		s.t.Cleanup(nc.Close)
+	}
+	return nc, err
 }
 
 // ProtectedBuckets are the KV buckets whose streams the hold protects by name: the session

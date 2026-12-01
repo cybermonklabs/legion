@@ -175,7 +175,7 @@ func StreamInfo(ctx context.Context, nc *nats.Conn, name string) (*jetstream.Str
 		select {
 		case <-within.Done():
 			return nil, false, err
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(restartPoll):
 		}
 	}
 }
@@ -187,12 +187,15 @@ func streamUnanswered(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrNoResponders)
 }
 
+// streamInfoAnswer is a STREAM.INFO answer as the server sends it: the stream's info, or an error.
+type streamInfoAnswer struct {
+	Error *jetstream.APIError `json:"error,omitempty"`
+	jetstream.StreamInfo
+}
+
 // streamInfoOnce is one STREAM.INFO of name, within jsRequest (StreamInfo).
 func streamInfoOnce(ctx context.Context, nc *nats.Conn, name string) (*jetstream.StreamInfo, bool, error) {
-	var answer struct {
-		Error *jetstream.APIError `json:"error,omitempty"`
-		jetstream.StreamInfo
-	}
+	var answer streamInfoAnswer
 	if err := apiRequest(ctx, nc, fmt.Sprintf(natsserver.JSApiStreamInfoT, name), nil, &answer); err != nil {
 		return nil, false, err
 	}
@@ -221,7 +224,9 @@ type streamReplies struct {
 // within jsRequest: with a stream's group leaderless, each member that knows the group answers
 // itself (nats-server jetstream_api.go:2100-2134), a member with the stream answering it and one
 // without a local copy answering 10059 (2165-2178), so the first reply alone says nothing of the
-// others. It waits the whole window.
+// others. It waits the whole window, and only the window's own deadline ends the reading cleanly:
+// any other end of it, a closed connection or a subscription the client dropped as a slow
+// consumer, is its error, since the replies read until then may not be every member's.
 func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string) (streamReplies, error) {
 	subject := fmt.Sprintf(natsserver.JSApiStreamInfoT, name)
 	inbox := nc.NewInbox()
@@ -238,16 +243,16 @@ func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string) (streamR
 	var replies streamReplies
 	for {
 		msg, err := sub.NextMsgWithContext(window)
-		if err != nil {
-			if ctx.Err() != nil {
-				return streamReplies{}, fmt.Errorf("request %s: %w", subject, ctx.Err())
-			}
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return streamReplies{}, fmt.Errorf("request %s: %w", subject, ctx.Err())
+		case window.Err() != nil && errors.Is(err, context.DeadlineExceeded):
 			return replies, nil
+		default:
+			return streamReplies{}, fmt.Errorf("read the replies of %s within its window: %w", subject, err)
 		}
-		var answer struct {
-			Error *jetstream.APIError `json:"error,omitempty"`
-			jetstream.StreamInfo
-		}
+		var answer streamInfoAnswer
 		switch err := json.Unmarshal(msg.Data, &answer); {
 		case err != nil:
 			if replies.Other == nil {

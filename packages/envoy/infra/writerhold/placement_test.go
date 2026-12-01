@@ -23,9 +23,11 @@ func placementRefusal() error {
 // nats.go's legacy or jetstream error or jsm.go's: the create that is placed on its third attempt
 // is done, with one line per retry. Any other error, an API error of another code or a text that
 // merely reads like the refusal, returns at once after one attempt. A create still refused at the
-// bound is UNKNOWN, naming the op. The control for "at once" is a go test -overlay copy of
-// placement.go whose PlacementRefused answers true for every error, under which the other-error
-// cases retry until the bound and fail.
+// bound is UNKNOWN, naming the op, and its last refusal, which no retry follows, prints no "trying
+// again". The control for "at once" is a go test -overlay copy of placement.go whose
+// PlacementRefused answers true for every error, under which the other-error cases retry until the
+// bound and fail; the control for the last refusal is the line printed before the deadline check,
+// one per attempt.
 func TestRetryPlacement(t *testing.T) {
 	ctx := context.Background()
 	t.Run("placed on the third attempt", func(t *testing.T) {
@@ -70,10 +72,12 @@ func TestRetryPlacement(t *testing.T) {
 	})
 	t.Run("still refused at the bound", func(t *testing.T) {
 		calls := 0
-		err := RetryPlacement(ctx, time.Second, "create KV_envoy_roles", &bytes.Buffer{}, func() error { calls++; return placementRefusal() })
+		var out bytes.Buffer
+		err := RetryPlacement(ctx, time.Second, "create KV_envoy_roles", &out, func() error { calls++; return placementRefusal() })
 		unknown := requireUnknown(t, err, StepPostcheck, "create KV_envoy_roles", "refused to place it", "code 10005")
 		require.ErrorContains(t, unknown, "no suitable peers for placement", "the last refusal's text")
 		require.Greater(t, calls, 1)
+		require.Equal(t, calls-1, bytes.Count(out.Bytes(), []byte("; trying again")), "a line said a retry follows the last refusal:\n%s", out.String())
 	})
 }
 

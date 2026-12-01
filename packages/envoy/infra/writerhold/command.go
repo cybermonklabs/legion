@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -44,7 +43,7 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   prepare  --workflow W --reason R --minters-job J   (and the writer's options below)
   set      (--hold ID | --workflow W --reason R) --minters-job J (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
-  abort    --hold ID --reason R
+  abort    --hold ID --reason R --nats URL...
   release  --hold ID --reason R
   restore  [--bootstrap | --hold ID] --reason R
   prove    --hold ID --restored T=D...
@@ -191,7 +190,14 @@ func (o options) usageProblem() string {
 		}
 		problems = append(problems, o.HubFlags.Problems("")...)
 		problems = append(problems, o.broker.problems()...)
-	case actionAbort, actionRelease:
+	case actionAbort:
+		add(need("hold", o.holdID))
+		// hub-restore's abort reconciles the daemon stores on an operator connection
+		// (abortReconcile); with no URL nats.go would dial its own default with the operator's token.
+		if len(o.NATS) == 0 {
+			add("--nats is required: the hub's client URLs")
+		}
+	case actionRelease:
 		add(need("hold", o.holdID))
 	case actionRestore:
 		if o.bootstrap && o.holdID != "" {
@@ -331,11 +337,7 @@ func mapLine(label string, m map[string]string) string {
 	if len(m) == 0 {
 		return ""
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := sortedKeys(m)
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = k + "=" + m[k]

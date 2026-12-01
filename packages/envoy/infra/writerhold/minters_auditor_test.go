@@ -462,11 +462,11 @@ func TestHoldRunsTheMinterAuditor(t *testing.T) {
 		// Exactly the granted calls, each as the writer hold's ServiceAccount, in the run's order.
 		podName := pod["metadata"].(map[string]any)["name"].(string)
 		want := []holdtest.MintersAuditorCall{
-			{User: holdtest.MintersAuditorHoldUser, Verb: "get", Group: "batch", Resource: "cronjobs", Name: holdtest.MintersAuditorCronJob},
-			{User: holdtest.MintersAuditorHoldUser, Verb: "create", Group: "batch", Resource: "jobs"},
-			{User: holdtest.MintersAuditorHoldUser, Verb: "get", Group: "batch", Resource: "jobs", Name: job()},
-			{User: holdtest.MintersAuditorHoldUser, Verb: "list", Resource: "pods"},
-			{User: holdtest.MintersAuditorHoldUser, Verb: "get", Resource: "pods", Subresource: "log", Name: podName},
+			{User: holdtest.OperatorAccount, Verb: "get", Group: "batch", Resource: "cronjobs", Name: holdtest.MintersAuditorCronJob},
+			{User: holdtest.OperatorAccount, Verb: "create", Group: "batch", Resource: "jobs"},
+			{User: holdtest.OperatorAccount, Verb: "get", Group: "batch", Resource: "jobs", Name: job()},
+			{User: holdtest.OperatorAccount, Verb: "list", Resource: "pods"},
+			{User: holdtest.OperatorAccount, Verb: "get", Resource: "pods", Subresource: "log", Name: podName},
 		}
 		require.Equal(t, want, calls)
 

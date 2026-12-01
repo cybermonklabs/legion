@@ -95,12 +95,19 @@ func TestHoldAbort(t *testing.T) {
 	require.Contains(t, stderr, holdtest.Claim(0))
 	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase, "abort released over a restored disk")
 	require.Equal(t, "stop", latestState(h.journal(id), holdrecord.CommandAbort), "the refused abort wrote no stop entry")
-	// The control of R27-C: the same claims read afresh at abort's start match themselves, so an
-	// abort that compared with a fresh reading would have released over the restore.
+	// The control of R27-C: a reading made afresh at abort's start holds the restored disk, so an
+	// abort that compared with such a reading, in place of the step-1 map, would have released over
+	// the restore. Step 1's map, which abort compares with, names claim 0's disk before the restore.
+	step1, ok := holdrecord.Step1(h.journal(id))
+	require.True(t, ok)
 	fresh, _, err := readDisks(ctx, h.op)
 	require.NoError(t, err)
-	require.NoError(t, sameDisks(StepPreflight, "a fresh reading", fresh, fresh), "the control")
-	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"=pvc-"+holdtest.Pod(0))
+	recorded := map[string]string{}
+	for i := range h.s.Cluster.Servers {
+		recorded[holdtest.Claim(i)] = step1["step1_disk_id."+holdtest.Claim(i)]
+	}
+	requireRefusal(t, sameDisks(StepPreflight, "step 1's disk", recorded, fresh), StepPreflight, holdtest.Claim(0))
+	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Zero(t, code, "the prove after the refused abort")
 	require.Equal(t, "done", latestState(h.journal(id), holdrecord.CommandProve))
 	code, _, stderr = h.run(actionAbort, "--hold", id, "--reason", "abort after a done prove")
@@ -111,7 +118,7 @@ func TestHoldAbort(t *testing.T) {
 	// R26-E: after a done prove, an abort with no stop entry is refused ErrExcluded.
 	id = h.hubRestoreHold()
 	h.disks.Remake(1)
-	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(1)+"=pvc-"+holdtest.Pod(1))
+	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(1)+"="+holdtest.Name(1))
 	require.Zero(t, code, "the prove of a restored claim")
 	code, _, stderr = h.run(actionAbort, "--hold", id, "--reason", "abort after a done prove, with no stop")
 	require.Equal(t, 1, code)
@@ -170,7 +177,7 @@ func TestHoldAbortAfterTheProvenDiskIsGone(t *testing.T) {
 	h.disks.Remake(0)
 	code, _, _ := h.run(actionAbort, "--hold", id, "--reason", "abort over a restore")
 	require.Equal(t, 1, code)
-	restored := holdtest.Claim(0) + "=pvc-" + holdtest.Pod(0)
+	restored := holdtest.Claim(0) + "=" + holdtest.Name(0)
 	code, _, _ = h.run(actionProve, "--hold", id, "--restored", restored)
 	require.Zero(t, code, "the prove of the restored disk")
 

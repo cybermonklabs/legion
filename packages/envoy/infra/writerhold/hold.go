@@ -109,12 +109,9 @@ func MissingAccepted(w holdrecord.Workflow) []string {
 // reads this record and never a fresh read. A claim it cannot read is UNKNOWN, with the row still
 // released. A second hold is refused: a prepare is accepted only from released.
 func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w holdrecord.Workflow, reason string) (string, error) {
-	row, err := records.Row(ctx)
+	row, err := releasedRow(ctx, records)
 	if err != nil {
 		return "", err
-	}
-	if row.Phase != natsgrant.OperatorPhaseReleased {
-		return "", refusef(StepPreflight, "the hold row is %s under hold %s (gen %d): a second hold is refused, since a hold is prepared only from released", row.Phase, row.HoldID, row.Gen)
 	}
 	var step1 map[string]string
 	if w == holdrecord.WorkflowHubRestore {
@@ -132,6 +129,21 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 	return id, nil
 }
 
+// releasedRow reads the hold row and refuses it unless it is released: a second hold is refused,
+// since a hold is prepared only from released. startHold checks it before its move, and prepare
+// and `hold set --workflow` check it once before the minter auditor's Job too, so a run the row
+// refuses anyway creates no Job.
+func releasedRow(ctx context.Context, records *holdrecord.Client) (holdrecord.Row, error) {
+	row, err := records.Row(ctx)
+	if err != nil {
+		return row, err
+	}
+	if row.Phase != natsgrant.OperatorPhaseReleased {
+		return row, refusef(StepPreflight, "the hold row is %s under hold %s (gen %d): a second hold is refused, since a hold is prepared only from released", row.Phase, row.HoldID, row.Gen)
+	}
+	return row, nil
+}
+
 // readStep1 reads every claim's disk for the step-1 map: step1_disk_id.<claim> and
 // step1_volume.<claim>.
 func readStep1(ctx context.Context, op *Operator) (map[string]string, error) {
@@ -147,23 +159,36 @@ func readStep1(ctx context.Context, op *Operator) (map[string]string, error) {
 	return step1, nil
 }
 
-// prepare is `hold prepare`: the minter auditor run and its report checked, then the row moved from
-// released to prepare with a new hold id and the hold's journal inserted for its workflow. Clients
-// are still admitted. It prints the hold id alone on stdout, so a runbook's `id=$(envoy-infra hold
-// prepare …)` takes it, and on stderr each allowance the minter run was given, and each credit,
-// residual and render its report names.
+// prepare is `hold prepare`: the row read, and refused unless released, before anything runs; the
+// minter auditor run and its report checked; then the row moved from released to prepare with a new
+// hold id and the hold's journal inserted for its workflow. Clients are still admitted. It prints
+// the hold id alone on stdout, so a runbook's `id=$(envoy-infra hold prepare …)` takes it, and on
+// stderr each allowance the minter run was given, and each credit, residual and render its report
+// names.
 func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time, stdout, stderr io.Writer) error {
-	minters, err := PreflightMinters(ctx, op, o.MintersJob, now)
-	if err != nil {
+	if _, err := releasedRow(ctx, records); err != nil {
 		return err
 	}
-	printMinterReading(stderr, minters)
+	if _, err := preflightMinters(ctx, op, o.MintersJob, now, stderr); err != nil {
+		return err
+	}
 	id, err := startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(stdout, id)
 	return nil
+}
+
+// preflightMinters is the minter preflight (PreflightMinters), its reading printed on stderr, as
+// prepare, `hold set` and every set RunHeld runs print it.
+func preflightMinters(ctx context.Context, op *Operator, job string, now func() time.Time, stderr io.Writer) (MinterReading, error) {
+	minters, err := PreflightMinters(ctx, op, job, now)
+	if err != nil {
+		return MinterReading{}, err
+	}
+	printMinterReading(stderr, minters)
+	return minters, nil
 }
 
 // abort is `hold abort`. From prepare, and only while the hold's journal holds no `hold set` done
@@ -247,12 +272,7 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores
 	// intent stays pending on purpose, since abort's own rerun is admitted on it and, reading the
 	// row released, writes the done entry the move left, and a stop would leave a released row
 	// whose journal no command ends (only an abort of a journal in prepare is admitted on it).
-	stop := func(cause error) error {
-		if err := records.AppendStop(ctx, o.holdID, holdrecord.CommandAbort, cause.Error()); err != nil {
-			return errors.Join(cause, err)
-		}
-		return cause
-	}
+	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause) }
 	after, _, err := records.Journal(ctx, o.holdID)
 	if err != nil {
 		return stop(err)
@@ -293,12 +313,7 @@ func abortReleasedPrepare(ctx context.Context, records *holdrecord.Client, row h
 	}
 	// Every exit after the intent writes abort's stop: its rerun is admitted again on the released
 	// row while the journal shows prepare, and the cohort delete answers nil once the record is gone.
-	stop := func(cause error) error {
-		if err := records.AppendStop(ctx, o.holdID, holdrecord.CommandAbort, cause.Error()); err != nil {
-			return errors.Join(cause, err)
-		}
-		return cause
-	}
+	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause) }
 	if err := records.DeleteCohort(ctx, o.holdID); err != nil {
 		return stop(err)
 	}
@@ -307,6 +322,15 @@ func abortReleasedPrepare(ctx context.Context, records *holdrecord.Client, row h
 	}
 	fmt.Fprintf(stdout, "aborted hold %s, whose row reads released (gen %d) and whose journal shows prepare: its cohort record is deleted and the hold has ended\n", o.holdID, row.Gen)
 	return nil
+}
+
+// appendStop writes command's stop entry in hold holdID, cause its reason, and returns cause, joined
+// with the write's own error when the stop was not written.
+func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error) error {
+	if err := records.AppendStop(ctx, holdID, command, cause.Error()); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // abortReleasedNoJournal ends hold o.holdID, whose row reads released with its hold id and which
@@ -410,9 +434,15 @@ func hasJournal(ctx context.Context, records *holdrecord.Client, holdID string) 
 	return len(found) > 0, nil
 }
 
-// readDisks is every claim's disk id now, by target (claim name), with the claims' bindings.
+// readDisks is every claim's disk id now, by target (claim name), with the claims' bindings. It
+// reads the claims through the render's precondition, whose refusal it answers as a renderFinding:
+// a finding in the render, never a disk's change.
 func readDisks(ctx context.Context, op *Operator) (map[string]string, map[string]ClaimBinding, error) {
 	r, err := Precondition(ctx, op.Hub)
+	var refused *Refusal
+	if errors.As(err, &refused) {
+		return nil, nil, &renderFinding{refusal: refused}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -428,6 +458,14 @@ func readDisks(ctx context.Context, op *Operator) (map[string]string, map[string
 	}
 	return read, byClaim, nil
 }
+
+// renderFinding is the render precondition's refusal met while reading the disks (readDisks): it
+// reads as the refusal itself, and disksAfterMove names it as a render finding, not a disk change.
+type renderFinding struct{ refusal *Refusal }
+
+func (f *renderFinding) Error() string { return f.refusal.Error() }
+
+func (f *renderFinding) Unwrap() error { return f.refusal }
 
 // abortDisks is hub-restore's abort check: every target on its expected disk (holdrecord.Expected:
 // the newest done prove's for each target it proved, step 1's for every other). A proven target on
@@ -537,6 +575,7 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 				return err
 			}
 			fmt.Fprintf(stdout, "hold %s was released (row gen %d) and its release's done entry is now written\n", o.holdID, row.Gen)
+			return nil
 		case !holdEnded(d):
 			return refusef(StepPreflight, "hold %s's row reads released (gen %d) and its journal has not ended (no done %s or %s): "+fromPrepare, o.holdID, row.Gen, holdrecord.CommandRelease, holdrecord.CommandAbort, o.holdID)
 		}
@@ -553,12 +592,7 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 	// Every exit after the intent and before the row move writes release's stop. After the move the
 	// intent stays pending on purpose: release's own rerun is admitted on it and, reading the row
 	// released, writes the done entry the move left.
-	stop := func(cause error) error {
-		if err := records.AppendStop(ctx, o.holdID, holdrecord.CommandRelease, cause.Error()); err != nil {
-			return errors.Join(cause, err)
-		}
-		return cause
-	}
+	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandRelease, cause) }
 	d, _, err := records.Journal(ctx, o.holdID)
 	if err != nil {
 		return stop(err)
@@ -585,13 +619,17 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 
 // disksAfterMove is command's verdict on its read of the disks after its row move, with the hold
 // released: nil when every target is where its check left it; a refusal (exit 1) naming the change
-// when the read saw one, a restore outside any hold; and UNKNOWN (exit 2) when the read could not
-// be made whole, which claims no change it did not see.
+// when the read saw one, a restore outside any hold; a refusal naming the render's finding when the
+// render's precondition refused the read (renderFinding), which is no disk change; and UNKNOWN
+// (exit 2) when the read could not be made whole, which claims no change it did not see.
 func disksAfterMove(command string, err error) error {
+	var render *renderFinding
 	var refused *Refusal
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &render):
+		return fmt.Errorf("the hold is released, and the render's precondition refused %s's read of the disks after its row move, so no disk was compared: %w", command, err)
 	case errors.As(err, &refused):
 		return fmt.Errorf("the hold is released, and a disk changed after %s's last check, outside any hold: %w", command, err)
 	default:
@@ -613,9 +651,11 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 }
 
 // set is `hold set`: with --workflow, a hold with no prepare step, it first prepares one
-// (startHold) and runs the preflight at once; with --hold, it sets the prepared hold. Its steps,
-// each a reading of the hub itself (§3a): the preflight under the prepare grant, with the probe's
-// first run, which must be admitted, and, last before its intent, the serving broker's read
+// (startHold) and runs the preflight at once; with --hold, it sets the prepared hold. Before the
+// minter auditor's Job it reads what would refuse the run anyway: the row, released for --workflow
+// (releasedRow), and with --hold the row and the hold's journal (settable). Its steps, each a
+// reading of the hub itself (§3a): the preflight under the prepare grant, with the probe's first
+// run, which must be admitted, and, last before its intent, the serving broker's read
 // (servingBroker, of o's selection), its intent with the row still prepare, the row moved to held,
 // then, under the held grant, the probe's refusal, the writer census, the restart of every declared
 // server with its proof, the meta barrier and the census inside it, and the report; then its done
@@ -625,12 +665,18 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 // minter reading is printed on stderr, as prepare prints it.
 func set(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time,
 	servingBroker func(context.Context, BrokerSelection) (BrokerReading, error), stdout, stderr io.Writer) error {
-	minters, err := PreflightMinters(ctx, op, o.MintersJob, now)
+	id := o.holdID
+	if id == "" {
+		if _, err := releasedRow(ctx, records); err != nil {
+			return err
+		}
+	} else if err := settable(ctx, records, id); err != nil {
+		return err
+	}
+	minters, err := preflightMinters(ctx, op, o.MintersJob, now, stderr)
 	if err != nil {
 		return err
 	}
-	printMinterReading(stderr, minters)
-	id := o.holdID
 	if id == "" {
 		if id, err = startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason); err != nil {
 			return err
@@ -671,6 +717,36 @@ func restoreInputs(o options) map[string]string {
 	return in
 }
 
+// settableRow refuses row unless it is prepare or held under holdID: the only rows Set runs on.
+func settableRow(row holdrecord.Row, holdID string) error {
+	if row.HoldID != holdID || (row.Phase != natsgrant.OperatorPhasePrepare && row.Phase != natsgrant.OperatorPhaseHeld) {
+		return refusef(StepPreflight, "the hold row is %s under hold %s, not prepared or held under %s", row.Phase, row.HoldID, holdID)
+	}
+	return nil
+}
+
+// settable reads the row and hold holdID's journal, and refuses what Set would refuse later anyway:
+// a row that is not prepare or held under holdID (settableRow), and a hold whose set is done, which
+// Set's admission refuses (holdrecord.ErrAlreadyDone). `hold set --hold` checks it before the minter
+// auditor's Job, so a run refused anyway creates no Job.
+func settable(ctx context.Context, records *holdrecord.Client, holdID string) error {
+	row, err := records.Row(ctx)
+	if err != nil {
+		return err
+	}
+	if err := settableRow(row, holdID); err != nil {
+		return err
+	}
+	d, _, err := records.Journal(ctx, holdID)
+	if err != nil {
+		return err
+	}
+	if latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
+		return refusef(StepPreflight, "hold %s's %s is done, and a hold is set once (%v)", holdID, holdrecord.CommandSet, holdrecord.ErrAlreadyDone)
+	}
+	return nil
+}
+
 // Set runs hold set's steps on the hold holdID, prepared already, and returns the report's clean
 // reading. inputs are its intent's (hub-restore's restore inputs), and recorded are entries its done
 // entry records beside the restart's (the preflight's minter allowances and renders,
@@ -688,8 +764,14 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err != nil {
 		return nil, err
 	}
-	if row.HoldID != holdID || (row.Phase != natsgrant.OperatorPhasePrepare && row.Phase != natsgrant.OperatorPhaseHeld) {
-		return nil, refusef(StepPreflight, "the hold row is %s under hold %s, not prepared or held under %s", row.Phase, row.HoldID, holdID)
+	// heldAt is when the row was known held: at this read on a rerun that finds it held, else
+	// right after this run's move. Step 2's wait is timed from it.
+	var heldAt time.Time
+	if row.Phase == natsgrant.OperatorPhaseHeld {
+		heldAt = time.Now()
+	}
+	if err := settableRow(row, holdID); err != nil {
+		return nil, err
 	}
 	d, _, err := records.Journal(ctx, holdID)
 	if err != nil {
@@ -700,10 +782,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		if !pending {
 			return cause
 		}
-		if err := records.AppendStop(ctx, holdID, holdrecord.CommandSet, cause.Error()); err != nil {
-			return errors.Join(cause, err)
-		}
-		return cause
+		return appendStop(ctx, records, holdID, holdrecord.CommandSet, cause)
 	}
 	// A rerun on a held row runs no probe outside the hold: each refusal of its probe counts as the
 	// hold's only through Probe's check against this hold's admitted-probe record, which the rerun
@@ -739,7 +818,6 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err != nil {
 		return nil, stop(err)
 	}
-	discovered := time.Now()
 	claims, err := ReadClaims(ctx, op.Hub, render, op.Disks)
 	if err != nil {
 		return nil, stop(err)
@@ -777,15 +855,16 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		if _, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhaseHeld, holdID, reason); err != nil {
 			return nil, stop(err)
 		}
+		heldAt = time.Now()
 	}
 
-	// Step 2: under the held grant, after one authorization timeout, so a decision that started
-	// before the row was written has ended.
+	// Step 2: under the held grant, one authorization timeout after the row was held, so a decision
+	// that started before the row was written has ended.
 	nc.Close()
 	if nc, err = op.Connect(ctx); err != nil {
 		return nil, stop(unknownf(StepProbe, err, "connect to the hub as the operator under the held grant"))
 	}
-	if left := declared.AuthTimeout() - time.Since(discovered); left > 0 {
+	if left := declared.AuthTimeout() - time.Since(heldAt); left > 0 {
 		if err := op.wait(ctx, left); err != nil {
 			return nil, stop(err)
 		}
@@ -852,22 +931,22 @@ func (op *Operator) wholeCensus(ctx context.Context, nc *nats.Conn, present, mis
 // just restarted lists a stream whose leader it has not heard yet under `missing`, and a listing
 // right after a command recreated a stream can still lack it while its STREAM.INFO finds it; each
 // is a reading that is not whole, never a clean one, so it is read again after censusPause (wait),
-// censusReadings times at most, after which the step is UNKNOWN. A finding stops it at once.
+// censusReadings times at most, after which the step is UNKNOWN at once, with no pause after the
+// last reading. A finding stops it at once.
 func wholeCensusIn(ctx context.Context, nc *nats.Conn, step string, present, missingAccepted []string, wait func(context.Context, time.Duration) error) error {
 	var err error
-	for range censusReadings {
+	for reading := 1; ; reading++ {
 		if _, err = takeCensus(ctx, nc, step, present, missingAccepted); err == nil {
 			return nil
 		}
 		var unknown *Unknown
-		if !errors.As(err, &unknown) {
+		if !errors.As(err, &unknown) || reading == censusReadings {
 			return err
 		}
 		if waitErr := wait(ctx, censusPause); waitErr != nil {
 			return errors.Join(err, waitErr)
 		}
 	}
-	return err
 }
 
 // probeRefused connects the probe to url and requires the refusal: an error wrapping
@@ -929,10 +1008,7 @@ func prove(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 		if !pending {
 			return cause
 		}
-		if err := records.AppendStop(ctx, o.holdID, holdrecord.CommandProve, cause.Error()); err != nil {
-			return errors.Join(cause, err)
-		}
-		return cause
+		return appendStop(ctx, records, o.holdID, holdrecord.CommandProve, cause)
 	}
 	// Each restarted server's refusal of the probe counts only through Probe's check against this
 	// hold's admitted-probe record; the prove makes the same check before it writes anything.
@@ -976,11 +1052,7 @@ func prove(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 			want[t] = read[t]
 		}
 	}
-	for t := range restored {
-		if _, found := read[t]; !found {
-			findings = append(findings, fmt.Sprintf("--restored names %s, which is no claim of the hub", t))
-		}
-	}
+	findings = append(findings, unclaimedRestored(restored, read)...)
 	if len(findings) > 0 {
 		return stop(refusef(StepProof, "%s", strings.Join(findings, "; ")))
 	}
@@ -1001,6 +1073,19 @@ func prove(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 	}
 	printReport(stdout, o.holdID, reading)
 	return nil
+}
+
+// unclaimedRestored names each target of restored, prove's --restored, that is no claim of read,
+// the hub's claims as the prove read them, in the targets' sorted order, so the refusal and the stop
+// that records it read the same on every run.
+func unclaimedRestored(restored, read map[string]string) []string {
+	var findings []string
+	for _, t := range sortedKeys(restored) {
+		if _, found := read[t]; !found {
+			findings = append(findings, fmt.Sprintf("--restored names %s, which is no claim of the hub", t))
+		}
+	}
+	return findings
 }
 
 // proveServers runs steps 3 to 6 on the hub's servers, each claim held to bindings, for a prove.

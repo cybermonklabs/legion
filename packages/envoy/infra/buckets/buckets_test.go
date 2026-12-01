@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -418,6 +417,8 @@ func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
 		{"a flag of bad syntax", []string{"create", "---" + seed}, "a flag this command does not take, or a malformed one"},
 		{"a seed as --reason", []string{"create", "--nats", nowhere, "--reason", seed}, "--reason: an nkey seed, which is never an argument"},
 		{"a seed inside --bucket", []string{"create", "--nats", nowhere, "--bucket", "x-" + seed}, "--bucket: an nkey seed, which is never an argument"},
+		{"a seed as --nats", []string{"create", "--nats", seed}, "--nats: an nkey seed, which is never an argument"},
+		{"a seed inside --nats", []string{"create", "--nats", "nats://operator:" + seed + "@hub.internal.example:4222"}, "--nats: an nkey seed, which is never an argument"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, stdout, stderr := runCommand(t, noHold(t), c.args...)
@@ -463,6 +464,44 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 	}
 }
 
+// Every flag a word does not read is refused, as a usage error (2) naming it, before anything
+// opens: --workflow is backup's alone, --replicas is create's and recreate's, the copies they make
+// a bucket with, and a --break-glass create takes no --workflow, as it takes no other flag of the
+// hold. The control is the parse as it stood, which ignored --workflow outside backup and
+// --replicas on restore and backup, and went on to run the word.
+func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
+	const nowhere = "nats://127.0.0.1:1"
+	dir := t.TempDir()
+	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
+		"--signing-key-secret", "s", "--minters-job", "m", "--probe-token-file", "p", "--nats", nowhere}
+	for _, c := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"create --workflow", []string{"create", "--workflow", "restore"}, "--workflow is backup's"},
+		{"recreate --workflow", []string{"recreate", "--hold", "h", "--bucket", bus.SessionBucket, "--workflow", "recreate"}, "--workflow is backup's"},
+		{"restore --workflow", []string{"restore", "--from", dir, "--bucket", bus.SessionBucket, "--workflow", "restore"}, "--workflow is backup's"},
+		{"restore --replicas", []string{"restore", "--from", dir, "--bucket", bus.SessionBucket, "--replicas", "3"}, "--replicas is create's and recreate's"},
+		{"backup --replicas", []string{"backup", "--workflow", "restore", "--to", dir, "--replicas", "3"}, "--replicas is create's and recreate's"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			args := append(slices.Clone(c.args), held...)
+			code, stdout, stderr := runCommand(t, noHold(t), args...)
+			if code != 2 || !strings.Contains(stderr, c.says) {
+				t.Fatalf("%q = %d, want the usage error %q\n%s%s", args, code, c.says, stdout, stderr)
+			}
+		})
+	}
+	t.Run("create --break-glass --workflow", func(t *testing.T) {
+		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
+			"--nats", nowhere, "--connz", "http://127.0.0.1:1", "--workflow", "restore")
+		if code != 2 || !strings.Contains(stderr, "--workflow") {
+			t.Fatalf("create --break-glass --workflow = %d, want the usage error naming --workflow\n%s%s", code, stdout, stderr)
+		}
+	})
+}
+
 // A --bucket named twice is one bucket: a break-glass create reads, logs and creates it once, as
 // one named once.
 func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
@@ -483,5 +522,3 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 		t.Fatalf("create --break-glass with %s named twice sent %v, want %v", bus.SessionBucket, got, want)
 	}
 }
-
-var _ = io.Discard

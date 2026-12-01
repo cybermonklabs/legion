@@ -23,8 +23,6 @@ import (
 const (
 	mintersAuditorNamespace = "envoy-minters-audit"
 	mintersAuditorCronJob   = "minters-auditor"
-	// jobNameLabel is the label the Job controller sets on each pod of a Job, to the Job's name.
-	jobNameLabel = "batch.kubernetes.io/job-name"
 	// instantiateAnnotation marks a Job created from a CronJob by hand, as kubectl create job
 	// --from=cronjob/<name> marks it.
 	instantiateAnnotation = "cronjob.kubernetes.io/instantiate"
@@ -44,7 +42,7 @@ const (
 // deployment's Role minters-auditor-job-read grants that account: it gets the CronJob
 // minters-auditor; creates the Job job from it, as `kubectl create job
 // --from=cronjob/minters-auditor <job>` does (jobFromCronJob); gets the Job, every
-// mintersAuditorPoll, until it finishes; lists the run's pods by the label jobNameLabel=<job>, raw,
+// mintersAuditorPoll, until it finishes; lists the run's pods by the label batchv1.JobNameLabel=<job>, raw,
 // whose items carry each pod's spec and status (so it gets no pod, and creates none: the Job
 // controller does); and gets the one run pod's log. A label alone proves nothing, since whoever may
 // create a pod there may set it, so it refuses the run unless exactly one listed pod has a
@@ -79,7 +77,7 @@ func runMinterAuditor(ctx context.Context, client kubernetes.Interface, wait fun
 	// The list is read as JSON, raw, so the pinned form's judgement sees every key the API server
 	// writes, a field the linked client does not know among them.
 	raw, err := client.CoreV1().RESTClient().Get().Namespace(ns).Resource("pods").
-		Param("labelSelector", jobNameLabel+"="+job).SetHeader("Accept", "application/json").DoRaw(ctx)
+		Param("labelSelector", batchv1.JobNameLabel+"="+job).SetHeader("Accept", "application/json").DoRaw(ctx)
 	if err != nil {
 		return nil, "", 0, unknownf(StepPreflight, err, "list the pods of Job %s", name)
 	}
@@ -88,8 +86,8 @@ func runMinterAuditor(ctx context.Context, client kubernetes.Interface, wait fun
 		return nil, "", 0, err
 	}
 	if faults := judgePod(form, pod.Spec); len(faults) > 0 {
-		return nil, "", 0, refusef(StepPreflight, "the minter auditor's pod %s/%s of Job %s is not in the pinned form (the deployment's cluster-grants/mintersauditor.go at f8b3b79c06fc, bound to CronJob %s/%s's image and environment), so its log is not read: %s",
-			ns, pod.Metadata.Name, name, ns, mintersAuditorCronJob, strings.Join(faults, "; "))
+		return nil, "", 0, refusef(StepPreflight, "the minter auditor's pod %s/%s of Job %s is not in the pinned form (the deployment's cluster-grants/mintersauditor.go at %s, bound to CronJob %s/%s's image and environment), so its log is not read: %s",
+			ns, pod.Metadata.Name, name, mintersAuditorFormCommit, ns, mintersAuditorCronJob, strings.Join(faults, "; "))
 	}
 	exit, err := runExit(pod, finished)
 	if err != nil {
@@ -272,10 +270,10 @@ func runPod(raw []byte, job string, uid types.UID) (listedPod, error) {
 		controller := metav1.GetControllerOfNoCopy(&metav1.ObjectMeta{OwnerReferences: pod.Metadata.OwnerReferences})
 		switch {
 		case controller == nil:
-			others = append(others, fmt.Sprintf("pod %s has the label %s=%s and no controller ownerReference", pod.Metadata.Name, jobNameLabel, job))
+			others = append(others, fmt.Sprintf("pod %s has the label %s=%s and no controller ownerReference", pod.Metadata.Name, batchv1.JobNameLabel, job))
 		case controller.UID != uid:
 			others = append(others, fmt.Sprintf("pod %s has the label %s=%s and its controller is %s %s (uid %s), not Job %s (uid %s)",
-				pod.Metadata.Name, jobNameLabel, job, controller.Kind, controller.Name, controller.UID, name, uid))
+				pod.Metadata.Name, batchv1.JobNameLabel, job, controller.Kind, controller.Name, controller.UID, name, uid))
 		default:
 			runs = append(runs, pod)
 		}
