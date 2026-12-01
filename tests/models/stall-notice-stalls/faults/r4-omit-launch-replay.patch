@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -186,7 +186,7 @@
+   action launch: bool = {
+     val role = if (historical(d.cause)) "architect" else S::ownerOf(rec.phase)
+     val x = { ...rec, launches: rec.launches.set(role, rec.launches.get(role) + 1) }
+-    val replay = d.entries.filter(e => current(e) and e.role == role and e.phase == rec.phase
++    val replay = d.entries.filter(e => false and current(e) and e.role == role and e.phase == rec.phase
+       and e.sent < x.launches.get(role) and not(historical(e.cause)))
+     all {
+       not(live), rec.launches.get(role) < 2,

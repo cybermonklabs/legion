@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -282,7 +282,7 @@
+   // Reliable repair cancels actionable entries; historical Notices remain queued history.
+   action repair: bool = all {
+     d.observed, not(d.ended), not(d.repaired),
+-    d' = { ...d, ended: true, repaired: true, entries: d.entries.filter(e => historical(e.cause)),
++    d' = { ...d, ended: true, repaired: true, entries: d.entries,
+       seen: d.seen.union(Set("repair")) }, rec' = rec, live' = live,
+   }
+   action recur: bool = all {

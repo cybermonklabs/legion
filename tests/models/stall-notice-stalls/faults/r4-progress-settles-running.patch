@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -122,7 +122,7 @@
+   action progressArrives: bool = all {
+     d.published, not(d.arrived), not(d.ended),
+     d' = { ...d, arrived: true, observed: true, readOwed: false,
+-      seen: d.seen.union(Set("failureBesideRunning")) }, rec' = rec, live' = live,
++      seen: d.seen.union(Set("failureBesideRunning")) }, rec' = { ...rec, ci: "failed" }, live' = live,
+   }
+   action siblingFailure: bool = all {
+     DEEP, d.cause == "checks-failed", d.observed, not(d.ended),

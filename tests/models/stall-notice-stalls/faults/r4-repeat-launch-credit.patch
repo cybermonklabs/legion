@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -263,7 +263,7 @@
+       not(applies) or live,
+       d' = { ...d, rows: if (applies and not(reached)) d.rows else d.rows.exclude(Set(e)),
+         entries: if (not(reached)) d.entries else if (e.cause == "dequeued" or historical(e.cause)) d.entries.exclude(found)
+-          else d.entries.exclude(found).union(Set({ ...n, delivered: true, sent: launch })),
++          else d.entries.exclude(found).union(Set({ ...n, delivered: true, sent: 0 })),
+         receipts: if (reached) d.receipts.union(Set(receipt)) else d.receipts,
+         bad: d.bad
+           .union(if (reached and d.receipts.contains(receipt)) Set("once") else Set())

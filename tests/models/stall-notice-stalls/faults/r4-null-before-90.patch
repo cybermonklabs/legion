@@ -1,0 +1,20 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -87,7 +87,7 @@
+   def eligible: bool = not(d.ended) and d.observed and S::inWorkflow(rec.phase) and
+     (rec.prState == "open" or d.cause == "closed-unmerged") and
+     (if (d.cause == "checks-missing") d.region >= 2 and d.complete
+-     else if (d.cause == "mergeable-null") (d.readCount >= 2 and d.region >= 1) or d.region >= 3
++     else if (d.cause == "mergeable-null") (d.readCount >= 2 and d.region >= 0) or d.region >= 3
+      else if (Set("merge-state-unread", "merge-evidence-incomplete", "acquisition-unavailable").contains(d.cause)) d.region >= 3
+      else if (blockers.contains(d.cause)) d.approved == rec.head and rec.head >= 0 and d.complete
+      else if (d.cause == "dequeued") rec.phase == "merging" and not(d.readOwed)
+@@ -160,7 +160,7 @@
+     d.observed, d.region < 3, d' = { ...d, region: d.region + 1 }, rec' = rec, live' = live,
+   }
+   action secondNull: bool = all {
+-    d.cause == "mergeable-null", d.observed, d.readCount < 2, d.region >= 1,
++    d.cause == "mergeable-null", d.observed, d.readCount < 2, d.region >= 0,
+     d' = { ...d, readCount: 2 }, rec' = rec, live' = live,
+   }
+   // Five read failures are not a two-minute delivery guarantee; clock and scheduler are separate.

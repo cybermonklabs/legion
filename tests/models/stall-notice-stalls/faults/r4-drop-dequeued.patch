@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -256,7 +256,7 @@
+       (historical(e.cause) or (e.phase == rec.phase and e.role != ""))
+     val n = found.fold(e, (_, member) => member)
+     val launch = rec.launches.get(e.role)
+-    val reached = applies and live and launch > 0 and d.accepting
++    val reached = applies and live and launch > 0 and e.cause != "dequeued" and d.accepting
+     val receipt: Receipt = { cause: e.cause, detail: e.detail, head: e.head, life: e.life,
+       episode: e.episode, role: e.role, phase: e.phase, launch: launch }
+     all {

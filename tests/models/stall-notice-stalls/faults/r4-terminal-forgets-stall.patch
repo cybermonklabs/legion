@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -218,7 +218,7 @@
+     all {
+       d.retired, not(live), not(d.paused), e.role == d.retiredRole,
+       d' = { ...d, rows: if (removal or historical(e.cause)) keptRows else d.rows.exclude(Set(e)),
+-        entries: if (removal) d.entries.union(Set(converted)) else d.entries,
++        entries: if (removal) d.entries.union(Set(converted)) else if (not(historical(e.cause))) d.entries.filter(n => key(n) != key(e)) else d.entries,
+         fallback: d.fallback or removal, seen: d.seen.union(Set("terminalRow")) },
+       rec' = rec, live' = live,
+     }
