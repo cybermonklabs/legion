@@ -2831,9 +2831,10 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // write stated under it (appendEventStating). A route that writes as it goes pays one statement
 // for the two, as it paid for the event alone. Where stated is only sessions' nodes and tuples with
 // one of those nodes at an end (asks.Follow for ask.follower_added: the follower's node and the
-// ask's followed_by to it) under a viewer that may not see every session, only QueueCaused runs as
-// the owner (needsSessionNodeOwner), so the hidden session's node moves off its mark and the
-// write's tuples are stated under the event.
+// ask's followed_by to it), or no node and tuples each with a session at an end (asks.Unfollow for
+// ask.follower_removed: the retraction of the ask's followed_by to the session), under a viewer
+// that may not see every session, only QueueCaused runs as the owner (needsSessionNodeOwner), so a
+// hidden session's node moves off its mark and the write's tuples are stated under the event.
 func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
 	return s.appendEventStating(ctx, tx, event, needsSessionNodeOwner(ctx, stated), func(b *store.WriteBatch, cause int64) error {
 		graphstore.QueueCaused(b, stated, cause)
@@ -2873,30 +2874,44 @@ func (s *server) appendEventStating(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// needsSessionNodeOwner reports whether stated is only sessions' nodes, and tuples each of which has
-// one of those nodes at an end (a node's base tuples, or an ask's followed_by to the session), under
-// a viewer that may not see every session (a private project exists or the viewer is not open).
-// Under such a viewer, graph_nodes' and graph_tuples' policies hide or refuse a session with neither
-// a session_projects pair nor a listed listener record, so QueueCaused runs as the owner after the
-// event's own append; otherwise both stay one batch. A write that also retracts links it does not
-// read (Unheld), or states anything else, keeps the viewer's policies.
+// needsSessionNodeOwner reports whether stated is a write about sessions alone, under a viewer that
+// may not see every session (a private project exists or the viewer is not open): either only
+// sessions' nodes, and tuples each of which has one of those nodes at an end (a node's base
+// tuples, or an ask's followed_by to the session: asks.Follow's write), or no node and at least
+// one tuple, each of which has a session at an end (the retraction of an ask's followed_by to the
+// session: asks.Unfollow's write). Under such a viewer, graph_nodes' and graph_tuples' policies
+// hide or refuse a session with neither a session_projects pair nor a listed listener record, so
+// QueueCaused runs as the owner after the event's own append; otherwise both stay one batch. A
+// write that also retracts links it does not read (Unheld), states nothing, or states anything
+// else keeps the viewer's policies.
 func needsSessionNodeOwner(ctx context.Context, stated graphstore.Uncaused) bool {
-	if len(stated.Nodes) == 0 || stated.Unheld != nil {
+	if stated.Unheld != nil {
 		return false
 	}
-	sessions := make(map[string]bool, len(stated.Nodes))
-	for _, node := range stated.Nodes {
-		if node.Kind != graphstore.KindSession {
-			return false
+	switch {
+	case len(stated.Nodes) > 0:
+		sessions := make(map[string]bool, len(stated.Nodes))
+		for _, node := range stated.Nodes {
+			if node.Kind != graphstore.KindSession {
+				return false
+			}
+			sessions[node.ID] = true
 		}
-		sessions[node.ID] = true
-	}
-	for _, held := range stated.Tuples {
-		ofSession := (held.FromKind == graphstore.KindSession && sessions[held.FromID]) ||
-			(held.ToKind == graphstore.KindSession && sessions[held.ToID])
-		if !ofSession {
-			return false
+		for _, held := range stated.Tuples {
+			ofSession := (held.FromKind == graphstore.KindSession && sessions[held.FromID]) ||
+				(held.ToKind == graphstore.KindSession && sessions[held.ToID])
+			if !ofSession {
+				return false
+			}
 		}
+	case len(stated.Tuples) > 0:
+		for _, held := range stated.Tuples {
+			if held.FromKind != graphstore.KindSession && held.ToKind != graphstore.KindSession {
+				return false
+			}
+		}
+	default:
+		return false
 	}
 	viewer, ok := store.ViewerFrom(ctx)
 	return ok && !viewer.SeesEveryProject()

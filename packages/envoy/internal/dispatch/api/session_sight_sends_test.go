@@ -6,7 +6,8 @@ package api
 // message and of a comment's mention, which TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld,
 // TestASendWhoseSightReadFailsIsTriedAgain and TestAWriteAsksTheListenerAgainBeforeItJudgesAnExpiredList
 // hold; TestAWriteJudgedWhenItIsSentIsRefusedNothing holds the writes that are made and judged when
-// they are sent.
+// they are sent, and TestAPersonsUnfollowOfASessionSheCannotSeeIsMade the unfollow of a session the
+// writer cannot see, which a follow of it made.
 
 import (
 	"context"
@@ -708,5 +709,83 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 					project, sendsOutside, state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
 			}
 		}
+	})
+}
+
+// TestAPersonsUnfollowOfASessionSheCannotSeeIsMade holds that a person's unfollow of a session she
+// cannot see is made, as the follow it undoes is (writeAskFollower, asks.Unfollow,
+// needsSessionNodeOwner): rlsOwner follows sendsHidden to an ask of rlsOpen's issue, a project
+// sendsHidden sees, and then unfollows it. The unfollow takes the follower row away and states the
+// retraction of the ask's followed_by to the session under its own ask.follower_removed event, a
+// tuple whose session end graph_tuples' policy refuses her while the session is hidden from her,
+// so it is stated as the owner (U1). The control is the same follow and unfollow with no private
+// project and every person a full member, where she sees every session (U2).
+func TestAPersonsUnfollowOfASessionSheCannotSeeIsMade(t *testing.T) {
+	t.Parallel()
+	// seesHidden reads whether rlsOwner's agents list names sendsHidden.
+	seesHidden := func(t *testing.T, w *sendsWorld) bool {
+		t.Helper()
+		listed := decodeBody[[]agentResponse](t, w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/agents", nil, http.StatusOK))
+		return slices.ContainsFunc(listed, func(row agentResponse) bool { return row.SessionID == sendsHidden })
+	}
+	// followThenUnfollow has rlsOwner follow sendsHidden to a new ask of rlsOpen's issue and then
+	// unfollow it, each answered 204, and holds the follower row gone and the retraction of the
+	// ask's followed_by to the session stored under the unfollow's own event.
+	followThenUnfollow := func(t *testing.T, w *sendsWorld) {
+		t.Helper()
+		ask := decodeBody[model.Ask](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[rlsOpen]+"/asks", map[string]any{
+			"question": "Who works this?", "options": []map[string]string{{"label": "Me"}, {"label": "Not me"}},
+		}, http.StatusCreated)).ID
+		follower := "/api/v1/asks/" + ask + "/followers/" + sendsHidden
+		followed := w.as(t, rlsOwner, http.MethodPut, follower, nil)
+		w.awaitWork(t)
+		if followed.Code != http.StatusNoContent {
+			t.Fatalf("rlsOwner's follow of %s to ask %s: %d %s, want 204", sendsHidden, ask, followed.Code, cutBody(followed.Body.String()))
+		}
+		// Only a marked follower row has a followed_by for its unfollow to retract.
+		if marked := w.text(t, `select (node_kind is not null)::text from ask_followers where ask_id = $1 and session_id = $2`, ask, sendsHidden); marked != "true" {
+			t.Fatalf("the follow of %s to ask %s left its follower row unmarked: the row proves nothing", sendsHidden, ask)
+		}
+		removed := w.as(t, rlsOwner, http.MethodDelete, follower, nil)
+		w.awaitWork(t)
+		if removed.Code != http.StatusNoContent {
+			t.Fatalf("rlsOwner's unfollow of %s on ask %s: %d %s, want 204", sendsHidden, ask, removed.Code, cutBody(removed.Body.String()))
+		}
+		if held := w.text(t, `select exists (select 1 from ask_followers where ask_id = $1 and session_id = $2)::text`, ask, sendsHidden); held != "false" {
+			t.Errorf("after the unfollow, ask %s's followers still hold %s", ask, sendsHidden)
+		}
+		unfollow := w.text(t, `
+			select coalesce(string_agg(id::text, ','), '') from events
+			where type = 'ask.follower_removed' and payload->>'ask_id' = $1 and payload->>'session_id' = $2
+		`, ask, sendsHidden)
+		if unfollow == "" || strings.Contains(unfollow, ",") {
+			t.Fatalf("the events of ask %s hold the ask.follower_removed of %s %q, want one", ask, sendsHidden, unfollow)
+		}
+		retracted := w.text(t, `
+			select count(*)::text from graph_tuples
+			where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_kind = 'session' and to_id = $2
+				and not asserted and source_event::text = $3
+		`, ask, sendsHidden, unfollow)
+		if retracted != "1" {
+			t.Errorf("graph_tuples holds %s retractions of ask %s's followed_by to %s caused by the unfollow's event %s, want 1", retracted, ask, sendsHidden, unfollow)
+		}
+	}
+	t.Run("U1_with_a_private_project_the_unfollow_is_made_under_its_event", func(t *testing.T) {
+		t.Parallel()
+		w := newSendsWorld(t, sendsSessions, nil)
+		if seesHidden(t, w) {
+			t.Fatalf("rlsOwner's agents list names %s while %s is private: the row proves nothing", sendsHidden, rlsHush)
+		}
+		followThenUnfollow(t, w)
+	})
+	t.Run("U2_with_no_private_project_the_same_unfollow_is_made", func(t *testing.T) {
+		t.Parallel()
+		w := newSendsWorld(t, sendsSessions, nil)
+		w.exec(t, `update projects set visibility = 'public' where key = $1`, rlsHush)
+		w.exec(t, `update people set member_kind = 'full' where member_kind = 'restricted'`)
+		if !seesHidden(t, w) {
+			t.Fatalf("rlsOwner's agents list does not name %s with no private project: the control proves nothing", sendsHidden)
+		}
+		followThenUnfollow(t, w)
 	})
 }

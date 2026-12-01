@@ -149,7 +149,9 @@ type followResult struct {
 //
 // A follow by the write's own actor (followsAsActor) writes the session's node as the owner, in a
 // statement of its own before the follower row's (queueActorFollowerNode), and splices no arm
-// into the follower insert, which stays the request role's.
+// into the follower insert. That insert is the request role's only where PlannedFollow.Queue
+// queues it, every plan's follow being such a follow; Follow runs every follow as the owner
+// (store.AsOwner), its follower insert and any arm spliced into it included.
 func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, at time.Time, since *time.Time, event int64, read func(followResult) error) (graphstore.Uncaused, error) {
 	var nodes []graphstore.Node
 	fits := sessionID != "" && graphstore.AddressFits(sessionID)
@@ -212,8 +214,9 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 // in the name of (graphstore.UncausedTuple.ToActor), written as the owner: a session a shared-token
 // request names in its body is seen by no viewer but its own while a project is private
 // (access.SessionClause), so graph_nodes' and graph_tuples' policies refuse them to its own
-// request. A follow its writer makes for another session stays the request role's where a plan
-// queues it (PlannedFollow.Queue); Follow runs whole as the owner (store.AsOwner).
+// request. Every follow a plan queues (PlannedFollow.Queue) is such a follow, since
+// PlanFollowNewAsk and PlanFollowAuthor plan only the author's own; a follow of another session
+// is made only by Follow, which runs every follow as the owner (store.AsOwner).
 func followsAsActor(sessionID string, who model.Actor) bool {
 	return who.Kind == "session" && who.ID == sessionID
 }
@@ -385,8 +388,10 @@ func followedFact(askID, sessionID string, asserted bool, who model.Actor, at ti
 }
 
 // queueFollowedBy queues relation, a followed_by given its cause, on b: as the owner where it is a
-// fact of the write's actor (graphstore.UncausedTuple.ToActor, store.QueueAsOwner), and under the
-// request role otherwise.
+// fact of the write's actor (graphstore.UncausedTuple.ToActor, store.QueueAsOwner), and otherwise
+// as b's transaction runs. PlannedFollow.Queue, whose batch is the request role's, queues only
+// such a fact; Follow runs every follow as the owner (store.AsOwner), so the relation it queues is
+// the owner's either way.
 func queueFollowedBy(b *store.WriteBatch, relation graphstore.UncausedTuple) {
 	if !relation.ToActor {
 		graphstore.QueueWrite(b, nil, []graphstore.Tuple{relation.Tuple})
