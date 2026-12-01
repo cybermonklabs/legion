@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The issue read's `referenced_by_count` is nullable: it is null only for a read that asks for
+  `referenced_by_count=stored` where no count is stored yet, which the OpenAPI document declares
+  with the query's two forms, `stored` and `stored_or_live`. The live socket's union gains the
+  `backlink_count` view (`{kind: "backlink_count", issue}`) and its frame
+  (`{type: "backlink_count", sub, issue}`), which carries no count.
+time: 2026-12-01T01:46:01Z
+custom:
+    Issue: pr6552

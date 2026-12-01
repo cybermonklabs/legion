@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch keeps each issue's count of what references it in the background, so the two issue
+  pages read it rather than count it. Each statement that writes a relation the count reads leaves
+  a mark in its own transaction (statement triggers of migration `20261130180342_backlink_counts`),
+  and a worker in each process counts each marked issue again with the same statement, in one
+  snapshot, stores the count and acknowledges the marks it read in one transaction, then tells
+  the open pages through the live socket's new `backlink_count` view. No save waits for a count.
+  `GET /api/v1/issues/{key}` takes `referenced_by_count=stored` (the stored count, or null with no
+  count statement sent) and `referenced_by_count=stored_or_live` (the stored count, or the live
+  one); a read without it answers as before, and its access-log line names `count_source`. A fill
+  counts every issue after a deploy, the issues with the most links first; a daily sweep, the
+  restore script, `dispatch mark-backlink-counts` and a rewriting migration repair what bypasses
+  the marks; each process logs and records once a minute the age of its oldest unacknowledged
+  mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
+  the sweep's lease and one for the socket's relay, 123 in all.
+time: 2026-12-01T01:46:01Z
+custom:
+    Issue: pr6552
