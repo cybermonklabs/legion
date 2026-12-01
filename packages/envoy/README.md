@@ -143,7 +143,7 @@ the repository root show how CI runs each.
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
 
-`internal/modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`.
+`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
 The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.

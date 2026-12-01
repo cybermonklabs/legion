@@ -39,7 +39,7 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 
 func TestQuintRunReplaysCounter(t *testing.T) {
 	traces := Quint(t).Run(t, RunOptions{
-		Main: "packages/envoy/internal/modelreplay/testdata/counter.qnt",
+		Main: "packages/envoy/modelreplay/testdata/counter.qnt",
 		Seed: "0x1234", Traces: 2, Samples: 2, Steps: 4,
 	})
 	for _, trace := range traces {
