@@ -407,9 +407,8 @@ func declaredRoute(name string) (routeDecl, bool) {
 // names anything for, so a GET route added later is served to no read-only credential and
 // answers no as_of until someone has read its handler and classed it.
 //
-// A route file's class is a field of its own declaration, so it cannot name a route that is not
-// there. A routeRow's class is an entry of v2ReadClasses, keyed by the row's /api/v2 pattern, and an
-// entry that classes no GET routeRow the table mounts is named too (v2ReadClassesUnmounted).
+// A route's class is a field of its own declaration - a route file's routeDecl.Read, or a GET
+// routeRow's Read in its row file - so it cannot name a route that is not there.
 func readClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -446,7 +445,6 @@ func readClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
 		}
 	}
-	refused = append(refused, v2ReadClassesUnmounted(routes)...)
 	sort.Strings(refused)
 	return refused
 }
@@ -470,8 +468,14 @@ const routeIndexDocs = "skills/dispatch/SKILL.md"
 // and every generated client. The rows differ in one paragraph alone, `declares`, which says
 // which of the ten members that route declares and why there are two routes.
 func searchDescription(declares string) string {
-	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches as it always did, by meaning too wherever an embedder is configured. %s A q under 2 characters and a kind outside those five are 400 INVALID_QUERY, a q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. Each keyword and meaning statement of a search runs under a %s statement_timeout, the second search for the rarest words under its own; a statement that runs past it finds nothing and answers 503 SEARCH_TIMEOUT, with a message naming the bound, so a client tries again later or narrows the query rather than sending the same request again at once.",
-		contracts.SearchKindDepth, searchBroadenWords, declares, contracts.SearchQueryMax, searchStatementBound)
+	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches as it always did, by meaning too wherever an embedder is configured. %s A q under 2 characters and a kind outside those five are 400 INVALID_QUERY, a q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. ",
+		contracts.SearchKindDepth, searchBroadenWords, declares, contracts.SearchQueryMax) + searchTimeoutDescription()
+}
+
+func searchTimeoutDescription() string {
+	return fmt.Sprintf("Each keyword and meaning statement has a %s bound. ", searchStatementBound) +
+		"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
+		"Otherwise a statement timeout answers 503 SEARCH_TIMEOUT. Try again later or narrow the query."
 }
 
 // searchDeclaresFour is the paragraph of GET /api/v1/search: six of the ten members this
@@ -495,14 +499,14 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
-// goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. Both counts
-// in it are read from what this build holds - the specs contracts carries, and the tools the
-// catalogue names a row of - rather than written as words: a number written as prose has no
-// test and no merge conflict to protect it, and this one was falsified twice, once by this
-// change's own four specs and once by a merge that added a tool (INFRA-1523).
+// goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
+// count of the tool specs: the description is committed in the OpenAPI documents, where a count
+// would change with every tool spec added. The answer's own rows are the count. The tools it
+// leaves out, and why, are read from goingToolsLeftOut, so a tool added there changes this text
+// and no prose copy of the list is left behind.
 func goingCatalogueDescription() string {
-	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: %d of the %d tool specs agents operate Dispatch with, every one that writes but dispatch_review and dispatch_project_update, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves the two out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
-		len(goingToolRoutes), len(contracts.DispatchTools))
+	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
+		goingToolsLeftOutNames(), goingToolsLeftOutReasons())
 }
 
 // replyQuoteDescription is what each of the six rows that write a reply to a block says of the
@@ -556,12 +560,11 @@ func (s *server) routes() []apiRoute {
 	for _, row := range s.routeRows() {
 		routes = append(routes, mountRow(row)...)
 	}
-	stampV2ReadClasses(routes)
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
 	// as_of gate reads.
 	// A route whose query the decoder reads (apiRoute.decoded)
 	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
-	// nothing of as_of. It is written here, once each route's class is stamped, so the route
+	// nothing of as_of. It is written here, once each route carries its class, so the route
 	// index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {

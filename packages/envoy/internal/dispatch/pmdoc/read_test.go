@@ -30,35 +30,58 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 	}
 }
 
-// A plan task written without a staged attribute must not put that attribute into Yjs,
-// even as a nil value. The build before the attribute was introduced refuses the key itself.
-func TestOlderManifestsReadPlanTaskYjsFixtures(t *testing.T) {
+// A typed block written without a staged attribute must not put that attribute into Yjs, even as
+// an unset key: a build that reads the block but not the attribute refuses the key itself. Each
+// row reads every browser fixture that holds a block of its type with the manifest as of the
+// version before the one that reads its attribute: plan_task's merges at 10, its parent at 6, and
+// ask's shaped at 11, the version of the release before this one.
+func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version.
-	const name = "requirements-tasks-and-checks"
-	for _, fx := range loadFixtures(t) {
-		if fx.Name != name {
-			continue
+	fixtures := loadFixtures(t)
+	trees := make([]*Node, len(fixtures))
+	for i, fx := range fixtures {
+		tree, err := FromJSON(fx.PMJSON)
+		if err != nil {
+			t.Fatalf("fixture %s: %v", fx.Name, err)
 		}
-		for _, tc := range []struct {
-			attribute string
-			version   int
-		}{{"merges", 10}, {"parent", 6}} {
-			t.Run(tc.attribute, func(t *testing.T) {
-				restore, err := UseManifestForTest(manifestAsOf(t, tc.version))
-				if err != nil {
-					t.Fatalf("install manifest at version %d: %v", tc.version, err)
-				}
-				t.Cleanup(restore)
+		trees[i] = tree
+	}
+	for _, tc := range []struct {
+		block, attribute string
+		version          int
+	}{{"plan_task", "merges", 10}, {"plan_task", "parent", 6}, {"ask", "shaped", 11}} {
+		t.Run(tc.block+"."+tc.attribute, func(t *testing.T) {
+			attribute := Element{Kind: AttributeElement, Block: tc.block, Name: tc.attribute}
+			if versions, declared := attribute.Versions(); !declared || versions.Since != tc.version+1 {
+				t.Fatalf("%s = %+v, %t; want it read from version %d", attribute, versions, declared, tc.version+1)
+			}
+			var holding []fixture
+			for i, fx := range fixtures {
+				Walk(trees[i], func(n *Node) bool {
+					if n.Type != tc.block {
+						return true
+					}
+					holding = append(holding, fx)
+					return false
+				})
+			}
+			if len(holding) == 0 {
+				t.Fatalf("no fixture holds a %s block", tc.block)
+			}
+			restore, err := UseManifestForTest(manifestAsOf(t, tc.version))
+			if err != nil {
+				t.Fatalf("install manifest at version %d: %v", tc.version, err)
+			}
+			t.Cleanup(restore)
+			for _, fx := range holding {
 				doc := crdt.New()
 				if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
-					t.Fatalf("apply browser update: %v", err)
+					t.Fatalf("apply the browser update of fixture %s: %v", fx.Name, err)
 				}
 				if _, err := Read(doc.GetXmlFragment("prosemirror")); err != nil {
-					t.Fatalf("version %d reading fixture %s: %v", tc.version, name, err)
+					t.Errorf("version %d reading fixture %s: %v", tc.version, fx.Name, err)
 				}
-			})
-		}
-		return
+			}
+		})
 	}
-	t.Fatalf("missing fixture %s", name)
 }
