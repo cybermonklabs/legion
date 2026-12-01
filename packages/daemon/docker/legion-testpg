@@ -617,7 +617,7 @@ reset_locked() {
 		mv -- "$data" "$aside" || die "reset: moving $data aside to $aside failed"
 	fi
 	# start runs initdb, since no PG_VERSION is there, renames its cluster into place, writes the
-	# hba file, starts the server and makes the DSN's role, vector in template1 and the DSN's
+	# hba file, starts the server and makes the DSN's role, vector and pg_textsearch in template1 and the DSN's
 	# database, as at a pod's first start.
 	start
 	rm -rf -- "$aside" ||
