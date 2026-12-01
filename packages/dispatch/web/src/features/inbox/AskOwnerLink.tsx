@@ -144,9 +144,9 @@ export function InboxOwnerLink({
     const label = "Document ask";
     return fitStrip ? (
       <StripTitle label={label} weight="font-normal">
-        <span className={`${stripTitleWidth} truncate text-sm ${textMutedOnCanvas}`} title={label}>
+        <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
-        </span>
+        </TruncatedText>
       </StripTitle>
     ) : (
       <p className={`truncate text-sm ${textMutedOnCanvas}`}>{label}</p>
