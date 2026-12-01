@@ -518,7 +518,7 @@ test("the conversation is the outline and the history is in the panel", async ({
     // person's reply among its turns, once the page's read of the issue's messages brings it.
     const messagesRead = page.waitForResponse(
       async (response) =>
-        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/messages` &&
+        new URL(response.url()).pathname === `/api/v2/issues/${seeded.key}/messages` &&
         (await response.text()).includes(PERSON_IN_DAEMON_THREAD)
     );
     const person = await createMessage(
@@ -766,11 +766,14 @@ test("the history draws every day open and marks where the reader stopped", asyn
     // The mark moves on to the newest line, as the outline's end writes it, and the page reads
     // it again on a refocus, as a tab left open does: the line stays where the reader stopped.
     await putIssueState(issue.key, { last_read_seq: fourth.seq }, { login: "alice" });
-    const reread = page.waitForResponse(
-      (response) =>
+    const reread = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
         response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/me/state"
-    );
+        url.pathname === "/api/v2/me/marks" &&
+        url.searchParams.get("kind") === "issue"
+      );
+    });
     await focusAfterStaleness(page);
     await reread;
     await nextFrames(page);
@@ -1563,8 +1566,7 @@ test("the history leaves the comments of people out of its read of the log, so i
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (
-        (url.pathname === `/api/v2/issues/${issue.key}/events` ||
-          url.pathname === `/api/v1/issues/${issue.key}/events`) &&
+        url.pathname === `/api/v2/issues/${issue.key}/events` &&
         !url.searchParams.has("after") &&
         !isReadMarkRead(url, issue.key)
       ) {
@@ -2280,8 +2282,8 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       const page = await context.newPage();
       await page.setViewportSize(size);
       for (const read of [
-        "**/api/v1/reference-targets?**",
-        `**/api/v1/issues/${seeded.cited}/summary`,
+        "**/api/v2/reference-targets?**",
+        new RegExp(`/api/v2/issues/${seeded.cited}$`),
       ]) {
         await page.route(read, async (route) => {
           await names.promise;
@@ -2364,7 +2366,10 @@ test("the first new history entry keeps focus when its focused reference turns o
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    for (const read of ["**/api/v1/reference-targets?**", `**/api/v1/asks/${missing}`]) {
+    for (const read of [
+      "**/api/v2/reference-targets?**",
+      new RegExp(`/api/v2/asks/${missing}(?:\\?|$)`),
+    ]) {
       await page.route(read, async (route) => {
         await target.promise;
         await route.continue();
@@ -2909,14 +2914,16 @@ test("the panel says so when Legion's record of the issue cannot be read", async
     const collaborators = page.waitForResponse(
       (response) =>
         response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/collaborators`
+        new URL(response.url()).pathname === `/api/v2/issues/${issueKey}/collaborators`
     );
     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
     // What Details is showing is the server's answer: the read itself succeeded, and it named
     // the registry unavailable and held no agent.
     const answer = await collaborators;
     expect(answer.status()).toBe(200);
-    expect(await answer.json()).toMatchObject({ agents: [], legion_registry: "unavailable" });
+    const read = (await answer.json()) as { items: { kind: string }[]; legion_registry: string };
+    expect(read.legion_registry).toBe("unavailable");
+    expect(read.items.filter((item) => item.kind === "session")).toEqual([]);
 
     const panel = marginShell(page).getByRole("region", {
       exact: true,
@@ -3490,9 +3497,9 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await expect(marginShell(page)).toBeHidden();
       await expectLoadSettled(settling);
       for (const path of [
-        `/api/v1/issues/${seeded.key}/events`,
-        `/api/v1/issues/${seeded.key}/collaborators`,
-        "/api/v1/references",
+        `/api/v2/issues/${seeded.key}/events`,
+        `/api/v2/issues/${seeded.key}/collaborators`,
+        "/api/v2/references",
       ]) {
         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
       }
@@ -3524,13 +3531,13 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       );
       // The collaborators are read only once their list opens, and Details opens with it
       // shut. The history's log, read as Details opens, says Details' reads have gone out.
-      const collaboratorsRead = `/api/v1/issues/${seeded.key}/collaborators`;
+      const collaboratorsRead = `/api/v2/issues/${seeded.key}/collaborators`;
       await expect(
         marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
       ).toHaveAttribute("aria-expanded", "false");
       await expect
         .poll(
-          () => read.includes(`/api/v1/issues/${seeded.key}/events`),
+          () => read.includes(`/api/v2/issues/${seeded.key}/events`),
           "Details drew the history and read no log"
         )
         .toBe(true);
@@ -3903,8 +3910,8 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
       const card = today.locator(`[data-turn="message:${seeded.message}"]`);
       const stored = today.waitForResponse(
         (response) =>
-          response.request().method() === "PUT" &&
-          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state`
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === `/api/v2/me/marks/issue/${seeded.key}`
       );
       await card.getByRole("button", { exact: true, name: "Pin" }).click();
       expect((await stored).ok(), "today's page did not store the pin").toBe(true);
@@ -3981,7 +3988,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    await page.route("**/api/v1/reference-targets?**", async (route) => {
+    await page.route("**/api/v2/reference-targets?**", async (route) => {
       await titles.promise;
       await route.continue();
     });
@@ -4109,11 +4116,11 @@ async function afterTo(
   const context = await reader(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
-  await page.route(new RegExp(`/api/v1/issues/${key}/events`), async (route) => {
+  await page.route(new RegExp(`/api/v2/issues/${key}/events`), async (route) => {
     await held.log;
     await route.continue();
   });
-  await page.route("**/api/v1/references?**", async (route) => {
+  await page.route("**/api/v2/references?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("kind") === "blocked_by") {
       await held.waiting;
     }
@@ -4124,7 +4131,7 @@ async function afterTo(
   const blockers = new Set(
     ((await getIssue(key)).blocked_by ?? []).map((blocker) => `dispatch://${blocker}`)
   );
-  await page.route("**/api/v1/reference-targets?**", async (route) => {
+  await page.route("**/api/v2/reference-targets?**", async (route) => {
     const refs = new URL(route.request().url()).searchParams.getAll("ref");
     await (refs.some((ref) => blockers.has(ref)) ? held.titles : (held.waiting ?? held.titles));
     await route.continue();
@@ -4727,7 +4734,7 @@ test("/activity read cold opens Details with the history's heading at the top of
 }) => {
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
+    await page.route(new RegExp(`/api/v2/issues/${seeded.key}/events`), async (route) => {
       const held = Promise.withResolvers<void>();
       setTimeout(held.resolve, 1_500);
       await held.promise;
@@ -4768,7 +4775,7 @@ test("t v from a load with Details shut opens Details with the history's heading
 }) => {
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
+    await page.route(new RegExp(`/api/v2/issues/${seeded.key}/events`), async (route) => {
       const held = Promise.withResolvers<void>();
       setTimeout(held.resolve, 1_500);
       await held.promise;
@@ -5342,7 +5349,7 @@ test("what references the focused row opens from its facts, and each row leads t
       page.on("request", (request) => {
         const url = new URL(request.url());
         if (
-          url.pathname === "/api/v1/references" &&
+          url.pathname === "/api/v2/references" &&
           url.searchParams.get("to") === seeded.reference
         ) {
           references.push(request.url());
@@ -5417,7 +5424,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
 
       // A read that fails says so, with Retry, after at most three requests.
-      await page.route("**/api/v1/references?**", (route) =>
+      await page.route("**/api/v2/references?**", (route) =>
         new URL(route.request().url()).searchParams.get("to") === seeded.reference
           ? route.fulfill({
               body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
@@ -5819,7 +5826,7 @@ test("what references the focused row names a code block that quotes it by the f
       await expect
         .poll(
           async () =>
-            ((await referencesTo(task)).edges ?? []).some(
+            ((await referencesTo(task)).items ?? []).some(
               (edge) =>
                 edge.kind === "mentions" &&
                 edge.node.kind === "block" &&
@@ -6394,7 +6401,7 @@ async function afterOpener(
   const context = await reader(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize(DESKTOP);
-  await page.route("**/api/v1/reference-targets?**", async (route) => {
+  await page.route("**/api/v2/reference-targets?**", async (route) => {
     await titles;
     await route.continue();
   });

@@ -227,7 +227,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
   // Three bare session references besides: two sessions that ended, which Dispatch holds a
   // record of (a message sent to each) and the registry no longer lists, and one id no agent ever
   // held. Each one the registry does not list is asked about in the page's one batched read
-  // (`GET /api/v1/agents/known`), which a page reading once per session would exceed.
+  // (`GET /api/v2/known-sessions`), which a page reading once per session would exceed.
   const ended = [crypto.randomUUID(), crypto.randomUUID()];
   for (const session of ended) {
     await createAgentMessage(session, { body: "Before you go: the hand-off.", delivery: "aside" });
@@ -272,7 +272,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     // The page asked about every session the registry does not list in one read, whatever their
     // number: three here.
     expect(
-      traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
+      traffic.gets.filter((get) => get.startsWith("/api/v2/known-sessions")),
       "batched session reads at the mount"
     ).toHaveLength(1);
     traffic.reset();

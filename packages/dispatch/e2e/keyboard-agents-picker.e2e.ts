@@ -914,7 +914,7 @@ test.describe("agents page", () => {
     try {
       const page = await context.newPage();
       const held = Promise.withResolvers<void>();
-      await page.route("**/api/v1/issues?*", async (route) => {
+      await page.route("**/api/v2/issues?*", async (route) => {
         await held.promise;
         return route.fallback();
       });

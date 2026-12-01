@@ -19,13 +19,13 @@ async function createAskWithToken(issue: string, token: string): Promise<Respons
 }
 
 async function whoamiWithToken(token: string): Promise<Response> {
-  return fetch(new URL("/api/v1/whoami", baseUrl), {
+  return fetch(new URL("/api/v2/me", baseUrl), {
     headers: { Authorization: `Bearer ${token}` },
   });
 }
 
 async function createCommentWithToken(issue: string, token: string): Promise<Response> {
-  return fetch(new URL(`/api/v1/issues/${issue}/comments`, baseUrl), {
+  return fetch(new URL(`/api/v2/issues/${issue}/comments`, baseUrl), {
     body: JSON.stringify({
       actor: { id: "reader-session", kind: "session" },
       body: "Written with a read-only token.",
@@ -42,7 +42,7 @@ async function makeToken(page: Page, label: string): Promise<string> {
   const minted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/me/agent-tokens"
+      new URL(response.url()).pathname === "/api/v2/me/agent-tokens"
   );
   await page.getByRole("button", { name: "New token" }).click();
   const answer = await minted;
@@ -182,12 +182,12 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
     ["Personal reader", personalReader, ["person", "read"]],
   ] as const) {
     const whoami = await whoamiWithToken(token);
-    expect(whoami.status, `GET /api/v1/whoami with ${label}`).toBe(200);
+    expect(whoami.status, `GET /api/v2/me with ${label}`).toBe(200);
     expect(await whoami.json(), `the scopes whoami names for ${label}`).toMatchObject({
       scopes: [...scopes],
     });
     const comment = await createCommentWithToken(issue.key, token);
-    expect(comment.status, `POST /api/v1/issues/${issue.key}/comments with ${label}`).toBe(403);
+    expect(comment.status, `POST /api/v2/issues/${issue.key}/comments with ${label}`).toBe(403);
     expect(await comment.json()).toMatchObject({ code: DISPATCH_READ_ONLY_TOKEN });
   }
 });
@@ -253,7 +253,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
     ["shared token", e2eAgentToken, false],
   ] as const) {
     const whoami = await whoamiWithToken(token);
-    expect(whoami.status, `GET /api/v1/whoami with ${label}`).toBe(200);
+    expect(whoami.status, `GET /api/v2/me with ${label}`).toBe(200);
     const { scopes } = (await whoami.json()) as { scopes: string[] };
     expect(scopes.includes("p0"), `whoami scopes for ${label}: ${scopes.join(",")}`).toBe(holdsP0);
   }
@@ -306,14 +306,14 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   const patched = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      /^\/api\/v1\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v2\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
   );
   await rowSetP0.click();
   expect((await patched).status(), "PATCH scopes of Without P0").toBe(200);
   await expect(rowSetP0).toBeChecked();
 
   const widenedWhoami = await whoamiWithToken(withoutP0);
-  expect(widenedWhoami.status, "GET /api/v1/whoami after widening Without P0").toBe(200);
+  expect(widenedWhoami.status, "GET /api/v2/me after widening Without P0").toBe(200);
   const widened = (await widenedWhoami.json()) as { scopes: string[] };
   expect(widened.scopes, `widened scopes of Without P0: ${widened.scopes.join(",")}`).toContain(
     "p0"

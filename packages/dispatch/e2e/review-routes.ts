@@ -456,7 +456,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
+    // The mint form's Set P0 box, which Settings draws only once `GET /api/v2/me` has
     // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
     // The page's heading is drawn while that read is still out, so without this a run can shoot
     // the page before the box and another after it, against the same baseline.
@@ -865,7 +865,7 @@ const endedOnServer = new WeakMap<Request, boolean>();
  *  failure of no other request, and `page.requests()` hands a request over with the response it
  *  has but never with its failure. So a read the page aborted before this wait first listed it
  *  read as neither answered nor failed for as long as it stayed among the page's latest hundred,
- *  and the wait never saw its quiet window: 20 of 20 aborted `/api/v1/inbox` reads read back with
+ *  and the wait never saw its quiet window: 20 of 20 aborted `/api/v2/asks?include=thread` reads read back with
  *  neither, and on `/answers` one read aborted in the page failed this wait after 15,131 ms where
  *  a `requestfailed` listener let it settle in 935 ms. (A read cut off by a navigation away, which
  *  `openWithFloats` (e2e/foot-floats.ts) makes two of per route, belongs to a document that is

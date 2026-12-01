@@ -14,20 +14,20 @@ import { expect, test } from "@playwright/test";
 
 import { expectLoadSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 
-/** The write the document the row leaves sends: a small `PUT`, which `send` in
+/** The write the document the row leaves sends: a small `PATCH`, which `send` in
  *  `web/src/api/client.ts` lets finish as the page goes (`keepalive`), here to a route that never
  *  answers. */
-const HELD_WRITE = "/api/v1/me/issues/QUIET-1/state";
+const HELD_WRITE = "/api/v2/me/marks/issue/QUIET-1";
 
 /** The read the document the row opens sends as it loads, which answers after `READ_MS`. */
-const SLOW_READ = "/api/v1/issues/QUIET-1";
+const SLOW_READ = "/api/v2/issues/QUIET-1";
 
 /** Longer than the quiet window `expectLoadSettled` waits out, so a rule that leaves the new
  *  document's read out of the count goes quiet before the read answers, and the row fails. */
 const READ_MS = 2 * LOAD_QUIET_MS;
 
 const LEAVING = `<!doctype html><title>Leaving</title><script>
-fetch(${JSON.stringify(HELD_WRITE)}, { body: "{}", keepalive: true, method: "PUT" });
+fetch(${JSON.stringify(HELD_WRITE)}, { body: "{}", keepalive: true, method: "PATCH" });
 </script>`;
 
 const ARRIVING = `<!doctype html><title>Arriving</title><script>
@@ -105,7 +105,7 @@ test("a write its document let finish as it went holds no later load open, and t
       "the load went quiet before the new document's read was answered"
     ).toBeDefined();
     expect(traffic.requests.map((sent) => `${sent.method} ${sent.path}`)).toEqual([
-      `PUT ${HELD_WRITE}`,
+      `PATCH ${HELD_WRITE}`,
       `GET ${SLOW_READ}`,
     ]);
   } finally {

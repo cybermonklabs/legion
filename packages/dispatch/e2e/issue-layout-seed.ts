@@ -295,7 +295,7 @@ export interface AdvancingIssueSeed extends WholeIssueSeed {
 export async function seedWholeIssueAdvancing(): Promise<AdvancingIssueSeed> {
   const seeded = await seedWholeIssue();
   // One after the other, because a priority takes the last place of the one order as it is
-  // written (`POST /api/v1/priorities`): the issue's own is P1 and its parent's P2.
+  // written (`POST /api/v2/priorities`): the issue's own is P1 and its parent's P2.
   const own = await createPriority({ owner: "alice", title: "Ship the redrawn issue page" });
   const inherited = await createPriority({ owner: "alice", title: "Keep every old address" });
   await patchIssue(seeded.key, { advances: [own.id] });
@@ -419,7 +419,7 @@ const NESTING_ASKER = {
 
 /** An issue carrying a thread whose second reply answers the first, and three questions: one a
  *  person answered, one its asker resolved, and one open and waiting on the reader. Every comment
- *  is written through the route a person writes through - `POST /api/v1/issues/{key}/comments`
+ *  is written through the route a person writes through - `POST /api/v2/issues/{key}/comments`
  *  with `reply_to`, which the line at the foot of the outline sends - so the stored `answers` is
  *  the server's own and not a value this seed invented: the write climbs `reply_to` to the head
  *  of the thread and keeps the comment the request named beside it. */

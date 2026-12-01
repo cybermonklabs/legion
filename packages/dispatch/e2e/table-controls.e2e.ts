@@ -27,7 +27,6 @@ import {
   toggleAgentGroup,
 } from "./agents";
 import {
-  changeIssueStatus,
   claimIssue,
   createAgentMessage,
   createAsk,
@@ -1532,9 +1531,7 @@ test("an issue's Artifacts tab keeps its narrowing, its order, its counts, its s
     { ops: [{ find: "first draft", op: "replace", with: "second draft" }] },
     { as: "agent" }
   );
-  await expect
-    .poll(async () => (await listArtifactVersions(plan.artifact.id)).length)
-    .toBe(2);
+  await expect.poll(async () => (await listArtifactVersions(plan.artifact.id)).length).toBe(2);
   const spec = (await listIssueArtifacts(issue.key)).find((artifact) => artifact.primary);
   if (spec === undefined) throw new Error("the issue holds no primary document");
 
@@ -2579,7 +2576,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   const context = page.context();
   // The save reaches Dispatch and lands. The browser is offline before the page has its answer,
   // so the re-read the answer starts is one the browser cannot send.
-  await page.route("**/api/v1/settings/delivery", async (route) => {
+  await page.route("**/api/v2/settings/delivery", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     const response = await route.fetch();
     await context.setOffline(true);
@@ -3241,7 +3238,7 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     const source = await createIssue({ project: "OPS", title: `Mirror plan at ${size.width}` });
     await createMessage(source.key, { body: `Depends on dispatch://${issue.key}.` });
     reads.mode = "answer";
-    reads.path = `/api/v1/issues/${issue.key}/references`;
+    reads.path = `/api/v2/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
     // The read has answered once the tab counts what references the issue.
     await expect(
@@ -3255,11 +3252,17 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     await alert.getByRole("button", { exact: true, name: "Retry" }).focus();
     reads.mode = "hold";
     await page.keyboard.press("Enter");
-    await expect.poll(() => reads.held.length, `${where}: Retry sent no read`).toBe(1);
+    // Retry's read is two requests, one for each direction the tab lists (`relation=links` and
+    // `relation=linked_from`), where `/api/v1` answered both in one.
+    await expect.poll(() => reads.held.length, `${where}: Retry sent no read`).toBe(2);
+    expect(
+      reads.held.map((held) => new URL(held.request().url()).searchParams.get("relation")).sort(),
+      `${where}: Retry sent other reads than one for each direction`
+    ).toEqual(["linked_from", "links"]);
     // The focus fixup of a disabled control runs in a rendering update; two frames hold one.
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: Retry's read is held, and its press's renders have all run.
+    // Both reads are the answer: Retry's reads are held, and its press's renders have all run.
     const holding = await focusPlace(page);
     if (holding.body) {
       wrong.push(`${where}: with the read Retry sent held the focus is on the body`);
@@ -3479,16 +3482,16 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     // The two writes go to Dispatch as the page sends them, and their answers are held until the
     // browser is offline. A read of the issue list made from the first write on is held with no
     // answer, so the List's read after the action cannot land while the browser is online.
-    const written = new RegExp(`^/api/v1/issues/(${taken.join("|")})$`);
+    const written = new RegExp(`^/api/v2/issues/(${taken.join("|")})$`);
     const answers: { response: APIResponse; route: Route }[] = [];
     const heldReads: Route[] = [];
     let writing = false;
     let landed = false;
     await page.route(
-      (url) => url.pathname === "/api/v1/issues" || written.test(url.pathname),
+      (url) => url.pathname === "/api/v2/issues" || written.test(url.pathname),
       async (route) => {
         const request = route.request();
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/issues") {
+        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v2/issues") {
           if (!writing) return route.fallback();
           heldReads.push(route);
           return;
@@ -3800,13 +3803,13 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     // controls go, and Move stays held with no epic staged.
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
+    await page.route(/\/api\/v2\/issues\/[^/?]+$/, refuseUpdates);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/Retry each failed change/).first()).toBeVisible();
     await expect(
       bar.getByRole("button", { exact: true, name: "Take out of epic" })
     ).not.toHaveAttribute("aria-disabled", "true");
-    await page.unroute(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
+    await page.unroute(/\/api\/v2\/issues\/[^/?]+$/, refuseUpdates);
     await expect(move).toHaveAttribute("aria-disabled", "true");
     await expect(move).toBeFocused();
     await nextFrames(page);
@@ -4122,7 +4125,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
 // round-23 rule (an instance in main's code, in a file this pull request changes, is fixed here).
 // Measured in builds Jobs infra-3135-c-h-n62l7 (head 8e7e463a) and infra-3135-c-m-672j8 (main
 // 0dbe5048), and infra-3135-c-b-qzzxg (34dc6a07), in Chromium, Firefox and WebKit at 1440x900: with
-// the agent list (`GET /api/v1/agents`) held, the Claimed by filter offers "Nobody or lapsed, 1
+// the agent list (`GET /api/v2/agents`) held, the Claimed by filter offers "Nobody or lapsed, 1
 // issue" over an unclaimed issue and one claimed by a session that is no longer running; once the
 // list answers it offers "Nobody or lapsed, 2 issues". Which claims have lapsed is the agent
 // list's answer (IssuesTable.tsx:196-199); until it answers every claim is judged held
@@ -4151,7 +4154,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v2/agents",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -4192,7 +4195,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
 // count of the rows read so far) and the round-23 rule. Measured in builds Jobs
 // infra-3135-c3-h-pwg42 (head 8e7e463a), infra-3135-c3-b-w7gw5 (34dc6a07) and infra-3135-c3-m-9gdl4
 // (main 0dbe5048), in Chromium, Firefox and WebKit at 1440x900: with Done added to the Status
-// filter and the closed issues read (`GET /api/v1/issues?project=CORE` without `open`) held, the
+// filter and the closed issues read (`GET /api/v2/issues?project=CORE` without `open`) held, the
 // page says "Loading closed issues…" and Status offers "Done, not loaded", but Assignee offers
 // "alice, 1 issue" and Priority "P1, 1 issue", counts of the open issues alone; once the closed
 // issues answer they read "alice, 3 issues" and "P1, 3 issues". The table is drawn from the open
@@ -4215,7 +4218,7 @@ test("the project List's header filters draw no count while the closed issues th
   for (const title of ["Closed work one", "Closed work two"]) {
     const issue = await createIssue({ project: "CORE", title });
     await patchIssue(issue.key, { assignee: "alice", priority: 1 });
-    await changeIssueStatus(issue.key, { status: "done" });
+    await patchIssue(issue.key, { status: "done" });
     closed.push(issue.key);
   }
   // The closed issues read - the project's whole list, asked for once Done is picked - is held
@@ -4224,7 +4227,7 @@ test("the project List's header filters draw no count while the closed issues th
   const held: Route[] = [];
   await page.route(
     (url) =>
-      url.pathname === "/api/v1/issues" &&
+      url.pathname === "/api/v2/issues" &&
       url.searchParams.get("project") === "CORE" &&
       !url.searchParams.has("open"),
     async (route) => {
@@ -4306,7 +4309,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
   // presses land while Take out of epic's writes are out.
   let holding = false;
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     if (route.request().method() !== "PATCH" || !holding) return route.fallback();
     held.push(route);
   });
@@ -4624,7 +4627,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
   // Every dry run of a status change sent while `holding` is held until the row lets it through.
   let holding = false;
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+\/status-change$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     const dryRun = (route.request().postData() ?? "").includes('"dry_run":true');
     if (!holding || !dryRun) return route.fallback();
     held.push(route);
@@ -4729,7 +4732,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
 // (the architect, 2026-11-25 13:01Z)". Measured in builds Jobs infra-3135-c-h-kwghj and
 // infra-3135-c2-h-qmwvp (head 7deb75af) and infra-3135-c-b-pcmr9 and infra-3135-c2-b-25xqq
 // (5ae79d88), in Chromium, Firefox and WebKit at 1440x900: with the agent list
-// (`GET /api/v1/agents`) answered 500 every time and Nobody or lapsed picked, 7deb75af draws no
+// (`GET /api/v2/agents`) answered 500 every time and Nobody or lapsed picked, 7deb75af draws no
 // count in any header filter for good, after the page has said that it could not check which
 // claims have lapsed. Over three issues that no one claims, Assignee offers "alice" where 5ae79d88
 // offers "alice, 3 issues", and Claimed by offers "Nobody" where 5ae79d88 offers "Nobody, 3
@@ -4780,7 +4783,7 @@ test("with the agent list refused, the project List's header filters draw each c
   let refusing = true;
   let served = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v2/agents",
     async (route) => {
       if (refusing) {
         await route.fulfill({
@@ -4940,7 +4943,7 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
   // Every dry run of a status change sent while `holding` is held until the row lets it through.
   let holding = false;
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+\/status-change$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     const dryRun = (route.request().postData() ?? "").includes('"dry_run":true');
     if (!holding || !dryRun) return route.fallback();
     held.push(route);
@@ -5335,7 +5338,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 // before the registry's first read answers or settles on its error, no column draws a count;
 // after that the per-value rule applies). Measured at 5a444912 in builds Job
 // infra-3135-f8-h1-sn5q6, in Chromium, Firefox and WebKit at 1440x900: with the agent list
-// (`GET /api/v1/agents`) refused every time and Nobody or lapsed picked, the header filters draw
+// (`GET /api/v2/agents`) refused every time and Nobody or lapsed picked, the header filters draw
 // their counts once the page says it could not check which claims have lapsed, and lose them
 // again while each later poll of the list is out: Assignee offers "alice" where it offered
 // "alice, 2 issues" a moment before. The list has never answered, so each poll's read puts the
@@ -5364,7 +5367,7 @@ test("with the agent list refused, the project List's header filters keep each c
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v2/agents",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -5612,7 +5615,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v2/agents",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -5839,7 +5842,7 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => /^\/api\/v1\/issues\/[^/]+$/u.test(url.pathname),
+    (url) => /^\/api\/v2\/issues\/[^/]+$/u.test(url.pathname),
     async (route) => {
       if (route.request().method() !== "PATCH" || !holding) return route.fallback();
       held.push(route);

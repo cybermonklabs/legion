@@ -49,8 +49,8 @@ const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: t
 /** The two read marks a page of the shot set writes as it draws: the broadcast page's read of its
  *  replies (`useMarkShownRepliesRead`), by session, and the Spec tab's read of the spec
  *  (`useSpecMarks`), by document. */
-const AGENT_READ_MARK = /^\/api\/v1\/me\/agents\/([^/]+)\/state$/u;
-const DOCUMENT_READ_MARK = /^\/api\/v1\/me\/documents\/([^/]+)\/read$/u;
+const AGENT_READ_MARK = /^\/api\/v2\/me\/marks\/agent\/([^/]+)$/u;
+const DOCUMENT_READ_MARK = /^\/api\/v2\/me\/marks\/document\/([^/]+)$/u;
 
 /** Hocuspocus's message type for a Yjs sync message, and y-protocols' sync subtypes. */
 const SYNC_MESSAGE = 0;
@@ -82,11 +82,11 @@ function stringList(value: unknown): readonly string[] | undefined {
 }
 
 /** Whether a request is a read mark exactly as `seeded` holds it, and so a repeat that moves
- *  nothing: a `PUT` of one session's state whose body is `read_replies` alone, every id of it one
- *  the seed marked read for that session; or a `PUT` of one document's read whose body is
- *  `version` alone, the version the seed wrote. Any other field, reply or version is a write the
- *  seed never made: a lower version moves the read back (`putDocumentRead`), and an id the seed
- *  did not mark marks one more reply read. */
+ *  nothing: a `PATCH` of one session's mark whose body is `read_replies` alone, every id of it one
+ *  the seed marked read for that session; or a `PATCH` of one document's mark whose body is
+ *  `read_version` alone, the version the seed wrote. Any other field, reply or version is a write
+ *  the seed never made: a lower version moves the read back (`putDocumentRead`), and an id the
+ *  seed did not mark marks one more reply read. */
 export function isSeededReadMark(
   method: string,
   path: string,
@@ -94,7 +94,7 @@ export function isSeededReadMark(
   seeded: SeededReadMarks
 ): boolean {
   const fields = plainObject(body);
-  if (method !== "PUT" || fields === undefined) return false;
+  if (method !== "PATCH" || fields === undefined) return false;
   const keys = Object.keys(fields);
   const agent = AGENT_READ_MARK.exec(path);
   if (agent !== null) {
@@ -115,7 +115,7 @@ export function isSeededReadMark(
   if (document !== null) {
     const id = decodeURIComponent(document[1] ?? "");
     const version = Object.hasOwn(seeded.documents, id) ? seeded.documents[id] : undefined;
-    return version !== undefined && keys.length === 1 && fields.version === version;
+    return version !== undefined && keys.length === 1 && fields.read_version === version;
   }
   return false;
 }
@@ -239,11 +239,11 @@ const listedAuthReads: readonly string[] = shotList.auth;
  *  `/auth/logout`), and the OpenAPI document names none of them. */
 const AUTH_PREFIX = "/auth/";
 
-/** The route table's GET routes, as the committed OpenAPI document names them. Two Go tests hold
- *  that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
+/** The route table's GET routes, as the committed `/api/v2` OpenAPI document names them. Two Go
+ *  tests hold that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
  *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
  *  openapi_test.go), so a route the server mounts is a route here. */
-const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url);
+const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url);
 const getRoutes: readonly (readonly string[])[] = Object.entries(
   plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
 )
@@ -257,15 +257,19 @@ if (getRoutes.length === 0) {
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 
-/** The GET route the server serves `path` by, or undefined for none: of the routes whose
- *  segments match the path's, a literal matching its own segment and a `{name}` wildcard any one,
- *  the most specific, read segment by segment with a literal over a wildcard - the precedence Go's
- *  ServeMux gives the route table, where `/api/v1/asks/open` serves that path and
- *  `/api/v1/asks/{id}` every other. */
-export function routeOf(path: string): string | undefined {
+/** The route of `routes` that serves `path`, or undefined for none: of the routes whose segments
+ *  match the path's, a literal matching its own segment and a `{name}` wildcard any one, the most
+ *  specific, read segment by segment with a literal over a wildcard - the precedence Go's ServeMux
+ *  gives a route table. The `/api/v2` table holds no pair of routes where one has a literal and
+ *  the other a wildcard in one place, so the rule is held on routes of its own
+ *  (`e2e/__tests__/visual-guard.test.ts`). */
+export function routeAmong(
+  routes: readonly (readonly string[])[],
+  path: string
+): string | undefined {
   const segments = path.split("/");
   let best: readonly string[] | undefined;
-  for (const route of getRoutes) {
+  for (const route of routes) {
     if (route.length !== segments.length) continue;
     if (!route.every((part, at) => isWildcard(part) || part === segments[at])) continue;
     if (best === undefined) {
@@ -279,6 +283,11 @@ export function routeOf(path: string): string | undefined {
     if (differs >= 0 && !isWildcard(route[differs] ?? "")) best = route;
   }
   return best?.join("/");
+}
+
+/** The GET route of the table the server serves `path` by, or undefined for none. */
+export function routeOf(path: string): string | undefined {
+  return routeAmong(getRoutes, path);
 }
 
 /** Each path of `reads` the list does not name the route of, sorted, as `<path> (<route>)`, or

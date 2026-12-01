@@ -31,7 +31,7 @@ import { asUser } from "./users";
  * query that finds the holder is what puts them within reach. A document of an agent's
  * conversation is reached the same way, by opening the agent's row (its **Documents**): the
  * search index holds no such file, and the agent's conversation lists them
- * (`GET /api/v1/agents/{session_id}/artifacts`).
+ * (`GET /api/v2/agents/{session_id}/artifacts`).
  *
  * One of the thirteen is not the picker's to open, and says so where it is read: a person, whom
  * the picker writes as their login and whose reference opens nothing, since
@@ -47,7 +47,7 @@ const TINY_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL0eAAAAABJRU5ErkJggg==";
 
 /** The file a session's conversation holds, uploaded as the Agents row's own paste uploads one
- *  (`POST /api/v1/agents/{session_id}/artifacts`, the only route that takes one). */
+ *  (`POST /api/v2/agents/{session_id}/artifacts`, the only route that takes one). */
 const AGENT_FILE = "shot.png";
 const AGENT_SLUG = "shot-png";
 
@@ -56,7 +56,7 @@ async function uploadAgentPicture(sessionID: string): Promise<void> {
   form.append("name", AGENT_FILE);
   form.append("file", new Blob([Buffer.from(TINY_PNG, "base64")], { type: "image/png" }));
   const response = await fetch(
-    new URL(`/api/v1/agents/${encodeURIComponent(sessionID)}/artifacts`, baseUrl),
+    new URL(`/api/v2/agents/${encodeURIComponent(sessionID)}/artifacts`, baseUrl),
     { body: form, headers: await userHeaders("alice"), method: "POST" }
   );
   if (!response.ok) {
@@ -319,7 +319,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${world.host.key}/comments`
+        new URL(response.url()).pathname === `/api/v2/issues/${world.host.key}/comments`
     );
     await page
       .getByRole("form", { name: "Comment composer" })

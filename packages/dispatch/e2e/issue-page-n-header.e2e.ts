@@ -539,7 +539,7 @@ function expectLinkAddsNothing(
 // number and its state in the page's words, and keeps root R13's sizes: 3 lines and 130 px at
 // 1440 px, 6 lines and 180 px at 390 px. The harness runs with NATS off and serves no webhook, so
 // the row writes the `pull_request_heads` rows an issue's pull requests would have left, an open
-// one and a newer merged one, and reads the answer of `GET /api/v1/issues/{key}` as the server
+// one and a newer merged one, and reads the answer of `GET /api/v2/issues/{key}` as the server
 // gives it. An issue with none carries no `pull_request` and draws no link. The row reads the
 // plain seed at each width without the link and with it. Then it reads the header with the
 // 115-character title and 20 labels without the link and with it, twice: with only the two
@@ -565,10 +565,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     page.on("request", (request) => {
       if (request.method() !== "GET") return;
       const { pathname } = new URL(request.url());
-      if (
-        pathname === `/api/v2/issues/${seeded.key}` ||
-        pathname === `/api/v1/issues/${seeded.key}`
-      ) {
+      if (pathname === `/api/v2/issues/${seeded.key}`) {
         issueReads.push(pathname);
       }
     });

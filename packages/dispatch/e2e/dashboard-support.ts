@@ -119,15 +119,28 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
 }
 
-/** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue,
- *  its open asks, its handoffs, its Legion state, the reader's unread replies of the issue with
- *  no `limit`, the own route of each thread drawn, the decisions and the Changes' comments of
- *  the decisions document, the results and the coverage, the batched reference targets, and a
- *  picture's version with the summary. Where dispatch://INFRA-1253 is on main, its tree read. R8
- *  names one set of reads for both pages. */
+/** What the page asks `GET /api/v2/issues/{key}` to include: the details of the issue page
+ *  (`getIssue`) and the Legion state (`getIssueLegion`). A read of the issue that includes
+ *  nothing is the summary a reference reads. */
+const ISSUE_INCLUDES: readonly string[] = [
+  "open_asks",
+  "children",
+  "progress",
+  "design_gates",
+  "reach",
+  "referenced_by_count",
+  "legion",
+];
+
+/** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue
+ *  with its details, its Legion state or nothing included (the summary), its open asks, its
+ *  handoffs, the reader's unread replies of the issue with no `limit`, the own route of each
+ *  thread drawn, the decisions and the Changes' comments of the decisions document, the checks
+ *  and the coverage, the batched reference targets, and a picture's version. Where
+ *  dispatch://INFRA-1253 is on main, its tree read. R8 names one set of reads for both pages. */
 export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boolean {
   if (method !== "GET") return false;
-  const issue = `/api/v1/issues/${seed.key}`;
+  const issue = `/api/v2/issues/${seed.key}`;
   const query = [...sent.searchParams]
     .map(([name, value]) => `${name}=${value}`)
     .sort()
@@ -135,27 +148,29 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
     case issue:
+      return [...sent.searchParams].every(
+        ([name, value]) => name === "include" && ISSUE_INCLUDES.includes(value)
+      );
     case `${issue}/handoffs`:
-    case `${issue}/legion`:
-    case `${issue}/decisions`:
-    case `${issue}/results`:
+    case `${issue}/checks`:
     case `${issue}/coverage`:
-    case `${issue}/summary`:
       return query === "";
+    case `${issue}/decisions`:
+      return query === "include=open_questions";
     case `${issue}/asks`:
       return query === "state=open";
-    case "/api/v1/me/replies":
+    case "/api/v2/me/threads":
       return query === `issue=${seed.key}&state=unread`;
     case `${issue}/comments`:
       return query === `artifact=${seed.decisionsDocumentId}`;
-    case "/api/v1/reference-targets":
+    case "/api/v2/reference-targets":
       return true;
     case `${issue}/tree`:
       return seed.holds.treeRead;
   }
-  const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
+  const own = /^\/api\/v2\/(?:comments|messages)\/([^/]+)$/.exec(sent.pathname);
   if (own !== null) return threads.includes(own[1] ?? "");
-  return new RegExp(`^${literal(issue)}/artifacts/[^/]+/versions/\\d+$`).test(sent.pathname);
+  return /^\/api\/v2\/artifacts\/[^/]+\/versions\/\d+$/.test(sent.pathname);
 }
 
 /** A read's method and route, by which a page's read is matched to the shell's. */

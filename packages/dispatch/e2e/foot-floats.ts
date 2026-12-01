@@ -14,7 +14,7 @@ export function updateBanner(page: Page): Locator {
 /** Routes `page` so that every `PATCH` of the issue `refusedKey` is refused, which leaves the
  *  change pending. */
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${refusedKey}`, async (route) => {
+  await page.route(`**/api/v2/issues/${refusedKey}`, async (route) => {
     if (route.request().method() === "PATCH")
       await route.fulfill({ status: 403, json: { error: "Move refused" } });
     else await route.continue();
@@ -26,7 +26,7 @@ export async function refuseChanges(page: Page, refusedKey: string): Promise<voi
  *  build the page does not run (`deploymentChanged`), which shows the update banner. */
 export async function routeFloats(page: Page, refusedKey: string): Promise<void> {
   await refuseChanges(page, refusedKey);
-  await page.route("**/api/v1/dashboard/builds", (route) =>
+  await page.route("**/api/v2/dashboard-builds", (route) =>
     route.fulfill({
       json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
     })

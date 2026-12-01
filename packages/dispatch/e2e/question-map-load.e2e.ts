@@ -1,6 +1,6 @@
 /**
  * The question-map load of one open issue, measured in a real browser on the real server: how
- * many `GET /api/v1/references/questions` requests the page makes for each event, by event class.
+ * many `GET /api/v2/asks?source=<kind>:<id>` requests the page makes for each event, by event class.
  *
  * The page is the Conversation of issue A (`/issues/<A>/conversation`), on the issue page a
  * reader has unless they chose the new one: it draws every comment, asks and messages list whole,
@@ -147,7 +147,7 @@ const CLASSES = [
 ] as const;
 type EventClass = (typeof CLASSES)[number];
 
-/** One `GET /api/v1/references/questions` the page sent, and, once it has its answer, the
+/** One `GET /api/v2/asks?source=<kind>:<id>` the page sent, and, once it has its answer, the
  *  document it counts against: its own `id` for a `kind=artifact` read, the `document` its answer
  *  names for a read of a source, and null for a request whose answer names none (a failed request,
  *  a refusal, or a source whose text belongs to no document). */
@@ -231,12 +231,17 @@ function recordMapRequests(page: Page): MapRequest[] {
   const byRequest = new Map<Request, MapRequest>();
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (request.method() !== "GET" || url.pathname !== "/api/v1/references/questions") return;
+    if (request.method() !== "GET" || url.pathname !== "/api/v2/asks") return;
+    // The asks of an issue and the Inbox's read name no source: only a read of a source is a
+    // question map.
+    const source = url.searchParams.get("source");
+    if (source === null) return;
+    const colon = source.indexOf(":");
     const entry: MapRequest = {
       answered: false,
       document: null,
-      id: url.searchParams.get("id") ?? "",
-      kind: url.searchParams.get("kind") ?? "",
+      id: source.slice(colon + 1),
+      kind: source.slice(0, colon),
     };
     sent.push(entry);
     byRequest.set(request, entry);
@@ -806,20 +811,20 @@ test("unknown event types refresh only their issue over eight events per minute"
     await expect(turns).toContainText("Unrelated cached comment.");
     await expect(turns).toContainText("Unrelated cached block.");
     await expect
-      .poll(() => gets.includes(`/api/v1/issues/${shown.key}/events?limit=1&order=desc`))
+      .poll(() => gets.includes(`/api/v2/issues/${shown.key}/events?limit=1&sort=-seq`))
       .toBe(true);
     // Observe the normal refresh window before counting events, so reader-startup work cannot enter a measured event row.
     await delay(SETTLE_MS);
     await expect.poll(() => quietFor(0)).toBe(true);
     const loaded = [...gets];
     for (const path of [
-      `/api/v1/issues/${unrelated.key}/summary`,
-      `/api/v1/asks/${ask.id}`,
-      `/api/v1/comments/${comment.id}`,
+      `/api/v2/issues/${unrelated.key}`,
+      `/api/v2/asks/${ask.id}?include=thread`,
+      `/api/v2/comments/${comment.id}`,
     ])
       expect(loaded, `the control must load ${path}`).toContain(path);
     const referenceReads = loaded.filter(
-      (path) => new URL(path, "http://dispatch.test").pathname === "/api/v1/references"
+      (path) => new URL(path, "http://dispatch.test").pathname === "/api/v2/references"
     );
     expect(
       referenceReads.length,
@@ -829,8 +834,7 @@ test("unknown event types refresh only their issue over eight events per minute"
     const credentialPoll = await page.waitForResponse(
       (response) =>
         response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/credential-requests" &&
-        new URL(response.url()).searchParams.get("approver") === "me"
+        new URL(response.url()).pathname === "/api/v2/credential-requests"
     );
     expect(credentialPoll.ok(), "the independent credential poll must complete normally").toBe(
       true
@@ -873,7 +877,7 @@ test("unknown event types refresh only their issue over eight events per minute"
       (path) => path.includes(unrelated.key) || path.includes(ask.id) || path.includes(comment.id)
     );
     const referenceReloads = gets.filter(
-      (path) => new URL(path, "http://dispatch.test").pathname === "/api/v1/references"
+      (path) => new URL(path, "http://dispatch.test").pathname === "/api/v2/references"
     );
     expect(referenceReloads, "unknown events must not traverse unrelated reference lists").toEqual(
       []
@@ -882,8 +886,8 @@ test("unknown event types refresh only their issue over eight events per minute"
       unrelatedReads,
       "unknown events must not traverse unrelated summaries, asks or comments"
     ).toEqual([]);
-    expect(gets.filter((path) => path === `/api/v1/issues/${changed.key}/summary`)).toHaveLength(8);
-    for (const row of rows) expect(row.reads).toEqual([`/api/v1/issues/${changed.key}/summary`]);
+    expect(gets.filter((path) => path === `/api/v2/issues/${changed.key}`)).toHaveLength(8);
+    for (const row of rows) expect(row.reads).toEqual([`/api/v2/issues/${changed.key}`]);
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("unknown-event-reload.png") });
     // A rotation resumes from the unchanged real server id. A subsequent known event still lands.

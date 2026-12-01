@@ -74,6 +74,7 @@ import {
   verificationIssueRow,
   verificationUnreadable,
 } from "./issue-page-v";
+import { isBlocksRead } from "./reads";
 import { expect, type Route, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -88,8 +89,8 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * names it by.
  */
 
-/** The issue's results read, which row 1 rewrites to draw the seventh state. */
-const RESULTS_ROUTE = "**/api/v1/issues/*/results";
+/** The issue's checks read, which row 1 rewrites to draw the seventh state. */
+const RESULTS_ROUTE = "**/api/v2/issues/*/checks";
 
 /** Records a pass of the whole issue's check 1 at the head commit, as the recorder's session,
  *  with what it observed and, where a row gives them, its screenshots. */
@@ -519,9 +520,9 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
     // the other six.
     await page.route(RESULTS_ROUTE, async (route) => {
       const answer = await route.fetch();
-      // The results answer as the server sends it, of which this handler reads two fields.
-      const body: { checks?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
-      for (const check of body.checks ?? []) {
+      // The checks answer as the server sends it, of which this handler reads two fields.
+      const body: { items?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
+      for (const check of body.items ?? []) {
         if (check.block_id === seeded.checks.passed) delete check.pass_stands;
       }
       await route.fulfill({ json: body, response: answer });
@@ -812,8 +813,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     const checkOf = (index: number) =>
       blockNodeId(verificationSlug, seeded.checks.all[index - 1] ?? "");
     const statements = coverage.requirements ?? [];
-    const command =
-      results.items.find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
+    const command = results.items.find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
     // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves
@@ -1113,13 +1113,13 @@ test("the Verification view says nothing of a check's statements before the Veri
     const { ids, truth } = await openSettledView(page, seeded);
     expect(truth.loose, "the settled view draws a check that serves no statement").toEqual([]);
 
-    const blocksRoute = `**/api/v1/artifacts/${seeded.verificationArtifactId}/blocks`;
+    const blocksRoute = (url: URL) => isBlocksRead(url, seeded.verificationArtifactId);
     const answered = (path: string) =>
       page.waitForResponse((response) => new URL(response.url()).pathname === path);
     const readsAnswered = () =>
       Promise.all([
-        answered(`/api/v1/issues/${seeded.key}/coverage`),
-        answered(`/api/v1/issues/${seeded.key}/results`),
+        answered(`/api/v2/issues/${seeded.key}/coverage`),
+        answered(`/api/v2/issues/${seeded.key}/checks`),
       ]);
     // Every contradiction of the settled view the page draws over `ms`, read every 100 ms.
     const contradictedOver = async (ms: number): Promise<string[]> => {

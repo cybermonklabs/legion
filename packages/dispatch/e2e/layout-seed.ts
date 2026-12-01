@@ -207,7 +207,7 @@ function stressSession(index: number): FakeSession {
  *  editor draws a group's chips past their cap of ten. Its name is no session's title, which the
  *  server refuses (`409`). */
 async function seedSessionGroup(): Promise<void> {
-  const response = await fetch(new URL("/api/v1/delivery/session-groups", baseUrl), {
+  const response = await fetch(new URL("/api/v2/session-groups", baseUrl), {
     body: JSON.stringify({
       name: "Layout stress crew",
       sessions: stressSessions.slice(0, 11).map((session) => session.session_id),

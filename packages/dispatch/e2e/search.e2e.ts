@@ -470,7 +470,7 @@ test("a search mark inside a reference stays on the words as the server sent it,
   try {
     const page = await context.newPage();
     const summaryHeld = Promise.withResolvers<void>();
-    await page.route(new RegExp(`/api/v1/issues/${issue.key}/summary$`), async (route) => {
+    await page.route(new RegExp(`/api/v2/issues/${issue.key}$`), async (route) => {
       await summaryHeld.promise;
       await route.continue();
     });
@@ -640,8 +640,8 @@ test("a project-document hit is grouped under the document and opens it; a messa
 //
 // The route answers every search of the term itself: no seeding makes a statement run 15 s. The
 // bar sends two searches of it (`useTieredSearch`): the keystroke's, which asks for the keyword
-// leg alone (`keywords_only=true`, on /api/v1/search/results), and the pause's, which asks for
-// meaning too (/api/v1/search). The list is the keystroke's until the pause's search has an
+// leg alone (`keywords_only=true`, on /api/v2/search-results), and the pause's, which asks for
+// meaning too (/api/v2/search-results). The list is the keystroke's until the pause's search has an
 // answer, which it never has here, so "Search failed." and its Retry are the keystroke's, and
 // the requests counted are that search's. The bar draws the failure only once the app has given
 // the search up, every retry its policy makes included, so the count read beside it is settled.
@@ -668,7 +668,7 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
   const retryHeld = Promise.withResolvers<void>();
   try {
     await page.route(
-      ({ pathname }) => pathname === "/api/v1/search/results" || pathname === "/api/v1/search",
+      ({ pathname }) => pathname === "/api/v2/search-results",
       async (route) => {
         const asked = new URL(route.request().url()).searchParams;
         if (asked.get("q") !== searchTerm) return route.fallback();

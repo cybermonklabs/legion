@@ -49,10 +49,11 @@ function offered(page: Page, label: string): Promise<string[]> {
 
 /** Whether `request` writes CORE's default repository: a set or a clear. */
 function writesCoreDefaultRepository(request: Request): boolean {
-  return (
-    request.method() === "PUT" &&
-    new URL(request.url()).pathname === "/api/v1/projects/CORE/default-repository"
-  );
+  if (request.method() !== "PATCH" || new URL(request.url()).pathname !== "/api/v2/projects/CORE") {
+    return false;
+  }
+  const body: unknown = request.postDataJSON();
+  return typeof body === "object" && body !== null && "default_repository" in body;
 }
 
 // SLOW(>=2s): three page loads - Settings, the new issue's page and Settings again - and two
@@ -111,8 +112,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await box.fill("acme/widgets");
     await save.click();
     const setAnswer = await set;
-    expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
-    expect(await setAnswer.json()).toEqual({ project: "CORE", repo: "acme/widgets" });
+    expect(setAnswer.request().postDataJSON()).toEqual({ default_repository: "acme/widgets" });
+    expect(await setAnswer.json()).toMatchObject({
+      default_repository: "acme/widgets",
+      key: "CORE",
+    });
     await expect(box).toHaveValue("acme/widgets");
     await expect(clear).toBeVisible();
     const shot = testInfo.outputPath(`repository-default-${testInfo.project.name}.png`);
@@ -148,8 +152,10 @@ test("a person sets a project's default repository in Settings, a new issue of t
     );
     await clear.click();
     const clearAnswer = await cleared;
-    expect(clearAnswer.request().postDataJSON()).toEqual({ repo: null });
-    expect(await clearAnswer.json()).toEqual({ project: "CORE", repo: null });
+    expect(clearAnswer.request().postDataJSON()).toEqual({ default_repository: null });
+    const clearedProject = (await clearAnswer.json()) as { default_repository?: string | null };
+    expect(clearedProject).toMatchObject({ key: "CORE" });
+    expect(clearedProject.default_repository ?? null).toBeNull();
     await expect(box).toHaveValue("");
     await expect(box).toHaveAttribute("placeholder", "None");
     await expect(clear).toHaveCount(0);
@@ -160,7 +166,7 @@ test("a person sets a project's default repository in Settings, a new issue of t
       repo: "acme/gadgets",
       resolved_repo: "acme/gadgets",
     });
-    expect(writes).toEqual([{ repo: "acme/widgets" }, { repo: null }]);
+    expect(writes).toEqual([{ default_repository: "acme/widgets" }, { default_repository: null }]);
   } finally {
     await context.close();
   }
@@ -183,8 +189,8 @@ test("a late answer to a default repository save does not undo a default another
   try {
     const held = Promise.withResolvers<void>();
     const savedOnServer = Promise.withResolvers<void>();
-    await page.route("**/api/v1/projects/CORE/default-repository", async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
+    await page.route("**/api/v2/projects/CORE", async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
       const response = await route.fetch();
       savedOnServer.resolve();
       await held.promise;
@@ -880,7 +886,7 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
 }) => {
   const writes: string[] = [];
   const held = Promise.withResolvers<void>();
-  await page.route("**/api/v1/me/agent-tokens/*", async (route) => {
+  await page.route("**/api/v2/me/agent-tokens/*", async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     writes.push(new URL(route.request().url()).pathname);
     await held.promise;

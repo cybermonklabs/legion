@@ -244,9 +244,7 @@ async function sentDelivery(body: string): Promise<{ attempt: number; id: string
   await expect
     .poll(async () => {
       const frame = (await getSentMessages()).find((sent) => sent.message === body);
-      const stored = (await listAgentMessages(READING_SESSION_ID)).find(
-        (row) => row.body === body
-      );
+      const stored = (await listAgentMessages(READING_SESSION_ID)).find((row) => row.body === body);
       if (frame === undefined || stored === undefined) return false;
       const { delivery } = JSON.parse(String(frame.payload)) as { delivery: { attempt: number } };
       found = { attempt: delivery.attempt, id: stored.id };
@@ -300,7 +298,7 @@ test("agent-held-send: the live view's held message draws every form but a quest
   // the live view holds the draft as the viewer's own message, unsent.
   const refuse = await refusePosts(
     page,
-    `**/api/v1/agents/${READING_SESSION_ID}/messages`,
+    `**/api/v2/agents/${READING_SESSION_ID}/messages`,
     MESSAGE_REFUSED
   );
   await page.goto(`/agents/${READING_SESSION_ID}/live`);

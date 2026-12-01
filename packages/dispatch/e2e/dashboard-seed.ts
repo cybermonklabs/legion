@@ -101,7 +101,7 @@ export interface MainHolds {
   /** dispatch://INFRA-1150 is on `main`: a new `decisions.md` is refused `409
    *  DECISIONS_ARE_NODES`, and a decision is a `decision` block of the spec. */
   readonly decisionsAreNodes: boolean;
-  /** dispatch://INFRA-1253 is on `main`: `GET /api/v1/issues/{key}/tree` answers, and an issue is
+  /** dispatch://INFRA-1253 is on `main`: `GET /api/v2/issues/{key}/tree` answers, and an issue is
    *  born converted. */
   readonly treeRead: boolean;
 }
@@ -124,12 +124,15 @@ export async function mainHolds(): Promise<MainHolds> {
     if (!(said.includes("failed: 409 ") && said.includes("DECISIONS_ARE_NODES"))) throw refusal;
     decisionsAreNodes = true;
   }
-  const tree = await fetch(new URL(`/api/v1/issues/${probe.key}/tree`, baseUrl), {
+  const tree = await fetch(new URL(`/api/v2/issues/${probe.key}/tree`, baseUrl), {
     headers: await userHeaders(READER),
   });
-  // A main without the route answers it as no route at all.
+  // A main without the route answers it as no route at all. No route of this main, in `/api/v1`
+  // or `/api/v2`, serves `issues/{key}/tree` (dispatch://INFRA-1253 adds it), so this read is a
+  // probe of an absent route: it answers 404 here and `treeRead` is false, and it names the
+  // `/api/v2` path that part would add the route at, since no new route is added to `/api/v1`.
   if (tree.status !== 200 && tree.status !== 404) {
-    throw new Error(`GET /api/v1/issues/${probe.key}/tree answered ${tree.status}`);
+    throw new Error(`GET /api/v2/issues/${probe.key}/tree answered ${tree.status}`);
   }
   return { decisionsAreNodes, treeRead: tree.status === 200 };
 }
@@ -213,12 +216,13 @@ export const ROUNDS: Readonly<Record<HandoffPhase, number>> = {
 
 /** Records the next handoff of `phase` on `key` as an agent records one: under `token`, a
  *  personal agent token the reader minted, naming the planner's session, since the route refuses
- *  a cookie caller (`POST /api/v1/issues/{key}/handoffs/{phase}`, 403 HANDOFF_FORBIDDEN). */
+ *  a cookie caller (`POST /api/v2/issues/{key}/handoffs`, 403 HANDOFF_FORBIDDEN). */
 export async function writeHandoff(key: string, phase: HandoffPhase, token: string): Promise<void> {
-  const answer = await fetch(new URL(`/api/v1/issues/${key}/handoffs/${phase}`, baseUrl), {
+  const answer = await fetch(new URL(`/api/v2/issues/${key}/handoffs`, baseUrl), {
     body: JSON.stringify({
       actor: PLANNER,
       body: JSON.stringify({ phase, schemaVersion: 1, summary: `A ${phase} round of ${key}.` }),
+      phase,
     }),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     method: "POST",
@@ -675,7 +679,7 @@ export async function seedDashboard(
   });
   if (holds.treeRead) {
     // dispatch://INFRA-1253: the issue is born converted, and the rows read its converted path.
-    const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
+    const tree = await fetch(new URL(`/api/v2/issues/${key}/tree`, baseUrl), {
       headers: await userHeaders(READER),
     });
     const body: unknown = await tree.json();
@@ -1141,7 +1145,7 @@ export interface AskTodayDecision {
 export interface AskTodaySeed extends DashboardSeed {
   readonly blockPath: string;
   readonly notesId: string;
-  readonly pictureSlug: string;
+  readonly pictureArtifactId: string;
   readonly plannerName: string;
   readonly records: Readonly<
     Record<
@@ -1294,7 +1298,7 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
     asks: { ...seed.asks, approval: { id: approval.ask.id, version: approval.version } },
     blockPath: `/issues/${key}/spec`,
     notesId,
-    pictureSlug: picture.artifact.slug,
+    pictureArtifactId: picture.artifact.id,
     plannerName: PLANNER.origin?.session_title ?? PLANNER.id,
     records: {
       anchored: anchored.id,

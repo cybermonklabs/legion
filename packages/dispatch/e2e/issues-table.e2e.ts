@@ -1029,7 +1029,7 @@ test("with the update banner shown, every control of the selection bar takes a p
   try {
     const page = await context.newPage();
     // Every live process now serves one build the page does not run (`deploymentChanged`).
-    await page.route("**/api/v1/dashboard/builds", (route) =>
+    await page.route("**/api/v2/dashboard-builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
       })
@@ -1083,13 +1083,13 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${refused.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();
     });
     // Every live process now serves one build the page does not run (`deploymentChanged`).
-    await page.route("**/api/v1/dashboard/builds", (route) =>
+    await page.route("**/api/v2/dashboard-builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
       })
@@ -1148,7 +1148,7 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${refused.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();

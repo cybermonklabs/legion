@@ -75,9 +75,22 @@ async function standing(keys?: readonly string[]): Promise<Record<string, Standi
   );
 }
 
-/** Whether a body the page sent to the status-change route is one. */
+/** Whether a body the page sent to `PATCH /api/v2/issues/{key}` is a status change, which carries
+ *  the issue's `status`: a change of the issue's own fields carries none. */
 function isStatusChange(body: unknown): body is StatusChangeInput {
   return typeof body === "object" && body !== null && "status" in body;
+}
+
+/** The writes of `writes` that are status changes. */
+function statusChanges(writes: readonly KeyedWrite<unknown>[]): KeyedWrite<StatusChangeInput>[] {
+  return writes.flatMap((write) =>
+    isStatusChange(write.input) ? [{ input: write.input, key: write.key }] : []
+  );
+}
+
+/** The writes of `writes` that change the issue's own fields: those that carry no status. */
+function fieldChanges(writes: readonly KeyedWrite<unknown>[]): KeyedWrite<unknown>[] {
+  return writes.filter((write) => !isStatusChange(write.input));
 }
 
 /** The status changes of `posts` that are no dry run: what the page wrote, not what it checked. */
@@ -196,8 +209,7 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
     // P1's issue page: Close asks which way P1's open children go, and lists what each choice
     // changes as the API's dry run of that choice answers it.
     const p1 = first.parent.key;
-    const p1Posts = watchWrites(page, "POST", `/api/v1/issues/${p1}/status-change`, isStatusChange);
-    const p1Patches = watchWrites(page, "PATCH", `/api/v1/issues/${p1}`);
+    const p1Writes = watchWrites(page, "PATCH", `/api/v2/issues/${p1}`);
     await page.goto(`/issues/${p1}`);
     await expect(page.getByRole("heading", { level: 1, name: first.parent.title })).toBeVisible();
     const closeButton = page.getByRole("button", { name: "Close issue", exact: true });
@@ -233,8 +245,8 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
     // Cancel writes nothing.
     await closing.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(closing).toBeHidden();
-    expect(madeChanges(p1Posts)).toEqual([]);
-    expect(p1Patches).toEqual([]);
+    expect(madeChanges(statusChanges(p1Writes))).toEqual([]);
+    expect(fieldChanges(p1Writes)).toEqual([]);
     expect(await standing()).toEqual(seeded);
 
     // Nor does Keep as it is.
@@ -245,8 +257,8 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
     ]);
     await closing.getByRole("button", { name: "Keep as it is", exact: true }).click();
     await expect(closing).toBeHidden();
-    expect(madeChanges(p1Posts)).toEqual([]);
-    expect(p1Patches).toEqual([]);
+    expect(madeChanges(statusChanges(p1Writes))).toEqual([]);
+    expect(fieldChanges(p1Writes)).toEqual([]);
     expect(await standing()).toEqual(seeded);
 
     // To the backlog, the child in work stops P1; Move them with it takes every open issue under
@@ -376,13 +388,8 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
 
     // The project's issues table: Move to epic of `loose`, in work, to `epic`, on the backlog,
     // asks whether `epic` moves into work too and lists that change as the dry run answers it.
-    const epicPosts = watchWrites(
-      page,
-      "POST",
-      `/api/v1/issues/${epic.key}/status-change`,
-      isStatusChange
-    );
-    const loosePatches = watchWrites(page, "PATCH", `/api/v1/issues/${loose.key}`);
+    const epicWrites = watchWrites(page, "PATCH", `/api/v2/issues/${epic.key}`);
+    const looseWrites = watchWrites(page, "PATCH", `/api/v2/issues/${loose.key}`);
     await page.goto("/projects/CORE/issues");
     // The board above left Board as alice's view of the project; the issues table is its List.
     await page.getByRole("button", { name: "List", exact: true }).click();
@@ -412,8 +419,8 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
     // Cancel writes nothing.
     await intoWork.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(intoWork).toBeHidden();
-    expect(madeChanges(epicPosts)).toEqual([]);
-    expect(loosePatches).toEqual([]);
+    expect(madeChanges(statusChanges(epicWrites))).toEqual([]);
+    expect(fieldChanges(looseWrites)).toEqual([]);
     expect(await standing([loose.key, epic.key])).toEqual({
       [loose.key]: { parent: null, status: "in_progress" },
       [epic.key]: { parent: null, status: "backlog" },

@@ -363,9 +363,9 @@ test("Details opens on the properties and holds no conversation @phone", async (
       const urls = traffic.urls;
       const threeRef = `ref=${buildDispatchReference({ key: three, kind: "issue" })}`;
       const blocksRead = (url: string) =>
-        url.includes("/api/v1/references?") && url.includes("kind=blocked_by");
+        url.includes("/api/v2/references?") && url.includes("kind=blocked_by");
       const titlesRead = (url: string) =>
-        url.includes("/api/v1/reference-targets?") && url.includes(threeRef);
+        url.includes("/api/v2/reference-targets?") && url.includes(threeRef);
       // A link on GitHub is read through Dispatch's proxy (`web/src/api/client.ts`'s
       // `githubRest`), which reaches the fake GitHub the seed fills.
       const githubRead = (url: string) => new URL(url).pathname.startsWith("/api/github/rest/");
@@ -1535,13 +1535,13 @@ interface HeldIssue {
 }
 
 /**
- * Counts every write of the issue `key` the page sends (`PATCH /api/v1/issues/<key>`), holds
+ * Counts every write of the issue `key` the page sends (`PATCH /api/v2/issues/<key>`), holds
  * the first until `releaseWrite` where `holdWrite` is set, and holds every read of the issue the
  * page asks for once a write has gone on to Dispatch, until `releaseReads`: so a row sees the page
  * while the write is out, and between the write landing and the new read being drawn.
  */
 async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<HeldIssue> {
-  const path = `/api/v1/issues/${key}`;
+  const path = `/api/v2/issues/${key}`;
   const writeKeys = new Set<string>();
   let readsHeld = 0;
   let holdingReads = false;
@@ -2303,9 +2303,9 @@ test("the Legion block names the place, the wait and a failed read in each state
 });
 
 // b-c-shut. With Details shut, on a tab of the issue that is no Dashboard, the page subscribes no
-// live view of ONE's Legion state and reads no `/legion`; opening Details subscribes it once
-// through `legionIssueQuery`, whose snapshot comes over `/ws/live`, reads no `/legion` either, and
-// shutting Details lets the subscription go.
+// live view of ONE's Legion state and reads no `include=legion`; opening Details subscribes it
+// once through `legionIssueQuery`, whose snapshot comes over `/ws/live`, reads no `include=legion`
+// either, and shutting Details lets the subscription go.
 test("the Legion block reads nothing while Details is shut", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedLegionBlock, async (page, seeded) => {
@@ -2313,7 +2313,11 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const live = await routeLiveLegion(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
+      const sent = new URL(request.url());
+      if (
+        sent.pathname === `/api/v2/issues/${one}` &&
+        sent.searchParams.getAll("include").includes("legion")
+      ) {
         legionReads.push(request.url());
       }
     });

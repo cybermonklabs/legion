@@ -81,7 +81,7 @@ function writeThroughTheTab(
 ): Promise<{ body: string; status: number }> {
   return page.evaluate(
     async ([key, documentName, content]) => {
-      const response = await fetch(`/api/v1/issues/${key}/artifacts`, {
+      const response = await fetch(`/api/v2/issues/${key}/artifacts`, {
         body: JSON.stringify({ content, name: documentName }),
         headers: { "Content-Type": "application/json" },
         method: "POST",
@@ -128,7 +128,7 @@ function presentedSchemas(page: Page, artifact: string): string[] {
 function schemaReads(page: Page): string[] {
   const reads: string[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/v1/schema/blocks") {
+    if (new URL(request.url()).pathname === "/api/v2/block-schema") {
       reads.push(request.url());
     }
   });

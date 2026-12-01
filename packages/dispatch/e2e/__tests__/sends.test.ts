@@ -54,12 +54,12 @@ test("refusePosts refuses an outage or a 409 KEY_IN_FLIGHT for every write route
 // A 409 under any other code is Dispatch's verdict on the key, which the page does not try again.
 test("refusePosts routes a 409 that is not KEY_IN_FLIGHT", async () => {
   const { page, patterns } = routedPage();
-  await refusePosts(page, "**/api/v1/issues/*/comments", {
+  await refusePosts(page, "**/api/v2/issues/*/comments", {
     code: IDEMPOTENCY_KEY_COMMITTED,
     error: "the write already landed",
     status: 409,
   });
-  expect(patterns).toEqual(["**/api/v1/issues/*/comments"]);
+  expect(patterns).toEqual(["**/api/v2/issues/*/comments"]);
 });
 
 test("refusePosts routes Dispatch's verdict, a 400 unless a row names its own", async () => {

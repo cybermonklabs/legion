@@ -44,6 +44,7 @@ import {
   seedPlanMarks,
   stepLayouts,
 } from "./issue-page-k";
+import { isBlocksRead } from "./reads";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -156,7 +157,7 @@ async function expectPlainView(page: Page, where: string): Promise<void> {
 
 /** Every read of a document's blocks, which the tree's tasks and statements are built from
  *  (`useIssueTree.ts`). */
-const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
+const BLOCKS_READ = (url: URL): boolean => isBlocksRead(url);
 
 /** Before the reads it needs answer: opened with every document's blocks read held, `path`
  *  draws no line saying the issue has no task and no switch, since a task is a block of the

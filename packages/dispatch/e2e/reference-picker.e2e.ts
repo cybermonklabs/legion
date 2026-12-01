@@ -37,7 +37,7 @@ import { NO_MATCH } from "./writing-boxes";
  * kinds its own door names first (`kindOrder`); the arrows move, Enter and Tab take the row,
  * and what a pick writes lands at the caret with the words after it untouched - in a link's
  * address too, where a door opens on a trigger typed there and a pick writes the address alone.
- * The rows the server searches for are reached through `GET /api/v1/search`, which finds a node
+ * The rows the server searches for are reached through `GET /api/v2/search-results`, which finds a node
  * of another project and refuses a query under two characters - so at no characters at all the
  * picker lists the kinds whose sources need no query, the parties and the components, with one
  * row saying what the next two letters will add.
@@ -76,14 +76,12 @@ test("the three doors open one list over the same rows, each ranking the kinds i
 
   try {
     const page = await alice.newPage();
-    // Every search the picker makes, whichever of the two paths the client picks for it: a
-    // request carrying a member a released build does not serve goes to the results route
-    // (`everyBuildReadsSearch`), and the picker's always names its door's kinds, so today
-    // every one of them lands there. The row's claim is one search per query, not the path.
+    // Every search the picker makes: the picker's always names its door's kinds, and every search
+    // goes to the one results route. The row's claim is one search per query.
     const searched: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results") {
+      if (url.pathname === "/api/v2/search-results") {
         searched.push(url.searchParams.get("q") ?? "");
       }
     });

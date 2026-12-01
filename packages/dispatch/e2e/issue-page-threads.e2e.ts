@@ -372,20 +372,33 @@ async function sendFromBox(
   return { id: await createdId(response), sent };
 }
 
+/** The three thread routes of the issue `key`, whose pages All reads (`GET /api/v2/issues/{key}/
+ *  comment-threads`, `message-threads` and `ask-threads`). */
+function threadRoutePaths(key: string): string[] {
+  return ["comment-threads", "message-threads", "ask-threads"].map(
+    (route) => `/api/v2/issues/${key}/${route}`
+  );
+}
+
+/** Which of the three thread routes of `key` `requests` read with a GET, each once, in the order
+ *  of `threadRoutePaths`. */
+function threadRoutesRead(requests: readonly ApiRequest[], key: string): string[] {
+  const read = new Set(
+    requests
+      .filter((sent) => sent.method === "GET")
+      .map((sent) => new URL(sent.path, "http://dispatch").pathname)
+  );
+  return threadRoutePaths(key).filter((path) => read.has(path));
+}
+
 /** The GETs of `requests` that read one thread of `ids` through its own route, as Dashboard's
  *  thread item reads it (`threadQuery`): an ask, a comment thread or an issue message. */
-function threadReads(
-  requests: readonly ApiRequest[],
-  key: string,
-  ids: ReadonlySet<string>
-): string[] {
+function threadReads(requests: readonly ApiRequest[], ids: ReadonlySet<string>): string[] {
   return requests
     .filter((sent) => sent.method === "GET")
     .map((sent) => new URL(sent.path, "http://dispatch").pathname)
     .filter((path) => {
-      const id =
-        /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1] ??
-        new RegExp(`^/api/v1/issues/${literal(key)}/messages/([^/]+)$`).exec(path)?.[1];
+      const id = /^\/api\/v2\/(?:asks|comments|messages)\/([^/]+)$/.exec(path)?.[1];
       return id !== undefined && ids.has(id);
     });
 }
@@ -580,7 +593,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);
+      const marked = answerTo(page, "PATCH", `/api/v2/me/marks/thread/${row.thread_id}`);
       await loadThreads(page, key, newest?.id);
       await marked;
     }
@@ -605,6 +618,7 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
+    const reads = watchApiRequests(page);
     const expected = await allPages(key);
     await loadThreads(page, key);
     await expect(choiceButton(page, "all"), "All is not on when Threads opens").toHaveAttribute(
@@ -616,6 +630,10 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
       drawn.pages,
       "All's pages are not the server's records in R3's order, 20 rows a page"
     ).toEqual(pageIds(expected));
+    expect(
+      threadRoutesRead(reads.requests, key),
+      "All reads other than GET comment-threads, message-threads and ask-threads of the issue"
+    ).toEqual(threadRoutePaths(key));
     expect(drawn.left, "the control under All's rows does not say how many R3 leaves").toEqual(
       expected.map((one) => one.left)
     );
@@ -724,11 +742,11 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
       waiting.rows.map((row) => row.thread_id).filter((thread) => !held.has(thread))
     );
     expect(
-      threadReads(reads.requests, key, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
+      threadReads(reads.requests, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
       "Waiting on me reads a thread a page of All holds, or reads a thread twice"
-    ).toEqual(threadReads(reads.requests, key, unheld).sort());
+    ).toEqual(threadReads(reads.requests, unheld).sort());
     expect(
-      threadReads(reads.requests, key, unheld).length,
+      threadReads(reads.requests, unheld).length,
       "Waiting on me does not read each thread no page holds once"
     ).toBe(Math.min(unheld.size, 20));
 
@@ -766,11 +784,15 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     const authored = reads.requests
       .filter((sent) => sent.method === "GET")
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => /\/(comments|messages|asks)$/.test(url.pathname));
+      .filter((url) => /\/(comment-threads|message-threads|ask-threads)$/.test(url.pathname));
     expect(
       authored.length > 0 && authored.every((url) => url.searchParams.get("author") === READER),
       "Mine reads a page with no author="
     ).toBe(true);
+    expect(
+      threadRoutesRead(reads.requests, key),
+      "Mine reads other than GET comment-threads, message-threads and ask-threads of the issue"
+    ).toEqual(threadRoutePaths(key));
 
     // Agents: `messages?person=none` alone, and the thread between agents alone.
     const agents = await agentsPages(key);
@@ -789,17 +811,18 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     expect(
       routes.some(
         (url) =>
-          url.pathname === `/api/v1/issues/${key}/messages` &&
-          url.searchParams.get("person") === "none"
+          url.pathname === `/api/v2/issues/${key}/message-threads` &&
+          url.searchParams.get("with_person") === "false"
       ),
-      "Agents sends no read with person=none"
+      "Agents sends no read of GET message-threads with with_person=false"
     ).toBe(true);
     expect(
       routes.filter(
         (url) =>
-          /\/(comments|asks)$/.test(url.pathname) && url.searchParams.get("person") === "none"
+          /\/(comment-threads|ask-threads)$/.test(url.pathname) &&
+          url.searchParams.get("with_person") === "false"
       ),
-      "a read of comments or asks carries person=none"
+      "a read of comment-threads or ask-threads carries with_person=false"
     ).toEqual([]);
   });
 });
@@ -881,7 +904,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
 
       // The first message thread's mark goes once the reader opens it.
       if (width === rowWidths()[0]) {
-        const marked = answerTo(page, "PUT", `/api/v1/me/threads/${seed.messages.first}/read`);
+        const marked = answerTo(page, "PATCH", `/api/v2/me/marks/thread/${seed.messages.first}`);
         await openRow(page, key, seed.messages.first);
         await marked;
         await loadThreads(page, key);
@@ -1015,7 +1038,7 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       page,
       recordBox(page, "foot"),
       "Fifty would scroll.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     await page.reload();
     await expect(
@@ -1054,20 +1077,20 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
   },
 }, async ({ browser }) => {
   await phase(browser, seedThreads, async (page, seed) => {
-    // The server's comment page with the node anchor: the threads whose node is gone.
+    // The server's comment-thread page: the threads whose node is gone. `comment-threads` names no
+    // `node_anchor` yet (owed on dispatch://INFRA-1253, as this row is), so this read holds the
+    // members the page will carry once it does.
     const page1 = await readAs<{
-      readonly threads: readonly {
-        readonly comment: {
-          readonly id: string;
-          readonly node_anchor?: { readonly node?: { readonly state?: string } };
-        };
+      readonly items: readonly {
+        readonly id: string;
+        readonly node_anchor?: { readonly node?: { readonly state?: string } };
       }[];
-    }>(`/api/v1/issues/${seed.key}/comments?order=activity&person=in&limit=20&node_anchor=true`);
-    const gone = page1.threads.filter((row) => row.comment.node_anchor?.node?.state === "gone");
+    }>(`/api/v2/issues/${seed.key}/comment-threads?limit=20&with_person=true`);
+    const gone = page1.items.filter((row) => row.node_anchor?.node?.state === "gone");
     expect(gone.length, "the seed holds no thread on a node deleted in Graph").toBeGreaterThan(0);
     await loadThreads(page, seed.key);
     await drawEveryPage(page, "All");
-    for (const { comment } of gone) {
+    for (const comment of gone) {
       const row = threadRow(page, comment.id);
       await expect(
         row.locator(SELECTORS.gone),
@@ -1117,7 +1140,9 @@ test("an opened thread draws each reply under the entry it answers, with one box
       expect(record, "the first message thread is in no page of All").toBeDefined();
       if (record === undefined) return;
       const marked =
-        width === rowWidths()[0] ? answerTo(page, "PUT", `/api/v1/me/threads/${first}/read`) : null;
+        width === rowWidths()[0]
+          ? answerTo(page, "PATCH", `/api/v2/me/marks/thread/${first}`)
+          : null;
       await openRow(page, key, first);
       opened.add(first);
       if (width < SIDE_BY_SIDE_FROM) {
@@ -1167,7 +1192,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
         page,
         recordBox(page, firstAgentReply),
         `Under the agent's reply ${at}.`,
-        `/api/v1/issues/${key}/messages`
+        `/api/v2/issues/${key}/messages`
       );
       expect(
         underEntry.sent.in_reply_to,
@@ -1177,7 +1202,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
         page,
         recordBox(page, "foot"),
         `At the foot ${at}.`,
-        `/api/v1/issues/${key}/messages`
+        `/api/v2/issues/${key}/messages`
       );
       expect(
         atFoot.sent.in_reply_to,
@@ -1227,12 +1252,12 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `an entry ${at} that is not the reader's carries Edit`
       ).toEqual([seed.comments.remark]);
 
-      // The read mark: a PUT only for a thread opened, and one for the first message thread.
+      // The read mark: a PATCH only for a thread opened, and one for the first message thread.
       const puts = reads.requests
-        .filter((sent) => sent.method === "PUT")
+        .filter((sent) => sent.method === "PATCH")
         .map(
           (sent) =>
-            /^\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(
+            /^\/api\/v2\/me\/marks\/thread\/([^/]+)$/.exec(
               new URL(sent.path, "http://dispatch").pathname
             )?.[1]
         )
@@ -1311,9 +1336,9 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       reads.requests.filter(
         (sent) =>
           sent.method === "GET" &&
-          new URL(sent.path, "http://dispatch").pathname === `/api/v1/asks/${ask}`
+          new URL(sent.path, "http://dispatch").pathname === `/api/v2/asks/${ask}`
       ),
-      "the open ask's replies are read through GET /api/v1/asks/{id}"
+      "the open ask's replies are read through GET /api/v2/asks/{id}"
     ).toEqual([]);
 
     // Answered in the ask body, the ask settles, and its record's foot draws a reply box.
@@ -1423,13 +1448,13 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .filter((sent) => sent.method === "GET")
           .map((sent) => new URL(sent.path, "http://dispatch").pathname)
           .filter(
-            (path) => path !== "/api/v1/agents" && path !== `/api/v1/issues/${key}/collaborators`
+            (path) => path !== "/api/v2/agents" && path !== `/api/v2/issues/${key}/collaborators`
           ),
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
 
       // Send writes a root message with the target and the delivery, and opens its thread.
-      const answered = answerTo(page, "POST", `/api/v1/issues/${key}/messages`);
+      const answered = answerTo(page, "POST", `/api/v2/issues/${key}/messages`);
       await send.click();
       const response = await answered;
       expect(response.status(), "New thread's send was not stored").toBe(201);
@@ -1507,7 +1532,7 @@ test.skip("New thread sends a message to an agent, and the agent's reply comes b
       page,
       panel,
       "No row of the outline.",
-      `/api/v1/issues/${seed.key}/messages`,
+      `/api/v2/issues/${seed.key}/messages`,
       NEW_THREAD_BOX
     );
     await gotoIssue(page, presetPath(seed.key, "conversation"));
@@ -1548,7 +1573,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     const field = commentBox.getByRole("textbox", { exact: true, name: REPLY_BOX });
     await field.press("End");
     await field.pressSequentially(" can you check the list?");
-    const answered = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    const answered = answerTo(page, "POST", `/api/v2/issues/${key}/comments`);
     await commentBox.getByRole("button", { exact: true, name: SEND }).click();
     const id = await createdId(await answered);
     const stored = (await getComment(seed.comments.remark)).replies?.find((one) => one.id === id);
@@ -2049,7 +2074,7 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
       page,
       recordBox(page, "foot"),
       "My own reply.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     await expect(
       recordEntry(page, own.id),
@@ -2079,36 +2104,34 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
 /** One read of the cold load, by what the six reads of R15 are. */
 const SIX_READS = {
   asks: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/asks` &&
-    url.searchParams.get("order") === "activity" &&
-    url.searchParams.get("thread") === "1" &&
+    url.pathname === `/api/v2/issues/${key}/ask-threads` &&
+    url.searchParams.getAll("include").join(",") === "thread" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   comments: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/comments` &&
-    url.searchParams.get("order") === "activity" &&
-    url.searchParams.get("person") === "in" &&
+    url.pathname === `/api/v2/issues/${key}/comment-threads` &&
+    url.searchParams.get("with_person") === "true" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   events: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/events` &&
-    url.searchParams.get("order") === "desc" &&
+    url.pathname === `/api/v2/issues/${key}/events` &&
+    url.searchParams.get("sort") === "-seq" &&
     url.searchParams.get("limit") === "200",
   messages: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/messages` &&
-    url.searchParams.get("order") === "activity" &&
-    url.searchParams.get("person") === "in" &&
+    url.pathname === `/api/v2/issues/${key}/message-threads` &&
+    url.searchParams.get("with_person") === "true" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   replies: (url: URL, key: string) =>
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v2/me/threads" &&
     url.searchParams.get("issue") === key &&
     url.searchParams.get("state") === "unread" &&
     !url.searchParams.has("limit"),
-  state: (url: URL) => url.pathname === "/api/v1/me/state",
+  state: (url: URL) =>
+    url.pathname === "/api/v2/me/marks" && url.searchParams.get("kind") === "issue",
 } as const;
 
 /** A request as one string of its method, path and sorted query, so two loads compare. */
@@ -2167,7 +2190,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         .map((sent) => new URL(sent.path, "http://dispatch"))
         .filter(
           (url) =>
-            url.pathname === "/api/v1/me/replies" &&
+            url.pathname === "/api/v2/me/threads" &&
             url.searchParams.get("state") === "unread" &&
             url.searchParams.has("limit")
         ),
@@ -2176,7 +2199,6 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     expect(
       threadReads(
         reads.requests,
-        key,
         new Set((await allPages(key))[0]?.rows.map((record) => record.threadId))
       ),
       "a cold load of /threads reads a row's thread"
@@ -2192,18 +2214,18 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
       await expectLoadSettled(reads);
       reads.reset();
-      const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
+      const marked = answerTo(cold, "PATCH", `/api/v2/me/marks/thread/${thread}`);
       await threadRow(cold, thread).getByRole("link").click();
       await marked;
       const window = [...reads.requests];
       expect(
-        window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
+        window.filter((sent) => sent.method === "PATCH").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
-      ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      ).toEqual([`/api/v2/me/marks/thread/${thread}`]);
       expect(
         window.filter((sent) => sent.method === "GET").map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
-      ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
+      ).toEqual(at === 0 ? [`GET /api/v2/me/threads?issue=${key}&limit=200`] : []);
       await cold.goBack();
       await expect(openedRecord(cold)).toHaveCount(0);
     }
@@ -2360,9 +2382,9 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
       for (const lookup of [
-        `/api/v1/asks/${load.id}`,
-        `/api/v1/comments/${load.id}`,
-        `/api/v1/messages/${load.id}`,
+        `/api/v2/asks/${load.id}`,
+        `/api/v2/comments/${load.id}`,
+        `/api/v2/messages/${load.id}`,
       ]) {
         expect(
           paths.filter((path) => path === lookup).length,
@@ -2371,7 +2393,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       }
       if (load.thread !== null) {
         expect(
-          paths.filter((path) => path === `/api/v1/comments/${load.thread}`).length,
+          paths.filter((path) => path === `/api/v2/comments/${load.thread}`).length,
           `a cold load of ${load.what} reads its thread other than once`
         ).toBe(1);
       }
@@ -2457,7 +2479,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       page,
       recordBox(page, "foot"),
       "A reply from Threads to the remark.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     expect(
       (await getComment(seed.comments.remark)).replies?.find((one) => one.id === toRemark.id)
@@ -2473,7 +2495,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       page,
       recordBox(page, seed.asks.openReply),
       "A reply from Threads in the open ask.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     const askReply = await getComment(inAsk.id);
     expect(askReply.ask_id, "the reply in the open ask is stored on another ask").toBe(
@@ -2535,7 +2557,7 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       page,
       recordBox(page, "foot"),
       "A reply from Threads on the spec's words.",
-      `/api/v1/issues/${seed.key}/comments`
+      `/api/v2/issues/${seed.key}/comments`
     );
     await gotoIssue(page, presetPath(seed.key, "spec"));
     await expect(

@@ -728,9 +728,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   ).toEqual([]);
   expect(
     dashboards.filter((sent) =>
-      /^\/api\/v1\/(?:comments\/[^/?]+|issues\/[^/]+\/messages\/[^/?]+|asks\/[^/?]+)$/.test(
-        sent.path
-      )
+      /^\/api\/v2\/(?:comments\/[^/?]+|messages\/[^/?]+|asks\/[^/?]+(?:\?.*)?)$/.test(sent.path)
     ).length,
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);
@@ -745,7 +743,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     beyondShell(reads.requests, shellRoutes, shellPolls)
       .filter(
         (sent) =>
-          !(sent.method === "GET" && sent.path === "/api/v1/agents") &&
+          !(sent.method === "GET" && sent.path === "/api/v2/agents") &&
           !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"))
       )
       .map((sent) => `${sent.method} ${sent.path}`),

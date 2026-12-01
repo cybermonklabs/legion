@@ -437,7 +437,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const searched = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return (
-          url.pathname === "/api/v1/search/results" &&
+          url.pathname === "/api/v2/search-results" &&
           url.searchParams.get("q") === OFF_ISSUE_PERSON
         );
       });
@@ -668,8 +668,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(
           async () =>
-            (await listPriorities()).items.find((row) => row.id === priority.id)
-              ?.description ?? "",
+            (await listPriorities()).items.find((row) => row.id === priority.id)?.description ?? "",
           { timeout: 30_000 }
         )
         .toContain(written);

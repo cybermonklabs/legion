@@ -382,7 +382,7 @@ test("an open search palette prints none of a comment its author deletes", async
     // no search the typing started can land after the delete and stand in for a refresh.
     const paused = page.waitForResponse(
       (response) =>
-        /\/api\/v1\/search(\/results)?\?/.test(response.url()) &&
+        /\/api\/v2\/search-results\?/.test(response.url()) &&
         response.url().includes("zarquonpalette") &&
         !response.url().includes("keywords_only")
     );

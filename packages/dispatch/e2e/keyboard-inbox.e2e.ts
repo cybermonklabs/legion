@@ -304,7 +304,12 @@ test.describe("inbox selection", () => {
       // carries: a snooze's event names no ask.
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
+        const url = new URL(request.url());
+        if (
+          request.method() === "GET" &&
+          url.pathname === "/api/v2/asks" &&
+          url.searchParams.getAll("include").includes("thread")
+        ) {
           inboxReads.push(request.url());
         }
       });

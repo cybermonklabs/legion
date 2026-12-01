@@ -10,6 +10,7 @@
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
+import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import {
   createAsk,
@@ -848,7 +849,7 @@ function changePost(page: Page, key: string) {
   return page.waitForRequest(
     (request) =>
       request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/v1/issues/${key}/comments`
+      new URL(request.url()).pathname === `/api/v2/issues/${key}/comments`
   );
 }
 
@@ -921,13 +922,13 @@ function getPaths(traffic: ApiRequests): string[] {
   ].sort();
 }
 
-/** The `ref`s of each GET /api/v1/reference-targets since the last `reset`, one list per request
+/** The `ref`s of each GET /api/v2/reference-targets since the last `reset`, one list per request
  *  and sorted, since a batch names a set. `traffic.requests` keeps every request the page sent,
  *  so the same read sent twice is two lists here, where `getPaths` keeps one path. */
 function referenceTargetReads(traffic: ApiRequests): string[][] {
   return traffic.requests.flatMap(({ method, path }) => {
     const sent = new URL(path, "http://ask-body.test");
-    return method === "GET" && sent.pathname === "/api/v1/reference-targets"
+    return method === "GET" && sent.pathname === "/api/v2/reference-targets"
       ? [sent.searchParams.getAll("ref").sort()]
       : [];
   });
@@ -968,7 +969,7 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       await expectLoadSettled(traffic);
       const reads = getPaths(traffic);
       expectReads(traffic, data, where);
-      const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
+      const text = `/api/v2/artifacts/${data.decisionsDocumentId}?include=text`;
       expect(reads).not.toContain(text);
       await button(card, "Change").click();
       // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
@@ -1035,17 +1036,27 @@ test("today's Decisions tab and Spec margin read every statement's first line in
  *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
-  const issue = `/api/v1/issues/${data.key}`;
-  const api = "/api/v1";
+  const issue = `/api/v2/issues/${data.key}`;
+  const api = "/api/v2";
+  // The issue page's one read of the issue: it asks for the details it draws (`getIssue`).
+  const issueRead = `${issue}?${[
+    "open_asks",
+    "children",
+    "progress",
+    "design_gates",
+    "reach",
+    "referenced_by_count",
+  ]
+    .map((name) => `include=${name}`)
+    .join("&")}`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
-  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
-  const askRead = (id: string) => `${api}/asks/${id}`;
+  const picture = `${api}/artifacts/${data.pictureArtifactId}/versions/1`;
+  const askRead = (id: string) => `${api}/asks/${id}?include=thread`;
   const shell = new Set([
     `${api}/agents`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
+    `${api}/asks`,
     `${api}/issues`,
-    `${api}/me/agents/state`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
@@ -1053,19 +1064,26 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   // These are present even with the Spec tab hidden: today's page keeps its margin mounted.
   const project = data.key.split("-")[0];
   const issuePage = new Set([
-    issue,
+    issueRead,
     `${issue}/asks?state=all`,
     `${issue}/comments`,
-    `${api}/me/state`,
+    `${api}/me/marks?kind=issue`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
+  // The decisions read the Decisions tab and the Spec margin send: the list with its open questions.
+  const decisionsRead = `${issue}/decisions?include=open_questions`;
+  // What a document's surface reads of the document: its own read, its text and its blocks (each
+  // an `include`), the versions its own read no longer carries (`GET /artifacts/{id}/versions`),
+  // and the plain read of the owner issue, which the page draws the document's place from.
   const document = new Set([
     picture,
     specArtifact,
-    `${specArtifact}/text`,
-    `${specArtifact}/blocks`,
+    `${specArtifact}?include=text`,
+    `${specArtifact}?include=blocks`,
+    `${specArtifact}/versions`,
+    issue,
     `${issue}/coverage`,
-    `${api}/me/documents/${data.specArtifactId}/read`,
+    `${api}/me/marks/document/${data.specArtifactId}`,
   ]);
   const askReads = new Set(
     [
@@ -1077,7 +1095,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   );
   const replyPaneReads = new Set([
     askRead(data.records.thread),
-    issue,
+    issueRead,
     `${issue}/comments`,
     `${issue}/messages`,
   ]);
@@ -1090,10 +1108,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const decisionsTab = surface === "decisions";
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
-    if (shell.has(sent.pathname)) return true;
-    if (sent.pathname === `${api}/me/replies`) {
+    if (shell.has(sent.pathname) || path === `${api}/me/marks?kind=agent`) return true;
+    if (sent.pathname === `${api}/me/threads`) {
       return (
-        sent.searchParams.get("kind") === "reply,agent" ||
+        sent.searchParams.getAll("kind").join(",") === INBOX_THREAD_KINDS.join(",") ||
         sent.searchParams.get("issue") === data.key
       );
     }
@@ -1116,7 +1134,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
+      if (path === decisionsRead) return true;
       // R21's one new read, which the count below holds to one batch of every statement.
       if (sent.pathname === `${api}/reference-targets`) return true;
       // A decision's text reads each reference it cites by its own link (`RefLink`), as main's
@@ -1137,7 +1155,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     return (
       conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
+      (path === `${issue}/asks?include=thread&state=all` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
@@ -1161,7 +1179,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (answers) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab || specSurface) expect(paths).toContain(decisionsRead);
 }
 
 interface Control {
@@ -1495,7 +1513,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
   // from one layout and the rest from another. The row does not catch a check that makes its
   // range first and reads a box in a later call, since the trap has fired by then. The held
   // write goes on after 10 s, so a check that waits for the read mark sees it land.
-  await page.route("**/api/v1/me/issues/*/state", async (route) => {
+  await page.route("**/api/v2/me/marks/issue/*", async (route) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 10_000);
     await promise;

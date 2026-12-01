@@ -42,7 +42,7 @@ const FROZEN_AT_MOST = 44;
 /** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
 /** The Inbox's one read, which the shell's count and the page share. */
-const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
+const INBOX_READ = /\/api\/v2\/asks\?(?:[^#]*&)?include=thread(?:&|$)/;
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {

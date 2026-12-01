@@ -67,7 +67,7 @@ test("a live socket's upgrade that never finishes does not keep the page from go
     const { emit, page } = eventPage();
     const traffic = watch(page);
     emit("request", request("http://127.0.0.1/ws/live"));
-    const read = request("http://127.0.0.1/api/v1/issues/LAY-3");
+    const read = request("http://127.0.0.1/api/v2/issues/LAY-3");
     emit("request", read);
     emit("requestfinished", read);
     return { quiet: traffic.quietFor(0), watcher };
@@ -83,7 +83,7 @@ test("a read still in flight keeps the page from going quiet", () => {
     ends.map((end) => {
       const { emit, page } = eventPage();
       const traffic = watch(page);
-      const read = request("http://127.0.0.1/api/v1/issues/LAY-3");
+      const read = request("http://127.0.0.1/api/v2/issues/LAY-3");
       emit("request", read);
       const inFlight = traffic.quietFor(0);
       emit(end, read);
@@ -106,7 +106,7 @@ test("a request that a navigation leaves with no answer does not keep the page f
   const quiet = watchers.map(([watcher, watch]) => {
     const { emit, page } = eventPage();
     const traffic = watch(page);
-    emit("request", request("http://127.0.0.1/api/v1/signins"));
+    emit("request", request("http://127.0.0.1/api/v2/me/signins"));
     const load = request("http://127.0.0.1/issues/LAY-3", true);
     emit("request", load);
     const loading = traffic.quietFor(0);
@@ -123,12 +123,12 @@ test("a request that a navigation leaves with no answer does not keep the page f
 // path under `/ws/` is the socket, and a path that holds `ws` anywhere else is a read like any
 // other.
 test("a path under /ws/ is the live socket, and no other path is", () => {
-  const paths = ["/ws/live", "/api/v1/ws/x", "/wsx"];
+  const paths = ["/ws/live", "/api/v2/ws/x", "/wsx"];
   expect(
     paths.map((path) => ({ path, socket: isLiveSocket(new URL(path, "http://127.0.0.1")) }))
   ).toEqual([
     { path: "/ws/live", socket: true },
-    { path: "/api/v1/ws/x", socket: false },
+    { path: "/api/v2/ws/x", socket: false },
     { path: "/wsx", socket: false },
   ]);
 });
@@ -140,6 +140,6 @@ test("only a navigation of the page's main frame loads a new document into it", 
   const { page } = eventPage();
   const load = request("http://127.0.0.1/issues/LAY-3", true);
   const framed = { ...load, frame: () => ({}) } as unknown as Request;
-  const read = request("http://127.0.0.1/api/v1/issues/LAY-3");
+  const read = request("http://127.0.0.1/api/v2/issues/LAY-3");
   expect([load, framed, read].map((one) => loadsDocument(page, one))).toEqual([true, false, false]);
 });

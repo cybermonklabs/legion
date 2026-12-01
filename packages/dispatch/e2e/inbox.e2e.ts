@@ -1895,7 +1895,7 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${first.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${first.key}`
     );
     await controls.getByLabel(`Priority of ${first.key}`).selectOption("0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
@@ -1955,8 +1955,8 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 
     const put = page.waitForRequest(
       (request) =>
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${snoozed.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${snoozed.id}`
     );
     await (await askControls(page, snoozed.id))
       .getByLabel(`Snooze ${deferred.key}`)

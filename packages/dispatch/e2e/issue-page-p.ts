@@ -1,17 +1,14 @@
-import type { IssueDecisions } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
   getIssue,
   patchIssue,
-  userHeaders,
 } from "./api";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
@@ -328,18 +325,6 @@ export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
 }
 
-/** The issue's decisions as the server reads them for alice, each with `waiting_review`
- *  (`GET /api/v1/issues/{key}/decisions`). `e2e/api.ts` wraps no read of the route, so this is a
- *  plain fetch with her sign-in, as `e2e/bare-references.e2e.ts` reads an issue. */
-export async function issueDecisions(key: string): Promise<IssueDecisions> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/decisions`;
-  const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders("alice") });
-  if (!response.ok) {
-    throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as IssueDecisions;
-}
-
 /** Details, the drawer over the right of the page. */
 export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
@@ -418,8 +403,8 @@ export async function holdReviewReads(
   key: string,
   artifactId: string
 ): Promise<HeldReviewReads> {
-  const issue = `/api/v1/issues/${key}`;
-  const artifact = `/api/v1/artifacts/${artifactId}`;
+  const issue = `/api/v2/issues/${key}`;
+  const artifact = `/api/v2/artifacts/${artifactId}`;
   const released = Promise.withResolvers<void>();
   let holding = false;
   let issueReads = 0;

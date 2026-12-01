@@ -243,13 +243,13 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   // A person's comment is a node of the outline; a thread no person wrote in is the history's
   // and draws no row (`agents-only.ts`), so the text is the reader's own.
   const comment = await createComment(world.host.key, { body: readingText(world) });
-  // What each one-reference read asked for (`GET /api/v1/references?to=`): the row names a bare
+  // What each one-reference read asked for (`GET /api/v2/references?to=`): the row names a bare
   // key, an address and a short id from the page's one batched read, so none of them is asked
   // for on its own (`plain-text.tsx`'s `useReferenceNames`).
   const askedAlone: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/references") askedAlone.push(url.searchParams.get("to") ?? "");
+    if (url.pathname === "/api/v2/references") askedAlone.push(url.searchParams.get("to") ?? "");
   });
 
   await withIssuePage(page.context(), READER);

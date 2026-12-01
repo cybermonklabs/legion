@@ -1308,7 +1308,7 @@ test("at 360 px the Repository line puts its own refusal and the server's under 
     expect(await refusalBelowBox(control, own)).toEqual({ below: true, insideCell: true });
 
     const refusal = "repo must be owner/name, said the server";
-    await page.route(`**/api/v1/issues/${issue.key}`, (route) =>
+    await page.route(`**/api/v2/issues/${issue.key}`, (route) =>
       route.request().method() === "PATCH"
         ? route.fulfill({
             body: JSON.stringify({ code: "INVALID_ISSUE", error: refusal }),

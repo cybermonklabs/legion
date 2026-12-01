@@ -175,7 +175,7 @@ async function expectRefusalControlsLeast(
     await withIssuePage(context, READER);
     const refusing = await context.newPage();
     await refusing.setViewportSize({ height: size.height, width: size.width });
-    await refusing.route(`**/api/v1/issues/${key}/comments`, (route) =>
+    await refusing.route(`**/api/v2/issues/${key}/comments`, (route) =>
       route.request().method() === "POST"
         ? route.fulfill({
             body: JSON.stringify({ code: "UNAVAILABLE", error: "Dispatch is down." }),
@@ -749,10 +749,10 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-/** The id of the reply whose words are `words` that Dispatch holds to message `turn` of issue
- *  `key`, once it holds one: a reply to a message is a message (`send-request.ts`), which the
- *  root's read lists among its replies with `in_reply_to` naming the turn it answers. */
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+/** The id of the reply whose words are `words` that Dispatch holds to message `turn`, once it holds
+ *  one: a reply to a message is a message (`send-request.ts`), which the root's read lists among
+ *  its replies with `in_reply_to` naming the turn it answers. */
+async function replyToMessage(turn: string, words: string): Promise<string> {
   const read = async () =>
     ((await getMessage(turn)).replies ?? []).find(
       (one) => one.body === words && one.in_reply_to === turn
@@ -782,7 +782,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const sent = await replyToMessage(seeded.daemon.id, words);
     const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
@@ -894,7 +894,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
     // Every live process serves a build the page does not run, so each load shows the update
     // banner, the float that the foot's page layer publishes for (`routeFloats` in
     // `e2e/foot-floats.ts`).
-    await page.route("**/api/v1/dashboard/builds", (route) =>
+    await page.route("**/api/v2/dashboard-builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
       })
@@ -1515,7 +1515,8 @@ test("the end of the outline on screen for a second marks the issue read", async
   test.setTimeout(120_000);
   await phase(browser, seedReadMarks, async (page, seeded) => {
     // The read mark's write of each issue the row reads (`IssueReadMark.tsx`).
-    const stateWrites = (key: string) => watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
+    const stateWrites = (key: string) =>
+      watchWrites(page, "PATCH", `/api/v2/me/marks/issue/${key}`);
     const fortyWrites = stateWrites(seeded.forty.key);
     const shortWrites = stateWrites(seeded.short);
     const specWrites = stateWrites(seeded.spec);
@@ -1643,7 +1644,7 @@ test.skip("the end of the outline on screen for a second marks the issue read, a
 }, async ({ browser }) => {
   await phase(browser, seedPastFifty, async (page, seeded) => {
     const { key } = seeded;
-    const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
+    const writes = watchWrites(page, "PATCH", `/api/v2/me/marks/issue/${key}`);
     const head = (await getIssueEvents(key, { limit: 1, sort: "-seq" }))[0]?.seq ?? 0;
     const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
     expect(await mark(), "the seed left the issue read for the reader").toBeLessThan(head);
@@ -1764,13 +1765,16 @@ async function commentOnStatement(
     composerField(page),
     `the box's placeholder on ${one.what} is not the statement's own`
   ).toHaveAttribute("placeholder", CONTROL_LABELS.statement_placeholder);
-  const writes = watchWrites(page, "POST", `/api/v1/issues/${seeded.key}/comments`);
+  const writes = watchWrites(page, "POST", `/api/v2/issues/${seeded.key}/comments`);
   // The page's read of the issue's comments that holds the new one: the read the outline and each
-  // view draw a comment from.
+  // view draw a comment from, the comments themselves or the pages of comment threads.
   const read = page.waitForResponse(
     async (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/comments` &&
+      [
+        `/api/v2/issues/${seeded.key}/comments`,
+        `/api/v2/issues/${seeded.key}/comment-threads`,
+      ].includes(new URL(response.url()).pathname) &&
       (await response.text().catch(() => "")).includes(one.words)
   );
   await page.keyboard.type(one.words);
@@ -1997,7 +2001,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     // Every live process serves a build the page does not run, so the load shows the update
     // banner, the float that the foot's page layer publishes for (`routeFloats` in
     // `e2e/foot-floats.ts`).
-    await page.route("**/api/v1/dashboard/builds", (route) =>
+    await page.route("**/api/v2/dashboard-builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
       })

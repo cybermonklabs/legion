@@ -11,6 +11,7 @@ import {
   getArtifactVersion,
   getAsk,
   getIssue,
+  getIssueDecisions,
   patchIssue,
   requestApproval,
   reviewArtifact,
@@ -43,7 +44,6 @@ import {
   holdReviewReads,
   IPHONE_13,
   identityBand,
-  issueDecisions,
   issueHeader,
   LABELS_READING,
   type LabelsAgainstTheCount,
@@ -83,8 +83,8 @@ import { asUser } from "./users";
  */
 
 /** The person the server resolves the ask `askId` to (`waiting_on_person`): whoever it was handed
- *  to, else the issue's assignee, else the project's default assignee. `GET /api/v1/asks/{id}`
- *  answers `AskRead`, whose `ask` carries `waiting_on_person`, resolved at read time: the stored
+ *  to, else the issue's assignee, else the project's default assignee. `GET /api/v2/asks/{id}`
+ *  answers `AskV2`, which carries `waiting_on_person`, resolved at read time: the stored
  *  row holds no such field (`packages/contracts/src/dispatch-api-asks.ts`). */
 async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
   return (await getAsk(askId)).waiting_on_person;
@@ -103,7 +103,7 @@ function focusedTestId(page: Page): Promise<string> {
 
 /** Whether `request` is a write of `key`'s own fields whose body holds `field`. */
 function writesField(request: Request, key: string, field: string): boolean {
-  if (request.method() !== "PATCH" || new URL(request.url()).pathname !== `/api/v1/issues/${key}`)
+  if (request.method() !== "PATCH" || new URL(request.url()).pathname !== `/api/v2/issues/${key}`)
     return false;
   const body: unknown = request.postDataJSON();
   return typeof body === "object" && body !== null && field in body;
@@ -1022,7 +1022,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       name: "decisions.md",
     });
     expect(
-      ((await issueDecisions(decided.key)).decisions ?? []).map((decision) => ({
+      ((await getIssueDecisions(decided.key, { login: "alice" })).items ?? []).map((decision) => ({
         names: (decision.links ?? []).map((link) => link.to.block_id),
         waiting: decision.waiting_review,
       })),
@@ -1159,7 +1159,7 @@ test("a press on the status straight out of the title's editor lands on the stat
       if (writesField(request, seeded.key, "status")) statusWrites += 1;
     };
     page.on("request", countStatusWrite);
-    const held = `**/api/v1/issues/${seeded.key}`;
+    const held = `**/api/v2/issues/${seeded.key}`;
     const release = Promise.withResolvers<void>();
     let holding = false;
     await page.route(held, async (route) => {
@@ -1414,7 +1414,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
 
     // A refused write: the digit and the picker are one write, so the refusal is said once, in
     // the header, with Retry, and the issue keeps its priority.
-    const refused = `**/api/v1/issues/${key}`;
+    const refused = `**/api/v2/issues/${key}`;
     await page.route(refused, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
@@ -1437,7 +1437,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     const pickerRefused = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
+        new URL(response.url()).pathname === `/api/v2/issues/${key}` &&
         response.status() === 400
     );
     await priority.selectOption("3");
@@ -1455,7 +1455,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     // header's own control; both hold after a new load.
     const write = page.waitForRequest(
       (request) =>
-        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`
+        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v2/issues/${key}`
     );
     await page.keyboard.press("2");
     expect((await write).postDataJSON()).toEqual({ priority: 2 });
@@ -1464,8 +1464,8 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await focusThePage(page);
     const pinned = page.waitForResponse(
       (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === `/api/v1/me/issues/${key}/state`
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === `/api/v2/me/marks/issue/${key}`
     );
     await page.keyboard.press("Shift+P");
     await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
@@ -1553,7 +1553,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     // A status picked while its write is held in flight leaves the priority taking input, and
     // the palette offers Set priority with it, as the issue's line sends that write after the
     // status's. Escape closes the palette before the status's write is let go.
-    const held = `**/api/v1/issues/${key}`;
+    const held = `**/api/v2/issues/${key}`;
     const release = Promise.withResolvers<void>();
     let holding = 0;
     await page.route(held, async (route) => {
@@ -2187,7 +2187,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
 
     const held: (() => void)[] = [];
     const writes: unknown[] = [];
-    await page.route(`**/api/v1/issues/${key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
         return;
@@ -2234,7 +2234,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
       release();
       await framesDrawn(page, 2);
     }
-    await page.unroute(`**/api/v1/issues/${key}`);
+    await page.unroute(`**/api/v2/issues/${key}`);
     await expect
       .poll(async () => (await getIssue(key)).status, {
         message: "the status picked last is not the issue's status",
@@ -2776,11 +2776,11 @@ test("Details closed after an answer elsewhere removed Approve leaves the focus 
 });
 
 /** The documents the page sends a review of, in the order it sends them: each `POST` of
- *  `/api/v1/artifacts/{id}/reviews`, the write Approve and Request changes make. */
+ *  `/api/v2/artifacts/{id}/reviews`, the write Approve and Request changes make. */
 function reviewsSent(page: Page): string[] {
   const sent: string[] = [];
   page.on("request", (request) => {
-    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/reviews$/.exec(
+    const reviewed = /^\/api\/v2\/artifacts\/([^/]+)\/reviews$/.exec(
       new URL(request.url()).pathname
     );
     if (request.method() === "POST" && reviewed !== null) {
@@ -3278,7 +3278,7 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(page, `**/api/v2/artifacts/${seeded.specArtifactId}/reviews`);
 
     await approve.focus();
     await expect(approve).toBeFocused();
@@ -3456,7 +3456,7 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     await approve.focus();
     await expect(approve).toBeFocused();
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(page, `/api/v2/artifacts/${seeded.specArtifactId}/reviews`, 201);
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(
@@ -3541,7 +3541,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await expect(submit).toBeFocused();
 
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(page, `/api/v2/artifacts/${seeded.specArtifactId}/reviews`, 201);
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(
@@ -3686,8 +3686,8 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
     for (const [line, address, method, refuse] of [
       [
         "the pin's",
-        `**/api/v1/me/issues/${key}/state`,
-        "PUT",
+        `**/api/v2/me/marks/issue/${key}`,
+        "PATCH",
         async () => {
           const trigger = header.getByRole("button", {
             exact: true,
@@ -3701,7 +3701,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
       ],
       [
         "the issue's",
-        `**/api/v1/issues/${key}`,
+        `**/api/v2/issues/${key}`,
         "PATCH",
         async () => {
           await editTitleButton(page).focus();

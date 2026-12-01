@@ -125,11 +125,21 @@ import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
 import { settledScrollTop } from "./mermaid-helpers";
+import { isBlocksRead } from "./reads";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+/** The reads the Spec view's rows wait on, which a row holds or refuses: the blocks of the spec
+ *  document (`GET /api/v2/artifacts/{id}?include=blocks`) and the issue's coverage. */
+function isSpecRead(url: URL, seeded: { key: string; specArtifactId: string }): boolean {
+  return (
+    isBlocksRead(url, seeded.specArtifactId) ||
+    url.pathname === `/api/v2/issues/${seeded.key}/coverage`
+  );
+}
 
 /**
  * The Spec view's rows of the new issue page: the issue's three sentences, the Contents list and
@@ -1999,14 +2009,10 @@ test("the Spec view opened at its address with its statements' reads refused put
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const refused = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
     // Every read of the spec's blocks and of the coverage is refused, from the page's first load
     // on.
     await page.route(
-      (url) => refused.has(url.pathname),
+      (url) => isSpecRead(url, seeded),
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 })
     );
@@ -2104,11 +2110,7 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     // A comment of the issue, with the coverage read and the spec's blocks read held until the
     // comment's row is drawn.
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean => isSpecRead(url, seeded);
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
@@ -2199,11 +2201,7 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
     const body = issuePage(page).locator("[data-spec-body]");
     const statements = body.locator("[data-spec-statement]");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean => isSpecRead(url, seeded);
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
@@ -2476,7 +2474,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
+      ["coverage", "decisions", "checks"].map((read) => `/api/v2/issues/${seeded.key}/${read}`)
     );
     const countRead = (url: URL): boolean => countPaths.has(url.pathname);
     /** Holds every read the counts come from, from now until the call it hands back. */

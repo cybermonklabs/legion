@@ -26,7 +26,7 @@ async function send(page: Page, issueKey: string) {
   const answer = page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
-      new URL(candidate.url()).pathname === `/api/v1/issues/${issueKey}/comments`
+      new URL(candidate.url()).pathname === `/api/v2/issues/${issueKey}/comments`
   );
   await page
     .getByRole("form", { name: "Comment composer" })

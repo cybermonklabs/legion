@@ -119,9 +119,7 @@ export async function awaitSeededCheckStates(
   const deadline = Date.now() + 20_000;
   for (;;) {
     const read = await getIssueResults(issueKey);
-    const seen = new Map(
-      read.items.map((check) => [check.block_id, checkStanding(check).state])
-    );
+    const seen = new Map(read.items.map((check) => [check.block_id, checkStanding(check).state]));
     if ([...wanted].every(([block, state]) => seen.get(block) === state)) return;
     if (Date.now() > deadline) {
       throw new Error(
@@ -203,7 +201,7 @@ export async function seedSessions(
 }
 
 /** The heading block of each decision, in document order: the block id
- *  `GET /api/v1/issues/{key}/decisions` answers each decision under. */
+ *  `GET /api/v2/issues/{key}/decisions` answers each decision under. */
 async function decisionBlockIds(artifactId: string, count: number): Promise<string[]> {
   const ids: string[] = [];
   for (const heading of decisionHeadings(count)) {

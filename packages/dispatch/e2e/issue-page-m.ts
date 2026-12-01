@@ -1,13 +1,8 @@
-import type {
-  GraphReferences,
-  PlanRecordInput,
-  PlanTaskInput,
-  StepExperimentInput,
-} from "@legion/contracts";
+import type { PlanRecordInput, PlanTaskInput, StepExperimentInput } from "@legion/contracts";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { HandoffBodies, IssueDetails } from "../web/src/api/types";
+import type { HandoffBodies, IssueDetails, ReferencesV2 } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -538,11 +533,11 @@ export interface StepsReads {
   sentAt(index: number): number | undefined;
 }
 
-/** Watches the page's reads of issue `key`'s steps (`GET /api/v1/issues/<key>/steps`) from the
+/** Watches the page's reads of issue `key`'s steps (`GET /api/v2/issues/<key>/step-tasks`) from the
  *  call on, so a row calls it before the page could send one. A read the network failed counts
  *  as answered, as one with a status does: either way it is no longer out. */
 export function watchStepsReads(page: Page, key: string): StepsReads {
-  const path = `/api/v1/issues/${key}/steps`;
+  const path = `/api/v2/issues/${key}/step-tasks`;
   const reads: {
     answeredAt: number | undefined;
     readonly request: Request;
@@ -709,7 +704,7 @@ async function putAsDaemon(
 /**
  * Writes the experiment and the variant of run `id` of issue `key`, as the Legion daemon of the
  * issue's project writes them after it has written the run
- * (`PUT /api/v1/issues/{key}/steps/{id}/experiment`, `putAsDaemon`).
+ * (`PUT /api/v2/issues/{key}/steps/{id}/experiment`, `putAsDaemon`).
  */
 export async function putStepExperiment(
   key: string,
@@ -721,7 +716,7 @@ export async function putStepExperiment(
     ...drawn,
   };
   await putAsDaemon(
-    "/api/v1/issues/{key}/steps/{id}/experiment",
+    "/api/v2/issues/{key}/steps/{id}/experiment",
     { id, key },
     input,
     `write the experiment of run ${id} of ${key}`
@@ -731,7 +726,7 @@ export async function putStepExperiment(
 /**
  * Writes the plan the first run of issue `key` ran from, with its tasks `tasks` in their order,
  * as the Legion daemon of the issue's project writes it when the run's work starts
- * (`PUT /api/v1/issues/{key}/plans/{id}`, `putAsDaemon`): an owner's plan at version 1 of its
+ * (`PUT /api/v2/issues/{key}/plans/{id}`, `putAsDaemon`): an owner's plan at version 1 of its
  * document. The read of the steps takes each task's steps and needs from the plan alone and opens
  * no document, so the plan names a document id no artifact holds, as the server's own tests of
  * that read do. A task written with no `needs` has them not recorded, as a daemon of the release
@@ -747,7 +742,7 @@ export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void
     version: 1,
   };
   await putAsDaemon(
-    "/api/v1/issues/{key}/plans/{id}",
+    "/api/v2/issues/{key}/plans/{id}",
     { id: crypto.randomUUID(), key },
     input,
     `write the plan of ${key}`
@@ -756,15 +751,15 @@ export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void
 
 /**
  * What references `reference`, as the references read answers it under the agent bearer
- * (`GET /api/v1/references?to=`), which the list of what references a row reads. A document's
+ * (`GET /api/v2/references?to=`), which the list of what references a row reads. A document's
  * mention reaches it once the document's index has placed the mention in its block, after the
  * version that holds it is written, and the list reads it once, when the reader opens it, so a
  * seed waits on this for such a mention before the page loads. It throws, naming the reference,
  * the status and the body, where the answer is not ok.
  */
-export async function referencesTo(reference: string): Promise<GraphReferences> {
+export async function referencesTo(reference: string): Promise<ReferencesV2> {
   const response = await fetch(
-    new URL(routeUrl("/api/v1/references", {}, { to: reference }), baseUrl),
+    new URL(routeUrl("/api/v2/references", {}, { to: reference }), baseUrl),
     { headers: { Authorization: `Bearer ${e2eAgentToken}` } }
   );
   if (!response.ok) {
@@ -772,5 +767,5 @@ export async function referencesTo(reference: string): Promise<GraphReferences> 
       `read what references ${reference} failed: ${response.status} ${await response.text()}`
     );
   }
-  return (await response.json()) as GraphReferences;
+  return (await response.json()) as ReferencesV2;
 }

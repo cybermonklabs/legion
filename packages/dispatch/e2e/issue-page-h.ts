@@ -231,7 +231,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
     blockTitles.push(waiter.title);
   }
   // The spec's request waits on ONE's assignee, alice, until she hands it on to bob, who has
-  // signed in (`PUT /api/v1/asks/{id}/asked-of`).
+  // signed in (`PATCH /api/v2/asks/{id}`, `asked_of`).
   const requested = await requestApproval(
     one.primary_artifact_id ?? "",
     { summary: "Read it back." },

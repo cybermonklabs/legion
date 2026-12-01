@@ -192,60 +192,68 @@ type shotCorpus struct {
 	statements []string
 }
 
-// shotReadPaths is the path this test sends each route of the list at, in its corpus, with the
-// query the dashboard sends it with where the route reads one.
-func shotReadPaths(c shotCorpus) map[string]string {
+// shotReadPaths are the paths this test sends each route of the list at, in its corpus, with the
+// query the dashboard sends it with where the route reads one. One `/api/v2` route answers a read
+// in each shape its `include` or a member of its query asks for (a document's blocks and its text,
+// an issue with and without its details, the person's marks of each kind), so such a route is
+// sent every shape the pages read it in.
+func shotReadPaths(c shotCorpus) map[string][]string {
+	issue := "/api/v2/issues/" + c.issue
+	details := "?include=open_asks&include=children&include=progress&include=design_gates&include=reach&include=referenced_by_count"
 	// The person page of the signed-in person, as the visual seed's person row opens it.
-	return map[string]string{
-		"/api/v1/agents":                              "/api/v1/agents",
-		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
-		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
-		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
-		"/api/v1/artifacts/{id}/blocks":               "/api/v1/artifacts/" + c.spec + "/blocks",
-		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
-		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
-		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
-		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
-		"/api/v1/broadcasts":                          "/api/v1/broadcasts",
-		"/api/v1/broadcasts/{id}":                     "/api/v1/broadcasts/" + c.broadcast,
-		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
-		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
-		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
-		"/api/v1/inbox":                               "/api/v1/inbox",
-		"/api/v1/issues":                              "/api/v1/issues",
-		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
-		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
-		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
-		"/api/v1/issues/{key}/comments":               "/api/v1/issues/" + c.issue + "/comments",
-		"/api/v1/issues/{key}/coverage":               "/api/v1/issues/" + c.issue + "/coverage",
-		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
-		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
-		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
-		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
-		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
-		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
-		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
-		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
-		"/api/v1/me/answers":                          "/api/v1/me/answers",
-		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
-		"/api/v1/me/replies":                          "/api/v1/me/replies",
-		"/api/v1/me/state":                            "/api/v1/me/state",
-		"/api/v1/people/{login}/nodes":                "/api/v1/people/" + shotPerson + "/nodes?limit=50&offset=0",
-		"/api/v1/priorities":                          "/api/v1/priorities",
-		"/api/v1/priorities/{id}/history":             "/api/v1/priorities/" + c.priority + "/history",
-		"/api/v1/projects":                            "/api/v1/projects",
-		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
-		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
-		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
-		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
-		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
-		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
-		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
-		"/api/v1/settings/delivery":                   "/api/v1/settings/delivery",
-		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
-		"/api/v1/signins":                             "/api/v1/signins",
-		"/api/v1/whoami":                              "/api/v1/whoami",
+	return map[string][]string{
+		"/api/v2/agents":                       {"/api/v2/agents"},
+		"/api/v2/agents/{session_id}/messages": {"/api/v2/agents/planner/messages"},
+		"/api/v2/artifacts/{id}": {
+			"/api/v2/artifacts/" + c.spec,
+			"/api/v2/artifacts/" + c.spec + "?include=blocks",
+			"/api/v2/artifacts/" + c.spec + "?include=text",
+		},
+		"/api/v2/artifacts/{id}/asks":        {"/api/v2/artifacts/" + c.runbook + "/asks"},
+		"/api/v2/artifacts/{id}/comments":    {"/api/v2/artifacts/" + c.runbook + "/comments"},
+		"/api/v2/artifacts/{id}/subscribers": {"/api/v2/artifacts/" + c.runbook + "/subscribers"},
+		"/api/v2/asks":                       {"/api/v2/asks?include=thread&include=mark"},
+		"/api/v2/asks/{id}": {
+			"/api/v2/asks/" + c.ask,
+			"/api/v2/asks/" + c.ask + "?include=thread",
+		},
+		"/api/v2/broadcasts":                          {"/api/v2/broadcasts"},
+		"/api/v2/broadcasts/{id}":                     {"/api/v2/broadcasts/" + c.broadcast},
+		"/api/v2/credential-grants":                   {"/api/v2/credential-grants"},
+		"/api/v2/credential-requests":                 {"/api/v2/credential-requests"},
+		"/api/v2/issues":                              {"/api/v2/issues"},
+		"/api/v2/issues/{key}":                        {issue, issue + details},
+		"/api/v2/issues/{key}/artifacts":              {issue + "/artifacts"},
+		"/api/v2/issues/{key}/asks":                   {issue + "/asks?state=all", issue + "/asks?include=thread&state=all"},
+		"/api/v2/issues/{key}/checks":                 {issue + "/checks"},
+		"/api/v2/issues/{key}/comments":               {issue + "/comments"},
+		"/api/v2/issues/{key}/coverage":               {issue + "/coverage"},
+		"/api/v2/issues/{key}/decisions":              {issue + "/decisions"},
+		"/api/v2/issues/{key}/events":                 {issue + "/events"},
+		"/api/v2/issues/{key}/handoffs":               {issue + "/handoffs"},
+		"/api/v2/issues/{key}/references":             {issue + "/references"},
+		"/api/v2/issues/{key}/subscribers":            {issue + "/subscribers"},
+		"/api/v2/me":                                  {"/api/v2/me"},
+		"/api/v2/me/agent-tokens":                     {"/api/v2/me/agent-tokens"},
+		"/api/v2/me/answers":                          {"/api/v2/me/answers"},
+		"/api/v2/me/marks":                            {"/api/v2/me/marks?kind=agent", "/api/v2/me/marks?kind=issue"},
+		"/api/v2/me/marks/{kind}/{id}":                {"/api/v2/me/marks/document/" + c.spec},
+		"/api/v2/me/signins":                          {"/api/v2/me/signins"},
+		"/api/v2/me/threads":                          {"/api/v2/me/threads"},
+		"/api/v2/nodes":                               {"/api/v2/nodes?limit=50&offset=0&person=" + shotPerson},
+		"/api/v2/priorities":                          {"/api/v2/priorities"},
+		"/api/v2/priorities/{id}/acts":                {"/api/v2/priorities/" + c.priority + "/acts"},
+		"/api/v2/projects":                            {"/api/v2/projects", "/api/v2/projects?include=default_assignee"},
+		"/api/v2/projects/{key}/architecture-sources": {"/api/v2/projects/" + c.project + "/architecture-sources"},
+		"/api/v2/projects/{key}/artifacts": {
+			"/api/v2/projects/" + c.project + "/artifacts",
+			"/api/v2/projects/" + c.project + "/artifacts?issue=none&slug=" + c.runbookSlug,
+		},
+		"/api/v2/projects/{key}/legion/daemon": {"/api/v2/projects/" + c.project + "/legion/daemon"},
+		"/api/v2/reference-targets":            {"/api/v2/" + strings.TrimPrefix(referenceTargetsOf(c.statements...), "/api/v1/")},
+		"/api/v2/references":                   {"/api/v2/references?to=dispatch://" + c.issue},
+		"/api/v2/settings/credential-broker":   {"/api/v2/settings/credential-broker"},
+		"/api/v2/settings/delivery":            {"/api/v2/settings/delivery"},
 	}
 }
 
@@ -572,20 +580,18 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 
 	for _, pattern := range listed.Reads {
-		target, held := paths[pattern]
-		if !held {
-			continue
+		for _, target := range paths[pattern] {
+			response, ran := shotRead(t, handler, served, statements, cookie, target)
+			if response.Code != http.StatusOK {
+				t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
+				continue
+			}
+			violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)
+			for _, violation := range violations {
+				t.Error(violation)
+			}
+			record(shotReadChannel, seen)
 		}
-		response, ran := shotRead(t, handler, served, statements, cookie, target)
-		if response.Code != http.StatusOK {
-			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
-			continue
-		}
-		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)
-		for _, violation := range violations {
-			t.Error(violation)
-		}
-		record(shotReadChannel, seen)
 	}
 	if !written[shotReadChannel]["text_trees"] {
 		t.Error("no read stored a display tree: the tracer saw none of the detached writes it exists to see")
@@ -598,13 +604,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		}
 		handler.ServeHTTP(w, r)
 	})
-	if _, ran := shotRead(t, planted, served, statements, cookie, "/api/v1/projects"); !slices.ContainsFunc(
-		violationsOnly(shotWriteViolations(shotReadChannel, "GET /api/v1/projects", ran)),
+	if _, ran := shotRead(t, planted, served, statements, cookie, "/api/v2/projects"); !slices.ContainsFunc(
+		violationsOnly(shotWriteViolations(shotReadChannel, "GET /api/v2/projects", ran)),
 		func(violation string) bool {
-			return strings.HasPrefix(violation, "GET /api/v1/projects wrote projects: ")
+			return strings.HasPrefix(violation, "GET /api/v2/projects wrote projects: ")
 		},
 	) {
-		t.Errorf("a write planted in GET /api/v1/projects was not named by the read and its table among %d statements: %v", len(ran), ran)
+		t.Errorf("a write planted in GET /api/v2/projects was not named by the read and its table among %d statements: %v", len(ran), ran)
 	}
 
 	// The live views, each on the socket a page opens, over the deploy runs and the merged pull

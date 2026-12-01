@@ -673,14 +673,17 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     const reference = `dispatch://${seed.key}/ask/${ask}`;
     const reads = watchApiRequests(page);
     const askReads = () =>
-      reads.requests.filter((sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`)
-        .length;
+      reads.requests.filter(
+        (sent) =>
+          sent.method === "GET" &&
+          new URL(sent.path, "http://dashboard").pathname === `/api/v2/asks/${ask}`
+      ).length;
     const referenceReads = () =>
       reads.requests.filter((sent) => {
         const url = new URL(sent.path, "http://dashboard");
         return (
           sent.method === "GET" &&
-          url.pathname === "/api/v1/references" &&
+          url.pathname === "/api/v2/references" &&
           url.searchParams.get("to") === reference
         );
       }).length;
@@ -707,7 +710,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(answer, "opening Details took the focus off the question").toBeFocused();
     await expect
       .poll(askReads, {
-        message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
+        message: `opening Details on the focused question sent no GET /api/v2/asks/${ask}`,
       })
       .toBeGreaterThan(0);
     const facts = marginShell(page).getByTestId("focused-node-facts");
@@ -727,7 +730,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(references).toHaveAttribute("aria-expanded", "true");
     await expect
       .poll(referenceReads, {
-        message: `opening the question's references sent no GET /api/v1/references?to=${reference}`,
+        message: `opening the question's references sent no GET /api/v2/references?to=${reference}`,
       })
       .toBeGreaterThan(0);
   });
@@ -813,9 +816,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
         .map((sent) => new URL(sent.path, "http://dashboard"))
         .filter(
           (sent) =>
-            (sent.pathname === `/api/v1/issues/${seed.key}/comments` &&
+            (sent.pathname === `/api/v2/issues/${seed.key}/comments` &&
               !sent.searchParams.has("artifact")) ||
-            sent.pathname === `/api/v1/issues/${seed.key}/messages`
+            sent.pathname === `/api/v2/issues/${seed.key}/messages`
         )
         .map((sent) => `${sent.pathname}${sent.search}`),
       "the press on Dashboard read the issue's whole comments or messages list"

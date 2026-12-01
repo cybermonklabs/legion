@@ -242,7 +242,7 @@ test("a document's address written with its current name, which is not its slug,
   });
   expect(uploaded.artifact.slug).toBe("notes-md");
   const renamed = "launch-notes";
-  const correction = await fetch(new URL(`/api/v1/artifacts/${uploaded.artifact.id}`, baseUrl), {
+  const correction = await fetch(new URL(`/api/v2/artifacts/${uploaded.artifact.id}`, baseUrl), {
     body: JSON.stringify({ name: renamed }),
     headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
     method: "PATCH",
@@ -314,7 +314,7 @@ test("a document's address written with its current name, which is not its slug,
 // record of (here, a message sent to it), so its reference still links; an id no agent ever held
 // reads as its words; and a session the registry lists reads as its title. The comment and the
 // editor read the one answer (`reference-target.ts`'s `useReferenceData`, the registry and the
-// batched `GET /api/v1/agents/known`), so they agree.
+// batched `GET /api/v2/known-sessions`), so they agree.
 // SLOW(>=2s): two page loads, each waiting for the listed session's title before it reads.
 test("a session Dispatch holds a record of links though it has ended, a listed one reads as its title, and one nobody held reads as its words", async ({
   browser,
@@ -404,7 +404,7 @@ test("a session renamed after it was picked reads as its new name in the pill an
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${host.key}/comments`
+        new URL(response.url()).pathname === `/api/v2/issues/${host.key}/comments`
     );
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
     const stored = (await (await sent).json()) as { body: string; id: string };
