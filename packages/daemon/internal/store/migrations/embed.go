@@ -81,10 +81,12 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261127171352_production_check_look_id.up.sql
 //   - 20261127193428_claim_left.up.sql
 //   - 20261127204213_design_gate_verdict.up.sql
+//   - 20261128145833_plan_step_agent.up.sql
 //   - 20261128211638_step_owner_told.up.sql
 //   - 20261129041016_drop_merge_holds.up.sql
 //   - 20261129140936_pull_request_conflict_notice.up.sql
 //   - 20261130114611_claim_start_work.up.sql
+//   - 20261130141611_observed_step_role.up.sql
 //   - 20261201044339_plan_step_leave_session.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
