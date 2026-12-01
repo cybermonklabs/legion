@@ -17,9 +17,10 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
-import { AgentName, type AgentStateWords } from "../refs/AgentName";
+import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
+import type { AgentStateWords } from "../refs/SessionName";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,

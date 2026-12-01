@@ -2,21 +2,23 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { useLocation, useNavigate } from "react-router-dom";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  borderTransparent,
-  focusVisibleRing,
   pageDecisionText,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
-  pageInkText,
   pageMenu,
   pageMenuItem,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
 } from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+import {
+  borderTransparent,
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { dialogOpen } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";

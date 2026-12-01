@@ -7,12 +7,8 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import {
-  pageLabelChip,
-  secondaryButtonCompact,
-  surfaceMutedStrongBg,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
+import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
+import { secondaryButtonCompact, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;

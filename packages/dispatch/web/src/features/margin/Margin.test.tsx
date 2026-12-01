@@ -22,7 +22,7 @@ import { useDrawerPage } from "../issue-page/drawer-page";
 import { type MarginDrawerPage, MarginSlotProvider } from "../issue-page/margin-slot";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {

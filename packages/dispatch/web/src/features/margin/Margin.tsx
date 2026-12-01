@@ -1,23 +1,21 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
-  detailsBackdrop25,
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   railBg,
   railBorder,
   railHoverBg,
   railText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
+import { routeHasMargin } from "../refs/page-routes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { routeHasMargin } from "../refs/routes";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY, dialogOpen, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";

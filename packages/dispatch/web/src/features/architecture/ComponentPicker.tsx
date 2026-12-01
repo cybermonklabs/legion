@@ -4,7 +4,7 @@ import type { ArchitectureTreeComponent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { usePageWords } from "../../components/tooltips";
-import { secondaryButtonCompact } from "../../theme/classes";
+import { secondaryButtonCompact } from "../../theme/shell-classes";
 
 export interface ComponentPickerProps {
   /** The trigger's text; defaults to `Components`. */

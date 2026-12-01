@@ -6,16 +6,16 @@ import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   framePageInset,
   linkHoverText,
   linkText,
   pageColumn,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
-import { type IssueRoute, parseIssuePath } from "../refs/routes";
+} from "../../theme/shell-classes";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane } from "./contents-frame";

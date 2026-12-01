@@ -4,7 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
-import { framePageInset, pageLineBorder, pagePaperBg } from "../../../theme/classes";
+import { pagePaperBg } from "../../../theme/classes";
+import { framePageInset, pageLineBorder } from "../../../theme/shell-classes";
 import { CONTENTS_PANE_QUERY, OutlineSheet } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";

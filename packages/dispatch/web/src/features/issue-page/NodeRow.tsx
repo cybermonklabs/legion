@@ -18,22 +18,20 @@ import {
   pageFocusedRow,
   pageFoldedHalo,
   pageGuideLineBg,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageMutedText,
   pageOwnWordsRule,
   pagePathRing,
   pagePathRingFolded,
   pagePointRing,
   pagePointRingFolded,
-  pageQuietText,
   pageRowAct,
   pageRowActs,
   pageRowOption,
   pageStateText,
   pageWordsText,
 } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -492,7 +490,7 @@ export const NODE_ROW_LAYOUT = {
   foldControl: `${BULLET_BOX} cursor-pointer @max-[761px]/frame:-ml-1 @max-[761px]/frame:w-6 @max-[761px]/frame:justify-start @max-[761px]/frame:pl-[8.5px]`,
   /** The box the row's parts stand in (the prototype's `.card`). `@max-[768px]/frame:` leaves
    *  6 px past the bullet's column below a frame width of 768 px. Not named `card`:
-   *  `text-on-background.test.ts` reads that name as `classes.ts`'s `card` ground. */
+   *  `text-on-background.test.ts` reads that name as `shell-classes.ts`'s `card` ground. */
   box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 @max-[768px]/frame:gap-x-1.5 @max-[761px]/frame:grid-cols-[16px_minmax(0,1fr)] @max-[761px]/frame:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
