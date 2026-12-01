@@ -17,12 +17,14 @@ import (
 )
 
 // TraceCacheEnv names a per-run trace directory shared by replay packages and fault trees.
-// Run keys entries by the pinned tools, run options, and transitive model source contents.
-// Unset, every call generates its own traces. The LEGION_TEST_ prefix lets this test
-// input survive the daemon tests' fixtureenv.Guard environment cleanup.
+// Run keys an entry by the pinned tools' versions and contents, the run options, the inherited
+// QUINT_ variables and the sources the pinned parser resolves (traceKey). Unset, every call
+// generates its own traces. The LEGION_TEST_ prefix lets this test input survive the daemon
+// tests' fixtureenv.Guard environment cleanup.
 const TraceCacheEnv = "LEGION_TEST_MODEL_TRACE_CACHE"
 
-// cached serializes producers across processes and publishes only complete runs by rename.
+// cached serializes producers across processes and publishes, by rename, only a run whose
+// every trace decoded.
 func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace {
 	t.Helper()
 	key, err := q.traceKey(t, opts)
@@ -62,7 +64,9 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace
 	return traces
 }
 
-// The lock file is stable: unlinking it would let callers lock different inodes.
+// The lock file is stable: unlinking it would let callers lock different inodes. The wait ends
+// with the caller's test context, so a cancelled caller leaves it rather than waiting on a
+// producer that is still alive.
 func lockTraceCache(t testing.TB, lock *os.File) error {
 	t.Helper()
 	ctx := t.Context()

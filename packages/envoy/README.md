@@ -150,11 +150,15 @@ Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT
 The tests fail if Quint or its evaluator is missing.
 
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
-Quint traces across replay packages and fault trees. Entries include the pinned Quint and
-evaluator versions, every run option, and the relative names and contents of the main model
-and its transitive imports. Identical inputs reuse traces even in different checkout roots;
-a model or option change generates new traces. Concurrent producers share a file lock,
-and failed runs publish no traces. With the variable unset, each call generates its own.
+Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
+evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
+the Quint child inherits, and the repository-relative names and contents of every source the
+pinned parser resolves for the main model. Identical inputs reuse traces even in different
+checkout roots; a change to any of them generates new traces. Concurrent producers share a
+per-key file lock, and a caller stops waiting for that lock when its test's context ends. A run
+publishes its traces only once it has decoded every one of them, so a command that fails, that
+writes output which does not decode, or that is cancelled leaves no entry. With the variable
+unset, each call generates its own.
 
 ## Merge window conflict worker
 
