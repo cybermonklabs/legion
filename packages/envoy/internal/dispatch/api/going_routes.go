@@ -258,7 +258,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author 
 		// No display tree: the answerer reads a hit's title and its href, never its markdown, so
 		// reading each hit for display would be work no reader of this answer ever sees, which is
 		// what these parameters leaving trees unset says.
-		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, offset: 0, who: author}
+		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
 			return nil, err

@@ -163,12 +163,14 @@ type testServerOptions struct {
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
 	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
-	// timer runs on beside the service's other bounds and waits; nil is the real clock. Where it is
-	// set the service runs production's settle delay (Deps.Settle stays zero, docs.DefaultSettle):
-	// a test that drives a settlement moves the fake to the timer's deadline, and a test that needs
-	// no settlement passes a fake it never moves (clocktest.Held()), so no settlement runs during
-	// the test. Set, it is also the moment the reference excerpt reconciliation stamps and judges
-	// its retries at.
+	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
+	// query's wait, the compaction queue's checks, an issue close's settlement budget and
+	// Shutdown's drain budget); nil is the real clock. Where it is set the service runs production's
+	// settle delay (Deps.Settle stays zero, docs.DefaultSettle): a test that drives a settlement
+	// moves the fake to the timer's deadline (awaitSettledOn, runCreatedSpecSettlement), and a test
+	// that needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement
+	// runs during the test. Set, it is also the moment the reference excerpt reconciliation stamps
+	// and judges its retries at.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
