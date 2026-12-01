@@ -137,7 +137,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 // windowPace is the GraphQL pace of a reconcile whose clock is a fake only the row moves
 // (WindowReconcile.clock), which stands at windowTestStart until then. The row's fake GitHub calls
 // query as it begins to answer each query, which moves the fake by took, that query's time; run
-// runs a Pass or a Refresh, and moves the fake past the wait the pace arms after each query
+// runs a Pass or a Refresh, and moves the fake forward past the wait the pace arms after each query
 // (WindowReconcile.query, githubapp.GraphQLWait) once the reconcile has armed it. So each query's
 // time is a move of the reconcile's own clock, and each wait is a timer the pace armed on it. The
 // reconcile's GitHub client ends each call only at the test's give-up (newHoldingClient), because
@@ -180,7 +180,9 @@ func (p *windowPace) query() {
 
 // run runs call, a Pass or a Refresh of the paced reconcile, on a goroutine of its own, and after
 // each query waits until the pace has armed its wait on the fake beside the call's own deadline
-// (windowPassTimeout from the moment the call began) and moves the fake to that wait's end. It
+// (windowPassTimeout from the moment the call began) and moves the fake forward to that wait's end
+// with Advance, which leaves the fake past that end when the reconcile the wait woke has begun its
+// next query and moved the fake on; a Set would move it back, and undo that query's time. It
 // returns once call has, with the span of each wait it moved past, in order, the call's time on
 // the fake, and what call returned. A call that returns after a query without arming that query's
 // wait, and a query that begins before the wait of the one before it is armed, fail the row at
@@ -225,12 +227,15 @@ func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time
 			}
 			t.Fatalf("a query began before the pace armed the wait of the one before it (armed on the fake: %v, the fake at %v)", p.clock.Armed(), p.clock.Now())
 		}
-		// Earliest first: the wait, unless it ends at or past the deadline.
+		// Earliest first: the wait, unless it ends at or past the deadline. end is after the fake's
+		// present: every pending deadline is, since a timer due by the present has fired, and nothing
+		// has moved the fake since now, since the reconcile sleeps on its wait until this move.
 		end := armed[0]
 		if end.Equal(deadline) {
 			end = armed[1]
 		}
-		waits = append(waits, end.Sub(p.clock.Now()))
-		p.clock.Set(end)
+		span := end.Sub(p.clock.Now())
+		waits = append(waits, span)
+		p.clock.Advance(span)
 	}
 }
