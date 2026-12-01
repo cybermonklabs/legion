@@ -1,4 +1,6 @@
-# The go_notices filter's gate: what job lint reads.
+# The go_notices filter's gate: what job lint reads in its notices step, which lint's called file
+# holds in its go-notices job (NOTICES_JOB, of LINT_FILE), so each citation of that step names that
+# job and that file. The gate stays on ci.yaml's job lint, which runs every job of the file.
 #
 # The lint job's quality report builds tools/quality/cmd/quality in its step QUALITY_BUILD_STEP, which
 # runs on every pull-request run and which no filter gates. Rule 4 of check-ci-filters.sh needs a Run
@@ -9,7 +11,7 @@
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
 ], reads=reads(
-    (NOTICES_LOOPS, f"{at('lint', NOTICES_STEP)} runs it; it holds the loops"),
+    (NOTICES_LOOPS, f"{at(NOTICES_JOB, NOTICES_STEP, LINT_FILE)} runs it; it holds the loops"),
     (NOTICES, f"{NOTICES_LOOPS} runs it once per release target"),
     (f"{SCRIPTS}/release-push.sh", f"{NOTICES_LOOPS} runs its legion-targets for the legion loop"),
     (GO_TARGETS, f"{NOTICES_LOOPS}: jq reads its envoy list, and release-push.sh's legion-targets its legion list"),

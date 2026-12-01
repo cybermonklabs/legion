@@ -8,6 +8,7 @@
 # Times: the three every-job runs 46040397906, 46040403701 and 46040410283 on ubuntu-24.04-arm at 09bf0bc6aa0 (2026-11-27), envoy-go leg 3 jobs 140647302877, 140647425996 and 140646999931: this package's events of each leg's gotestsum jsonfile (go-test-envoy-go-legs-3), each test's longest of the three.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 508 s, group 2 414 s.
 1:
+  - TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap  # not timed: main's #6503 added it after these runs
   - TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute  # 507.7 s
 2:
   - TestABodyCutShortPastTheCapStopsAtTheCap  # 0.1 s
@@ -65,6 +66,7 @@
   - TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes  # 30.7 s
   - TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinutes  # 42.6 s
   - TestASplitTransactionIsAppliedOnlyWhole  # 0.2 s
+  - TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt  # 0.0 s
   - TestAStateFromTodaysDaemonParses  # 0.0 s
   - TestAStateMessageWhoseEventsDoNotRunFromFirstSeqToSeqDoesNotDecode  # 0.0 s
   - TestAStateOverTheOldCapIsReadWhole  # 0.0 s

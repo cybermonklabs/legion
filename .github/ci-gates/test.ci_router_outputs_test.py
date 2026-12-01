@@ -1,6 +1,8 @@
 # The ci_router_outputs_test filter's gate: what job test reads.
 GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms", f"{SCRIPTS}/ci-router-outputs.test.sh", [
     (f"{SCRIPTS}/ci_router_outputs.py", "the script under test"),
+    (f"{SCRIPTS}/ci-scope.sh", "ci.yaml's scope step runs it, which the script under test runs in the tree that "
+                               "holds the workflow, and the harness copies it beside each ci.yaml it changes"),
     (f"{SCRIPTS}/lane-verdicts.py", "the harness runs it over the env ci.yaml's statement step evaluates to and holds its "
                                     "decisions to the outputs"),
     (f"{SCRIPTS}/ci-filters-generate.sh", "the harness runs a copy of it to write the fallback file its fall-open "

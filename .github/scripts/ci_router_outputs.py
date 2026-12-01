@@ -319,15 +319,17 @@ def runs(holder, evaluator, where):
 
 def run_step(step, env, context):
     """A `run:` step's outputs: the script run by bash -e, as the runner's default shell runs it,
-    with `env`, its `env:` as evaluated when it started, and the `name=value` lines it wrote to
-    GITHUB_OUTPUT."""
+    in the workflow's own checkout (github.workspace, the tree that holds the workflow file, so a
+    step that runs a script of .github/scripts runs that tree's), with `env`, its `env:` as
+    evaluated when it started, and the `name=value` lines it wrote to GITHUB_OUTPUT."""
     github = context["github"]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": github["event_name"],
-           "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"], **env}
+           "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"], "GITHUB_WORKSPACE": github["workspace"], **env}
     with tempfile.TemporaryDirectory() as scratch:
         env["GITHUB_OUTPUT"] = os.path.join(scratch, "output")
         open(env["GITHUB_OUTPUT"], "w").close()
-        done = subprocess.run(["bash", "-e", "-c", str(step["run"])], env=env, capture_output=True, text=True)
+        done = subprocess.run(["bash", "-e", "-c", str(step["run"])], env=env, capture_output=True, text=True,
+                              cwd=github["workspace"])
         if done.returncode != 0:
             raise Refused(f"step {step['id']} exited {done.returncode}: {done.stderr.strip()}")
         outputs = {}
@@ -543,6 +545,7 @@ def main():
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
             "github": {"event_name": args.event, "ref": ref, "sha": args.sha,
+                       "workspace": str(Path(args.workflow).resolve().parents[2]),
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},

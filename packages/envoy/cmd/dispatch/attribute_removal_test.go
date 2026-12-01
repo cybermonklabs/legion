@@ -8,7 +8,7 @@
 
 package main
 
-//ci:reads packages/envoy-client/bin/dispatch.ts runCurrentCLI runs `bun ../../../envoy-client/bin/dispatch.ts`, this head's dispatch command
+//ci:reads packages/envoy-client/bin/dispatch.ts TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes runs this head's CLI under bun through runCurrentCLI
 
 import (
 	"bytes"
