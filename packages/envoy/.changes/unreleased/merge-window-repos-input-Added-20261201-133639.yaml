@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The `gcp:Dispatch` input `mergeWindowRepos` renders `DISPATCH_MERGE_WINDOW_REPOS` in the app.
+  The list is empty by default, which leaves the merge window off.
+time: 2026-12-01T13:36:39Z
+custom:
+    Issue: merge-window-repos-input
