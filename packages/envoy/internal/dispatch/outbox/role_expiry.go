@@ -236,11 +236,6 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	return &appended, nil
 }
 
-// expiredCopy is one outbox_role_copy_expiries row the expiry pass claimed: the copy of eventID
-// kept for role for the attempt'th time under dedupeKey, which the stream holds at sequence on
-// role's kept lane, the keep and drop times its notice named, how many of the pass's sends of it
-// failed so far (attempt_count), and claim, the next_attempt_at the pass's claim set, which every
-// write of the pass's record is guarded on.
 type expiredCopy struct {
 	eventID   int64
 	role      string
@@ -253,9 +248,6 @@ type expiredCopy struct {
 	claim     time.Time
 }
 
-// expiryRecord is what the expiry pass came to for one row: outcome when it settled it, failed
-// when its send failed, which counts an attempt and backs the row off (retry.Delay), and otherwise
-// a release of its claim for delay, counting nothing.
 type expiryRecord struct {
 	held    expiredCopy
 	outcome string
@@ -314,8 +306,6 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	full = len(claimed) == batchSize
 	var records []expiryRecord
-	// cannot is every claimed row whose copy cannot be kept again, with the reason its pair ends
-	// for if no other copy carries it (recordCannotKeep).
 	var cannot []cannotKeep
 	// Written even when ctx has ended, as the fallback pass's record is: what NATS accepted is
 	// recorded and what the pass did not decide is released.
@@ -521,11 +511,6 @@ const expiryRecordQuery = `
 		select mine from hold
 	`
 
-// recordExpiredCopies writes what an expiry pass came to, in one statement: each settled row with
-// its outcome, each failed row with one more attempt and a wait of retry.Delay of its new count,
-// and each released row with its claim replaced by the wait it was released with, or cleared when
-// that wait is none. It reports whether instance holds the publisher hold still, and writes no row
-// when it does not, as recordFallbackCopies writes none.
 func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, records []expiryRecord) (bool, error) {
 	if len(records) == 0 {
 		return true, nil

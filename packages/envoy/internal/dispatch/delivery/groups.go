@@ -33,7 +33,6 @@ type SessionGroup struct {
 // it; the page shows the group's name.
 const SessionGroupValuePrefix = "group:"
 
-// ParentAgentValue is the group's Parent agent facet value, `group:<id>`.
 func (g SessionGroup) ParentAgentValue() string {
 	return SessionGroupValuePrefix + g.ID
 }
@@ -46,7 +45,6 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// ErrSessionGroupNotFound is a group id no group carries.
 var ErrSessionGroupNotFound = errors.New("no such session group")
 
 // ErrSessionGroupEmpty is a write that would leave a group holding no session: a group with none
@@ -86,8 +84,6 @@ func (e *SessionGroupNameIsTitleError) Error() string {
 	return fmt.Sprintf("the group name %q is the title of session %s, which is not in the group; add that session to it or choose another name", e.Name, e.Session)
 }
 
-// sessionGroupColumns is the select list scanSessionGroup reads, over delivery_session_groups g
-// left joined to its members m and grouped by g.id.
 const sessionGroupColumns = `g.id::text, g.name,
 	coalesce(array_agg(m.session_id order by m.session_id) filter (where m.session_id is not null), '{}'),
 	g.created_by, g.created_at, g.updated_by, g.updated_at`
@@ -110,7 +106,6 @@ func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 	return group, nil
 }
 
-// ListSessionGroups reads every session group with its sessions, by name.
 func ListSessionGroups(ctx context.Context, q Querier) ([]SessionGroup, error) {
 	rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
 		group by g.id order by lower(g.name), g.id`)
@@ -174,7 +169,6 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 	return &held
 }
 
-// refuseTakenName refuses a name another group than groupID has, compared without regard to case.
 func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name string) error {
 	var taken string
 	err := tx.QueryRow(ctx, `
@@ -190,10 +184,6 @@ func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name strin
 	return &SessionGroupNameTakenError{Name: taken}
 }
 
-// sessionsTitled lists, by id, every session a population pull request names whose latest title
-// (the one ResolveSessionTitles shows) is name without regard to case and that members does not
-// hold. ResolveSessionTitles is the one latest-title query; this function only scopes its ids to
-// the delivery population and applies the group rule.
 func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string) ([]string, error) {
 	sessionIDs, err := ListPopulationSessionIDs(ctx, tx)
 	if err != nil {

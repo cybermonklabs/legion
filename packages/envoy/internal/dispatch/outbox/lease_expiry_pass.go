@@ -1,7 +1,3 @@
-// serve's expiry pass, bound to the NATS connection it runs on (passKeptExpiriesWhileNATSAnswers),
-// and the watcher that ends it at a connection event or a silence (watchExpiryPass); lease.go
-// holds serve itself.
-
 package outbox
 
 import (
@@ -88,18 +84,11 @@ func (o *Outbox) passKeptExpiriesWhileNATSAnswers(ctx context.Context, hold fenc
 	return full, failed, false
 }
 
-// expiryPassEnd is why an expiry pass ended, as its watcher found it (watchExpiryPass).
 type expiryPassEnd int
 
 const (
-	// expiryPassFinished: the pass returned of its own accord and no probe that was due failed, or
-	// the process is stopping.
 	expiryPassFinished expiryPassEnd = iota
-	// expiryPassConnectionChanged: the client's connection changed before the pass returned, and
-	// the watcher ended the pass there.
 	expiryPassConnectionChanged
-	// expiryPassSilent: a probe failed with no connection event since the pass began, and the
-	// watcher ended the pass; the holder gives the publisher hold up for NATS lost.
 	expiryPassSilent
 )
 
@@ -121,7 +110,6 @@ const (
 // reported failed or ran probeTimeout or longer since began, when a probe is made first and
 // decides. serve's ctx ending answers finished at once.
 func (o *Outbox) watchExpiryPass(ctx context.Context, changed <-chan struct{}, returned <-chan bool, endPass context.CancelFunc, began time.Time) expiryPassEnd {
-	// done is whether the pass has returned, and failed what it reported then.
 	done, failed := false, false
 	returnedNow := func() bool {
 		if !done {

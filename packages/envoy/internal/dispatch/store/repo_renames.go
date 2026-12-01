@@ -90,15 +90,11 @@ type RepoURLRule struct {
 	re      *regexp.Regexp
 }
 
-// NewRepoURLRule is the rule that rewrites a URL naming from so that it names to. Both are
-// `owner/name`.
 func NewRepoURLRule(from, to string) RepoURLRule {
 	pattern := `(?is)^(https?://(?:www\.)?github\.com/)` + regexp.QuoteMeta(from) + `((?:\.git)?(?:[/?#].*)?)$`
 	return RepoURLRule{to: to, pattern: pattern, re: regexp.MustCompile(pattern)}
 }
 
-// Rewrite answers url under the rule's new name, and true, when url names the rule's old name.
-// Otherwise it answers url unchanged, and false.
 func (r RepoURLRule) Rewrite(url string) (string, bool) {
 	match := r.re.FindStringSubmatchIndex(url)
 	if match == nil {
@@ -107,8 +103,6 @@ func (r RepoURLRule) Rewrite(url string) (string, bool) {
 	return url[match[2]:match[3]] + r.to + url[match[4]:match[5]], true
 }
 
-// RewriteSQL is Rewrite as a SQL expression over url, an expression that names a URL. It answers
-// url unchanged where url does not name the rule's old name, and null where url is null.
 func (r RepoURLRule) RewriteSQL(url string) string {
 	return `regexp_replace(` + url + `, ` + QuoteLiteral(r.pattern) + `, ` +
 		QuoteLiteral(`\1`+strings.ReplaceAll(r.to, `\`, `\\`)+`\2`) + `)`

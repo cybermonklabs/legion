@@ -1,4 +1,3 @@
-// Package outbox publishes durable Dispatch events to NATS.
 package outbox
 
 import (
@@ -28,7 +27,6 @@ import (
 )
 
 const (
-	// batchSize is the most events a batch sends, and the most it reads of one owner.
 	batchSize = 100
 	// dispatchTopicPrefix is the prefix of every owner's topic family: an issue's, a document's
 	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
@@ -65,7 +63,6 @@ const (
 	claimTimeout = recordTimeout
 )
 
-// Publisher is the NATS client the outbox publishes through (bus.Client).
 type Publisher interface {
 	// WindowUntil starts one batch's sends: each is sent without waiting for NATS's answer, all on
 	// one connection or not at all, in no order of its own, and none written at or past deadline,
@@ -81,7 +78,6 @@ type Publisher interface {
 	ConnectionChanged() <-chan struct{}
 }
 
-// Deps are the durable state and delivery dependencies for the outbox.
 type Deps struct {
 	// Store is what the outbox reads and records events through, and its pool is the one the
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
@@ -213,7 +209,6 @@ type fence interface {
 	Deadline() time.Time
 }
 
-// failedAnswer is a send's answer already decided: err.
 func failedAnswer(err error) <-chan error {
 	answer := make(chan error, 1)
 	answer <- err
@@ -594,14 +589,12 @@ type settlement struct {
 	released, holds bool
 }
 
-// outcomeState is what an event of a batch came to.
 type outcomeState string
 
 const (
 	// published: every destination of the event is reached, or refused for good (sendState
 	// refused), so no retry is left to make.
 	published outcomeState = "published"
-	// backedOff: the event failed, and waits retry.Delay of its attempts before it is tried again.
 	backedOff outcomeState = "backed_off"
 	// blocked: the event reached what it could, and a destination of it waits on an earlier event
 	// of its owner that has not reached it, or a copy of it was held back for a mention still
@@ -629,7 +622,6 @@ const (
 	owedAgain outcomeState = "owed_again"
 )
 
-// outcome is what one event of a batch came to, as recordBatch writes it.
 type outcome struct {
 	id    int64
 	state outcomeState
@@ -711,8 +703,6 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	return owed
 }
 
-// refusedDestination is a destination NATS refused for good (sendState refused): its subject,
-// and the error the last send to it was refused with.
 type refusedDestination struct {
 	subject string
 	err     string
@@ -798,7 +788,6 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	return result
 }
 
-// backOff reports item's failure under what, at ERROR, and backs it off (backOffAttempt).
 func backOff(result outcome, item pendingEvent, what string, cause error) outcome {
 	slog.Error(what, "event_id", item.event.ID, "error", cause)
 	return backOffAttempt(result, item, cause)
@@ -1256,7 +1245,6 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 	})
 }
 
-// addSessions adds each session's own subject, named by label and the session.
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
 		d.addSession(sessionID, label, sessionID)
@@ -1362,9 +1350,6 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
-// addRole adds role's topic, which the batch forwards to the role's holder (resolveRoleHolders),
-// named by label and id, with the mentions of a new comment its copy is keyed by, as addRoute
-// states. Every other event has no mention to key by, and its copy carries none.
 func (d *destinations) addRole(role, label, id string) {
 	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
@@ -1585,20 +1570,12 @@ func eventThread(event model.Event) string {
 	return ""
 }
 
-// threadLeave is who left the thread of one comment event, and what keeps such a session's copy
-// all the same: a mention of the comment that decides it, the exemption the claim's left-out
-// credits take (addAuthorRoutes) - one whose mention failed before the batch read it, which takes
-// the copy under that mention's key, and one a mention of a new comment still decides, which the
-// mention rule then holds back or keeps as a fallback row (destinations.addSession,
-// destinations.leftTo). The zero value is an event of no thread, which leaves nobody out.
 type threadLeave struct {
 	left           map[string]bool
 	failedMentions map[string]string
 	mentions       mentionDeliveries
 }
 
-// keeps reports whether the event still reaches sessionID by a route that leaving the thread
-// stops: it did not leave the thread, or a mention of the comment decides its copy.
 func (leave threadLeave) keeps(sessionID string) bool {
 	if !leave.left[sessionID] {
 		return true
@@ -2025,8 +2002,6 @@ func payloadBool(payload any, key string) bool {
 	return value
 }
 
-// payloadStrings is the strings of an event payload's list under key, in its order, leaving out
-// an item that is no string; none for a payload that holds no list there.
 func payloadStrings(payload any, key string) []string {
 	values, _ := payload.(map[string]any)
 	items, _ := values[key].([]any)

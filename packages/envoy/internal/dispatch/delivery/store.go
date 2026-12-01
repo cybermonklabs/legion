@@ -25,7 +25,6 @@ import (
 // query that returns the settings row selects exactly this.
 const SettingsColumns = `deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name, pr_checks_workflow_path, population_authors, excluded_repos, staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, last_event_at, last_reconcile_at, last_error, updated_by, updated_at`
 
-// ScanSettings decodes one SettingsColumns row into a DeliverySettings.
 func ScanSettings(row pgx.Row) (DeliverySettings, error) {
 	var settings DeliverySettings
 	var updatedBy []byte
@@ -185,16 +184,11 @@ func RecordReconcileProgress(ctx context.Context, pool *store.Pool, step, scope 
 	return err
 }
 
-// backfillProgress is one backfill step's row: through is the end of the last window it stored
-// whole, beganAt when it began (it is finished once through reaches beganAt), found whether the
-// step has a row under the scope asked for.
 type backfillProgress struct {
 	through, beganAt time.Time
 	found            bool
 }
 
-// readBackfillProgress reads a backfill step's row under scope. A row under another scope, or a
-// row without began_at (which a backfill step never writes), reads as none.
 func readBackfillProgress(ctx context.Context, pool *store.Pool, step, scope string) (backfillProgress, error) {
 	var row backfillProgress
 	err := pool.QueryRow(ctx, `
@@ -681,13 +675,10 @@ const RunColumns = `repo, run_id, kind, pr_number, head_sha, head_commit_at, sta
 // on it writes it exactly so, over the alias r.
 const runCreatedAt = `coalesce(r.created_at, r.started_at)`
 
-// ScanRun decodes one RunColumns row into a DeliveryRun.
 func ScanRun(row pgx.Row) (DeliveryRun, error) {
 	return scanRun(row)
 }
 
-// scanRun is ScanRun for a row that selects more columns after RunColumns, scanned into extra in
-// order.
 func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 	var run DeliveryRun
 	var kind string
@@ -742,7 +733,6 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 // JobColumns is the delivery_run_jobs select list ScanJob reads, in scan order.
 const JobColumns = `repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion`
 
-// ScanJob decodes one JobColumns row into a DeliveryRunJob.
 func ScanJob(row pgx.Row) (DeliveryRunJob, error) {
 	var job DeliveryRunJob
 	var conclusion, stepConclusion *string
@@ -1125,9 +1115,6 @@ func runJobsByRun(ctx context.Context, q Querier, runIDs []int64, query string, 
 	return collectJobsByRun(ctx, q, len(runIDs), query, arguments...)
 }
 
-// collectJobsByRun runs query, a read of delivery_run_jobs, and answers its jobs keyed by run id,
-// each run's sorted into ListRunJobs' order; runs is how many runs the caller expects, a capacity
-// hint (0 for none).
 func collectJobsByRun(ctx context.Context, q Querier, runs int, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	byRun := make(map[int64][]DeliveryRunJob, runs)
 	rows, err := q.Query(ctx, query, arguments...)
@@ -1206,12 +1193,8 @@ func applyRunsCreated(start, end string) string {
 		), 'infinity')`
 }
 
-// windowApplyRunsWhere is the filter of a window's apply runs over the alias r: the deploy runs on
-// main of $1 created as windowApplyRunsCreated says.
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
 
-// windowApplyRunsQuery is listWindowRuns' read of a window's apply runs alone, each flagged as an
-// apply run and as no deploy of the window, oldest creation first.
 var windowApplyRunsQuery = `
 		select ` + RunColumns + `, true, false
 		from delivery_runs r
@@ -1278,8 +1261,6 @@ func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, producti
 	return listed, nil
 }
 
-// windowRuns is listWindowRuns' answer: a window's apply runs, oldest creation first, its deploys,
-// oldest start first, and the id of every run either list holds, once each.
 type windowRuns struct {
 	apply, started []DeliveryRun
 	ids            []int64
@@ -1348,7 +1329,6 @@ func collectRuns(rows pgx.Rows) ([]DeliveryRun, error) {
 	return runs, rows.Err()
 }
 
-// runIDsOf is the ids of runs, in order.
 func runIDsOf(runs []DeliveryRun) []int64 {
 	ids := make([]int64, len(runs))
 	for i, run := range runs {
@@ -1357,7 +1337,6 @@ func runIDsOf(runs []DeliveryRun) []int64 {
 	return ids
 }
 
-// RunsWithJobs is a list of runs and the jobs read of each, keyed by run id.
 type RunsWithJobs struct {
 	Runs []DeliveryRun
 	Jobs map[int64][]DeliveryRunJob
@@ -1382,7 +1361,6 @@ func listRunsWithEveryJobStartedIn(ctx context.Context, q Querier, repo string, 
 	})
 }
 
-// runsWithJobsStartedIn is listRunsStartedIn's runs with the jobs jobs reads of them.
 func runsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
 	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
 	if err != nil {
@@ -1456,7 +1434,6 @@ func listPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time
 	return collectPullRequests(rows)
 }
 
-// collectPullRequests reads rows of PullRequestColumns, in their order, and closes them.
 func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
 	defer rows.Close()
 	prs := []DeliveryPullRequest{}

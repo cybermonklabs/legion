@@ -286,24 +286,15 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		notice.Role, notice.Sequence, first.Sequence), nil
 }
 
-// laneCopyState is what a role's kept lane holds at one stream sequence, read against the copy of
-// one event under one dedupe key (laneCopyAt).
 type laneCopyState int
 
 const (
-	// laneCopyNone: the lane holds no message at that sequence.
 	laneCopyNone laneCopyState = iota
-	// laneCopyUndecodable: the lane holds a message there that no read can decode.
 	laneCopyUndecodable
-	// laneCopyOther: the lane holds a decoded message there that is not the event's copy under
-	// the dedupe key.
 	laneCopyOther
-	// laneCopyOfEvent: the lane holds Dispatch's copy of the event under the dedupe key there.
 	laneCopyOfEvent
 )
 
-// laneCopy is what laneCopyAt read: its state, the message's envelope where it decodes, and why it
-// does not decode where it does not.
 type laneCopy struct {
 	state     laneCopyState
 	item      contracts.Envelope

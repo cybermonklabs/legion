@@ -55,7 +55,6 @@ type FetchedJob struct {
 	Steps       []FetchedStep
 }
 
-// FetchedStep is one step of a FetchedJob: its name and GitHub's raw conclusion, nil while it runs.
 type FetchedStep struct {
 	Name       string
 	Conclusion *string
@@ -313,10 +312,6 @@ func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
 	}
 }
 
-// RunJobs is one run's fetched jobs as intake and the reconcile store them (UpsertRunJobs), each
-// GitHub conclusion mapped to the schema's (mapJobConclusion). A job production lists, while it names
-// an apply step, also records that step's name and its mapped conclusion (nil when the job lists no
-// such step, or the step still runs), which Production.Conclusion reads.
 func RunJobs(repo string, runID int64, fetched []FetchedJob, production Production) []DeliveryRunJob {
 	jobs := make([]DeliveryRunJob, len(fetched))
 	for i, job := range fetched {

@@ -47,8 +47,6 @@ const (
 // 5 s is not one that is merely slow.
 const IntakeWriteDeadline = 5 * time.Second
 
-// IntakeLeases is the lease-pool reservation of each intake's callers (ReserveIntakeLeases),
-// which StartIntakes hands the intake it was taken for.
 type IntakeLeases struct {
 	events DurableLeases
 	jobs   DurableLeases
@@ -78,11 +76,6 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	return IntakeLeases{events: events, jobs: jobs}, nil
 }
 
-// ReserveDurableLeases reserves one held durable's three callers of the lease pool - its consumer
-// lease, its hold's statements and its hold's renewal, as ReserveIntakeLeases says - at once
-// (store.LeaseCallers.ForAll), and returns the lease pool they all take their connections from.
-// ReserveIntakeLeases reserves the intakes' two durables through it, and a held durable outside
-// this package (NewHeldDurable) its own.
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
 	leases, err := callers.ForAll(consumerLease(durable), intakeHoldName(durable), intakeHoldName(durable)+" renewal")
 	if err != nil {

@@ -46,7 +46,6 @@ import (
 )
 
 const (
-	// DefaultProject is the project a Spec that names none is written under.
 	DefaultProject = "DELIV"
 
 	// DefaultDays is how many days of history a Spec that asks for no number writes: more than
@@ -83,15 +82,10 @@ var DefaultNow = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 // projectKey is what projects.key admits (migration 0001).
 var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
-// system is the actor of every row this package writes that records one. Its id is deliverytest,
-// the package the history was written from before Write moved here, so the rows stay the same.
 var system = model.Actor{Kind: "system", ID: "deliverytest"}
 
-// authors are the population authors every pull request is written by.
 var authors = []string{"dev-ana", "dev-ben", "dev-chi", "dev-dai", "dev-eli"}
 
-// deployStages are the deploy workflow's jobs, each with how long it usually takes and how widely
-// that spreads (the sigma of a log-normal draw).
 var deployStages = []struct {
 	name   string
 	median time.Duration
@@ -162,7 +156,6 @@ type Spec struct {
 	IssueOffset int       `json:"issue_offset,omitempty"`
 }
 
-// withDefaults is the spec with every zero field given its default.
 func (spec Spec) withDefaults() Spec {
 	if spec.Project == "" {
 		spec.Project = DefaultProject
@@ -177,11 +170,7 @@ func (spec Spec) withDefaults() Spec {
 	return spec
 }
 
-// Fixture is what Write stored, in the terms a caller asserts against, and the base's own verdict
-// on it: which deploys reached production and which pull requests they shipped, by
-// delivery.ProductionApplies and delivery.ContainingRun over the rows written.
 type Fixture struct {
-	// Spec is the spec Write was given, with every default filled in.
 	Spec Spec
 	// Project is the project whose issues most pull requests name, and whose default repository
 	// is the deploy repository; SecondProject is the project (with no default repository of its
@@ -244,7 +233,6 @@ func (f Fixture) Summary() string {
 		len(f.Issues[f.Project]), f.Project, len(f.Issues[f.SecondProject]), f.SecondProject, len(f.UnownedP0))
 }
 
-// Write writes the history spec names into the database pool is on and answers what it wrote.
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	spec = spec.withDefaults()
 	second := spec.Project + "X"
@@ -287,8 +275,6 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	return s.fixture, nil
 }
 
-// seeding is one run of Write: the spec, the one random source, the history's two edges, the
-// issues and runs built so far, and the Fixture it answers.
 type seeding struct {
 	spec       Spec
 	rng        *rand.Rand
@@ -313,7 +299,6 @@ type issue struct {
 	open                bool
 }
 
-// seededRun is one run with its jobs, before the run ids are given out.
 type seededRun struct {
 	run  delivery.DeliveryRun
 	jobs []delivery.DeliveryRunJob
@@ -324,42 +309,31 @@ func (s *seeding) within(span time.Duration) time.Duration {
 	return time.Duration(s.rng.Int64N(int64(span/time.Second))) * time.Second
 }
 
-// between is a duration in [low, high], to the second.
 func (s *seeding) between(low, high time.Duration) time.Duration {
 	return low + time.Duration(s.rng.Int64N(int64((high-low)/time.Second)+1))*time.Second
 }
 
-// count is a whole number in [low, high].
 func (s *seeding) count(low, high int) int {
 	return low + s.rng.IntN(high-low+1)
 }
 
-// chance is true with probability p.
 func (s *seeding) chance(p float64) bool {
 	return s.rng.Float64() < p
 }
 
-// lasting is a log-normal duration around median, to the second and at least one: how long one
-// job or one review takes, most near the median and a few far longer.
 func (s *seeding) lasting(median time.Duration, sigma float64) time.Duration {
 	drawn := time.Duration(float64(median) * math.Exp(sigma*s.rng.NormFloat64())).Round(time.Second)
 	return max(drawn, time.Second)
 }
 
-// part is a share of span between low and high, to the second: how far into a job it failed or
-// was cancelled.
 func (s *seeding) part(span time.Duration, low, high float64) time.Duration {
 	return time.Duration(float64(span) * (low + (high-low)*s.rng.Float64())).Round(time.Second)
 }
 
-// sha is a commit id: forty hex digits from the random source.
 func (s *seeding) sha() string {
 	return fmt.Sprintf("%016x%016x%08x", s.rng.Uint64(), s.rng.Uint64(), s.rng.Uint32())
 }
 
-// pullRequests draws every pull request of the history: each repository's merges spread over
-// each day, about twelve a day into the deploy repository, four into the second repository and
-// three into the third.
 func (s *seeding) pullRequests() {
 	perDay := [][2]int{{10, 14}, {2, 6}, {1, 5}}
 	for day := range s.spec.Days {
@@ -401,12 +375,6 @@ func (s *seeding) pullRequest(repo string, merged time.Time) {
 	})
 }
 
-// nameIssues gives each pull request, in creation order, the issue it names: about one in twenty
-// an issue of the second project (of the project under Spec.OneProject), a little over half an
-// issue of the project (a new one, or now and then one a recent pull request already named), and
-// the rest none, or under Spec.OneProject a new issue of the project of their own, which takes no
-// draw (plainIssue). Each issue closes half an hour after the last pull request naming it merged,
-// and stays open where that falls past the history's end.
 func (s *seeding) nameIssues() {
 	elsewhere := s.fixture.SecondProject
 	if s.spec.OneProject {
@@ -462,7 +430,6 @@ func (s *seeding) plainIssue(project string, before time.Time) string {
 	return s.addIssue(project, nil, before.Add(-time.Hour))
 }
 
-// addIssue writes one issue of project, the next number of it, with priority, opened at opened.
 func (s *seeding) addIssue(project string, priority *int16, opened time.Time) string {
 	number := s.nextNumber(project)
 	key := fmt.Sprintf("%s-%d", project, number)
@@ -475,8 +442,6 @@ func (s *seeding) addIssue(project string, priority *int16, opened time.Time) st
 	return key
 }
 
-// nextNumber is the number the next issue of project takes: after the issues the history has
-// written of it, and after Spec.IssueOffset for the history's own project.
 func (s *seeding) nextNumber(project string) int32 {
 	taken := len(s.fixture.Issues[project])
 	if project == s.fixture.Project {
@@ -485,8 +450,6 @@ func (s *seeding) nextNumber(project string) int32 {
 	return int32(taken + 1)
 }
 
-// unownedP0 writes two open P0 issues of the project with no claim and no route, which the
-// measures list as unowned and judge the P0 target by.
 func (s *seeding) unownedP0() {
 	for _, age := range []time.Duration{72 * time.Hour, 20 * time.Hour} {
 		number := s.nextNumber(s.fixture.Project)
@@ -501,8 +464,6 @@ func (s *seeding) unownedP0() {
 	}
 }
 
-// deployRuns draws the deploy workflow's push runs on main of the deploy repository, eighteen to
-// twenty-two a day.
 func (s *seeding) deployRuns() {
 	for day := range s.spec.Days {
 		start := s.from.AddDate(0, 0, day)
@@ -512,11 +473,6 @@ func (s *seeding) deployRuns() {
 	}
 }
 
-// deployRun draws one deploy run GitHub created at created. Its four jobs run one after another,
-// and a job that fails or is cancelled leaves the jobs after it skipped: about three in four runs
-// reach production, the production job fails in one in twenty and is cancelled in one in thirty,
-// and the rest stop in an earlier stage. In the outage at the end of the history every production
-// job fails.
 func (s *seeding) deployRun(created time.Time) {
 	started := created.Add(s.between(5*time.Second, time.Minute))
 	if !started.Before(s.spec.Now) {
@@ -576,8 +532,6 @@ func (s *seeding) deployRun(created time.Time) {
 	}, jobs)
 }
 
-// checkRuns draws the PR-checks workflow's pull_request runs of the deploy repository, fifty-five
-// to sixty-five a day.
 func (s *seeding) checkRuns() {
 	var numbers []int
 	for _, pr := range s.prs {
@@ -593,10 +547,6 @@ func (s *seeding) checkRuns() {
 	}
 }
 
-// checkRun draws one PR-checks run of pull request number that started at started: its nine
-// checks run side by side, each failing at its own rate, and the roll-up job follows them and
-// fails when any failed. One run in twenty is cancelled partway, which cancels every check still
-// running and the roll-up.
 func (s *seeding) checkRun(started time.Time, number int) {
 	if !started.Before(s.spec.Now) {
 		return
@@ -652,7 +602,6 @@ func (s *seeding) checkRun(started time.Time, number int) {
 	}, jobs)
 }
 
-// job is one job of a run as GitHub reports it once it has finished.
 func job(name string, started, completed time.Time, conclusion delivery.DeliveryJobConclusion) delivery.DeliveryRunJob {
 	return delivery.DeliveryRunJob{Name: name, StartedAt: &started, CompletedAt: &completed, Conclusion: &conclusion}
 }
@@ -680,8 +629,6 @@ func (s *seeding) addRun(run delivery.DeliveryRun, jobs []delivery.DeliveryRunJo
 	s.runs = append(s.runs, seededRun{run: run, jobs: listed})
 }
 
-// numberRuns gives out the run ids, rising with creation, and fills in each run's repository and
-// URL and each job's run.
 func (s *seeding) numberRuns() {
 	slices.SortStableFunc(s.runs, func(a, b seededRun) int {
 		return cmp.Or(a.run.Created().Compare(b.run.Created()), a.run.StartedAt.Compare(b.run.StartedAt), strings.Compare(a.run.HeadSHA, b.run.HeadSHA))
@@ -703,8 +650,6 @@ func (s *seeding) numberRuns() {
 	}
 }
 
-// judge is the base's own verdict on what was written: every deploy run's production apply, the
-// deploy repository's pull requests each apply shipped first, and the applies that shipped none.
 func (s *seeding) judge() {
 	var deploys []delivery.DeliveryRun
 	for _, run := range s.fixture.Runs {
@@ -893,7 +838,6 @@ func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error
 		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions)
 }
 
-// maxTime is the later of two moments.
 func maxTime(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a
@@ -901,7 +845,6 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// minTime is the earlier of two moments.
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
