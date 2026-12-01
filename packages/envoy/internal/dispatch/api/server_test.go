@@ -15,11 +15,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
@@ -435,7 +437,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
 		Origins: origins, Clock: options.documentClock,
 	})
-	t.Cleanup(func() {
+	cleanupReleasing(t, documentService, func(documentService *docs.Service) {
 		if err := documentService.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -532,8 +534,52 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	cleanupReleasing(t, served, func(served *server) { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// cleanupReleasing registers f(value) as a cleanup of t that lets go of value once f has run. The
+// testing package keeps a test's cleanups in a slice it shortens but does not clear, and a
+// parallel test's *testing.T lives until every test of the package has run, since the run waits
+// on it. A cleanup that captured a test server or its document service directly kept it, with
+// every route's handler, room and row it held, for the rest of the run.
+func cleanupReleasing[T any](t testing.TB, value T, f func(T)) {
+	held := &value
+	t.Cleanup(func() {
+		value := *held
+		*held = *new(T)
+		f(value)
+	})
+}
+
+// TestATestServerIsFreedAtItsTestsEnd: newRegisteredTestServer's cleanups let go of the server and
+// its document service once they have run, so a test server is freed at its test's end while the
+// test's *testing.T lives on, as a parallel test's does until the package's last test ends. The
+// subtest's T is held here as the run holds it. The control adds a cleanup that captures the
+// server, as the helper's own did, and that one keeps the server.
+func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
+	for _, captured := range []bool{false, true} {
+		name := "the helper's cleanups"
+		if captured {
+			name = "control: a cleanup that captures the server"
+		}
+		var kept *testing.T
+		var served weak.Pointer[server]
+		t.Run(name, func(t *testing.T) {
+			kept = t
+			_, _, _, made := newRegisteredTestServer(t, testServerOptions{})
+			served = weak.Make(made)
+			if captured {
+				t.Cleanup(func() { _ = made.lifetime })
+			}
+		})
+		runtime.GC()
+		runtime.GC()
+		if freed := served.Value() == nil; freed == captured {
+			t.Errorf("%s: the server is freed %t once its test ended, want %t", name, freed, !captured)
+		}
+		runtime.KeepAlive(kept)
+	}
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a

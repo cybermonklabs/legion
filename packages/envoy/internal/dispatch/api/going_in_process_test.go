@@ -7,8 +7,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
+	"weak"
 )
 
 // goingInProcessSend sends spec through doer, the route table called in-process, and answers the
@@ -192,4 +194,37 @@ func TestGoingInProcessRequestsRefuseAMemberTheirRouteDoesNotDeclare(t *testing.
 			t.Fatalf("the browser's edit left the spec %q, want it edited", markdown)
 		}
 	})
+}
+
+// TestAServerLetsGoOfItsRouteTableOnceItsBackgroundWorkIsDone: the route table the bar calls
+// in-process (server.inProcess) holds every route's handler, each of which holds the server, so a
+// server something keeps after its background wait must keep no table: once waitBackground has
+// returned, the table is collected while the server is still held, and a call the bar makes then
+// is answered 503 SHUTTING_DOWN, writing nothing. Before that wait the table is kept, which is the
+// control.
+func TestAServerLetsGoOfItsRouteTableOnceItsBackgroundWorkIsDone(t *testing.T) {
+	rig := newGoingWritesRig(t)
+	table := weak.Make(rig.served.inProcess.Load())
+	runtime.GC()
+	if table.Value() == nil {
+		t.Fatal("the route table was collected while its server serves")
+	}
+	rig.served.waitBackground()
+	runtime.GC()
+	if table.Value() != nil {
+		t.Error("the server still holds the route table the bar calls in-process after its background wait")
+	}
+	spec, err := goingJSONRequest(http.MethodPost, "/api/v1/issues", map[string]any{"project": "DEMO", "title": "Sent after the wait"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := goingInProcessSend(t, rig.served.goingDoer(goingCallerOf(t, rig, false), testServerURL), spec)
+	if status != http.StatusServiceUnavailable || !strings.Contains(answer, "SHUTTING_DOWN") {
+		t.Errorf("a call after the wait answered %d %s, want 503 SHUTTING_DOWN", status, answer)
+	}
+	var made int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where title = 'Sent after the wait'`).Scan(&made); err != nil || made != 0 {
+		t.Errorf("the refused call made %d issues (%v), want none", made, err)
+	}
+	runtime.KeepAlive(rig.served)
 }
