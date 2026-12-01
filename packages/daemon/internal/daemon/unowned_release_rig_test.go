@@ -184,7 +184,10 @@ func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testin
 // is written only after the runtime has deleted the pod, its Sandbox and its disk (the outbox's
 // ReleaseIssue, then its line), which is what the release wait reads, so the line is waited for
 // rather than read once: read at once, a release that has deleted everything and not yet written
-// its line reads as no release at all, which a loaded run of the whole package met.
+// its line reads as no release at all, which a loaded run of the whole package met. The gate's
+// line is waited for too: the tick that marked the release (releaseUnownedPods) logs it only
+// afterwards, from releaseIdlePods, while the outbox's own goroutine does the teardown, so a tick
+// slow in its read of the gate logs it after the teardown's line.
 func releasedWithNoLiveClaim(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
 	t.Helper()
 	others := idleRigOtherIssues(rig, issue)
@@ -201,10 +204,9 @@ func releasedWithNoLiveClaim(t *testing.T, rig *idleWakeRig, issue idleRigIssue)
 		t.Errorf("the daemon logged the teardown of %s's pod %d times, want the %d it had and this release's one",
 			issue.key, now, teardowns+1)
 	}
-	if now := rig.logged(idleRigGateTooOld, nil); now <= gated {
-		t.Errorf("the daemon read the listener gate %d times, want more than the %d it had read when the gate was shut: the idle release must have returned at it in the ticks that took the unowned pod",
-			now, gated)
-	}
+	idleRigEventually(t, "a pass of the daemon's idle tick reading the listener gate shut after the release of "+issue.key+"'s pod (its line \""+idleRigGateTooOld+"\")", func() bool {
+		return rig.logged(idleRigGateTooOld, nil) > gated
+	})
 	idleRigIdleCandidatesStand(t, rig, others)
 }
 
