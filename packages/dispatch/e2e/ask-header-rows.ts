@@ -56,13 +56,14 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
 /** From this width a read-only decision block's header is one line, below it rows
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
-/** From this width of the ask body the end of its first line - the kind, who asked and when,
- *  the state label and the copy control - keeps the layout it takes beside the question's words:
- *  beside them where it fits beside their 20rem and half the row, and on the line under them
- *  where it does not. Below it the end stands under the words in its narrow layouts
+/** From this width of the ask body the time on its first line says its long form ("59 minutes
+ *  ago", `Timestamp`'s `shortUnder`), and where nothing leads the line (a decision block's card)
+ *  its end stands alone at the row's right, at most three quarters of it; below it the time says
+ *  its short form ("59m ago") and that end takes the row's width from its left
  *  (`@container/ask-body` and `@max-[32rem]/ask-body` in
- *  `web/src/features/ask-body/AskHeader.tsx`). */
-export const ASK_BODY_BESIDE = 32 * DEFAULT_FONT;
+ *  `web/src/features/ask-body/AskHeader.tsx`). Where something leads (the kind), the line keeps
+ *  one layout on both sides of it, above the question's words. */
+export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
 /** Under this width of the ask body, where something leads the end of its first line (the kind),
  *  who asked and when stand beside the kind where every part fits on the line with the asker's
  *  name whole, and on a line of their own under it where they do not, the name whole on up to two
@@ -83,13 +84,12 @@ export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
  *
  *  From `ASK_BODY_STACKED` it is one line where its parts fit, the asker's name cut first, and
  *  two where even the name's floor leaves the time no room beside it, which moves under the
- *  name, or, under `ASK_BODY_BESIDE`, where even who asked and when's least leaves them no room
- *  beside the kind, which moves them under it across the header's width. The desktop's boxes do
- *  that only with the wider "Answered" label, up to about 344 px of body: the margin card's
- *  header is two lines while a reader changes an answer ("Answered"), with the label and the
- *  copy control on the first line. A phone's 44 px touch boxes do it up to about 364 px (392
- *  with "Answered"), and beside the words, where the time says its long form, from
- *  `ASK_BODY_BESIDE` to about 532 px (568).
+ *  name, or where even who asked and when's least leaves them no room beside the kind, which
+ *  moves them under it across the header's width. The desktop's boxes do that only with the
+ *  wider "Answered" label, up to about 344 px of body: the margin card's header is two lines
+ *  while a reader changes an answer ("Answered"), with the label and the copy control on the
+ *  first line. A phone's 44 px touch boxes do it up to about 364 px (392 with "Answered"). From
+ *  `ASK_BODY_WIDE`, where the time says its long form, it is one line with either label.
  *
  *  That is what every sweep of a card measured, on `chromium` and `iphone` and at the 16 px and
  *  20 px default fonts. The counts are the reader's (`readHeader`): a part opens a line only

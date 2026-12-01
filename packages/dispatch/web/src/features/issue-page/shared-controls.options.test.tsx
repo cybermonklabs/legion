@@ -2258,8 +2258,8 @@ test("the default shapes keep their recorded class strings", async () => {
     // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
     // kind with the asker and the time, and the turn on its own line under the words. The
     // question's words and the first line's end are read by their type and colour where the card
-    // is drawn below: where the end stands follows the body's own width, which the browser row
-    // reads (`expectRow` in `e2e/ask-body-today.e2e.ts`).
+    // is drawn below: the first line stands above the words at every width, which the browser
+    // row reads (`expectRow` in `e2e/ask-body-today.e2e.ts`).
     "AskCard bullet": "block size-[7px] rounded-full bg-page-question",
     "AskCard kind": "shrink-0 font-semibold text-page-question",
     "AskCard turn line": "mt-1.5 flex min-w-0 text-xs whitespace-nowrap",

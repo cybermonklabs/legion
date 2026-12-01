@@ -193,15 +193,14 @@ interface AskHeaderAsker {
  * cannot disagree about them.
  *
  * Each place keeps its own layout. The ask body's first line is drawn as the new issue page draws
- * a question's row (`NodeRow.tsx`): the question's words, which the host passes as
- * `children`, and at the right end of their first line the kind, who asked and when, then the
- * state label and the copy control; in a body narrower than 32rem, and wherever it does not fit
- * beside the words' 20rem and half the row, that end stands under the words. A record draws its
- * anchor and the host's parts (`children`) above its one line, "Asked … · Answered by …", which
- * the label opens and the copy control ends. A block has no content of its own, and its header is
- * all it draws. The parts that are one place's alone - the first line's kind, the records' own
- * sentences, the block's `Decision`, "Answered by" and `Copied from` - come in through `leading`
- * and `trailing`.
+ * a question's row (`NodeRow.tsx`): the kind, who asked and when, then the state label and the
+ * copy control, on a line of their own above the question's words, which the host passes as
+ * `children` and which take the row's whole width. A record draws its anchor and the host's
+ * parts (`children`) above its one line, "Asked … · Answered by …", which the label opens and
+ * the copy control ends. A block has no content of its own, and its header is all it draws. The
+ * parts that are one place's alone - the first line's kind, the records' own sentences, the
+ * block's `Decision`, "Answered by" and `Copied from` - come in through `leading` and
+ * `trailing`.
  *
  * The state label is drawn at every place, as text, and its words are one function of where the
  * ask stands (`askStateLabel`): `Open`, `Answered`, and for a resolved ask the word naming how it
@@ -518,68 +517,77 @@ const WRAPPING_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
  *  beside the copy control's lower half. */
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
 
-/** The classes of the end's layouts under the words, where something leads (`narrow`), by the
- *  element each stands on; the end's own comment in `CardAskHeader` says what each layout is.
- *  Under 32rem of body the label and the copy control are drawn over a room as wide as they are,
- *  floated at the right of the first line. Under 20rem the kind and who asked and when flow as
- *  words beside that room. From 20rem the kind floats at the left of the first line, one line
- *  tall, and who asked and when are one block between the two floats, no narrower than the
- *  least it takes (`min-w-min`), which moves under them across the header's width where that
- *  least does not fit between them. */
-const NARROW = {
+/** Each element's classes where something leads the ask body's first line (the kind), by the
+ *  element each stands on; the end's own comment in `CardAskHeader` says what the layout is. At
+ *  every width of the body each part of the row takes a line of its own, the end first, above
+ *  the question's words, and the label and the copy control are drawn over a room as wide as
+ *  they are, floated at the right of the end's first line. Under 20rem the kind and who asked
+ *  and when flow as words beside that room. From 20rem the kind floats at the left of the first
+ *  line, one line tall, and who asked and when are one block between the two floats, no
+ *  narrower than the least it takes (`min-w-min`), which moves under them across the header's
+ *  width where that least does not fit between them. */
+const LED = {
   asked:
-    "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:max-w-[calc(100%_-_0.75rem)] @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:@max-[32rem]/ask-body:min-w-min",
-  end: "@max-[32rem]/ask-body:relative @max-[32rem]/ask-body:block",
-  kind: "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:@max-[32rem]/ask-body:float-left @min-[20rem]/ask-body:@max-[32rem]/ask-body:mr-3 @min-[20rem]/ask-body:@max-[32rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]",
-  label: "@max-[32rem]/ask-body:absolute @max-[32rem]/ask-body:top-0 @max-[32rem]/ask-body:right-0",
-  left: "@max-[32rem]/ask-body:flow-root @max-[20rem]/ask-body:-ml-3 @max-[20rem]/ask-body:whitespace-normal @max-[20rem]/ask-body:[clip-path:inset(-64px_-64px_-64px_10px)]",
+    "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:max-w-[calc(100%_-_0.75rem)] @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:min-w-min",
+  asker: "grow basis-[min-content]",
+  end: "relative block basis-full",
+  kind: "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:float-left @min-[20rem]/ask-body:mr-3 @min-[20rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]",
+  label: "absolute top-0 right-0",
+  left: "flow-root @max-[20rem]/ask-body:-ml-3 @max-[20rem]/ask-body:whitespace-normal @max-[20rem]/ask-body:[clip-path:inset(-64px_-64px_-64px_10px)]",
   name: "@max-[20rem]/ask-body:line-clamp-2",
-  room: "@max-[32rem]/ask-body:flex",
+  nameAndTime: "flex-wrap",
+  row: "flex flex-wrap",
 } as const;
+
+/** Each element's classes where nothing leads the first line (a decision block's card, whose
+ *  frame draws the kind and the question), by the element each stands on; an element it does
+ *  not name takes none of its own there. From 32rem of body the end stands alone at the row's
+ *  right, as wide as what it holds and at most three quarters of the row, and under 32rem it
+ *  takes the row's width from its left. */
+const UNLED: { readonly [part in keyof typeof LED]?: string } = {
+  asker: "@max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]",
+  end: "flex max-w-[75%] items-start justify-end gap-x-1 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start",
+  left: "flex min-w-0 flex-wrap items-start gap-x-3",
+  nameAndTime: "@max-[32rem]/ask-body:flex-wrap",
+  row: "flex flex-wrap items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:justify-start",
+};
 
 /**
  * The ask body's first line, drawn as the new issue page draws a question's row (`NodeRow.tsx`):
- * the question's words (`children`), and at the right end of their first line what the host leads
- * with (`leading`: an approval request's mark and the urgency word a caller asked for beside the
- * kind, the kind in its colour, `NodeRow.tsx`'s `RowMargin`), then who asked and when, then the
- * state label and the copy control. In a document's ask block the block's frame draws the
- * question and the kind, so the line holds the rest alone.
+ * what the host leads with (`leading`: an approval request's mark and the urgency word a caller
+ * asked for beside the kind, the kind in its colour, `NodeRow.tsx`'s `RowMargin`), then who
+ * asked and when, then the state label and the copy control, on a line of their own above the
+ * question's words (`children`), which take the row's whole width at every width of the body.
+ * In a document's ask block the block's frame draws the question and the kind, so the line holds
+ * the rest alone.
  *
  * Outside `NoTooltips` the asker's name is what gives up width first, cut with its tooltip;
  * inside it no title gives back what an ellipsis cut, and a name and an instant are values,
  * which wrap. In a body narrower than 32rem - the comments margin at its default 384 px, the
- * Inbox's drawer, a phone - the end stands under the words, in the same order from the left, and
- * outside `NoTooltips` the time says its short form ("45m ago", `Timestamp`'s `shortUnder`) with
- * the whole instant in its tooltip, as the long form does: the margin card's 297 px holds the
- * kind, who asked, the label and the copy control on one line with "23h ago", and not with "23
- * hours ago". Inside it, where no tooltip gives the instant back, the time keeps its long form,
- * a value that wraps. The label and the copy control hold the end of the end's first line at
- * every width, and what does not fit beside them wraps inside the part before them, as the end's
- * own comment below says. The rule reads the body's own box (`@container/ask-body` on the ask
- * body's root), never the window's: at 1440 px the margin's body is about 320 px wide, and beside
- * the words there the end left them some 90 px, which broke a word such as "troubleshooting"
- * over two lines, and the asker's name a few letters. From 32rem the words take at least 20rem
- * and half the row, and the end, at most three quarters of the row, stands beside them where it
- * fits beside that and on the line under them where it does not: beside them, a long end would
- * leave a 640 px body's words a column of some 150 px, one to three words a line. Who
- * asked and when are one part, narrow and wide (`data-ask-card-asked`): the time never stands
- * apart from who asked. Outside `NoTooltips` the time is held whole and the asker's name gives up
- * the width the time needs, down to its floor, before the time moves under it; inside, the time
- * is a value that breaks anywhere as the name does, and the part's one flex line keeps the two
- * together. Each word of the body's on it, and each dot between two parts, carries the mark of
- * the body's words on its own element (`AskHeaderProps.marks`); the line itself carries none.
+ * Inbox's drawer, a phone - outside `NoTooltips` the time says its short form ("45m ago",
+ * `Timestamp`'s `shortUnder`) with the whole instant in its tooltip, as the long form does: the
+ * margin card's 297 px holds the kind, who asked, the label and the copy control on one line
+ * with "23h ago", and not with "23 hours ago". Inside it, where no tooltip gives the instant
+ * back, the time keeps its long form, a value that wraps. The label and the copy control hold
+ * the end of the end's first line at every width, and what does not fit beside them wraps
+ * inside the part before them, as the end's own comment below says. The rule reads the body's
+ * own box (`@container/ask-body` on the ask body's root), never the window's: at 1440 px the
+ * margin's body is about 320 px wide. Who asked and when are one part, narrow and wide
+ * (`data-ask-card-asked`): the time never stands apart from who asked. Outside `NoTooltips` the
+ * time is held whole and the asker's name gives up the width the time needs, down to its floor,
+ * before the time moves under it; inside, the time is a value that breaks anywhere as the name
+ * does, and the part's one flex line keeps the two together. Each word of the body's on it, and
+ * each dot between two parts, carries the mark of the body's words on its own element
+ * (`AskHeaderProps.marks`); the line itself carries none.
  *
  * Every part of the end centres the words of its first line on the height of the copy control's
  * box (`--copy-box`, 32 px on a desktop and the 44 px touch box under 1280 px): the label and the
  * copy control stand on a line that tall, who asked and when take it as their own line's height,
  * and the kind leaves above its words half of what it leaves of that height. So the kind, who
  * asked, the time and the label stand on one baseline beside the box: a 24 px line beside a
- * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. Where the
- * question's words and the end share a line (from 32rem) the row stands them on their first
- * baseline (`items-baseline`): the question's first line moves down to the end's words, 3 px
- * beside a 32 px box and 9 px beside a 44 px one, rather than the end's words standing that far
- * under it. Each dot between two parts belongs to the part after it (`SEPARATOR`), so a part
- * that moves to a line of its own never leaves a bare dot behind it or starts its line with one.
+ * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. Each dot
+ * between two parts belongs to the part after it (`SEPARATOR`), so a part that moves to a line
+ * of its own never leaves a bare dot behind it or starts its line with one.
  */
 function CardAskHeader({
   agentNames = "live",
@@ -598,13 +606,12 @@ function CardAskHeader({
   const dot = ownPart(marks, <Dot />);
   const separator = <span className={SEPARATOR}>{dot}</span>;
   // Whether something leads the end: the kind, where a document's ask block does not draw it.
-  // Only then do who asked and when take a line of their own under the words where they do not
+  // Only then do who asked and when take a line of their own under the kind where they do not
   // fit beside it (the end's own comment below says how), since where nothing leads, who asked
   // is the end's first part and holds the copy control's line.
   const leads = leading !== null && leading !== undefined;
-  // Each element's classes of the layouts under the words (`NARROW`), which only an end something
-  // leads takes.
-  const narrow = (part: keyof typeof NARROW) => (leads ? NARROW[part] : "");
+  // Each element's classes of the layout `leads` picks (`LED`, `UNLED`).
+  const layout = (part: keyof typeof LED) => (leads ? LED[part] : (UNLED[part] ?? ""));
   // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing. It is
   // one line clamped at its end (`line-clamp-1`) rather than a line that never breaks, so beside
   // the kind it asks for no more than its floor (`min-w-4`, a letter or two and the ellipsis) of
@@ -618,18 +625,18 @@ function CardAskHeader({
   // its lines starts at the start of the line (`text-start`), as every other text of the header
   // does: the host's control is a button, which centres its words, and a name wrapped inside it
   // stood centred under its first line.
-  // The asker's part takes no more of a narrow line than its least, and grows to what it holds
-  // (`basis-[min-content]`, `max-w-max`), so the time moves under it only where even that least
-  // and the time do not fit.
-  const askerPart =
-    "max-w-max @max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]";
+  // The asker's part takes no more of the line than its least, and grows to what it holds
+  // (`basis-[min-content]`, `max-w-max`) - where something leads at every width, and where
+  // nothing does under 32rem - so the time moves under it only where even that least and the
+  // time do not fit.
+  const askerPart = `max-w-max ${layout("asker")}`;
   const askerName = (name: ReactNode, part = "") =>
     tooltips ? (
       // Not `TruncatedText`: its `truncate` keeps the name on one line that never breaks, which
       // asks the line for the whole name. The clamp draws the same ellipsis as the flex item of
       // the control it stands in.
       <span
-        className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS} ${narrow("name")} ${part}`}
+        className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS} ${layout("name")} ${part}`}
         data-ask-asker-name=""
         title={asker?.title ?? ASK_LINE_WORDS.asked}
       >
@@ -676,50 +683,37 @@ function CardAskHeader({
   const label = facts.stateLabel;
   const labelled = label !== null || facts.provenance;
   // The copy control, which an ask with no route of its own does not draw (`itemRoute`): the
-  // room under 32rem keeps a box for it only where it is drawn. A failed copy's words take a
-  // line of their own under the row's other lines (`basis-full`): the row wraps at every width,
-  // and the line is out of the layout while it is empty, so the row's other lines are the ones it
-  // draws without them.
+  // room the label and the copy control are drawn over keeps a box for it only where it is
+  // drawn. A failed copy's words take a line of their own (`basis-full`) under the end's lines,
+  // over the question's words where the row draws them: the row wraps at every width, and the
+  // line is out of the layout while it is empty, so the row's other lines are the ones it draws
+  // without them.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
   return (
-    <div
-      className="flex flex-wrap items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:justify-start"
-      data-ask-card-row=""
-      {...facts.attributes}
-    >
-      {children}
+    <div className={layout("row")} data-ask-card-row="" {...facts.attributes}>
       {/* The end is two parts: what leads and who asked and when, and the label with the copy
           control, which holds the end of the first line at every width. So the copy control is
           on the line of the kind and who asked wherever the header is drawn, and the label never
           pushes it down. Its gaps are 4 px, 12 px where a dot stands in them, and the label's
           padding 4 px, so a margin card's 297 px holds the whole line with any time its short
-          form says in its first year ("45m ago", "23h ago", "1d ago", "1mo ago").
+          form says in its first year ("45m ago", "23h ago", "1d ago", "1mo ago"). Who asked and
+          when are laid out from the least they take (`basis-[min-content]`) and grown to what
+          they hold (`max-w-max`): the asker's name gives up width first, down to its floor, and
+          only then does the time move under the name. The asker's part has no `min-w-0`: it
+          never shrinks below what its name's floor, its control and its live link take, so none
+          of them is drawn over another.
 
-          From 32rem of body the row wraps by what it holds: the words take at least 20rem and
-          half the row (`basis-[max(20rem,50%)]`, `AskBody.tsx`) and grow into the room the end
-          leaves them, and where the end does not fit beside that it moves to the line under
-          them, where the words take the row's whole width. The end keeps one layout on either
-          line: as wide as what it holds, at most three quarters of the row (`max-w-[75%]`), at
-          the row's right (`justify-end`). Its two parts stand side by side, who asked and when
-          laid out from the least they take (`basis-[min-content]`) and grown to what they hold
-          (`max-w-max`): the asker's name gives up width first, down to its floor, and only then
-          does the time move under the name. The asker's part has no `min-w-0`: it never
-          shrinks below what its name's floor, its control and its live link take, so none of
-          them is drawn over another. Where nothing leads (a decision block's card, whose frame
-          draws the kind, and no words) that is the layout at every width: who asked holds the
-          copy control's line, from 32rem the end stands alone at the row's right, and under
-          32rem the label follows who asked and when where they fit beside it (`justify-start`).
-
-          Under 32rem, where something leads, the label and the copy control are drawn over an
-          empty box at the right of the first line, as wide as they are (`aria-hidden`, its words
-          drawn by CSS and hidden; the label and the copy control `absolute` over it), one line
-          tall, so the line under it is the header's whole width. From 20rem the kind floats at
-          the left of the first line, one line tall, and who asked and when are one block
-          between the kind and that box, which takes the width they leave it and gives up the
-          asker's name first, then moves the time under the name, as beside the words. It is no
-          narrower than the least it takes (`min-w-min`), so where that least does not fit
-          between them it moves under both, across the header's width, rather than under the
-          kind alone beside the label: on a phone's 44 px boxes with "Answered" at 320 px of
+          Where something leads, the end is the row's first line at every width of the body
+          (`basis-full`), and the question's words stand under it across the row's whole width
+          (`AskBody.tsx`), a failed copy's line between the two. The label and the copy control
+          are drawn over an empty box at the right of the end's first line, as wide as they are
+          (`aria-hidden`, its words drawn by CSS and hidden; the label and the copy control
+          `absolute` over it), one line tall, so the line under it is the header's whole width.
+          From 20rem the kind floats at the left of the first line, one line tall, and who asked
+          and when are one block between the kind and that box, which takes the width they leave
+          it. It is no narrower than the least it takes (`min-w-min`), so where that least does
+          not fit between them it moves under both, across the header's width, rather than under
+          the kind alone beside the label: on a phone's 44 px boxes with "Answered" at 320 px of
           body its least is 104 px and the room 96 px, and under the kind alone the time moved
           under the name, three rows. Under 20rem the end is one line wherever every part fits
           on it with the asker's name whole, and who asked and when move to the line under the
@@ -732,29 +726,34 @@ function CardAskHeader({
           the kind's line at every width, and follow who asked and when in the order a screen
           reader reads.
 
+          Where nothing leads (a decision block's card, whose frame draws the kind and the
+          question) the end's two parts stand side by side and who asked holds the copy
+          control's line: from 32rem of body the end stands alone at the row's right
+          (`justify-end`), as wide as what it holds and at most three quarters of the row
+          (`max-w-[75%]`), and under 32rem it takes the row's width, the label following who
+          asked and when where they fit beside it (`justify-start`).
+
           20rem is the one width for both, and each side of it is a measure. Under it a phone's
           44 px touch boxes leave a short name no room beside the kind, the label and the copy
           control on the line the asker's name gives up width on: an iPhone 13's Inbox card,
           310 px of body, cut "Planner" to 29 of its 45 px there. The margin card's body, 323 px
           at every window from 1280 px, stands above it, where the desktop's boxes hold the
           whole line. The order a screen reader reads is the page's: the kind, who asked, when,
-          the label, the copy control. */}
+          the label, the copy control, then the question's words. */}
       <div
-        className={`flex min-w-0 max-w-[75%] items-start justify-end gap-x-1 text-xs leading-(--copy-box) @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start ${narrow("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
+        className={`min-w-0 text-xs leading-(--copy-box) ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
       >
-        <span
-          className={`flex min-w-0 flex-wrap items-start gap-x-3 ${CLIPPED_START} ${narrow("left")}`}
-        >
+        <span className={`${CLIPPED_START} ${layout("left")}`}>
           {leads && labelled ? (
-            // The room the label and the copy control take at the right of the first line under
-            // 32rem: the same dot, the label's words in the label's own type and padding, and a
-            // box of the copy control's width, as wide as what is drawn over it. The control
-            // confirms a copy in its own box (`copiedMark`), so a press changes none of it. Its
-            // words are CSS's, so it holds no text of its own to read or to find.
+            // The room the label and the copy control take at the right of the end's first line:
+            // the same dot, the label's words in the label's own type and padding, and a box of
+            // the copy control's width, as wide as what is drawn over it. The control confirms a
+            // copy in its own box (`copiedMark`), so a press changes none of it. Its words are
+            // CSS's, so it holds no text of its own to read or to find.
             <span
               aria-hidden="true"
-              className={`invisible float-right ml-1 hidden h-(--copy-box) items-center gap-x-1 ${NARROW.room}`}
+              className="invisible float-right ml-1 flex h-(--copy-box) items-center gap-x-1"
             >
               {label === null ? null : (
                 <>
@@ -769,15 +768,13 @@ function CardAskHeader({
             </span>
           ) : null}
           {leads ? (
-            <span
-              className={`flex min-w-0 flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${NARROW.kind}`}
-            >
+            <span className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind}`}>
               {leading}
             </span>
           ) : null}
           {!facts.provenance || ask === undefined ? null : (
             <span
-              className={`flex min-w-0 items-start ${tooltips ? "max-w-max grow basis-[min-content]" : ""} ${narrow("asked")}`}
+              className={`flex min-w-0 items-start ${tooltips ? "max-w-max grow basis-[min-content]" : ""} ${layout("asked")}`}
               data-ask-card-asked=""
             >
               {leads ? separator : null}
@@ -788,7 +785,7 @@ function CardAskHeader({
                   control's height, so the two alignments draw the same. Inside it the time is a
                   value that wraps, so each stands at the top of its own first line. */}
               <span
-                className={`flex min-w-0 grow gap-x-3 ${CLIPPED_START} ${tooltips ? "items-center @max-[32rem]/ask-body:flex-wrap" : "items-start"}`}
+                className={`flex min-w-0 grow gap-x-3 ${CLIPPED_START} ${tooltips ? `items-center ${layout("nameAndTime")}` : "items-start"}`}
               >
                 {named}
                 {/* The time and the dot before it go together: where the time moves under the
@@ -808,7 +805,7 @@ function CardAskHeader({
           )}
         </span>
         {!labelled ? null : (
-          <span className={`flex shrink-0 items-center gap-x-1 ${narrow("label")}`}>
+          <span className={`flex shrink-0 items-center gap-x-1 ${layout("label")}`}>
             {label === null ? null : (
               <>
                 {dot}
@@ -825,6 +822,7 @@ function CardAskHeader({
         )}
       </div>
       {failureLine}
+      {children}
     </div>
   );
 }

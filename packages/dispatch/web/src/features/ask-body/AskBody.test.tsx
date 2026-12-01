@@ -381,7 +381,7 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
-test("the first line draws question, the author and the time at its right end", async () => {
+test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(card.container);
@@ -391,10 +391,12 @@ test("the first line draws question, the author and the time at its right end", 
     // and the copy control (`CardAskHeader`), so it is found by its own mark.
     const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // The words and the line's end share one row, the words first.
+    // The line's end and the words share one row, the end first, and the end holds none of the
+    // words: they have a line of their own under it.
     expect(end.parentElement?.contains(words)).toBe(true);
-    expect(precedes(words, end)).toBe(true);
-    // At the end: the approval's mark beside the kind, then who asked, then when.
+    expect(end.contains(words)).toBe(false);
+    expect(precedes(end, words)).toBe(true);
+    // On the line: the approval's mark beside the kind, then who asked, then when.
     const mark = within(end).getByText("Approval requested");
     const author = within(end).getByText("carol");
     const time = end.querySelector("time");

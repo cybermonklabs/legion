@@ -18,7 +18,7 @@ import {
 import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
-  ASK_BODY_BESIDE,
+  ASK_BODY_WIDE,
   asker,
   CARD_HEADER,
   planner,
@@ -275,12 +275,12 @@ async function seedTurns() {
 }
 
 /** An ask card's first line at the width its host draws it, read as every sweep reads it: the
- *  width of its ask body, the one condition that picks its layout (`CardAskHeader`: the line's
- *  end beside the question's words from `ASK_BODY_BESIDE`, under them below it), the viewport's
- *  width, which does not pick it and which a row reads only to say which reader it stands for,
- *  whether the copy control shares the label's line, and whether the asker's name is drawn
- *  whole. The line's end and who asked are read by their own marks, so a row that lost either
- *  says which. */
+ *  width of its ask body, the one condition that picks its layout (`CardAskHeader`: the line
+ *  above the question's words at every width, its time in its long form from `ASK_BODY_WIDE`
+ *  and its short form below it), the viewport's width, which does not pick it and which a row
+ *  reads only to say which reader it stands for, whether the copy control shares the label's
+ *  line, and whether the asker's name is drawn whole. The line's end and who asked are read by
+ *  their own marks, so a row that lost either says which. */
 async function cardLine(card: Locator, name: string) {
   await expect(card.locator("[data-ask-header] [data-copy-ref] button")).toBeVisible();
   const viewport = card.page().viewportSize();
@@ -317,9 +317,9 @@ test("the Inbox card's copy control is on the label's line at the end of its fir
       await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
       const line = await cardLine(card, `${author.title} · ${author.session_id}`);
       expect(line.failures, `${turn}: the Inbox card's header at its own width`).toEqual([]);
-      // The reading pane at 1280 px draws an ask body under `ASK_BODY_BESIDE`, where the first
-      // line's end stands under the question's words; the copy control keeps the label's line
-      // there as at every width the sweeps read (`ask-header-sweep.e2e.ts`).
+      // The reading pane at 1280 px draws an ask body under `ASK_BODY_WIDE`, the first line above
+      // the question's words; the copy control keeps the label's line there as at every width the
+      // sweeps read (`ask-header-sweep.e2e.ts`).
       expect(line.copyOnLabelLine, `${turn}: the copy control is on the label's line`).toBe(true);
     }
   } finally {
@@ -327,7 +327,7 @@ test("the Inbox card's copy control is on the label's line at the end of its fir
   }
 });
 
-test("the margin card's copy control is on the label's line, under the question's words, whoever's turn it is", async ({
+test("the margin card's copy control is on the label's line, above the question's words, whoever's turn it is", async ({
   browser,
 }) => {
   const { issue, turns } = await seedTurns();
@@ -341,12 +341,12 @@ test("the margin card's copy control is on the label's line, under the question'
       await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
       const line = await cardLine(card, `${author.title} · ${author.session_id}`);
       expect(line.failures, `${turn}: the margin card's header at its own width`).toEqual([]);
-      // The margin: an ask body under `ASK_BODY_BESIDE`, where the first line's end stands under
-      // the question's words. The viewport check does not pick that layout; it says this row
-      // reads the margin as a desktop reader does, at `md` or wider.
+      // The margin: an ask body under `ASK_BODY_WIDE`, the first line above the question's words.
+      // The viewport check does not pick that layout; it says this row reads the margin as a
+      // desktop reader does, at `md` or wider.
       expect(line.viewport, `${turn}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
       expect(line.body, `${turn}: the margin card's body is under 32rem`).toBeLessThan(
-        ASK_BODY_BESIDE
+        ASK_BODY_WIDE
       );
       expect(line.copyOnLabelLine, `${turn}: the copy control is on the label's line`).toBe(true);
     }
@@ -369,7 +369,7 @@ async function textBox(field: Locator): Promise<{ content: number; line: number 
   });
 }
 
-test("on a phone the Inbox card's copy control is on the label's line under the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is @phone", async ({
+test("on a phone the Inbox card's copy control is on the label's line above the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is @phone", async ({
   browser,
 }) => {
   const { turns } = await seedTurns();
@@ -383,13 +383,13 @@ test("on a phone the Inbox card's copy control is on the label's line under the 
       const title = `${author.title} · ${author.session_id}`;
       const line = await cardLine(card, title);
       expect(line.failures, `${turn}: the phone card's header at its own width`).toEqual([]);
-      // A phone: an ask body under `ASK_BODY_BESIDE`, where the first line's end stands under
-      // the question's words and each of its parts takes a line of its own before it gives up
-      // width. The viewport check does not pick that layout; it says this row reads the card as
-      // a phone does, under `md`, where the copy control and the live link are 44 px touch boxes.
+      // A phone: an ask body under `ASK_BODY_WIDE`, the first line above the question's words,
+      // where each of the line's parts takes a line of its own before it gives up width. The
+      // viewport check does not pick that layout; it says this row reads the card as a phone
+      // does, under `md`, where the copy control and the live link are 44 px touch boxes.
       expect(line.viewport, `${turn}: the viewport is under md`).toBeLessThan(768);
       expect(line.body, `${turn}: the phone card's body is under 32rem`).toBeLessThan(
-        ASK_BODY_BESIDE
+        ASK_BODY_WIDE
       );
       expect(line.copyOnLabelLine, `${turn}: the copy control is on the label's line`).toBe(true);
       await expect(card.locator(`[data-ask-header] [title="${title}"]`)).toHaveText(author.title);
