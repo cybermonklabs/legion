@@ -23,6 +23,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import type { IssueDrafts } from "./useIssueDrafts";
+
 /** What the issue's message route is, said under its value in Details, with the id
  *  `routeHintId`, which the route's control and its editor each name. */
 export const routeHint =

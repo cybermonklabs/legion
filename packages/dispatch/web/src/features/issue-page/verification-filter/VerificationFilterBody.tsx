@@ -24,7 +24,6 @@ import {
 } from "../../../theme/classes";
 import {
   focusVisibleRing,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -1050,6 +1049,7 @@ function Chips({
             hooks={{ "data-verification-chip": name }}
             key={name}
             onClick={() => onPress(selected ? undefined : state)}
+            pageShape="pill"
             selected={selected}
           >
             <span {...pageChrome}>

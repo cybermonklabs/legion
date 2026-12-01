@@ -11,6 +11,7 @@ import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import type { InboxSection } from "./sections";
+
 /** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
  *  whatever the server says now. */
 export interface PlacedRow {

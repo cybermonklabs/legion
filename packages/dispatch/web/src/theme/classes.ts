@@ -983,16 +983,9 @@ for (const [kind, tint] of [
 ] as const) {
   registerText(`${kind} text on ${tint}`, pageColor(kind), pageColor(tint));
 }
-registerText(
-  "page-paper text on page-waiting-text",
-  pageColor("page-paper"),
-  pageColor("page-waiting-text")
-);
-registerText(
-  "page-paper text on page-question",
-  pageColor("page-paper"),
-  pageColor("page-question")
-);
+for (const ground of ["page-waiting-text", "page-question", "page-failed"] as const) {
+  registerText(`page-paper text on ${ground}`, pageColor("page-paper"), pageColor(ground));
+}
 registerText(
   "page-ink text on page-waiting-tint",
   pageColor("page-ink"),

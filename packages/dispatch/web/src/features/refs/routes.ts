@@ -25,7 +25,6 @@ import {
   type DispatchRoute,
   decodedSegment,
   decodedSlugAndVersion,
-  INBOX_FILTER_FIELDS,
   type InboxFilterField,
   type IssueRoute,
   isPlainIssueRoute,

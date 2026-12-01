@@ -30,8 +30,7 @@ import { flexRender } from "./DataTable";
  *
  * Its control and page-address scans carry no allow-list of files, deliberately: a mark they
  * find is a mark to take out, and a control a page genuinely lacks is a control to add here,
- * where every page gets it. They name one exception, one element, by the architect's ruling
- * (dispatch://INFRA-3135/comment/06c0119c-871f-4266-a620-01e192f4f249): the chip mark leaves the
+ * where every page gets it. They name one exception, one element: the chip mark leaves the
  * contents panel's Focus branch switch alone (`features/issue-page/IssueContents.tsx`), a switch
  * with a knob and not a chip, by the exact text that singles that element out
  * (`CHIP_EXCEPTIONS`). The query check names the exact API request URLs it leaves alone
@@ -73,8 +72,7 @@ const NON_TEXT_TYPE = String.raw`\s+type\s*=\s*(?:\{\s*)?["'\x60](?:button|check
 // `TAG_ATTRIBUTES` reads them as.
 const PILL_CLASS = String.raw`(?:"[^"]*?(?<![\w-])rounded-full(?![\w-])[^"]*"|'[^']*?(?<![\w-])rounded-full(?![\w-])[^']*'|\x60[^\x60]*?(?<![\w-])rounded-full(?![\w-])[^\x60]*\x60|(?<![\w-])rounded-full(?![\w-]))`;
 
-/** The elements the chip mark leaves alone, by the architect's ruling
- *  (dispatch://INFRA-3135/comment/06c0119c-871f-4266-a620-01e192f4f249). */
+/** The elements the chip mark leaves alone, and why each is no chip. */
 const CHIP_EXCEPTIONS = [
   {
     file: "features/issue-page/IssueContents.tsx",

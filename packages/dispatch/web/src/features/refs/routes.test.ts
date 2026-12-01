@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import { artifactVersionPath } from "../../api/client";
 import { agentsAddress } from "../agents/agent-search";
-import { buildInboxPath } from "../inbox/inbox-route";
 import {
   buildIssuePath,
   buildProjectPath,
@@ -31,7 +30,6 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
-
 import { referenceTargetKind } from "./target-id";
 
 function browserPath(path: string): string {
