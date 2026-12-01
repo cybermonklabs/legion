@@ -105,6 +105,8 @@ const (
 	reasonSession         = "access.SessionClause over the session it names and dispatch_viewer()"
 	reasonListenerAnswer  = "the listener's answer, one row of every session's projects: an open viewer reads it, and the rule functions read it as the owner"
 	reasonRepository      = "the repository rule (dispatch_repo_visible); a row with an issue goes through issues"
+	reasonPullRequest     = "the rule of its pull request (dispatch_pull_request_visible): the rule of the head row pull_request_heads stores for it, " +
+		"the issue that row names, else its repository; with no head row stored, the repository rule (dispatch_repo_visible)"
 	reasonMachinery       = "machinery or identity, no content of a project"
 	reasonCoverageProject = "its own project_key, through dispatch_sees_project; a row of project_key '' counts items of no project " +
 		"(a conversation's file, a message on no issue) and passes an open viewer alone, never a limited member's credential " +
@@ -298,6 +300,12 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_reviews":       {RowSecurityRepositories, reasonRepository},
 	"pull_request_window_checks": {RowSecurityRepositories, reasonRepository},
 	"pull_request_window_facts":  {RowSecurityRepositories, reasonRepository},
+	// R-repo: GitHub's reads of a pull request.
+	"commit_pull_reads":       {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible): a commit of a repository and when GitHub may be asked again for its pull requests, which names no pull request and no issue"},
+	"pull_request_texts":      {RowSecurityRepositories, reasonPullRequest},
+	"pull_request_reads_owed": {RowSecurityRepositories, reasonPullRequest},
+	"pull_request_attribution_moves": {RowSecurityRepositories, "each issue it names (from_key, to_key), through dispatch_issue_visible, so a viewer who sees one of the two does not read the other's key; " +
+		"a row that names no issue passes the repository rule on repo (dispatch_repo_visible)"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},

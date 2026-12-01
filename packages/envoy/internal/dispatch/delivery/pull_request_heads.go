@@ -202,7 +202,10 @@ func markHeadNotStored(err error) error {
 //   - a read of GitHub in the row's own second whose head or state differs from the row's, unless
 //     it says merged: it may have been answered before the event the row holds (headReadConflict);
 //   - an issue write that adds or removes a link to the pull request's URL, which no GitHub event
-//     reports (LeaveLinkedHeadsUnread).
+//     reports (LeaveLinkedHeadsUnread);
+//   - a branch push that says an open pull request may have closed or merged without its
+//     `closed` event reaching Dispatch: a push to its base branch whose head commit's subject is
+//     a merge GitHub wrote naming it, or the deletion of its head branch (LeaveClosedHeadsUnread).
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
 // commit messages could not be read included, which keeps such a row from coming back every pass.
@@ -219,6 +222,12 @@ func markHeadNotStored(err error) error {
 // rule that never judged it. An insert writes it outright: a row this build has just made was
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
+//
+// ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
+// migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
+// the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
+// the head the reconcile took up. That difference is the one rule of which heads the CI reconcile
+// takes up; it reads no other column of the row's freshness.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -1440,8 +1449,11 @@ const PullRequestHeadBatch = 200
 // This list is the one statement of the pass's limits; every other passage cites it. Each of these
 // reaches an open pull request's row only at the pull request's next event or its merge:
 //
-//   - a close or a merge whose delivery was lost, which leaves the row open and its issue's checks
-//     held back;
+//   - a close or a merge whose delivery was lost and that no branch push carries
+//     (LeaveClosedHeadsUnread): a close that keeps its head branch, a merge whose base-branch
+//     push names no number in its head commit's subject (a rebase merge, or every pull request
+//     but the last of a batch one push lands), and one whose push was lost too. Each leaves the
+//     row open and its issue's checks held back;
 //   - a delivery GitHub stopped keeping (72 hours), an envelope that aged out of the stream (72
 //     hours) before Dispatch consumed it, and a head write Postgres refused on every one of its
 //     headWriteMaxDeliveries deliveries (an outage of Postgres longer than about five minutes);
@@ -1645,6 +1657,64 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
 	}
 	return nil
+}
+
+// mergedPullRequestSubject is the pull request number a merge GitHub itself wrote names in its
+// commit's subject, in the two shapes GitHub writes: a squash merge, the merge queue's included,
+// ends its subject with ` (#123)`, and a merge commit, the merge queue's included where it merges,
+// begins `Merge pull request #123 from `. A number named anywhere else in a subject (`the harness
+// of #2402 lands`) is a mention, and names no merge. Nine digits at most, as a pull request's link
+// is read.
+var mergedPullRequestSubject = regexp.MustCompile(`^Merge pull request #([1-9][0-9]{0,8}) from |\(#([1-9][0-9]{0,8})\)$`)
+
+// pushMergedNumber is the number of the pull request a merge GitHub wrote names in subject
+// (mergedPullRequestSubject), and zero where the subject is no such merge's.
+func pushMergedNumber(subject string) int64 {
+	match := mergedPullRequestSubject.FindStringSubmatch(strings.TrimSpace(subject))
+	if match == nil {
+		return 0
+	}
+	// The pattern holds the number to nine digits, so it always parses.
+	number, _ := strconv.ParseInt(match[1]+match[2], 10, 64)
+	return number
+}
+
+// deletedRef is the `after` of a push that deleted its branch: GitHub's zero commit.
+const deletedRef = "0000000000000000000000000000000000000000"
+
+// LeaveClosedHeadsUnread leaves unread each open head row of repository whose close or merge a
+// branch push says may have happened without its `pull_request` event reaching Dispatch, and
+// answers how many rows it left unread:
+//
+//   - a push to branch whose head commit's subject is a merge GitHub wrote, naming a pull request
+//     (pushMergedNumber), where that pull request's row is open with branch as its base;
+//   - a push that deleted branch (after is GitHub's zero commit), where an open row has branch as
+//     its head: a pull request's head branch is deleted once it has merged or closed.
+//
+// The `closed` event of such a pull request reaches the intake beside the push, in either order,
+// and stamps the row with its state; so a row this leaves unread is read by the reconcile's next
+// pass only where that event never came (ListStalePullRequestHeads), and a push whose pull request
+// closed normally costs no GitHub call at all. A row that names the deleted branch but stays open
+// -- a fork's branch of the same name, a branch pushed again -- costs one read of it, which stamps
+// it open again.
+//
+// The repository is matched as every row is keyed, under its canonical name and without case. A
+// row already unread is left as it is, and so is a closed or merged one.
+func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repository, branch, after, subject string) (int64, error) {
+	merged := pushMergedNumber(subject)
+	deleted := after == deletedRef
+	if merged == 0 && !deleted {
+		return 0, nil
+	}
+	tag, err := pool.Exec(ctx, `
+		update pull_request_heads set checked_at = null
+		where lower(repo) = lower($1) and state = 'open' and checked_at is not null
+		  and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))
+	`, a.canonical(repository), merged, branch, deleted)
+	if err != nil {
+		return 0, fmt.Errorf("leave the open heads a push to %s of %s names unread: %w", branch, repository, err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // headInOwnRepository reports whether a pull request's head branch lives in the repository the
