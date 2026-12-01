@@ -201,6 +201,11 @@ func validationPaths(m object, root string) ([]readPath, error) {
 			if err != nil {
 				return nil, err
 			}
+			// A module under a linked directory is read where the kernel reads it.
+			if read := workspace.Directories[0]; read != module {
+				paths = append(paths, readPath{filepath.Join(read, "go.mod"), "Go module file"},
+					readPath{filepath.Join(read, test.text("package")), "Go package directory"})
+			}
 			for _, local := range workspace.Directories[1:] {
 				paths = append(paths, readPath{local, "Go replacement module"})
 			}

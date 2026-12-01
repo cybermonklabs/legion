@@ -68,3 +68,27 @@ func TestDerivedReadsIncludeReplacementSymlinkChain(t *testing.T) {
 		}
 	}
 }
+
+// A module under a linked directory, pk -> real, is read where the kernel
+// reads it: its go.mod and package there are validation inputs, beside the
+// link.
+func TestDerivedReadsIncludeModuleUnderLinkedDirectory(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "pk/mod", "checks"
+	f.write("real/mod/go.mod", "module example.com/app\ngo 1.23\n")
+	f.write("real/mod/checks/check_test.go", "package checks\n")
+	if err := os.Symlink("real", filepath.Join(f.root, "pk")); err != nil {
+		t.Fatal(err)
+	}
+	f.save()
+	got, err := DerivedReads(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"pk", "real/mod/go.mod", "real/mod/checks/**"} {
+		if !strings.Contains("\n"+got, "\n"+path+"\n") {
+			t.Errorf("%s missing from read inputs:\n%s", path, got)
+		}
+	}
+}

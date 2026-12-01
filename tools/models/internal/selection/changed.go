@@ -112,6 +112,15 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
 					return true
 				}
+				// A module under a linked directory is read where the kernel
+				// reads it, so its pins and package select the model there too.
+				module := workspace.Directories[0]
+				pins := []string{filepath.Join(module, "go.mod"), filepath.Join(module, "go.sum"), filepath.Join(module, test.Package)}
+				if slices.ContainsFunc(changed, func(p string) bool {
+					return slices.ContainsFunc(pins, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
+				}) {
+					return true
+				}
 				if !slices.ContainsFunc(workspace.Directories, func(directory string) bool {
 					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
 				}) {
