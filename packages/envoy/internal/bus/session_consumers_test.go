@@ -540,6 +540,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 // again, in stream order, everything from the first unacked message on, the acked ones after it
 // included, and each message's metadata names its stored subject, sequence, delivery and time.
 func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := context.Background()
 	const session = "ses_restart"
@@ -1160,6 +1161,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
 // the read below, bounded only by the test's deadline, would take as this one.
 func TestInProgressExtendsTheAckWait(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	consumers.ackWait = 2 * time.Second
 	attempts := 0
@@ -1513,6 +1515,7 @@ func TestSessionConsumersStreamID(t *testing.T) {
 // listener refuses that registration 503 no_grant and writes nothing - no interest row, no
 // session entry - rather than making the client wait out that timeout first.
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
