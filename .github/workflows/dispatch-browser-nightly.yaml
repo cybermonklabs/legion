@@ -122,14 +122,14 @@ jobs:
   # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
   # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
   # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30. dispatch://INFRA-6938 reads every
-  # layout row at seven widths rather than five and the new issue page's at twelve, and adds
-  # routes, states and a comparison run per pair: the step measured 974 s on main's nightly
-  # 46573883205, and the layout readings grow from about 330 to about 950, so the first run of
-  # that branch gets a ceiling of 60 minutes for the step and 70 for the job, which its measured
-  # time replaces by the rule above.
+  # layout row at seven widths rather than five and the new issue page's at thirteen, and adds
+  # routes, states and a comparison run per pair beside open Details: the step measured 974 s on
+  # main's nightly 46573883205, and 2706 s and 3088 s in that branch's runs 46658322905 and
+  # 46683225588, the two at its code, so 3088 x 1.15 = 3552 s -> 60 min, and 60 + 4 = 64 with
+  # the 200 s of unbudgeted steps rounds the job to 68.
   re-record:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 68
     # This job stays on the runner rather than in the browser image the shard and alone jobs
     # moved into, for the reason the multiprocess job stays: nothing can make it launch an
     # engine other than Chromium, so it keeps that one download, and it runs `go` through the
