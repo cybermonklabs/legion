@@ -1805,7 +1805,8 @@ const paneUses = (launcher: string) =>
 
 // The tester-proof world's gh routes (worker_routes), answered by the run's gh stand-in. A tester
 // finds its pull request with the worker prompt's lookup, `gh pr list --repo <the issue's
-// repository> --head legion/<issue> --state open --json number --jq '.[0].number'`
+// repository> --head legion/<issue> --state open --json number,isCrossRepository --jq
+// 'map(select(.isCrossRepository == false)) | .[0].number'`
 // (packages/daemon/internal/prompts/go/worker-common.md).
 describe("worker_routes", () => {
   const pr = {
@@ -1813,6 +1814,7 @@ describe("worker_routes", () => {
     url: "https://github.com/example/widgets/pull/1001",
     headRefName: "legion/LWEVAL-1",
     headRefOid: "099b05dc19f7f7e5058e791d16ae05f0b123a2cc",
+    isCrossRepository: false,
     body: "Dispatch: LWEVAL-1",
   };
   /** The run directory whose fixtures.json holds worker_routes' routes for `pr`: made by the first
@@ -1856,9 +1858,9 @@ describe("worker_routes", () => {
         "--state",
         "open",
         "--json",
-        "number",
+        "number,isCrossRepository",
         "--jq",
-        ".[0].number"
+        "map(select(.isCrossRepository == false)) | .[0].number"
       )
     ).toEqual({ code: 0, stdout: "1001\n", stderr: "" });
     for (const filter of [
