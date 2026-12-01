@@ -1,0 +1,181 @@
+package record
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// RankSetting is how Dispatch compares the ranks of issues in a project.
+type RankSetting string
+
+const (
+	PriorityFirst  RankSetting = "priority_first"
+	BoardRankAlone RankSetting = "board_rank_alone"
+)
+
+// RankDecision is Dispatch's ordering of exactly the keys the daemon asked about.
+type RankDecision struct {
+	Project      string      `json:"project"`
+	Setting      RankSetting `json:"rank_order"`
+	Bands        []RankBand  `json:"bands"`
+	ReadSet      RankReadSet `json:"read_set"`
+	HiddenInputs bool        `json:"hidden_inputs"`
+	ReadAt       time.Time   `json:"read_at"`
+}
+
+// RankBand holds the two parts of a band in the decision.
+type RankBand struct {
+	Band     string   `json:"band"`
+	Returned []string `json:"returned"`
+	Starting []string `json:"starting"`
+}
+
+// RankReadSet gives the last sequence Dispatch read for each visible input.
+type RankReadSet struct {
+	Issues   map[string]int64 `json:"issues"`
+	Projects map[string]int64 `json:"projects"`
+}
+
+// RankState keeps the last decision even when the daemon can no longer use it.
+type RankState struct {
+	Decision *RankDecision `json:"decision"`
+	Unread   *RankUnread   `json:"unread"`
+}
+
+// RankUnread says why the line has no current decision and when that wait began.
+type RankUnread struct {
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+}
+
+// HiddenRankTTL limits how long a decision can stand if the daemon cannot see all its inputs.
+const HiddenRankTTL = 60 * time.Second
+
+// RankState reads the last decision and unread state. An absent row has neither.
+func (s *Postgres) RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error) {
+	var state RankState
+	err := tx.QueryRow(ctx, `select decision, unread from admission_rank where project = $1`, project).
+		Scan(&state.Decision, &state.Unread)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return RankState{}, fmt.Errorf("read the admission rank of %s: %w", project, err)
+	}
+	return state, nil
+}
+
+// PutRankState replaces the rank state of project in the caller's transaction.
+func (s *Postgres) PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error {
+	tag, err := tx.Exec(ctx, `insert into admission_rank (project, decision, unread) values ($1, $2, $3)
+		on conflict (project) do update set decision = excluded.decision, unread = excluded.unread, updated_at = now()`,
+		project, state.Decision, state.Unread)
+	if err != nil {
+		return fmt.Errorf("write the admission rank of %s: %w", project, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// AdmissionRank reports the stored decision and why it cannot be used, if it cannot.
+type AdmissionRank struct {
+	Setting RankSetting `json:"setting,omitempty"`
+	Order   []string    `json:"order"`
+	ReadAt  *time.Time  `json:"readAt"`
+	Unread  *RankUnread `json:"unread"`
+}
+
+// MarshalJSON keeps the order an array and a zero read time null, even for a zero value.
+func (r AdmissionRank) MarshalJSON() ([]byte, error) {
+	type wire AdmissionRank
+	if r.Order == nil {
+		r.Order = []string{}
+	}
+	if r.ReadAt != nil && r.ReadAt.IsZero() {
+		r.ReadAt = nil
+	}
+	return json.Marshal(wire(r))
+}
+
+// OrderLine applies a decision only if its bands are valid and cover exactly the line's
+// keys in their parts. Returned entries keep Waiting's age order within each band. Starting
+// entries take Dispatch's order. It leaves line unchanged.
+func OrderLine(line []LineEntry, decision RankDecision) ([]LineEntry, bool) {
+	labels := [...]string{"P0", "P1", "P2", "P3", "none"}
+	switch decision.Setting {
+	case PriorityFirst:
+	case BoardRankAlone:
+		// Dispatch emits only nonempty bands, so an empty line needs no band.
+		if len(decision.Bands) > 1 || len(decision.Bands) == 1 && decision.Bands[0].Band != "all" {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+
+	remaining := make(map[string]int, len(line))
+	for i, entry := range line {
+		if _, exists := remaining[entry.Issue.Key]; exists {
+			return nil, false
+		}
+		remaining[entry.Issue.Key] = i
+	}
+	placed := make([]LineEntry, len(line))
+	// Each returned entry is assigned a band. Its final position comes from line, not
+	// from the order of the returned keys in the answer.
+	returnedBand := make([]int, len(line))
+	var cursors [len(labels)]int
+	var priorities [len(labels)]Priority
+	var offset, nextLabel int
+	for b, band := range decision.Bands {
+		if decision.Setting == PriorityFirst {
+			for nextLabel < len(labels) && labels[nextLabel] != band.Band {
+				nextLabel++
+			}
+			if nextLabel == len(labels) {
+				return nil, false
+			}
+			if band.Band != "none" {
+				priorities[b] = P0 + Priority(nextLabel)
+			}
+			nextLabel++
+		}
+		cursors[b] = offset
+		for _, key := range band.Returned {
+			i, found := remaining[key]
+			if !found || line[i].Part != PartReturned {
+				return nil, false
+			}
+			delete(remaining, key)
+			returnedBand[i] = b
+		}
+		offset += len(band.Returned)
+		for place, key := range band.Starting {
+			i, found := remaining[key]
+			if !found || line[i].Part != PartStarting {
+				return nil, false
+			}
+			delete(remaining, key)
+			entry := line[i]
+			entry.Band, entry.Priority, entry.PartPlace = band.Band, priorities[b], place+1
+			placed[offset] = entry
+			offset++
+		}
+	}
+	if len(remaining) != 0 {
+		return nil, false
+	}
+	var places [len(labels)]int
+	for i, entry := range line {
+		if entry.Part == PartReturned {
+			b := returnedBand[i]
+			places[b]++
+			entry.Band, entry.Priority, entry.PartPlace = decision.Bands[b].Band, priorities[b], places[b]
+			placed[cursors[b]] = entry
+			cursors[b]++
+		}
+	}
+	return placed, true
+}

@@ -6,6 +6,12 @@ paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, package
 This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
 `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
+
+The Dispatch client reads a delivery rank decision for the exact set of returned and starting issues.
+The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
+It changes filters in place, so updates to that list keep its cursor.
+An issue event of another project reaches admission only when the rank watch accepts its key or blockers.
+
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
 Agents choose a phase in three ways.

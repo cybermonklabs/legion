@@ -54,6 +54,10 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	namesNone := map[string]Fact{
 		"ChildAdoption":               ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},
 		"DispatchConsumerPosition":    DispatchConsumerPosition{},
+		"ProjectUpdated":              ProjectUpdated{Project: "LEGION"},
+		"ForeignIssue":                ForeignIssue{Key: "OTHER-1", Project: "OTHER"},
+		"RankDecisionRead":            RankDecisionRead{Ask: RankAsk{Starting: []string{issue}}},
+		"RankExpired":                 RankExpired{},
 		"ControllerTick":              ControllerTick{},
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
 		"EntrySweep":                  EntrySweep{},

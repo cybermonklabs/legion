@@ -229,6 +229,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // person's handover by approval embeds it.
 type noArtifacts struct{}
 
+func (noArtifacts) DeliveryRank(context.Context, string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+}
+
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
 	return nil, nil
 }

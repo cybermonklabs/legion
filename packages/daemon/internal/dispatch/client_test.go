@@ -17,9 +17,88 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const dispatchToken = "dispatch-test-token"
+
+func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		returned, starting []string
+		body, reply        string
+		want               DeliveryRankAnswer
+	}{
+		{
+			name:     "decision",
+			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
+			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"]}`,
+			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
+			want: DeliveryRankAnswer{Decision: &record.RankDecision{
+				Project: "LEGION", Setting: record.PriorityFirst,
+				Bands: []record.RankBand{
+					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
+					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
+				},
+				ReadSet: record.RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
+					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
+				},
+				HiddenInputs: true, ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 123456000, time.UTC),
+			}},
+		},
+		{
+			name:  "unread",
+			body:  `{"returned":[],"starting":[]}`,
+			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
+			want:  DeliveryRankAnswer{Unread: &RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LEGION/delivery-rank" {
+					t.Errorf("request = %s %s, want POST /api/v1/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
+				}
+				assertBearer(t, r)
+				var body json.RawMessage
+				decodeJSON(t, r, &body)
+				if string(body) != tc.body {
+					t.Errorf("request body = %s, want %s", body, tc.body)
+				}
+				writeJSON(t, w, json.RawMessage(tc.reply))
+			}))
+			defer server.Close()
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
+	for _, tc := range []struct {
+		code, message string
+		missingRoute  bool
+	}{
+		{"NOT_FOUND", "no route for POST /api/v1/projects/LEGION/delivery-rank", true},
+		{"PROJECT_NOT_FOUND", "project not found", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
+			}))
+			defer server.Close()
+			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil)
+			var refusal *Error
+			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
+				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
+				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
+			}
+		})
+	}
+}
 
 func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

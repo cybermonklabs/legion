@@ -472,14 +472,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
 			PartPlace: entry.PartPlace, PartLength: parts[standsIn],
 			HoldsSlot: &holds,
-			RootRank:  entry.RootRank,
 			Priority:  &placed,
 		}
-		// The two ranks and the root's key are what placed a member of the starting part, and
-		// that part alone carries them: a member of the returned part was placed by the moment
-		// its work came back and answers neither. The entry carries its tree root's rank, the
-		// one fact it is placed by that its own record does not hold; the other two are read
-		// off that record, which is the entry's own issue (record.LineEntry.RootRank).
+		// Until the view changes, report the starting issue's own rank and tree key.
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
 		}

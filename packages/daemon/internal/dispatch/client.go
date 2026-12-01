@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -130,6 +131,35 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 		issues = append(issues, issue.summary())
 	}
 	return issues, nil
+}
+
+// DeliveryRank asks Dispatch for one decision without writing a row or appending an event.
+func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting []string) (DeliveryRankAnswer, error) {
+	if returned == nil {
+		returned = []string{}
+	}
+	if starting == nil {
+		starting = []string{}
+	}
+	body := struct {
+		Returned []string `json:"returned"`
+		Starting []string `json:"starting"`
+	}{returned, starting}
+	var response struct {
+		record.RankDecision
+		Unread *RankUnread `json:"unread"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/delivery-rank"
+	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {
+		if NoRoute(err) {
+			err = fmt.Errorf("%w: %w", ErrNoDeliveryRankRoute, err)
+		}
+		return DeliveryRankAnswer{}, err
+	}
+	if response.Unread != nil {
+		return DeliveryRankAnswer{Unread: response.Unread}, nil
+	}
+	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
 }
 
 // ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=<each of
