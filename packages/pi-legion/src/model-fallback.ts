@@ -66,7 +66,7 @@ export interface ModelFallbackDeps {
   /** `pi.setThinkingLevel`: sets the session's thinking level as `/thinking` does. `setModel`
    * keeps the level the session runs at, the fallback model's, for a model that names no default
    * level of its own (`#reapplyThinkingLevel`, `session/model-controls.ts:347-349` at tag
-   * `v18.18.6-sami.20261130-161159`), so the return sets the level after the model. */
+   * `v18.18.6-sami.20261201-172458`), so the return sets the level after the model. */
   readonly setThinkingLevel: (level: string) => void;
   /** Persists the state where a relaunch of this worker reads it again (the Oh My Pi transcript
    * entry `LEGION_FALLBACK_ENTRY`), on every change of it. */
@@ -364,7 +364,7 @@ function modelChangeBefore(branch: readonly unknown[], end: number): number {
  * before that index names, undefined when that entry names no level (a model that does not
  * think), and `auto` when the branch holds no such entry there. The host writes the entry each
  * time the level changes (`setThinkingLevel`, `session/model-controls.ts:576-626` at tag
- * `v18.18.6-sami.20261130-161159`), and each switch of the model writes its `model_change` before
+ * `v18.18.6-sami.20261201-172458`), and each switch of the model writes its `model_change` before
  * the level it sets (`:331` and `:349`, and `session/turn-recovery.ts:3153-3155` for the host's
  * own walk), so the newest entry before a walk's first step is the level the session ran at before
  * that walk. `configured` is read first: it keeps `auto`, which `thinkingLevel` names as the level
@@ -639,7 +639,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * The plugin's own step down the chain, for a content filter the host did not walk: the host
    * leaves a refusal that lands after the model has already sent text where it is
    * (`turn-recovery.ts:2177-2211` and `:3605-3615` at tag
-   * `v18.18.6-sami.20261130-161159`).
+   * `v18.18.6-sami.20261201-172458`).
    *
    * The arming names the `model_change` entry **this** call wrote, read back from `getBranch()`
    * after it. The host's own fallback claim would not do: `pi.setModel` clears the active retry
@@ -965,7 +965,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         appliedThisTurn = { entryId: own.entry.id, reasoned: event.reason !== undefined };
         // What the host walked for, in the provider's own words: it names the reason as
         // `Request failed: ` and the error text of the message that failed
-        // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261130-161159`), so
+        // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261201-172458`), so
         // `Request failed: Refusal (cyber): Declined` reads as Anthropic's `cyber` filter and
         // arms the same refusal the plugin's own walk arms, category and all.
         //

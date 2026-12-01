@@ -268,7 +268,7 @@ test("a refusal that waits only on a background job's result is reported", async
 
 // The pinned host publishes a second, terminal `agent_end` for a run whose background wait ended
 // with no wake, or whose scheduled continuation was dropped (docs/rpc.md, "agent_end", at
-// v18.18.6-sami.20261130-161159). No run starts between the two, and the daemon counts one turn.
+// v18.18.6-sami.20261201-172458). No run starts between the two, and the daemon counts one turn.
 test("a republished async-wait end does not post another outcome", async () => {
   const { report, runStarted, stopPassed, posted, debugged } = rig();
   const reply = { role: "assistant", stopReason: "error", errorStatus: 503 };

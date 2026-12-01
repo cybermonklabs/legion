@@ -692,7 +692,7 @@ describe("a refusal the host did not walk", () => {
   });
 
   // When the wait ends with no wake, the pinned host publishes the same run's end again, terminal
-  // (docs/rpc.md, "agent_end", at v18.18.6-sami.20261130-161159): it is no second refusal.
+  // (docs/rpc.md, "agent_end", at v18.18.6-sami.20261201-172458): it is no second refusal.
   test("a republished async-wait refusal steps the model down only once", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);

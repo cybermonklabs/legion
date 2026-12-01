@@ -38,7 +38,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  *
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
- * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261130-161159). A `session_stop`
+ * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261201-172458). A `session_stop`
  * handler that answers a continuation the host takes makes it end the run with `willContinue`,
  * which it marks as not yielded (`session/agent-session.ts:7448-7449, 7399-7405` at the pinned tag).
  * The prompt stays open until the last rung's end or the terminal republication if that rung
