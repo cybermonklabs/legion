@@ -5408,13 +5408,14 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // It is the one place a claim leaves its session behind, so every start, retry or resume of a
 // claim relaunches the session the claim records — by its file, or by its id where it records no
 // file (start) — unless that launch forgets the session here, and a claim starts in a new session
-// only after this ran. It has five callers: the launch's startFresh, for a session no store holds
+// only after this ran. It has six callers: the launch's startFresh, for a session no store holds
 // any more, one the pod's launcher could not look up and Oh My Pi did not resume by its id, and
 // one a Claude Code claim records with no transcript file; the launch's replaceEndedSession, for
 // the project controller's session whose launches keep ending before it finishes a turn
 // (SessionRun); the launch's replaceAgedSession, for the project controller's session older than
 // its age at a daemon-driven relaunch; retry, when freshSession says the retry needs a new session;
-// and the forget of a recorded session (forgetSession, the table's): the operator's
+// revive, for a workflow start that leaves the session the claim records (StartWork's
+// LeaveSession); and the forget of a recorded session (forgetSession, the table's): the operator's
 // forget-session, which `legion claims retry --fresh-session` runs too, and the controller's own
 // forget, which its fresh_session sends (api's forgetRecordedSession; RequestForgetSession.By names
 // which, forgottenBy). It clears the claim's mark of a start by Oh My Pi's own lookup with the
@@ -5437,11 +5438,12 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 //
 // Every caller runs it after the old process's record is written, so no let-go writes a record of
 // that process later: the launch's startFresh, replaceEndedSession and replaceAgedSession run after
-// the launch let the old process go (launchNow, letGo), and retry's fresh session and the table's
-// forget-session reach only a claim that runs nothing — queued, suspended, failed or retired —
-// whose process the suspension, the failure or the retirement already let go (suspended, fail,
-// retire), or that never had one. A let-go records nothing for a claim that records no process
-// (recordEnd), so the next record written is of the fresh session's own process.
+// the launch let the old process go (launchNow, letGo), and retry's fresh session, revive's leave
+// of the session a start leaves and the table's forget-session reach only a claim that runs
+// nothing — queued, suspended, failed or retired — whose process the suspension, the failure or
+// the retirement already let go (suspended, fail, retire), or that never had one. A let-go records
+// nothing for a claim that records no process (recordEnd), so the next record written is of the
+// fresh session's own process.
 //
 // It puts the claim's run of provider-error turns back to zero as well (Claim.ProviderErrorRun).
 // The run counts the turns one session had refused in a row, and the new session has had none,

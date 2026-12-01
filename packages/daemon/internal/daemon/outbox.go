@@ -225,6 +225,12 @@ type outbox struct {
 	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
 	// outbox a test builds by hand, which runs nothing.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	// beforeStateRead and beforeBringBack, where a test sets them, run on a start row: the first
+	// between suspendToLeave's answer and the read of the claim's state that the start's bring-back
+	// switches on, the second between that read and the request the bring-back makes (the outbox's
+	// supervise), so the test can make something come in each window: an operator's resume of the
+	// claim, or a suspension of it. nil runs nothing, and no production path sets either.
+	beforeStateRead, beforeBringBack func(record.OutboxRow)
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
 	// pause made or ended through another daemon of a rolling restart holds this daemon's launches
@@ -3633,7 +3639,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
+		if r.beforeStateRead != nil {
+			r.beforeStateRead(row)
+		}
 		state := machine.Claim().State
+		if r.beforeBringBack != nil {
+			r.beforeBringBack(row)
+		}
 		// A phase worker's start is one row that carries its task, so the claim is brought back
 		// and told its work here, in that order, and nothing of the start waits on another row.
 		// Whether the row waited for the issue's admission slot before the lane took it is
@@ -3740,6 +3752,26 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
 		// whatever the issue's phase.
 		held, gave := machine.Claim(), false
+		// Something can come after suspendToLeave answered and before the bring-back above acts. An
+		// operator's resume runs the session the claim records again, so the bring-back takes no
+		// case for the claim or asks nothing of it; a suspension after the switch read a running
+		// claim's state leaves it suspended in that session with nothing brought back. Either way
+		// the claim still records the session this start leaves, and the row would give the step's
+		// task to it and finish: a claim that runs works the task in that session, and a suspended
+		// one the rule may resume is resumed in it for that task (supervise's deliverResuming; a
+		// suspension of the operator's or the controller's refuses the task there). A bring-back
+		// that leaves the session forgets it, so a claim that still records it here was not brought
+		// back leaving it, whether it runs a process or not, and no resume after a bring-back that
+		// left brings that session back: this read, after the bring-back and before the task is
+		// decided, sees every such case. While the claim records the session it leaves
+		// (recordsLeftSession), the start gives it no task and waits on the row's backoff: a
+		// suspension the operator or the controller holds keeps the row waiting until a resume
+		// lifts it (RuleHolds, above), its next try suspends a claim that runs again
+		// (suspendToLeave), and the decision above then leaves that session.
+		if recordsLeftSession(held, work) {
+			return wait.Errorf("the %s step of %s waits for its claim %s, which still records session %s after its bring-back, to be brought back leaving it",
+				payload.Role, issue.Key, token, work.LeaveSession)
+		}
 		if (payload.ResumeTask || supervise.FailedOrRetired(state)) && keepsStartTask(held, payload) {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)

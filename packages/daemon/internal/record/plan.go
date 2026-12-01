@@ -208,9 +208,9 @@ type PlanStep struct {
 	AgentKey   string
 	// LeaveSession is the session the claim of the step's agent recorded when the step was
 	// written, where that agent took a name a key's agent held in an earlier generation, so the
-	// claim's session is that key's: every start of the step's agent carries it
-	// (SuperviseRequest.LeaveSession), and the claim leaves it where it still records it
-	// (supervise's revive). Nothing sets it yet, so every step holds "" (plan_steps.leave_session,
+	// claim's session is that key's: a start that carries it (SuperviseRequest.LeaveSession) has
+	// the claim leave it where it still records it (supervise's revive). Nothing sets it or reads
+	// it into a start yet, so every step holds "" and no start carries it (plan_steps.leave_session,
 	// 20261201044339_plan_step_leave_session).
 	LeaveSession string
 }
@@ -651,8 +651,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		// Every column of plan_steps but the generation, leave_session among them: a step whose
-		// agent took a key's name carries the key's session to leave into the generation it is
-		// carried to, or that agent's first start there resumes the key's session.
+		// agent took a key's name keeps the key's session to leave in the generation it is carried
+		// to. Nothing sets it yet, nor reads it into a start (PlanStep.LeaveSession).
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, leave_session)
 			select issue, $3, task, position, role, type, agent_key, leave_session
 			from plan_steps where issue = $1 and generation = $2`,

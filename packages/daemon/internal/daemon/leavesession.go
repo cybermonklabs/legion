@@ -11,19 +11,19 @@ import (
 )
 
 // suspendToLeave makes machine's claim run nothing where work, the start's, leaves the session the
-// claim records (supervise.Machine.Leaves, the one test of that) and the claim still runs a
-// process: that process runs the session of the key whose name the start's agent took, which the
-// agent must not resume. It asks the claim to suspend, as the daemon and keeping its session, and
-// is a wait (wait.ErrWaiting) while the claim still runs a process: a claim in a turn holds the
-// suspension for the turn's end and a launching one until its agent is ready (supervise's suspend
-// rows), so the work before it is not cut off mid-turn, and the start waits on the row's backoff. A
-// suspension the machine holds (supervise.ErrSuspendHeld) or refuses for the state it is in is no
-// failure: the claim's state answers. The start then brings the claim back, and the decision that
-// does leaves the session (supervise's revive). A start that leaves no session, or one the claim no
-// longer records, and a claim that already runs nothing, ask nothing.
+// claim records and the claim still runs a process (recordsLeftSession, and not RunsNothing, of one
+// read of the claim): that process runs the session of the key whose name the start's agent took,
+// which the agent must not resume. It asks the claim to suspend, as the daemon and keeping its
+// session, and is a wait (wait.ErrWaiting) while the claim still runs a process: a claim in a turn
+// holds the suspension for the turn's end and a launching one until its agent is ready
+// (supervise's suspend rows), so the work before it is not cut off mid-turn, and the start waits
+// on the row's backoff. A suspension the machine holds (supervise.ErrSuspendHeld) or refuses for
+// the state it is in is no failure: the claim's state answers. The start then brings the claim
+// back, and the decision that does leaves the session (supervise's revive). A start that leaves no
+// session, or one the claim no longer records, and a claim that already runs nothing, ask nothing.
 func suspendToLeave(ctx context.Context, machine *supervise.Machine, token claim.Token, issue string,
 	role claim.Role, work supervise.StartWork) error {
-	if !machine.Leaves(work) || machine.Claim().RunsNothing() {
+	if held := machine.Claim(); !recordsLeftSession(held, work) || held.RunsNothing() {
 		return nil
 	}
 	reason := fmt.Sprintf("its agent's step on %s starts in a session of its own, which leaves session %s", issue, work.LeaveSession)
@@ -36,4 +36,19 @@ func suspendToLeave(ctx context.Context, machine *supervise.Machine, token claim
 		return wait.Errorf("the %s step of %s waits for its claim %s to end its turn in session %s, which it leaves", role, issue, token, work.LeaveSession)
 	}
 	return nil
+}
+
+// recordsLeftSession is whether held, one read of the claim (supervise.Machine.Claim, which
+// answers the claim it published while a reread of its row is owed), still records the session
+// work leaves: work names a session to leave and held records that session. The start asks it of
+// one read each time, so that no two reads of the claim can disagree. Before the start brings the
+// claim back, a claim that records the session and also runs a process is suspended first
+// (suspendToLeave). Once it has brought the claim back, before it gives the claim the step's task
+// (the outbox's supervise), the start asks it alone: a bring-back that leaves the session forgets
+// it, so a claim that still records it there was not brought back leaving it, whether it runs a
+// process or not, and a task given to it would reach that session: a claim that runs works it
+// there, and a suspended one the rule may resume is resumed in it for the task (supervise's
+// deliverResuming).
+func recordsLeftSession(held supervise.Claim, work supervise.StartWork) bool {
+	return work.LeaveSession != "" && held.Session == work.LeaveSession
 }

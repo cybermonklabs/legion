@@ -233,6 +233,45 @@ func TestAStartThatLeavesTheRecordedSessionSpawnsAFreshAgent(t *testing.T) {
 	}
 }
 
+// A retry in a new session whose start also leaves the session its claim records asks whether the
+// claim may clear that session once (mayForget), as the retry's own ask, and not again as the
+// start's: the new session leaves the recorded one already, so the start has nothing left to leave
+// (retry). The claim records a session another claim holds, so each ask looks its role up at the
+// Envoy listener, which names no holder: the retry spawns a fresh agent and the claim records the
+// session it left as abandoned.
+//
+// The negative control is retry keeping the start's session to leave: revive then asks mayForget
+// a second time, under the start's name, and the listener is asked twice.
+func TestARetryInANewSessionWhoseStartLeavesTheSessionAsksOnceWhetherItMayClearIt(t *testing.T) {
+	const holder = claim.Token("legion-legion-LEGION-209-tester")
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.wantState(StateRetired)
+	for _, name := range RecordedHolds(session, sessionFile) {
+		h.store.setHold(name, holder)
+	}
+	asked := 0
+	h.deps.RoleHolder = func(context.Context, string) (string, string, error) {
+		asked++
+		return "", "", nil
+	}
+	h.restart()
+	spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
+
+	h.must(RequestRetry{Claim: h.token, FreshSession: true, Start: StartWork{LeaveSession: session}})
+
+	if asked != 1 {
+		t.Fatalf("the listener was asked %d times, want once: the retry's new session leaves the session the start leaves", asked)
+	}
+	h.wantState(StateLaunching)
+	spawned, resumed := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes
+	if got := h.claim(); spawned != 1 || resumed != 0 || got.Session != "" || got.Abandoned.Session != session {
+		t.Fatalf("the retry spawned %d and resumed %d, and the claim records %q and abandoned %q; want one spawn, no resume, no session and %s abandoned",
+			spawned, resumed, got.Session, got.Abandoned.Session, session)
+	}
+}
+
 // A start's launch the wake pacing parks waits its turn written launching with no process, and the
 // issue can leave the start's work during the wait. The turn judges the work again: a launch whose
 // work the issue left, over a claim whose task is of that same work, starts no process and

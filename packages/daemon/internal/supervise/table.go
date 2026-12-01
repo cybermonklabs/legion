@@ -675,7 +675,8 @@ type ResumePause struct {
 
 // RequestRuleResume is the daemon's own resume, by rule: it relaunches a suspended claim's session
 // unless an operator or the controller suspended its agent (Claim.RuleMayResume): that suspension
-// holds until a resume lifts it. The daemon asks it of
+// holds until a resume lifts it. A Start that leaves that session (StartWork's LeaveSession)
+// relaunches the claim in a new session instead (revive). The daemon asks it of
 // a claim that owns its issue's current phase (the outbox's start of that phase, the boot's
 // included) and of its own controller. It resumes nothing that is not suspended — a failed claim's
 // launch budget is spent, and only the workflow's retry relaunches it — so it is asked again as
@@ -752,7 +753,8 @@ type RequestOperatorClose struct{ Claim claim.Token }
 // caller — the claim runs again — and neither skips a check the other makes: it says only which
 // session the retry starts. A retry that asks for none resumes the recorded session, whatever the
 // claim's run of refused turns, unless the claim is held for a cyber-policy refusal, whose retry
-// starts a new session whoever asks (freshSession).
+// starts a new session whoever asks (freshSession), or its Start leaves the recorded session
+// (StartWork's LeaveSession), which revive forgets once the claim is admitted.
 //
 // Decided says a person, the controller or the issue's architect asked for this retry: the outbox
 // sets it from the start row's own mark (record.SuperviseRequest.Decided), which two starts
@@ -1595,7 +1597,7 @@ func fillTable(t *builder) {
 	t.ignore(onResume, failedClaim, StateFailed)
 	t.ignore(onResume, retiredClaim, StateRetired)
 
-	t.row(onRuleResume, "resume the same session by rule, unless a suspension that holds is over it", resumeByRule,
+	t.row(onRuleResume, "resume the same session by rule, or a new one where the start leaves it, unless a suspension that holds is over it", resumeByRule,
 		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
 	t.row(onRuleResume, "the claim runs: nothing to resume", nothingToDo, nil, live...)
 	t.row(onRuleResume, "a queued claim is spawned by its start, not resumed", nothingToDo, nil, StateQueued)
@@ -1622,7 +1624,7 @@ func fillTable(t *builder) {
 	// backs: retiring is not a way past either.
 	t.row(onOperatorClose, "the tree is already closed", operatorCloseRetired, nil, StateRetired)
 
-	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it; a claim held for a cyber-policy refusal only by a retry someone decided, in a new session", retry, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateFailed, StateRetired)
+	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one, its start leaves it or no store holds it; a claim held for a cyber-policy refusal only by a retry someone decided, in a new session", retry, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateFailed, StateRetired)
 	t.ignore(onRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
 	t.ignore(onRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onRetry, "the claim has not failed", live...)
@@ -3455,11 +3457,14 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 //
 // A retry that asks for a new session (`legion claims retry --fresh-session`, the controller's
 // fresh_session) forgets the recorded session instead, so the launch spawns a fresh agent
-// (freshSession), and so does every retry of a claim held for OpenAI's cyber-policy refusal. Every
-// other retry, whoever makes it, resumes the recorded session with fresh budgets, whatever the
-// claim's run of refused turns: a run that reached launch_failure_limit is the claim's own count
-// of refusals, mostly ones that can clear, such as a team limit's 429 that refuses every session
-// alike, and no sign that its session is bad (dispatch://INFRA-4508's R5).
+// (freshSession), and so does every retry of a claim held for OpenAI's cyber-policy refusal. A
+// workflow retry whose start leaves the recorded session (StartWork's LeaveSession) spawns a fresh
+// agent too: revive forgets that session once the claim is admitted, and a retry in a new session
+// has left it already, so its start leaves none. Every other retry, whoever makes it, resumes the
+// recorded session with fresh budgets, whatever the claim's run of refused turns: a run that
+// reached launch_failure_limit is the claim's own count of refusals, mostly ones that can clear,
+// such as a team limit's 429 that refuses every session alike, and no sign that its session is bad
+// (dispatch://INFRA-4508's R5).
 //
 // The failure record goes with the counts it names, and both go once the claim is admitted. A
 // reader is served that record built from the counts the claim holds now (api.FailureViewOf),
@@ -3508,6 +3513,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.mayForget(ctx, "retry"); err != nil {
 			return err
 		}
+		// The new session leaves the recorded one, the session the start leaves among them, so the
+		// start has none left to leave and revive asks mayForget no second time.
+		start.LeaveSession = ""
 	} else if !m.leaves(start) {
 		// A retry that relaunches the recorded session is refused it the way a resume is
 		// (resumeRefusal), before the budgets start over. A start that leaves that session

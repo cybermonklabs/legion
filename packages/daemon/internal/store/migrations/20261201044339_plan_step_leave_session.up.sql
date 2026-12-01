@@ -3,11 +3,11 @@
 --
 -- plan_steps.leave_session is record.PlanStep.LeaveSession: the session the claim of the step's
 -- agent recorded when the step was written, where that agent takes a name a key's agent held in an
--- earlier generation, so its claim's session is that key's. Every start of the step's agent
--- carries it (record.SuperviseRequest.LeaveSession), and the claim leaves it where it still
--- records it (supervise's revive), so the agent starts in a session of its own. record.PutPlan
--- writes it, record.Plan reads it and record.CarryPlan copies it; nothing at this release sets it,
--- so every row holds the empty string, and so does every row the table already holds.
+-- earlier generation, so its claim's session is that key's. A start that carries it
+-- (record.SuperviseRequest.LeaveSession) has the claim leave it where it still records it
+-- (supervise's revive), so the agent starts in a session of its own. record.PutPlan writes it,
+-- record.Plan reads it and record.CarryPlan copies it; nothing at this release sets it or reads it
+-- into a start, so every row holds the empty string, and so does every row the table already holds.
 --
 -- The release before this one boots over the column: its plan_steps reads and writes name each
 -- column they touch (record's PutPlan, Plan and CarryPlan), so the column would stand there unread,

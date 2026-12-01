@@ -45,21 +45,12 @@ type StartWork struct {
 	LeaveSession string
 }
 
-// Leaves is whether start asks the claim to leave the session it records now (StartWork's
-// LeaveSession): the one test of it, which the machine's own resume and retry ask before they
-// refuse a session the claim does not hold (resumeByRule, retry) and the outbox's start asks
-// before it suspends a claim that still runs that session (internal/daemon's suspendToLeave). A
-// start that leaves no session waits for no decision in flight.
-func (m *Machine) Leaves(start StartWork) bool {
-	if start.LeaveSession == "" {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.leaves(start)
-}
-
-// leaves is Leaves under the machine's lock, which every caller inside the machine already holds.
+// leaves is whether start asks the claim to leave the session it records now (StartWork's
+// LeaveSession): the machine's one test of it, under the lock each of its callers already holds,
+// which the rule's resume and the retry ask before they refuse a session the claim does not hold
+// (resumeByRule, retry) and revive asks before it forgets that session. The outbox's start makes
+// the same test of one read of the claim (internal/daemon's recordsLeftSession) before it suspends
+// a claim that still runs that session, and again before it gives the claim the step's task.
 func (m *Machine) leaves(start StartWork) bool {
 	return start.LeaveSession != "" && m.claim.Session == start.LeaveSession
 }
@@ -100,9 +91,12 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // once the admission has bound the claim, so the launch spawns a fresh agent, as retry's fresh
 // session does: no agent but the key whose session it is resumes it. Whether the claim may clear
 // it is asked first (mayForget), and a refusal there, as a refused admission, leaves the claim
-// exactly as it was. Every caller reaches it with a claim that runs nothing — queued, suspended,
-// failed or retired — since the outbox suspends a running claim first (internal/daemon's
-// suspendToLeave), so the forget writes no record of a process that still runs.
+// exactly as it was. Every caller reaches it with a claim that runs nothing, since the table's
+// rows take each request that carries a start's work only from such a state: a spawn from queued,
+// the rule's resume from suspended, and a retry from failed or retired (fillTable's onSpawn,
+// onRuleResume and onRetry rows). So the forget writes no record of a process that still runs. A
+// retry in a new session forgets the session in its own admitted, so its start leaves none and
+// mayForget is asked once (retry).
 //
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
@@ -169,9 +163,7 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 	if admitted != nil {
 		admitted()
 	}
-	// A retry in a new session has forgotten the session in admitted already (retry), so the start
-	// has nothing left to leave.
-	if leave && m.leaves(start) {
+	if leave {
 		m.log.Info("supervise: the start leaves the session a key's agent ran in, so it spawns a fresh agent", "session", m.claim.Session)
 		m.forgetSession("its step's agent took a name a key's agent held in an earlier generation, so it starts in a session of its own: this session was that key's")
 	}

@@ -11,8 +11,9 @@ import (
 
 // A step keeps the session its agent leaves (PlanStep.LeaveSession) across each write of the
 // record: a version's write reads back with it, and a carry to a new generation copies it, with or
-// without where the task stands, or the agent's first start there would resume the key's session.
-// The control is the other step of the task, which leaves none and reads "" in every generation.
+// without where the task stands, so the generation carried to keeps the session to leave. Nothing
+// reads it into a start yet. The control is the other step of the task, which leaves none and
+// reads "" in every generation.
 func TestAStepKeepsTheSessionItsAgentLeavesAcrossAWriteAndACarry(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

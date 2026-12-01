@@ -1647,15 +1647,16 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
-	// LeaveSession is the session a start's claim must not resume: the session the claim recorded
-	// when the step was written whose agent took a name a key's agent held in an earlier generation
-	// (PlanStep.LeaveSession), which every start of that agent carries. The claim leaves it where it
-	// still records it, so the agent starts in a session of its own, and a claim that runs it is
+	// LeaveSession is the session a start's claim must not resume: the session the claim of a
+	// step's agent recorded when the step was written, where that agent took a name a key's agent
+	// held in an earlier generation (PlanStep.LeaveSession). The claim leaves it where it still
+	// records it, so the agent starts in a session of its own, and a claim that runs it is
 	// suspended first (the daemon outbox's start, supervise's revive); a claim that records another
-	// session has left it already, and the start resumes that one. Every other start carries none,
-	// and nothing writes one yet. The release before decodes strictly (DisallowUnknownFields), so
-	// the way back of 20261201044339_plan_step_leave_session deletes the key from each queued row
-	// before that release boots.
+	// session has left it already, and the start resumes that one. Nothing sets it yet: no writer
+	// of a start names one, and nothing copies PlanStep.LeaveSession into a start, so every start
+	// carries none. The release before decodes strictly (DisallowUnknownFields), so the way back of
+	// 20261201044339_plan_step_leave_session deletes the key from each queued row before that
+	// release boots.
 	LeaveSession string `json:"leaveSession,omitempty"`
 }
 
