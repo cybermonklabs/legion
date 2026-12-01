@@ -32,17 +32,15 @@ import (
 // anotherBuildServes reports whether processes.Live, read through q, lists a process of a build
 // that still reads an ask's state and answer from the attributes of its block: one whose
 // registered schema version is below the version at which answers left the markdown
-// (answersLeftTheMarkdown). That version is fixed: the `decision` type's since, 12, the version of
-// slice 2 (legion/INFRA-5570), which took the answer out of the markdown. This build is block
-// schema version 13 (pmdoc/schema/blocks.json) and the release before slice 2 reads version 11, so
-// a process of that release makes two builds, and so does a process of a build older still, which
-// registers no schema number at all and whose row holds the column's default, 0
-// (processes.Process.PredatesFleetColumns). A process at version 12 or past it - slice 2's, and
-// this build's at 13 - reads every answer from the server, as this build does, so to this guard
-// the fleet is one build however many commits and schema versions it serves: a later release, at
-// the version the next slice sets, which still holds this guard, reads a process of this release
-// as one of its own fleet rather than as a reader of block attributes, and writes them back into
-// nobody's documents.
+// (answersLeftTheMarkdown). That version is fixed: the `decision` type's since, the version of the
+// release that took the answer out of the markdown. A process of a release below it makes two
+// builds, and so does a process of a build older still, which registers no schema number at all
+// and whose row holds the column's default, 0 (processes.Process.PredatesFleetColumns). A process
+// at that version or past it - this build's among them, whatever version its own schema reads -
+// reads every answer from the server, as this build does, so to this guard the fleet is one
+// build however many commits and schema versions it serves: a later release, which still holds
+// this guard, reads a process of this release as one of its own fleet rather than as a reader of
+// block attributes, and writes them back into nobody's documents.
 //
 // The rule reads the schema numbers, never the commits among themselves, for two reasons. This
 // process writes documents before it registers - main restores the decided wordings, repairs the
@@ -73,14 +71,13 @@ func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) 
 
 // answersLeftTheMarkdown is the schema version from which no build reads an ask's answer from
 // its block: the version that introduced the `decision` type, read off the installed schema (its
-// since), which is 12, the version of slice 2 (legion/INFRA-5570), the one that took the answer
-// out of the markdown. This build is version 13 (pmdoc/schema/blocks.json) and the release before
-// slice 2 reads 11, so the rule bounds the fleet at the `decision` type's since and not at this
-// build's own version: a process at 12 reads every answer from the server and counts as this
-// fleet, and one at 11 or below does not. A later schema keeps that since as it keeps every
-// element's, so the number does not move with the build reading it. A manifest that declares no
-// `decision` type - only one a test installs in place of this build's - bounds the fleet at its
-// own version. It serves anotherBuildServes alone, and goes with it.
+// since), the version of the release that took the answer out of the markdown. The rule bounds
+// the fleet at the `decision` type's since and not at this build's own version, which a later
+// bump of the block schema moves past it: a process at that since reads every answer from the
+// server and counts as this fleet, and one below it does not. A later schema keeps that since as
+// it keeps every element's, so the number does not move with the build reading it. A manifest
+// that declares no `decision` type - only one a test installs in place of this build's - bounds
+// the fleet at its own version. It serves anotherBuildServes alone, and goes with it.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state

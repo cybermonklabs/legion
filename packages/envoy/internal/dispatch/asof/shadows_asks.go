@@ -149,7 +149,7 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askStateList
 //     documents, which migration 20261102110100 filled in the row with no event: the field is
 //     absent at such a cut (reason B).
 //   - node_kind and node_address: none. A read of the present takes the answer state of an ask
-//     whose row names its node from that node (api's askNodeAnswerColumn, asks.NodeAnswer), and a
+//     whose row names its node from that node (asks.NodeAnswerColumn, asks.NodeAnswer), and a
 //     read at a cut takes it from this shadow: the node's tuples give no answer state that the
 //     boot step's backfill folded into one fact, and every write of an answer state appends the
 //     ask's state event with the row that the node projects into (asks.Settle). So the shadow

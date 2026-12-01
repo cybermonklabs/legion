@@ -12,25 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the schema numbers a process of
-// the release before registers (processes.Register): the version its pmdoc/schema/blocks.json
-// reads, one below this build's, and the highest version it creates. A test registers a process
-// with them so that the fleet guard (docs' anotherBuildServes) is driven at the real boundary, a
-// process one version below this build's. A renumber of this build's block schema moves them with
-// the bump.
-const (
-	ReleaseBeforeSchemaVersion   = 12
-	ReleaseBeforeSchemaCreatable = 11
-)
-
 // MarkdownAnswersSchemaVersion and MarkdownAnswersSchemaCreatable are the schema numbers a process
-// of the last release whose build still reads an ask's answer from its markdown registers: main's
-// release before slice 2 (legion/INFRA-5570), version 11, creating 8, one below the `decision`
-// type's since (docs' answersLeftTheMarkdown). A test that drives the ask roll-window guard (docs'
-// anotherBuildServes) with a build that counts as a second build registers these;
-// ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the release just before this
-// build (slice 2's, version 12), which reads every answer from the server and does not count. They
-// do not move with a later bump of this build's schema, since the `decision` type keeps its since.
+// of the last release whose build still reads an ask's answer from its markdown registers
+// (processes.Register): version 11, creating 8, one below the `decision` type's since (docs'
+// answersLeftTheMarkdown). A test that drives the ask roll-window guard (docs'
+// anotherBuildServes) with a build that counts as a second build registers these. They do not
+// move with a later bump of this build's schema, since the `decision` type keeps its since.
 const (
 	MarkdownAnswersSchemaVersion   = 11
 	MarkdownAnswersSchemaCreatable = 8

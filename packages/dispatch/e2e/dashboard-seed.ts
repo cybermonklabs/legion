@@ -97,7 +97,7 @@ const EARLIER_PULL_NUMBER = 8;
 
 /** What the server this run addresses holds of the parts that change Dashboard's reads. */
 export interface MainHolds {
-  /** Decisions are `decision` blocks of the issue's documents (dispatch://INFRA-1150). */
+  /** Decisions are `decision` blocks of the issue's documents. */
   readonly decisionsAreNodes: boolean;
   /** dispatch://INFRA-1253 is on `main`: `GET /api/v1/issues/{key}/tree` answers, and an issue is
    *  born converted. */
@@ -892,7 +892,7 @@ function decisionBlock(
 }
 
 /** The decisions as first written: `decision` blocks of the spec's `## Decisions` part, with the
- *  person's decision an answered ask block that carries a `shaped` tie (dispatch://INFRA-1150). */
+ *  person's decision an answered ask block that carries a `shaped` tie. */
 async function writeDecisions(
   key: string,
   specArtifactId: string,

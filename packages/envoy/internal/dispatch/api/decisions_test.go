@@ -62,8 +62,8 @@ func decisionEntryTree(t *testing.T, handler http.Handler, key, blockID string) 
 }
 
 // The read answers a decision's `[^label]` as its document reads it, for a caller that asked for
-// trees, as the batched reference read answers a block's (main's #5939, carried onto the decision
-// node): a footnote reference where the document defines the label outside the decision block,
+// trees, as the batched reference read answers a block's: a footnote reference where the
+// document defines the label outside the decision block,
 // right after the words before it, and text where nothing in the document defines it. A
 // decision's text is its block's content, so it holds no definition the document writes outside
 // the block, and that text read alone reads every call as text. The tree holds the words around
@@ -145,7 +145,7 @@ func decisionCardQuote(t *testing.T, tree json.RawMessage) string {
 }
 
 // A Change that a decision card writes of a decision whose words call a note the document defines
-// outside the decision is anchored in the spec (main's #5939, carried onto the decision node). The
+// outside the decision is anchored in the spec. The
 // card quotes the block's words as the Decisions read's tree holds them (changeAnchorQuote), and
 // posts the comment on the spec by its id with no occurrence; the server finds the quote with
 // pmdoc.FindQuote. A tree read from the decision's text alone holds the call as the text `[^1]`,

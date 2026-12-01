@@ -82,7 +82,7 @@ test("the compiled manifest is the page's own, and it creates everything it read
 
 // Decisions, readings and shaped pointers are read from the version before this build's and
 // created from this build's: this build creates them, and its R is the version they were
-// introduced in. The build of the version before, slice 2's, the one that reads them first, reads
+// introduced in. The build of the version before, the one that reads them first, reads
 // them and creates none: the same manifest at that version leaves them out of R, which stands
 // where the same manifest without them has it. The manifest creates `plan_task.merges`,
 // `plan_task.owner`, `plan_task.parent`, and `check.subject` and `check.program`, each read from

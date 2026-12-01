@@ -527,8 +527,9 @@ type footnoteParseKey struct {
 	ranged bool
 }
 
-// footnoteParses is the footnoteParse of each markdown that calledFootnotes or the decisions read
-// (decisionFootnotes) has read, by its SHA-256 and by whether the parse worked out the ranges of
+// footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a
+// read of reference targets, of the graph or of the decisions' entries (entryFootnotes), by its
+// SHA-256 and by whether the parse worked out the ranges of
 // its nested blocks (footnoteParseKey). What an entry holds is read from the markdown its key
 // hashes under the block schema installed when it was read: whether the parser refuses the
 // markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,

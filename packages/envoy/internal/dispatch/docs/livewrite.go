@@ -144,7 +144,7 @@ type liveWrite struct {
 	// version write does not refresh the same tree's anchors a second time.
 	anchorsTree *pmdoc.Node
 	// readTree is the document as the transaction's read of it found it, the tree its first
-	// operation started from (applyLiveWritten), nil until one ran: the tree a version of the
+	// operation started from (applyLiveOperation), nil until one ran: the tree a version of the
 	// write compares with the block index for the room's removals no settlement holds
 	// (roomReadTree, holdRoomRemovals), since what the transaction's own operations took out is
 	// theirs to hold or refuse (answerDroppedAnsweredAsks).
