@@ -9,6 +9,7 @@ import {
 
 import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
+import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -23,6 +24,7 @@ import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import {
+  drawnRowReferences,
   knownIssueKeys,
   linkRowReferences,
   rowReferenceNames,
@@ -60,13 +62,22 @@ import { titleReading } from "./statement-rules";
  * The row asks the server nothing for a reference the page reads (R21), so the body's own link
  * pass, which reads one target for each reference, is given nothing to link.
  *
- * A reference to a post its author corrected reads as the page published it (INFRA-1523, R2 and
- * R3): a post its author edited by its words, cut, then ` · edited` (`rowReferenceWords`,
- * `KnownReferences.edited`); one its author deleted by the deleted line without its time, in
- * the deleted line's italic as a link to it is (`RefLink`), its actor named as the page names an
- * author (`AgentText.author`), as the row's own deleted line names it (`node-line.tsx`'s
- * `DeletedLine`), by issue page decision 342, and not as the published name holds it
- * (`KnownReferences.deleted`).
+ * A reference to a post - a comment, an ask, a part of an ask, a message, or a block of a comment
+ * or a message - reads as its citation, as a link to it does (`refs/post-citation.ts`'s
+ * `postCitation`): its issue's key or its project document's name, its kind, and its author,
+ * named as the page names an author (`AgentText.author`) from what the page's read answered of
+ * it (`KnownReferences.cited`), never as the published name holds them. One its author corrected
+ * reads as the page published it: a post its author edited by its citation, then ` · edited`
+ * (`rowReferenceWords`, `KnownReferences.edited`); one its author deleted by its citation and the
+ * deleted line without its time, in the deleted line's italic as a link to it is (`RefLink`), its
+ * actor named as the page names an author, as the row's own deleted line names it
+ * (`node-line.tsx`'s `DeletedLine`), by issue page decision 342, and not as the published name
+ * holds it (`KnownReferences.deleted`).
+ *
+ * A copy of a selection that holds a reference the row's pass drew writes the reference's
+ * address in place of the name it is drawn as, as a copy of a bare reference in a body does, and
+ * keeps its link in the rich text: the text hands what its pass drew to the page's one copy
+ * handler (`copy-references.ts`), which reads it at the copy.
  *
  * The words are a reading of the text: an `ask` block in a document is a node of the tree of its
  * own, where a reader answers it, so the text draws its question and options rather than a
@@ -198,7 +209,14 @@ interface RowNames {
  * (`rowReferenceWords`).
  */
 function useRowNames(words: string, issue: string | undefined): RowNames {
-  const { ambiguous, deleted: deletions, edited, lines, names: known } = useKnownReferences();
+  const {
+    ambiguous,
+    cited,
+    deleted: deletions,
+    edited,
+    lines,
+    names: known,
+  } = useKnownReferences();
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
@@ -214,19 +232,19 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     [found, issue]
   );
   const { names: named, reads } = useReferenceNames(addresses, issue);
-  // A post the page read as deleted is named by its deleted line, the actor named by the page's
-  // rule for an author, in place of the published name, which names the actor as no registry
-  // knows it (`rowReferenceNames`).
+  // A post is named by its citation, its author and, where the page read it as deleted, the
+  // actor of its delete named by the page's rule for an author, in place of the published name,
+  // which names them as no registry knows them (`rowReferenceNames`).
   const names = useMemo(
     () =>
       rowReferenceNames(
         found,
-        { deleted: deletions, lines },
+        { cited, deleted: deletions, lines },
         (reference) => named.get(reference)?.name,
         issue,
         author
       ),
-    [author, deletions, found, issue, lines, named]
+    [author, cited, deletions, found, issue, lines, named]
   );
   const deleted = useMemo(
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
@@ -521,6 +539,13 @@ function DrawnText({
     }
   }, [ambiguous, deleted, edited, issue, issues, names, tabStops]);
   useLayoutEffect(link, [link]);
+  // The references the row's pass drew go to the page's one copy handler, read from the words at
+  // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    return registerCopiedReferences(element, () => drawnRowReferences(element));
+  }, []);
   useRedrawn(drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();

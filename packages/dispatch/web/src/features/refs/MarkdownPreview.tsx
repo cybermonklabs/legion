@@ -142,6 +142,10 @@ const paintOneLine: PaintMarkdown = (element, parsed, serializer) => {
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`), as in a full body.
+ *
+ * A copy of a selection that holds a reference the preview drew writes the reference's address,
+ * as a copy of a full body does (`copy-references.ts`): the Conversation's collapsed card, which
+ * is a turn's whole default view there, is such a preview.
  */
 export function MarkdownPreview({
   className = "",

@@ -910,7 +910,7 @@ test("a clock time such as 16:25Z renders as Markdown, not as the literal-text f
   }
 });
 
-test("a bare dispatch ask reference renders an inline link to the ask route with the resolved question", async () => {
+test("a bare dispatch ask reference renders an inline link to the ask route with the ask's citation", async () => {
   await warmMarkdownRenderer();
   const askRead: AskRead = {
     ask: {
@@ -954,13 +954,11 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   );
 
   try {
-    // Until the ask is read the link shows the reference as its author wrote it, never a short
-    // form of it: a target that never resolves then reads as the words on the page.
-    const link = await within(view.container).findByRole("link", {
-      name: "dispatch://CORE-1/ask/ask-1",
-    });
+    // Until the ask is read the link shows its key and its kind, never a short form of it nor
+    // the question's words; read, it names its asker.
+    const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    await waitFor(() => expect(link.textContent).toBe("Ship it?"));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · question by alice"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
     expect(getAsk).toHaveBeenCalledWith("ask-1");
   } finally {
@@ -1038,8 +1036,8 @@ test("a block reference reads as the headline of its text: the pinned version's,
 // its author wrote: the block read answers a 404 `NOT_FOUND`, in words nothing reads, that has
 // the post read for its mark, and a node that carried the post's deletion and the empty text the
 // delete left would read the same. It never reads as the deleted line, which is the post's own link's
-// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its words
-// then ` · edited`.
+// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its
+// citation then ` · edited`.
 test("a block reference to a deleted post keeps the words its author wrote, and one to an edited post marks it", async () => {
   await warmMarkdownRenderer();
   const comment = "11111111-1111-4111-8111-111111111111";
@@ -1061,7 +1059,11 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) => {
     if (reference === block("b1")) {
       return Promise.resolve(
-        node("b1", { edited_at: "2026-11-13T12:00:00Z", text: "Keep the export at noon." })
+        node("b1", {
+          edited_at: "2026-11-13T12:00:00Z",
+          made_by: [{ id: "alice", kind: "user" }],
+          text: "Keep the export at noon.",
+        })
       );
     }
     if (reference === block("b2")) {
@@ -1096,7 +1098,7 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
     view.container.querySelector(`a[data-dispatch-ref="${block(id)}"]`)?.textContent;
 
   try {
-    await waitFor(() => expect(link("b1")).toBe("Keep the export at noon. · edited"));
+    await waitFor(() => expect(link("b1")).toBe("CORE-1 · block of a comment by alice · edited"));
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
     expect(getReferences).toHaveBeenCalledWith(block("b2"));
     expect(link("b2")).toBe(block("b2"));
@@ -1207,7 +1209,9 @@ test("two references in one body each resolve their own inline link and title, r
   );
 
   try {
-    const askLink = await within(view.container).findByRole("link", { name: "Ship it?" });
+    const askLink = await within(view.container).findByRole("link", {
+      name: "CORE-1 · question by alice",
+    });
     const documentLink = await within(view.container).findByRole("link", { name: "Runbook.md" });
     expect(askLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
