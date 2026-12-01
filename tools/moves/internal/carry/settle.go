@@ -1,0 +1,234 @@
+package carry
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
+)
+
+func init() { afterMerge = append(afterMerge, settle) }
+
+// settle applies the settle rules a file_split map declares to each per-entry file of that map
+// that the merge left in conflict: a path under the map's destinations, never its skeleton. The
+// map that owns a path is the first of the moves, in their order, whose destinations hold it.
+// Each such path is settled by the first declared rule, in transform.SettleRules' order, that
+// applies, and is then written as the rule says and is no longer unmerged; every other conflict
+// stays. A comment line is one whose first byte is #, as in the shell, Python and YAML entries
+// these rules were written for: a map whose entries are in another language declares none.
+//
+//   - removed: one side removed the entry and the other changed only its comment lines. The
+//     entry is removed, its comments with it.
+//   - reason: both sides added the entry with the same lines other than comments, and only one
+//     of them wrote comment lines. That side's copy is kept.
+//   - appended: one side only added comment lines to the entry, and in every copy the comment
+//     lines come before all other lines. The other side's copy is kept, with the added lines
+//     after its own comment lines. The branch's addition is tried first.
+//
+// Stage 1 is T(B), stage 2 U (main) and stage 3 T(H) (the branch), as merge-tree numbers them.
+func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error) {
+	if merged.Clean {
+		return merged, nil
+	}
+	var edits []gitx.Edit
+	settled := map[string]bool{}
+	for _, p := range merged.Conflicted {
+		m := settleOwner(moves, p)
+		if m == nil || len(m.Settle) == 0 {
+			continue
+		}
+		var sides [4]*gitx.Stage
+		regular := true
+		for i, s := range merged.Stages {
+			if s.Path != p {
+				continue
+			}
+			if s.Mode != "100644" && s.Mode != "100755" {
+				regular = false
+			}
+			sides[s.Number] = &merged.Stages[i]
+		}
+		if !regular {
+			continue
+		}
+		var oids []string
+		for _, s := range sides[1:] {
+			if s != nil {
+				oids = append(oids, s.OID)
+			}
+		}
+		blobs, err := r.Blobs(ctx, oids)
+		if err != nil {
+			return merged, err
+		}
+		copyOf := func(n int) *settleCopy {
+			if sides[n] == nil {
+				return nil
+			}
+			return &settleCopy{mode: sides[n].Mode, lines: settleLines(blobs[sides[n].OID])}
+		}
+		rule, kept, why := settleRule(m.Settle, copyOf(1), copyOf(2), copyOf(3))
+		if rule == "" {
+			continue
+		}
+		settled[p] = true
+		if kept == nil {
+			edits = append(edits, gitx.Edit{Path: p, Delete: true})
+		} else {
+			oid, err := r.HashBlob(ctx, []byte(strings.Join(kept.lines, "")))
+			if err != nil {
+				return merged, err
+			}
+			edits = append(edits, gitx.Edit{Path: p, Mode: kept.mode, OID: oid})
+		}
+		fmt.Fprintf(stdout, "legion-carry: SETTLED [%s]: %s: %s (map %s)\n", rule, p, why, m.ID)
+	}
+	if len(settled) == 0 {
+		return merged, nil
+	}
+	tree, err := r.EditTree(ctx, merged.Tree, edits)
+	if err != nil {
+		return merged, err
+	}
+	out := gitx.MergeResult{Tree: tree}
+	for _, s := range merged.Stages {
+		if !settled[s.Path] {
+			out.Stages = append(out.Stages, s)
+		}
+	}
+	for _, p := range merged.Conflicted {
+		if !settled[p] {
+			out.Conflicted = append(out.Conflicted, p)
+		}
+	}
+	out.Clean = len(out.Stages) == 0
+	return out, nil
+}
+
+// settleOwner is the first file_split map of moves whose destinations hold p, where p is not
+// the map's shared file, or nil.
+func settleOwner(moves []manifest.Loaded, p string) *manifest.Loaded {
+	for i := range moves {
+		m := &moves[i]
+		if m.Kind == manifest.FileSplit && len(m.Sources) == 1 && p != m.Sources[0] && manifest.MatchAny(m.Destinations, p) {
+			return m
+		}
+	}
+	return nil
+}
+
+// settleCopy is one side's copy of an entry: its mode and its lines, each with its newline.
+type settleCopy struct {
+	mode  string
+	lines []string
+}
+
+func settleLines(content []byte) []string {
+	lines := strings.SplitAfter(string(content), "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func settleComment(line string) bool { return strings.HasPrefix(line, "#") }
+
+// body is c's lines that are not comments, without their newlines.
+func (c *settleCopy) body() []string {
+	var body []string
+	for _, l := range c.lines {
+		if !settleComment(l) {
+			body = append(body, strings.TrimSuffix(l, "\n"))
+		}
+	}
+	return body
+}
+
+func (c *settleCopy) commented() bool { return slices.ContainsFunc(c.lines, settleComment) }
+
+// leading reports whether every comment line of c comes before its first other line.
+func (c *settleCopy) leading() bool {
+	other := false
+	for _, l := range c.lines {
+		if !settleComment(l) {
+			other = true
+		} else if other {
+			return false
+		}
+	}
+	return true
+}
+
+// added is the lines of c that base does not have, where c holds every line of base in its order
+// (base's lines matched to c's from the left), and false where it does not.
+func (c *settleCopy) added(base *settleCopy) ([]string, bool) {
+	var extra []string
+	i := 0
+	for _, l := range c.lines {
+		if i < len(base.lines) && strings.TrimSuffix(l, "\n") == strings.TrimSuffix(base.lines[i], "\n") {
+			i++
+			continue
+		}
+		extra = append(extra, l)
+	}
+	return extra, i == len(base.lines)
+}
+
+// settleRule is the first of the declared rules that settles an entry whose copies are base
+// (T(B)), main (U) and branch (T(H)), nil for a side that has no copy: the rule's name, the copy
+// to write (nil to remove the entry) and why, or "" where none applies.
+func settleRule(declared []string, base, main, branch *settleCopy) (string, *settleCopy, string) {
+	sides := []struct {
+		name        string
+		this, other *settleCopy
+	}{{"your branch", branch, main}, {"main", main, branch}}
+	for _, rule := range transform.SettleRules {
+		if !slices.Contains(declared, rule) {
+			continue
+		}
+		for _, s := range sides {
+			switch rule {
+			case "removed":
+				if base != nil && s.this == nil && s.other != nil && slices.Equal(s.other.body(), base.body()) {
+					return rule, nil, s.name + " removed this entry and the other side changed only its comment lines: it is removed, with them"
+				}
+			case "reason":
+				if base == nil && s.this != nil && s.other != nil && slices.Equal(s.this.body(), s.other.body()) && s.this.commented() && !s.other.commented() {
+					return rule, s.this, "both sides added this entry, and only " + s.name + " wrote comment lines for it: that copy is kept"
+				}
+			case "appended":
+				if base == nil || s.this == nil || s.other == nil || !slices.Equal(s.this.body(), base.body()) ||
+					!base.leading() || !s.this.leading() || !s.other.leading() {
+					continue
+				}
+				extra, ok := s.this.added(base)
+				if !ok {
+					continue
+				}
+				at := slices.IndexFunc(s.other.lines, func(l string) bool { return !settleComment(l) })
+				if at < 0 {
+					at = len(s.other.lines)
+				}
+				lines := slices.Clone(s.other.lines[:at])
+				if at > 0 && !strings.HasSuffix(lines[at-1], "\n") {
+					lines[at-1] += "\n"
+				}
+				for _, l := range extra {
+					if !strings.HasSuffix(l, "\n") {
+						l += "\n"
+					}
+					lines = append(lines, l)
+				}
+				lines = append(lines, s.other.lines[at:]...)
+				return rule, &settleCopy{mode: s.other.mode, lines: lines},
+					s.name + " only added comment lines to this entry: the other side's copy is kept, with those lines after its own comment lines; read them where they landed"
+			}
+		}
+	}
+	return "", nil, ""
+}
