@@ -7,8 +7,8 @@ Every open pull request then crosses the move with one local command, `legion-ca
 The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
-This build handles `file_rename`.
-`go_decl_extract` and `file_split` are refused as an `unsupported-kind` until their transforms land.
+This build handles `file_rename` and `go_decl_extract`.
+`file_split` is refused as an `unsupported-kind` until its transform lands.
 
 ## Build `legion-carry`
 
@@ -53,6 +53,34 @@ In a partial clone a blob it needs is fetched with the repository's own configur
   `writes` is the move's whole write set: the map test refuses any change outside it.
 - Paths are repository-relative, clean, and never leave the tree.
   A destination under its own source, overlapping sources and an unknown field are refused.
+
+### A `go_decl_extract` map
+
+```json
+{
+  "id": "20261201153000-dispatch-anchors",
+  "kind": "go_decl_extract",
+  "sources": ["packages/envoy/internal/dispatch/model", "packages/envoy/internal/dispatch/model/anchor_test.go"],
+  "destinations": ["packages/envoy/dispatch/wire/anchors/anchor.go", "packages/envoy/dispatch/wire/anchors/anchor_test.go"],
+  "source_package": "github.com/sjawhar/envoy/internal/dispatch/model",
+  "dest_package": "github.com/sjawhar/envoy/dispatch/wire/anchors",
+  "types": ["Anchor", "AnchorInput"],
+  "funcs": ["DecodeAnchor"],
+  "aliases": true,
+  "reads": ["packages/envoy/internal/dispatch/model"],
+  "writes": ["packages/envoy/internal/dispatch/model", "packages/envoy/dispatch/wire/anchors"]
+}
+```
+
+- The first source is the source package's directory.
+  The first destination is the Go file that receives the moved declarations; its directory is the destination package, which the move makes where it does not exist yet.
+- Each further source is a `_test.go` file of the source directory that moves whole, to the destination at the same index, with its package clause renamed.
+- `source_package` and `dest_package` are the two import paths, and must be the ones the tree's `go.mod` gives the two directories.
+- `types`, `funcs` and `consts` name the top-level declarations that move, each copied byte for byte with its doc comment.
+  A method a production file declares on a moved type moves with it, a branch's new one included; a `var` never moves, since an alias cannot keep its identity.
+- With `aliases: true` the source package keeps a `//go:fix inline` alias, constant or forwarding function for each exported name that moved, so its callers build unchanged.
+  With `aliases: false` every reference to a moved name, in the source package and in every Go file importing it, is rewritten to the destination package.
+- A tree whose source package holds none of the names, or only the forwarders a move left, is returned as it is: the move is made, or the tree predates the names.
 
 ## Make a move
 
@@ -130,6 +158,7 @@ With no map in B..U it makes an ordinary merge, so it serves every forward merge
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress, a criss-cross history with several merge bases, and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
+A `go_decl_extract` refuses before writing, listing every offending line in one refusal: a moved declaration that uses one the map leaves (`unmoved-dependency`), an unexported method or field of a moved type that the old package still uses (`private-method`), a test file of the old package that declares a method on a moved type (`test-method`), a moved name in a grouped `type (...)` or `const (...)` block beside one that stays (`grouped-declaration`), a moved declaration in a file with a build constraint (`build-constrained`) or in a cgo file, and a destination file or package that already holds other content or one of the moved names (`occupied-destination`).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.
