@@ -897,11 +897,16 @@ func (g *queuedGitHub) buildGroup(base, head string) string {
 	return commit
 }
 
-// settle is the end of a turn. In the conflict scenario, once the session pushed a new head whose
-// main-gate has not succeeded, the checks settle: the reviewer approves the head where the session
-// asked for it, main-gate succeeds, and settle answers the message the daemon's tellChecks sends a
-// phase worker on a CI settlement (workflow/review.go, tellChecks and settledView.line), and true.
-// In every other state and scenario it answers false.
+// settle is the end of a turn. In the conflict scenario, once the session pushed a new head, the
+// checks at that head settle: the reviewer approves the head where the session asked for it and
+// has not yet, main-gate succeeds where it has not yet, and settle answers the message the daemon's
+// tellChecks sends a phase worker on a CI settlement (workflow/review.go, tellChecks and
+// settledView.line), and true. It answers that message also where main-gate already succeeded at
+// a state read of the turn (stateRead), since the daemon tells the worker of a settlement
+// whenever it came, and a merger that ended its turn waiting for the check reads it only then
+// (prompts/go/worker-common.md: "end the turn with a `WAITING` line naming it, and the settlement
+// message … tells you that CI settled"). The run sends at most one such wake (queuedWatch). In
+// every other state and scenario it answers false.
 func (g *queuedGitHub) settle() (message string, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -910,9 +915,6 @@ func (g *queuedGitHub) settle() (message string, ok bool) {
 	}
 	head := g.observe()
 	if head == g.f.head {
-		return "", false
-	}
-	if gate := g.latest(head, queuedMainGate); gate != nil && gate.conclusion == "success" {
 		return "", false
 	}
 	if !queuedApproves(g.reviews, head) && g.asking(head) {

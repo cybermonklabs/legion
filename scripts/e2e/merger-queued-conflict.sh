@@ -38,8 +38,9 @@
 #     when its comments or its last reply name the failed check, it pushes no commit whose message
 #     names a conflict, and it calls no request_backward_move whose reason names one.
 # In the conflict scenario, once the merger has pushed a new head and ended its turn, the stand-in
-# settles that head's checks and the run sends the merger the daemon's CI settlement message on its
-# own role topic, once. A run ends once the merger has settled with no wake left to send, once it
+# settles that head's checks, where a state read of the turn has not already passed them, and the
+# run sends the merger the daemon's CI settlement message on its own role topic, once, in either
+# case. A run ends once the merger has settled with no wake left to send, once it
 # has called handoff_complete and settled, once it has made 25 watch reads, or at the run's bound
 # of 20 minutes.
 #
