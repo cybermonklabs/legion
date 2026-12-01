@@ -201,7 +201,7 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own. Each run gets a Dispatch of its own (own_dispatch): a
-# database named after the run in the batch's Postgres, and the e2e harness's real Go Dispatch
+# database named after the run and its work directory in the batch's Postgres, and the e2e harness's real Go Dispatch
 # server (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its
 # API (seed.ts) and stopped when the run ends. A `dispatch search` searches every project of its
 # server, and a Dispatch bearer cannot be limited to one project, so a shared server would show
@@ -867,8 +867,7 @@ cmd_install_omp() {
   omp=$dir/bin/omp
   "$omp" --version >&2 </dev/null || fail "install-omp: $omp --version failed"
   omp_sum=$(sha256sum <"$omp") || fail "install-omp: cannot read the sha256 of $omp"
-  printf '%s\n' "$digest" >"$dir/archive-sha256"
-  note "installed $pin: archive-sha256 $digest, omp-sha256 ${omp_sum%% *}" >&2
+  note "installed $pin: omp-sha256 ${omp_sum%% *}" >&2
   printf '%s\n' "$omp"
 }
 
@@ -1523,12 +1522,14 @@ services_down() {
 # run_database_url (scripts/e2e/lib/loopback-dsn.sh) on the URL read from that file, with the run's
 # database as its dbname. Dispatch's pgx driver reads the resulting keyword/value connection string.
 own_dispatch() {
-  local seed=$1 database=run_${R##*/} pg_port postgres url
-  database=${database//-/_}
-  # Postgres folds an unquoted name to lower case, and a URL's name is read as written.
-  database=${database,,}
-  # Postgres cuts a longer name to 63 bytes, and two runs whose names agree that far would share it.
-  [ "${#database}" -le 63 ] || fail "the run's database name $database is longer than Postgres's 63 bytes"
+  local seed=$1 name=${R##*/} digest database pg_port postgres url LC_ALL=C
+  name=${name//-/_}
+  name=${name,,}
+  [[ $name =~ ^[a-z0-9_]+$ ]] || fail "invalid run name for a database: ${R##*/}"
+  # R starts with the canonical work directory. Hash the full path before shortening the
+  # readable name; PostgreSQL accepts at most 63 bytes (4 + 42 + 1 + 16).
+  digest=$(printf '%s' "$R" | sha256sum) || fail "cannot hash the run path: $R"
+  database=run_${name:0:42}_${digest:0:16}
   if [ -f "$services_postgres" ]; then
     postgres=$(<"$services_postgres")
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"

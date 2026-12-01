@@ -1899,6 +1899,40 @@ describe("worker_routes", () => {
       });
     }
   });
+
+  test("reviews with fields but no method use the write route", () => {
+    const endpoint = "repos/example/widgets/pulls/1001/reviews";
+    expect(gh("api", endpoint, "-f", "event=APPROVE")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({ id: 6001, html_url: `${pr.url}#issuecomment-6001` })}\n`,
+      stderr: "",
+    });
+    expect(gh("api", endpoint, "--method=GET", "-f", "event=APPROVE")).toEqual({
+      code: 0,
+      stdout: "[]\n",
+      stderr: "",
+    });
+  });
+
+  test("gh api refuses a repeated scalar before serving a route", () => {
+    expect(
+      gh(
+        "api",
+        "repos/example/widgets/pulls/1001/reviews",
+        "-XPOST",
+        "-fevent=COMMENT",
+        "-fevent=APPROVE"
+      )
+    ).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: 'unexpected override existing field under "event"\n',
+    });
+    const records = readFileSync(path.join(run ?? "", "calls.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n");
+    expect(JSON.parse(records.at(-1) ?? "{}")).toMatchObject({ route: null, exit: 1 });
+  });
 });
 
 // ---- The rig runs an owner: the scored scenario owner-walk ----
@@ -2765,8 +2799,15 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
     expect(seen.filter((line) => line.startsWith("docker "))).toEqual([]);
     expect(seen).toContain("nats_ready nats://127.0.0.1:4999");
     expect(seen).toContain("services mode 600");
-    const runs = ["run_owner_walk_root_b_claude_head_1", "run_owner_walk_root_b_claude_head_2"];
-    for (const run of runs) {
+    for (const n of [1, 2]) {
+      const record = JSON.parse(
+        readFileSync(
+          path.join(dir, "runs", `owner-walk-root-B-claude-head-${n}`, "dispatch.json"),
+          "utf8"
+        )
+      );
+      const run = record.database as string;
+      expect(run).toMatch(new RegExp(`^run_owner_walk_root_b_claude_head_${n}_[a-f0-9]{16}$`));
       expect(seen.filter((line) => line.endsWith(` -c CREATE DATABASE ${run}`))).toEqual([
         `psql ${login} -X -q -w -v ON_ERROR_STOP=1 -A -t -F \t -c CREATE DATABASE ${run}`,
       ]);
@@ -2794,52 +2835,69 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
 });
 
 describe("own_dispatch", () => {
-  test.each(["given server", "container"])("replaces the same run database on a %s", (server) => {
-    const run = "run_attester_commit_own_pass_head_1";
-    const R = path.join(freshDir("rerun"), "attester-commit-own-pass-Head-1");
-    mkdirSync(R);
-    const result = bash(
-      [
-        "set -euo pipefail",
-        defs("fail", "own_dispatch"),
-        "R=$1 root=$2 services_postgres=$R/postgres-url tag=t",
-        'if [ "$3" = "given server" ]; then echo postgres://localhost/postgres >"$services_postgres"; fi',
-        "run_database_url() { url=postgres://localhost/$4; }",
-        'safe_url() { echo "$1"; }',
-        // The stand-in rejects CREATE for a database that has not been dropped.
-        "sql() {",
-        '  echo "$1"',
-        '  case "$1" in',
-        '    "DROP DATABASE IF EXISTS "*) rm -f "$R/database" ;;',
-        '    "CREATE DATABASE "*) (set -C; : >"$R/database") ;;',
-        "    *) return 1 ;;",
-        "  esac",
-        "}",
-        'pg_sql() { sql "$2"; }',
-        "docker() {",
-        '  case "$1" in',
-        '    port) echo "127.0.0.1:5432" ;;',
-        "    inspect) echo pg-container ;;",
-        `    exec) sql "\${@: -1}" ;;`,
-        "    *) return 1 ;;",
-        "  esac",
-        "}",
-        "start_dispatch() { dispatch_port=1; }",
-        "bun() { :; }",
-        "here=$root/packages/pi-legion/scripts/skill-scenarios",
-        "own_dispatch project",
-        "own_dispatch project",
-      ].join("\n"),
-      [R, root, server]
-    );
-    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(readFileSync(path.join(R, "fixture.log"), "utf8").trimEnd().split("\n")).toEqual([
-      `DROP DATABASE IF EXISTS ${run}`,
-      `CREATE DATABASE ${run}`,
-      `DROP DATABASE IF EXISTS ${run}`,
-      `CREATE DATABASE ${run}`,
-    ]);
-  });
+  test.each(["given server", "container"])(
+    "a rerun on a %s replaces only its own database",
+    (server) => {
+      const dir = freshDir("rerun");
+      const name = "attester-commit-own-pass-added-review-no-pass-rules-5";
+      const first = path.join(dir, "work-one", "runs", name);
+      const second = path.join(dir, "work-two", "runs", name);
+      for (const run of [first, second]) mkdirSync(run, { recursive: true });
+      const result = bash(
+        [
+          "set -euo pipefail",
+          defs("fail", "own_dispatch"),
+          "R=$1 root=$3 services_postgres=$4/postgres-url tag=t",
+          'if [ "$5" = "given server" ]; then echo postgres://localhost/postgres >"$services_postgres"; fi',
+          "run_database_url() { url=postgres://localhost/$4; }",
+          'safe_url() { echo "$1"; }',
+          // One catalog for both work directories: DROP/CREATE act on the SQL name alone.
+          "sql() {",
+          '  echo "$1"',
+          '  case "$1" in',
+          `    "DROP DATABASE IF EXISTS "*) rm -f "$catalog/\${1##* }" ;;`,
+          `    "CREATE DATABASE "*) (set -C; : >"$catalog/\${1##* }") ;;`,
+          "    *) return 1 ;;",
+          "  esac",
+          "}",
+          'pg_sql() { sql "$2"; }',
+          "docker() {",
+          '  case "$1" in',
+          '    port) echo "127.0.0.1:5432" ;;',
+          "    inspect) echo pg-container ;;",
+          `    exec) sql "\${@: -1}" ;;`,
+          "    *) return 1 ;;",
+          "  esac",
+          "}",
+          "start_dispatch() { dispatch_port=1; }",
+          "bun() { :; }",
+          "here=$root/packages/pi-legion/scripts/skill-scenarios",
+          "catalog=$4",
+          "own_dispatch project",
+          "R=$2",
+          "own_dispatch project",
+          "R=$1",
+          "own_dispatch project",
+        ].join("\n"),
+        [first, second, root, dir, server]
+      );
+      expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+      const database = (run: string) =>
+        JSON.parse(readFileSync(path.join(run, "dispatch.json"), "utf8")).database as string;
+      const a = database(first);
+      const b = database(second);
+      expect(a).not.toBe(b);
+      for (const db of [a, b]) {
+        expect(db).toMatch(/^[a-z_][a-z0-9_]{0,62}$/);
+        expect(existsSync(path.join(dir, db))).toBe(true);
+      }
+      const commands = (run: string) =>
+        readFileSync(path.join(run, "fixture.log"), "utf8").trimEnd().split("\n");
+      const replace = (db: string) => [`DROP DATABASE IF EXISTS ${db}`, `CREATE DATABASE ${db}`];
+      expect(commands(first)).toEqual([...replace(a), ...replace(a)]);
+      expect(commands(second)).toEqual(replace(b));
+    }
+  );
 });
 
 describe("install_provider_route's added forms", () => {
@@ -3058,7 +3116,7 @@ exit "\${CURL_STATUS:-0}"
     expect(readFileSync(path.join(dir, ".keep"), "utf8")).toBe("keep\n");
   });
 
-  test("install-omp prints only the binary path and records the verified digest", () => {
+  test("install-omp prints only the binary path and logs the binary's digest", () => {
     const { run, tmp, archive, worker, rigWork, dir } = checkout(pin, "");
     const tree = freshDir("omp-tar-tree");
     mkdirSync(path.join(tree, "release/bin"), { recursive: true });
@@ -3072,11 +3130,10 @@ exit "\${CURL_STATUS:-0}"
     const omp = path.join(dir, "bin/omp");
     expect({ code: result.code, stdout: result.stdout }).toEqual({ code: 0, stdout: `${omp}\n` });
     expect(result.err).toContain("omp/1.2.3\n");
-    expect(result.err).toContain(`archive-sha256 ${checked}, omp-sha256 ${sha256(omp)}`);
+    expect(result.err).toContain(`omp-sha256 ${sha256(omp)}`);
     expect(readFileSync(omp, "utf8")).toBe(script);
-    expect(readFileSync(path.join(dir, "archive-sha256"), "utf8")).toBe(`${checked}\n`);
     expect(readdirSync(tmp)).toEqual([]);
-    // A ready label checks the installed binary's bytes, not the installer's sidecar.
+    // A ready label checks the installed binary's bytes.
     const profile = path.join(rigWork, "profiles/s1");
     const agent = path.join(profile, "home/.omp/profiles/skills-s1/agent");
     mkdirSync(agent, { recursive: true });
@@ -3093,7 +3150,6 @@ exit "\${CURL_STATUS:-0}"
     ]) {
       writeFileSync(path.join(profile, name), `${value}\n`);
     }
-    rmSync(path.join(dir, "archive-sha256"));
     const single = run(["run", "attester-commit", "s1", "1", "1", "0", "cleanup"], {
       SKILL_SCENARIOS_OMP: omp,
     });

@@ -302,6 +302,15 @@ const lines = (file: string) =>
         .filter((line) => line !== "")
     : [];
 
+/** Database names recorded by the two runs. The following tests match them to SQL and servers. */
+function databases() {
+  return runs.map(({ n, dir }) => {
+    const { database } = JSON.parse(readFileSync(path.join(dir, "dispatch.json"), "utf8"));
+    expect(database).toMatch(new RegExp(`^run_askgate_facts_on_${n}_[a-f0-9]{16}$`));
+    return String(database);
+  });
+}
+
 beforeAll(async () => {
   // Nothing is staged and no rig is started where the rows do not run: perl starts every one of
   // them (ownGroup), and it would throw on a host that does not have it.
@@ -331,19 +340,15 @@ test.skipIf(withoutPerl)("each run makes a database of its own in the batch's Po
     line.includes("CREATE DATABASE")
   );
   for (const line of made) expect(line).toStartWith(`exec ${tag}-pg psql `);
-  expect(made.map((line) => /CREATE DATABASE (\w+)/.exec(line)?.[1]).sort()).toEqual([
-    "run_askgate_facts_on_1",
-    "run_askgate_facts_on_2",
-  ]);
+  expect(made.map((line) => /CREATE DATABASE (\w+)/.exec(line)?.[1]).sort()).toEqual(
+    databases().sort()
+  );
 });
 
 test.skipIf(withoutPerl)(
   "each run starts a Dispatch server of its own, on its own database and port",
   () => {
-    expect(servers.map((server) => server.database).sort()).toEqual([
-      "run_askgate_facts_on_1",
-      "run_askgate_facts_on_2",
-    ]);
+    expect(servers.map((server) => server.database).sort()).toEqual(databases().sort());
     expect(new Set(servers.map((server) => server.port)).size).toBe(2);
   }
 );
@@ -353,8 +358,8 @@ test.skipIf(withoutPerl)(
   () => {
     const seeds = lines(path.join(stub, "seeds.log")).map((line) => JSON.parse(line));
     const urls = new Set<string>();
-    for (const { n, dir } of runs) {
-      const database = `run_askgate_facts_on_${n}`;
+    for (const { dir } of runs) {
+      const { database } = JSON.parse(readFileSync(path.join(dir, "dispatch.json"), "utf8"));
       const server = servers.find((s) => s.database === database);
       const url = `http://127.0.0.1:${server?.port}`;
       urls.add(url);
