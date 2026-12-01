@@ -282,9 +282,10 @@ func TestAnAgreeingHeadRowCostsTheWindowNoRead(t *testing.T) {
 
 // A repair GitHub does not answer leaves the row as it stands and the window says so, rather than
 // judging #44 at a head nothing read whole: its facts are at head-44b and its row at head-44, so
-// its state is unread and #45 below it is Not judged. A repair GitHub answers at a third head
-// leaves the row and the facts apart in the same way, and the window says so too: a repaired row
-// is no licence to mix one read's head with another's facts.
+// its state is unread, #44 is Not judged on it, posting no success from a state nothing read, and
+// #45 below it is Not judged. A repair GitHub answers at a third head leaves the row and the facts
+// apart in the same way, and the window says so too: a repaired row is no licence to mix one
+// read's head with another's facts.
 func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -322,7 +323,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 				t.Fatalf("#44's head row after the repair = %s, want %s", got.HeadSHA, row.head)
 			}
 			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
-				map[string]string{row.head: windowFree(44), "head-45": "failure Not judged: the state of #44"})
+				map[string]string{row.head: "failure Not judged: the state of #44 at " + row.head[:7], "head-45": "failure Not judged: the state of #44"})
 			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}
